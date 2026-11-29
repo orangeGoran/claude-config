@@ -52,10 +52,9 @@
      sidebar's right edge when a dragged wider sidebar leaves room (--hdsw > 0; a negative --hdsw counts as 0).
      The switch stays (greyed) with no plan open or no PR, so the tabs never move */
   :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); --hdl:calc(380px * var(--fs)); --hdsw:calc(var(--asw) - 14px - var(--hdl) - 20px); }
-  /* a window of 1200 px or less: Code shows only its icon, and the picker is narrower */
+  /* a window of 1200 px or less: the picker is narrower */
   @media (max-width:1200px) {
     :root { --scw:calc(128px * var(--fs)); --hdl:calc(310px * var(--fs)); }
-    .mainhd .hdlbl { display:none; }
   }
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:var(--hdl); flex-shrink:0; white-space:nowrap; }
   /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */

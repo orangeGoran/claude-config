@@ -554,20 +554,16 @@ test('the Board filters load drops the old project filter', async () => {
     assert.deepEqual(boardFLoad(bad), { tag: '', archived: false }, bad);
 });
 
-test('the header has the project picker between Code and the switch, the title is Shipyard, a narrow window shows icons', async () => {
+test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<title>Shipyard<\/title>/);
   const hdl = pageBlock(page, '<div class="hdl">', '<div id="hdtabs">');
   assert.ok(hdl.indexOf('id="dashCodeBtn"') >= 0 && hdl.indexOf('id="dashCodeBtn"') < hdl.indexOf('id="scopeBtn"'), 'the picker comes after Code, inside .hdl');
-  assert.match(hdl, /<span class="hdlbl"> Code<\/span><\/button>/, 'the word Code can hide');
+  assert.match(hdl, /<button id="dashCodeBtn" class="hdbtn" title="[^"]+" aria-label="Open this dashboard's code in VS Code"><svg [^]*?<\/svg><\/button>/, 'Code is an icon only');
   assert.match(page, /<div id="scopemenu" class="hdmenu scopemenu" popover/);
   assert.match(page, /<h1 id="onbtitle"[^>]*>Shipyard<\/h1>/);
   assert.doesNotMatch(page, /id="bfProj"/, 'the Board has no Project dropdown');
   assert.match(page, /baseTitle = 'Shipyard'/);
-  // the word Code shows in a wide window and hides in a narrow one
-  const narrow = pageBlock(page, '@media (max-width:1200px) {', '\n  }');
-  assert.match(narrow, /\.mainhd \.hdlbl \{ display:none; \}/);
-  assert.doesNotMatch(page.replace(narrow, ''), /\.hdlbl \{ display:none/, 'no other rule hides the word');
 });
 
 test('the palette finds actions and plans, open tabs first, archived last, at most 50 plans', async () => {
@@ -924,7 +920,15 @@ test('the chat follows its session to the VS Code copy once the copy is continue
     const old = new Date(Date.now() - 60000);
     utimesSync(copy, old, old);
     assert.equal((await (await get('/api/chat?' + q)).json()).session, 'ses-mine');
-    // continued in VS Code: the copy is newer, and the panel and the pin move to it
+    // a new copy as vscode-session-copy.mjs writes it, just after the run: newer, but nobody
+    // continued it (its last record is the script's title), so the pin stays
+    const title = JSON.stringify({ type: 'ai-title', aiTitle: 'Auto-pipeline: demo-plan (2026-11-29 22:00)', sessionId: 'ses-copy' }) + '\n';
+    writeFileSync(copy, '{}\n' + title);
+    utimesSync(copy, new Date(), new Date(Date.now() + 60000));
+    assert.equal((await (await get('/api/chat?' + q)).json()).session, 'ses-mine', 'a new copy is not followed');
+    // continued in VS Code: a message after the title, the copy is newer, and the panel and the pin move to it
+    // (a record with no chat text: a later test reads a new ses-copy and must not see a message from here)
+    writeFileSync(copy, '{}\n' + title + '{"type":"system"}\n');
     utimesSync(copy, new Date(), new Date(Date.now() + 60000));
     const st = await (await get('/api/chat?' + q)).json();
     assert.equal(st.session, 'ses-copy');
@@ -1789,16 +1793,7 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   assert.equal((await act({ action: 'merge', method: 'octopus', head })).ok, false);
   assert.equal((await act({ action: 'merge', method: 'merge', head: 'HEAD' })).ok, false);
 
-  // 📥 Pull on the project header pulls the branch the checkout is on, without a merge
   git(repo, 'checkout', '-q', 'main');
-  writeFileSync(path.join(other, 'later.txt'), 'y');
-  git(other, 'add', '-A'); git(other, 'commit', '-qm', 'later'); git(other, 'push', '-q');
-  const pulled = await post('/api/pull', { project: 'demo' });
-  assert.equal(pulled.ok, true, JSON.stringify(pulled));
-  assert.match(pulled.output, /^Pulled main in /);
-  assert.ok(existsSync(path.join(repo, 'later.txt')), 'the main checkout was pulled');
-  assert.match((await post('/api/pull', { project: 'demo' })).output, /already up to date/);
-  assert.equal((await post('/api/pull', { project: 'nope' })).error, 'bad project');
 
   // a local commit that GitHub does not have: the merge still counts, the pull refuses and says what to do
   writeFileSync(path.join(repo, 'local.txt'), 'l');
@@ -1810,9 +1805,6 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   assert.equal(r3.ok, true, JSON.stringify(r3));
   assert.match(r3.notes.join(' '), /^Not pulled: git pull --ff-only failed in .* Pull by hand\.$/);
   assert.doesNotMatch(r3.notes.join(' '), /hint:|origin\/main/, 'only the reason, no hints or fetch progress');
-  const refused = await post('/api/pull', { project: 'demo' });
-  assert.equal(refused.ok, false, JSON.stringify(refused));
-  assert.match(refused.output, /Pull by hand\.$/);
   assert.equal(git(repo, 'rev-parse', 'HEAD'), localHead, 'a refused pull leaves the checkout alone');
 
   // Files changed reads the PR from the local repo when its commits are here: no GitHub call

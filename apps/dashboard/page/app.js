@@ -676,8 +676,6 @@ function renderList() {
         (closed ? '▸' : '▾') + '</span><span class="pname">' + esc(pr) + '</span>' +
         (hasLanes ? '<button class="pbtn" data-suggest="' + esc(pr) +
           '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
-        '<button class="pbtn" data-pull="' + esc(pr) + '" title="Pull: git pull --ff-only in ' + escA(sp.root) +
-          ' (the branch it is on, from its remote)" aria-label="Pull">📥</button>' +
         '<button class="pbtn" data-vscode="' + esc(pr) + '" title="Open ' + escA(sp.root) +
           ' in VS Code" aria-label="Open in VS Code">' + VSCODE_SVG + '</button>' + bootstrapRunButtons(pr, sp) + runBadges +
         (sp.setupLevel === 'red' ? '<span class="chip bad x" data-guide="' + escA(sp.root) +
@@ -737,13 +735,6 @@ function renderList() {
   byId('side').querySelectorAll('[data-grpadd]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openGroupForm(el.dataset.grpadd); }));  byId('side').querySelectorAll('[data-suggest]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openSuggest(el.dataset.suggest); }));
-  byId('side').querySelectorAll('[data-pull]').forEach((el) =>
-    el.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      el.disabled = true; el.textContent = '⏳';
-      await post('/api/pull', { project: el.dataset.pull }, true);
-      el.disabled = false; el.textContent = '📥';
-    }));
   byId('side').querySelectorAll('[data-vscode]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3743,7 +3734,7 @@ function bootstrapRunChip(project, sp, run) {
   // merged on GitHub, not pulled yet: a new run would fail ("push or pull .claude/bootstrap.json first")
   if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
     return '<span class="chip warn" title="upgrade PR #' + escA(String(run.pr.number)) +
-      ' is merged: pull the main checkout (📥 Pull)">upgrade merged — pull</span>';
+      ' is merged: pull the main checkout (git pull)">upgrade merged — pull</span>';
   if (run && run.state === 'failed')
     return '<span class="chip bad x" data-bsupgrade="' + escA(project) + '" title="' + escA(run.error || 'the upgrade failed') +
       ' — click to start again">upgrade failed</span>';

@@ -3158,8 +3158,26 @@ const vscodeCopies = (dir) => {
   try { return JSON.parse(readFileSync(path.join(dir, '.vscode-copies.json'), 'utf8')) || {}; } catch { return {}; }
 };
 /**
+ * Tell if a VS Code copy is still as vscode-session-copy.mjs wrote it: its last record is the
+ * "Auto-pipeline: …" title the script adds at the end. A message in VS Code writes records after it.
+ * The file time cannot tell: the script writes the copy just after the run, so a new copy is newer.
+ * @param {string} file the transcript of the copy
+ * @returns {boolean} true when nobody continued the copy yet
+ */
+const copyUntouched = (file) => {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const size = fstatSync(fd).size, len = Math.min(size, 8192), buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const last = JSON.parse(buf.toString('utf8').trim().split('\n').at(-1));
+    return last.type === 'ai-title' && String(last.aiTitle || '').startsWith('Auto-pipeline: ');
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+};
+/**
  * Give the session that a session leads to in VS Code: its copy, when you continued the copy
- * after the session and after `since`, and then the copy of that copy.
+ * after the session and after `since`, and then the copy of that copy. A copy nobody continued
+ * (copyUntouched) is not followed, though its file is newer than the session.
  * @param {string} dir the transcript dir
  * @param {string} id the session id
  * @param {number} [since] a time in ms: a copy that last changed before it is not followed
@@ -3172,7 +3190,7 @@ const followCopies = (dir, id, since = 0) => {
     const to = map[id];
     if (!to || to === id) break;
     const copyAt = mtime(to);
-    if (copyAt < 0 || copyAt <= Math.max(mtime(id), since)) break;
+    if (copyAt < 0 || copyAt <= Math.max(mtime(id), since) || copyUntouched(path.join(dir, to + '.jsonl'))) break;
     id = to;
   }
   return id;
@@ -4309,13 +4327,6 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/launchers') {
         if (!proj) return json(res, 400, { error: 'bad project' });
         return json(res, 200, saveLaunchers(proj.name, Array.isArray(b.launchers) ? b.launchers : []));
-      }
-      // 📥 Pull on a project header: the same fast-forward pull, on the branch the main checkout is on
-      if (url.pathname === '/api/pull') {
-        if (!proj) return json(res, 400, { error: 'bad project' });
-        const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const note = await pullRoot(proj, br.out);
-        return json(res, 200, { ok: !note.startsWith('Not pulled'), output: note });
       }
       // the VS Code button on a project header: the main checkout, not a plan's worktree
       if (url.pathname === '/api/vscode-project') {
