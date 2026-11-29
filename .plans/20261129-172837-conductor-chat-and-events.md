@@ -2,6 +2,7 @@
 
 - **Base**: main
 - **Parent**: .plans/20261129-172836-conductor-parent.md
+- **Waits for**: claude-config plan 20261127-230102-cross-repo-defect-tickets merged
 
 ## Goal
 
