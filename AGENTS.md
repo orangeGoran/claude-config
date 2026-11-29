@@ -20,7 +20,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 
 | Path | What |
 | --- | --- |
-| `apps/dashboard/` | The dashboard server (server.mjs), the chat relay and the restart command |
+| `apps/dashboard/` | The dashboard server (server.mjs), the chat relay and the restart command; rules in `apps/dashboard/AGENTS.md` |
 | `apps/dashboard/page/` | The dashboard page (page.html, app.js, app.css) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |

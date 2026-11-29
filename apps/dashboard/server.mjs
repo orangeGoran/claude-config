@@ -668,6 +668,8 @@ const fullState = async () => {
       // the unattended upgrade run (upgrade-run.mjs) and the hash the templates make now
       bootstrapRun: proj.root === DASH_REPO ? null : bootstrapRunOf(proj.root),
       bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
+      // the chat of the last upgrade run's Claude session (💬 on the project row)
+      upgradeChat: upgradeChatOf(proj),
       plans: await listPlans(proj),
       // a worktree on a branch that a plan names shows as that plan, not twice
       worktrees: proj.issuesUrl ? worktreesFor(proj)
@@ -1134,6 +1136,45 @@ const bootstrapRunOf = (root) => {
     return { ...s, state: 'failed', error: 'the run stopped (it started more than 2 hours ago)' };
   if (s.state === 'pr') return { ...s, prState: prLists[root]?.allByBranch?.[s.branch]?.state };
   return s;
+};
+
+// The chat of an upgrade run: slug bootstrap-upgrade-<hash> opens the Claude session of the last
+// upgrade run (status file "session"), in the run folder it ran in. Only the last run's session is
+// known: the status file is replaced by each run.
+const UPGRADE_CHAT = /^bootstrap-upgrade-([0-9a-f]{16})$/;
+const tmpRoots = () => { const t = os.tmpdir(); try { return new Set([t, realpathSync(t)]); } catch { return new Set([t]); } };
+/**
+ * Gives the session of the upgrade chat `slug`, or null when the slug is not an upgrade chat or the last
+ * run of the project has no session for that hash. The run folder must be a bootstrap-upgrade-run-* folder
+ * right in the temp folder, so a status file cannot point the chat at another folder.
+ * @returns {{ id: string, runDir: string, hash: string, worktree: string | null } | null}
+ */
+const upgradeSession = (proj, slug) => {
+  const m = UPGRADE_CHAT.exec(String(slug));
+  if (!m || proj.root === DASH_REPO) return null;
+  const run = bootstrapRunOf(proj.root), q = run && run.session;
+  if (!q || q.hash !== m[1] || !/^[0-9a-f-]{36}$/.test(String(q.id)) || typeof q.runDir !== 'string') return null;
+  if (!path.isAbsolute(q.runDir) || !/^bootstrap-upgrade-run-[A-Za-z0-9]{6}$/.test(path.basename(q.runDir))
+    || !tmpRoots().has(path.dirname(q.runDir))) return null;
+  const worktree = run.hash === q.hash && typeof run.worktree === 'string' && path.isAbsolute(run.worktree) ? run.worktree : null;
+  return { id: q.id, runDir: q.runDir, hash: q.hash, worktree };
+};
+/** Gives what the page needs to show the upgrade chat of a project, or null when the last run has no session. */
+const upgradeChatOf = (proj) => {
+  const run = proj.root === DASH_REPO ? null : bootstrapRunOf(proj.root);
+  const slug = run && run.session ? 'bootstrap-upgrade-' + run.session.hash : '';
+  const up = slug ? upgradeSession(proj, slug) : null;
+  if (!up) return null;
+  const key = proj.name + '/' + slug, ch = chats.get(key);
+  return { slug, hash: up.hash, session: up.id, runDir: up.runDir, worktree: up.worktree,
+    // the PR from the PR list (state, base, title) when it is there, so the page shows the same PR view as a plan's
+    branch: run.hash === up.hash ? run.branch || null : null,
+    pr: run.hash !== up.hash ? null : (run.branch && prLists[proj.root]?.allByBranch?.[run.branch]) || run.pr || null,
+    prState: run.hash === up.hash ? run.prState || null : null, state: run.hash === up.hash ? run.state : null,
+    endedAt: run.endedAt || null, runFolderGone: !existsSync(up.runDir),
+    // a merged or closed PR cannot change any more: the chat goes to the archived list (search finds it)
+    archived: run.hash === up.hash && ['MERGED', 'CLOSED'].includes(run.prState),
+    asked: existsSync(chatFile(proj, slug)), chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 };
 };
 
 // root -> the upgrade child this server started and that has not exited: between the spawn and
@@ -3257,7 +3298,8 @@ const followCopies = (dir, id, since = 0) => {
 };
 const followVscodeCopy = (proj, slug, a) => {
   if (!a.current || chats.has(proj.name + '/' + slug)) return a;
-  const dir = transcriptDirFor(proj.hasPipeline ? worktreeOf(proj, slug) : proj.root);
+  const up = upgradeSession(proj, slug);
+  const dir = transcriptDirFor(up ? up.runDir : proj.hasPipeline ? worktreeOf(proj, slug) : proj.root);
   const to = followCopies(dir, a.current.id, a.current.at || 0);
   if (to === a.current.id) return a;
   a.current = { ...a.current, id: to };
@@ -3270,7 +3312,16 @@ const rootChat = (proj, slug, a) => !!a.root && !(proj.hasPipeline && existsSync
 // the sessions a plan's runs made; the chat's copies are its own and not listed. A root chat shares
 // the repo root's transcript dir with every other session there, so only its own sessions (a.own) count.
 const planSessions = (proj, slug) => {
-  const a = loadChat(proj, slug), root = rootChat(proj, slug, a);
+  const a = loadChat(proj, slug);
+  const up = upgradeSession(proj, slug);
+  if (up) {
+    // the run folder is in the temp folder, which the OS may clean: claude needs it as its cwd
+    try { mkdirSync(up.runDir, { recursive: true }); } catch {}
+    const transcriptDir = transcriptDirFor(up.runDir), copies = new Set(a.copies || []);
+    return { wtPath: up.runDir, transcriptDir, sessions: sessionsIn(transcriptDir, null).filter((s) => !copies.has(s.id)),
+      addDirs: up.worktree && existsSync(up.worktree) ? [up.worktree] : [] };
+  }
+  const root = rootChat(proj, slug, a);
   const wtPath = proj.hasPipeline && !root ? worktreeOf(proj, slug) : proj.root;
   const transcriptDir = transcriptDirFor(wtPath);
   const copies = new Set(a.copies || []);
@@ -3771,6 +3822,8 @@ const chatStart = (proj, slug, b) => {
   // the run made the worktree: the root chat's session stays in the repo root, so the chat moves on
   if (a.root && !rootChat(proj, slug, a)) { a = { ...a, root: false, current: null, fork: false }; saveChat(proj, slug, a); }
   const ps = planSessions(proj, slug), { wtPath } = ps;
+  // an upgrade chat runs in its run folder and edits the files of the upgrade worktree
+  const addDirs = (ps.addDirs || []).flatMap((d) => ['--add-dir', d]);
   a = followVscodeCopy(proj, slug, a);
   // a root chat with no session yet starts a new one; chatOnLine records its id
   const id = a.current ? a.current.id : a.root ? null : defaultSession(ps);
@@ -3781,13 +3834,13 @@ const chatStart = (proj, slug, b) => {
   const mode = CHAT_MODES.includes(b.mode) ? b.mode : 'default';
   const model = chatModel(b.model) === 'default' ? '' : b.model;
   // the conductor gets one rule: the read-only dash CLI and its dash note (D3)
-  const rules = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : repoAllowRules([wtPath, proj.root]);
+  const rules = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : repoAllowRules([wtPath, ...(ps.addDirs || []), proj.root]);
   // the flags the VS Code extension starts its sessions with; --allowedTools takes every word
   // after it, so it comes last
   const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
   const { child, metaFile } = chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
-    ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []),
+    ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
     ...(rules.length ? ['--allowedTools', ...rules] : [])], wtPath);
   return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
 };
