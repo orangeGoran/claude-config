@@ -42,6 +42,12 @@
   #hdtabs { flex-shrink:0; white-space:nowrap; min-width:var(--hdsw); display:flex; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
   .mainhd .hright > * { white-space:nowrap; }
+  /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
+  @media (max-width:600px) {
+    header.mainhd { flex-wrap:wrap; }
+    .mainhd .hdl { width:auto; }
+    #hdtabs { min-width:0; }
+  }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
   .mainhd .hdnote { display:none; }
   body.busy .mainhd .hdnote { display:inline; }
