@@ -210,3 +210,20 @@ export function writeIfUnchanged(io, f, stamp, text) {
   io.rename(tmp, f);
   return true;
 }
+
+/**
+ * Adds the note `line` to the ledger file `f` with `io` (read, append, write, remove, rename, stat). Gives
+ * `{ code: 200 }` when the note is in the file, or `{ code: 409, error }` when another edit changed the file while
+ * the note was added: then the file keeps that edit and has no note, and the caller can try again.
+ */
+export function addNote(io, f, line) {
+  const stamp = io.stat(f);
+  const old = io.read(f);
+  const edit = noteEdit(old, line);
+  if (edit.append) {
+    io.append(f, (old && !old.endsWith('\n') ? '\n' : '') + line + '\n');
+    return { code: 200 };
+  }
+  if (!writeIfUnchanged(io, f, stamp, edit.text)) return { code: 409, error: 'ledger changed, try again' };
+  return { code: 200 };
+}

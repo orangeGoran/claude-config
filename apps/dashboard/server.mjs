@@ -41,7 +41,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLau
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged,
+  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
@@ -1463,6 +1463,7 @@ const CONDUCTOR_IO = {
   },
   remove: (f) => { try { unlinkSync(f); } catch (e) { if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) throw e; } },
   rename: (from, to) => renameSync(from, to),
+  append: (f, t) => appendFileSync(f, t),
   stat: (f) => { try { const s = statSync(f); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return null; } },
 };
 /** The server reads at most this many bytes of a ledger file. */
@@ -1622,15 +1623,8 @@ const ledgerNote = (group, text) => {
   try { writeFileSync(f, ledgerTemplate(group), { flag: 'wx' }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
   const d = new Date(), two = (n) => String(n).padStart(2, '0');
   const line = '- ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ' ' + t;
-  const stamp = CONDUCTOR_IO.stat(f);
-  const old = readFileSync(f, 'utf8');
-  const edit = noteEdit(old, line);
-  if (edit.append) {
-    appendFileSync(f, (old && !old.endsWith('\n') ? '\n' : '') + line + '\n');
-    return { code: 200, body: { ok: true, path: tilde(f) } };
-  }
-  if (!writeIfUnchanged(CONDUCTOR_IO, f, stamp, edit.text)) return { code: 409, body: { error: 'ledger changed, try again' } };
-  return { code: 200, body: { ok: true, path: tilde(f) } };
+  const r = addNote(CONDUCTOR_IO, f, line);
+  return r.code === 200 ? { code: 200, body: { ok: true, path: tilde(f) } } : { code: r.code, body: { error: r.error } };
 };
 
 /**
@@ -3921,10 +3915,17 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     if (ch.error) return { ok: false, output: ch.error };
   } else applyModeModel(ch, b, false);   // the pickers change the open session, as the extension's do
   if (proj.isGroup) {
-    const a = loadChat(proj, slug);
+    let a = loadChat(proj, slug);
     // a new conductor session gets the intro first, also before an owner message (D9); a second message
     // sent before claude reports the session id (a.current) must not get it again
-    if (!a.current && !ch.introSent) { q = conductorIntro(proj.group) + '\n\n' + q; ch.introSent = true; }
+    if ((!a.current && !ch.introSent) || a.introOwed) {
+      ch.introSent = true;
+      // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
+      // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
+      const owed = q.startsWith('/');
+      if (!owed) q = conductorIntro(proj.group) + '\n\n' + q;
+      if (owed !== !!a.introOwed) { a = { ...a, introOwed: owed }; saveChat(proj, slug, a); }
+    }
     // an owner message ends a pause (D11)
     if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
   }
@@ -4302,7 +4303,7 @@ const conductorDeliverOnce = async (group) => {
   let text = SAVE_NOTES_TEXT;
   if (kind === 'batch') {
     const events = readLines(CONDUCTOR_IO, qf);
-    const r = batchText(events, { room: MESSAGE_MAX - (a.current ? 0 : conductorIntro(group).length + 2) });
+    const r = batchText(events, { room: MESSAGE_MAX - (a.current && !a.introOwed ? 0 : conductorIntro(group).length + 2) });
     if (!r.sent) return;
     fence();
     moveLines(CONDUCTOR_IO, qf, sf, r.sent);
@@ -4310,7 +4311,13 @@ const conductorDeliverOnce = async (group) => {
   }
   // an open chat keeps the owner's mode and model (D3)
   const mode = ch ? ch.mode : 'default', model = ch ? ch.model : 'default';
-  const r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen });
+  let r;
+  try { r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen }); } catch (e) {
+    // a throw after the send: the live chat carries the batch, and its result acks it
+    if (chats.get(key)?.carrying) throw e;
+    // a throw before the send (for example the chat start) is one failed delivery, as a refused send is
+    r = { ok: false, output: String((e && e.message) || e) };
+  }
   if (r.ok) { conductorSendError.delete(group); return; }
   // no send was made, so nothing carries the batch: it goes back, and the failure counts
   if (conductorSendError.get(group) !== r.output) {

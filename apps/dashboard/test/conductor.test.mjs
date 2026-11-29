@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, eventLine, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged,
+  conductorSettings, needsFresh, eventLine, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged, addNote,
 } from '../conductor.mjs';
 
 // ---------- pure helpers ----------
@@ -156,6 +156,7 @@ const memIo = (files = {}, failAt = 0) => {
     write: (f, t) => { if (++writes === failAt) throw new Error('crash'); files[f] = t; },
     remove: (f) => { delete files[f]; },
     rename: (from, to) => { files[to] = files[from]; delete files[from]; },
+    append: (f, t) => { files[f] = (files[f] ?? '') + t; },
     stat: (f) => (f in files ? { size: files[f].length, mtimeMs: 1 } : null),
   };
 };
@@ -179,6 +180,21 @@ test('writeIfUnchanged: an edit made while the temporary file is written is kept
   assert.equal(writeIfUnchanged(io, 'f', { size: 3, mtimeMs: 1 }, 'with the note'), false);
   assert.equal(io.files.f, 'edited by the owner');
   assert.deepEqual(Object.keys(io.files), ['f'], 'the temporary file is removed');
+});
+
+test('addNote: appends under a last Notes heading, inserts before the next heading, and gives 409 for an edit made at the same time', () => {
+  const io = memIo({ f: '# Ledger\n\n## Notes\n' });
+  assert.deepEqual(addNote(io, 'f', '- one'), { code: 200 });
+  assert.equal(io.files.f, '# Ledger\n\n## Notes\n- one\n');
+  io.files.f = '## Notes\n\n- one\n\n## Rules\n\n- r\n';
+  assert.deepEqual(addNote(io, 'f', '- two'), { code: 200 });
+  assert.equal(io.files.f, '## Notes\n\n- one\n- two\n\n## Rules\n\n- r\n');
+  // the owner saves the ledger while the note is written: the route answers 409, and the owner's edit stays
+  const write = io.write;
+  io.write = (file, t) => { write(file, t); if (file !== 'f') io.files.f = 'saved by the owner'; };
+  assert.deepEqual(addNote(io, 'f', '- three'), { code: 409, error: 'ledger changed, try again' });
+  assert.equal(io.files.f, 'saved by the owner');
+  assert.deepEqual(Object.keys(io.files), ['f']);
 });
 
 test('readLines and moveLines: moves, front, all, bad lines', () => {
@@ -709,6 +725,46 @@ test('e2e: a second message before claude says its session id does not get the i
   assert.equal(two, 'second');
   w.mark('late-init', false);
   await w.idle();
+});
+
+test('e2e: a slash command as the first message goes alone; the next message carries the intro', async () => {
+  const w = await world('cd-slash');
+  await w.send('/compact');
+  await w.idle();
+  assert.equal(w.ask().introOwed, true);
+  await w.send('hello');
+  await until(() => w.users().length === 2, 'the second message');
+  const [one, two] = w.users();
+  assert.equal(one, '/compact', 'the slash command is the start of its message');
+  assert.match(two, /^You are the conductor of the project group cd-slash\./);
+  assert.ok(two.endsWith('\n\nhello'));
+  await w.idle();
+  assert.equal(w.ask().introOwed, false);
+  await w.send('third');
+  await until(() => w.users().length === 3, 'the third message');
+  assert.equal(w.users()[2], 'third', 'the intro is sent once');
+  await w.idle();
+});
+
+test('e2e: a throw in the chat start during a delivery counts as a failed delivery, and the batch stays queued', async () => {
+  const h = newHome('home-nostart');
+  const p = await freePort();
+  // a file in place of the chats folder of this dashboard: chatRelayStart() throws (EEXIST) before any send
+  const chatsDir = path.join(h, '.claude', 'pipeline-dashboard', 'chats');
+  mkdirSync(chatsDir, { recursive: true });
+  writeFileSync(path.join(chatsDir, String(p)), 'not a folder');
+  const alone = await startServer(envFor(h, p));
+  try {
+    const w = await world('cd-nostart', { h, p });
+    await w.on(true);
+    await w.merge(9);
+    await until(() => w.ask().fails === 1, 'one failed delivery', 15000);
+    const c = await w.cond();
+    assert.deepEqual({ queued: c.queued, sending: c.sending }, { queued: 1, sending: 0 });
+    assert.match(alone.out(), /conductor cd-nostart: cannot send \(.*EEXIST/);
+    await until(() => w.ask().paused === true, 'the pause after 3 failed deliveries', 15000);
+    assert.equal(w.log().length, 0, 'no claude started');
+  } finally { await stop(alone); rmSync(path.join(chatsDir, String(p)), { force: true }); }
 });
 
 test('e2e: New chat waits for the carried batch; after Stop it starts a new session with the intro', async () => {
