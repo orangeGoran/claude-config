@@ -143,13 +143,18 @@ check('claudemd', 'dash-tip', 'CLAUDE.md', existsSync(R('CLAUDE.md')));
     return new RegExp('^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
   };
   const overlay = [`git fetch origin ${base}`, `git merge --no-edit origin/${base}`, 'git push -u origin auto/x', 'git push origin auto/x',
-    'gh pr create --draft --base x --title y --body-file z', 'gh pr edit 1 --add-label no-changelog', 'gh pr view 1', 'git add x', 'git commit -m x', 'git mv a b'];
+    'gh pr create --draft --base x --title y --body-file z', 'gh pr edit 1 --add-label no-changelog', 'gh pr view 1', 'git add x', 'git commit -m x', 'git mv a b',
+    'gh issue create --repo acme/api --title t --label from-pipeline --body-file b', 'gh label create from-pipeline --repo acme/api',
+    'gh api repos/acme/api/issues -X GET -f labels=from-pipeline -f state=all'];
   const blocked = overlay.filter((c) => deny.some((d) => glob(d)?.test(c)));
   check('deny-overlay', 'required', 'No deny rule blocks the run or "to PR" overlay', !blocked.length,
     blocked.length ? 'blocked: ' + blocked.join('; ') : `${deny.length} deny rule(s)`);
   // push and PR write rules live only in the "to PR" overlay; gh pr view, diff and list read only
   const pushAllow = allow.filter((a) => /^Bash\((git push|gh pr\b)/.test(a) && !/^Bash\(gh pr (view|diff|list)\b/.test(a));
   check('push-allow', 'required', 'No push or PR write rule in the shared allow list', !pushAllow.length, pushAllow.join(', '));
+  // issue and label writes (the tickets of a run) live only in the "to PR" overlay; gh issue view, list and status and gh label list read only
+  const issueAllow = allow.filter((a) => /^Bash\(gh (issue|label)\b/.test(a) && !/^Bash\(gh (issue (view|list|status)|label list)\b/.test(a));
+  check('issue-allow', 'required', 'No issue or label write rule in the shared allow list', !issueAllow.length, issueAllow.join(', '));
   const localAllow = readJson(R('.claude', 'settings.local.json'))?.permissions?.allow || [];
   const localPush = localAllow.filter((a) => /^Bash\((git push|gh pr create)/.test(a));
   check('push-local', 'tip', 'No push rule in settings.local.json (the launcher replays it)', !localPush.length, localPush.join(', '));

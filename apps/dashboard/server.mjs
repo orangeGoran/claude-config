@@ -38,7 +38,7 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
 import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
@@ -809,8 +809,9 @@ const runLauncher = (proj, args, slugs) => {
   const keys = slugs.map((s) => proj.name + '/' + s);
   for (const s of slugs) chatEnd(proj, s);
   for (const k of keys) { launches.set(k, { state: 'starting', at: Date.now() }); }
+  // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist")
   const child = spawn('bash', [proj.launcherScript, ...args], {
-    cwd: proj.root, env: ENV, detached: true, stdio: ['ignore', fd, fd],
+    cwd: proj.root, env: { ...ENV, DASH_RELATED_REPOS: relatedEnv(proj) }, detached: true, stdio: ['ignore', fd, fd],
   });
   closeSync(fd); // the child holds its own copy
   child.on('exit', (code) => {
@@ -1361,7 +1362,7 @@ const cleanup = (proj, slug, artifacts) =>
         const output = ((stdout || '') + (stderr || '')).trim();
         if (err) return resolve({ ok: false, output });
         if (artifacts) {
-          for (const ext of ['.md', '.log', '-settings.json', '-pr-body.md'])
+          for (const ext of ['.md', '.log', '-settings.json', '-pr-body.md', '-related.json', '-pr-body-live.md'])
             try { unlinkSync(path.join(proj.autoRunsDir, slug + ext)); } catch {}
           const s = loadSummaries(proj); delete s[slug]; saveSummaries(proj, s);
         }
@@ -1395,6 +1396,15 @@ const LEDGER_MAX = 256 * 1024;
 const groupProjects = (group, stateProjects) => stateProjects.filter((p) => p.group === group);
 
 /**
+ * Gives the value of DASH_RELATED_REPOS for a pipeline launch or resume of `proj`: the relatedRepos() JSON
+ * (the other GitHub repos of its group), or '' when it has none. The run opens its tickets in these repos.
+ */
+const relatedEnv = (proj) => {
+  const r = relatedRepos(proj, allProjects());
+  return r ? JSON.stringify(r) : '';
+};
+
+/**
  * Tells what is at `f`: 'file', 'none' (missing, ENOTDIR, a dangling link, or not a file) or 'error'
  * (any other stat error, for example EACCES). It never throws.
  */
@@ -1406,7 +1416,7 @@ const fileState = (f) => {
 
 /**
  * Gives the answer of GET /api/ledger for `group`: the group's projects, its ledger file (at most LEDGER_MAX bytes),
- * the chain ticket → plan → step → PR, and the (empty) questions.
+ * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the (empty) questions.
  * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
  * A ledger file that cannot be read gives `error` and an empty `text`, never a failure.
  */
@@ -1419,6 +1429,27 @@ const ledgerState = async (group) => {
   }
   const projs = groupProjects(group, st);
   if (!projs.length) return null;
+  // the open needs-triage issues of the group's repos, each repo#number once, newest first
+  const reg = allProjects();
+  const triage = { items: [], errors: [], full: false };
+  const seenIssue = new Set(), seenErr = new Set();
+  for (const p of projs) {
+    const rp = reg.find((x) => x.name === p.name);
+    if (!rp) continue;
+    const t = triageFor(rp), repo = repoOf(rp.issuesUrl);
+    if (t.full) triage.full = true;
+    for (const item of t.items) {
+      const k = (repo || '').toLowerCase() + '#' + item.number;
+      if (seenIssue.has(k)) continue;
+      seenIssue.add(k);
+      triage.items.push({ project: p.name, repo, ...item });
+    }
+    if (t.error && !seenErr.has((repo || '').toLowerCase())) {
+      seenErr.add((repo || '').toLowerCase());
+      triage.errors.push({ project: p.name, error: t.error });
+    }
+  }
+  triage.items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const f = ledgerFile(group);
   const ledger = { path: tilde(f), exists: false, text: '', truncated: false };
   const state = fileState(f);
@@ -1450,6 +1481,7 @@ const ledgerState = async (group) => {
     projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color })),
     ledger,
     chain: buildChain(projs, Date.now(), STALE_RUN_MS),
+    triage,
     questions: { source: null, items: [], note: 'No question source is set up yet.' },
     contracts: await jumpCards(projs),
   };
@@ -1827,6 +1859,56 @@ const prsFor = (proj) => {
   return (c && c.byBranch) || {};
 };
 
+// ---------- needs-triage issues (gh CLI) ----------
+// A pipeline run that cannot tell which repo has a defect opens an issue in its own repo with the labels
+// from-pipeline and needs-triage. The checklist shows them in "Needs you now", the watcher notifies each new one.
+// Only projects with a group and a GitHub remote are read. Guide: docs/plans-dashboard.md, "Groups and the checklist".
+
+/** The cache of the open needs-triage issues: lower-case repo -> { at, items, full, error, loading }. */
+const triageLists = {};
+/** The jq filter of the triage read: the issues (not the PRs) of one page, and `full` when the page has 100 rows. */
+const TRIAGE_JQ = '{full: (length == 100), items: [.[] | select(.pull_request | not) | {number, title, url: .html_url, createdAt: .created_at}]}';
+/** Reads the open issues of `proj`'s repo with both labels. Returns { ok: true, items, full } or { ok: false, output }. */
+const listTriage = async (proj) => {
+  const r = await gh(proj, ['api', 'repos/{owner}/{repo}/issues?labels=from-pipeline,needs-triage&state=open&per_page=100', '--jq', TRIAGE_JQ]);
+  if (!r.ok) return r;
+  try {
+    const v = JSON.parse(r.out);
+    if (!v || !Array.isArray(v.items)) return { ok: false, output: 'gh gave no issue list' };
+    return { ok: true, items: v.items, full: !!v.full };
+  } catch { return { ok: false, output: 'gh gave no issue list' }; }
+};
+/** Reads the triage issues of `proj`'s repo into triageLists, one read at a time per repo. A failed read keeps the old items. */
+const refreshTriage = (proj) => {
+  const key = repoOf(proj.issuesUrl).toLowerCase();
+  const c = triageLists[key] = triageLists[key] || { at: 0, items: [], full: false, error: '' };
+  if (c.loading) return c.loading;
+  return c.loading = listTriage(proj).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
+    Object.assign(c, { at: Date.now(), items: r.ok ? r.items : c.items || [], full: r.ok ? r.full : !!c.full,
+      error: r.ok ? '' : ghProblem(r.output), loading: null });
+  });
+};
+/**
+ * Gives the cached { items, full, error } of the triage issues of `proj`'s repo, and starts a read when the cache is
+ * missing or older than PR_TTL. A project without a group or a GitHub remote gives no items and makes no call.
+ */
+const triageFor = (proj) => {
+  if (!proj.group || !repoOf(proj.issuesUrl)) return { items: [], full: false, error: '' };
+  const c = triageLists[repoOf(proj.issuesUrl).toLowerCase()];
+  if (!c || Date.now() - c.at > PR_TTL) refreshTriage(proj);
+  return c ? { items: c.items || [], full: !!c.full, error: c.error || '' } : { items: [], full: false, error: '' };
+};
+/**
+ * Tells if `proj` is the project that reads the triage issues of its repo: it has a group and a GitHub remote,
+ * and it is the first item of `projects` with a group and the same (lower-case) repo.
+ */
+const triageReader = (proj, projects) => {
+  const repo = proj.group && repoOf(proj.issuesUrl);
+  if (!repo) return false;
+  const first = projects.find((p) => p.group && (repoOf(p.issuesUrl) || '').toLowerCase() === repo.toLowerCase());
+  return !!first && first.name === proj.name;
+};
+
 // ---------- worktrees outside the plan pipeline ----------
 // A Claude Code session can make its own worktree (EnterWorktree, claude --worktree), work
 // there and open a PR on any branch. No plan names it, so the plan list never showed it. This
@@ -2115,7 +2197,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, errors: {}, subs: {}, since: new Date().toISOString(), checkedAt: null };
+  const blank = { prs: null, outcomes: null, launched: {}, met: {}, errors: {}, subs: {}, triage: null, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
 
@@ -2455,6 +2537,29 @@ const watchProject = async (proj, projects, cache) => {
     // written now: the PR state is saved already, so an error in a later step must not lose them
     addEvents(proj, events.splice(0));
   }
+  // 1b. needs-triage issues: one reader per repo; the first good read is a baseline with no event
+  const triRepo = repoOf(proj.issuesUrl);
+  // no group, no repo, or another entry reads the repo: a later turn as reader starts with a new baseline,
+  // so the issues that the other reader notified do not notify again
+  if (!proj.group || !triRepo || !triageReader(proj, projects)) next.triage = null;
+  else {
+    const tc = triageLists[triRepo.toLowerCase()];
+    if (tc && !tc.loading && !tc.error) {
+      const tEv = triageEvents(saved.triage, tc.items);
+      const nums = tc.items.map((i) => i.number);
+      // a full page can drop an issue that comes back later: keep the old numbers too, so it does not notify again
+      next.triage = tc.full && Array.isArray(saved.triage)
+        ? [...new Set([...nums, ...saved.triage])].sort((a, b) => b - a).slice(0, 1000) : nums;
+      // state, then events, then notifications (the step 7 rule): a crash can lose an event, never repeat one
+      saveWatch(proj, next);
+      addEvents(proj, tEv);
+      for (const e of tEv)
+        notifyMac({ title: [proj.short || proj.name, 'needs triage', '#' + e.number].join(' · '),
+          subtitle: redact(String(e.title).replace(/\s*https?:\/\/\S+/g, '').trim()),
+          message: 'A run could not tell which repo has the defect.' },
+        '?checklist=' + encodeURIComponent(proj.group) + '&issue=' + e.number);
+    }
+  }
   // 2. plans, 3. run outcomes
   const plans = (await listPlans(proj)).filter((p) => !p.archived);
   const bySlug = new Map(plans.map((p) => [p.slug, p]));
@@ -2587,6 +2692,12 @@ const watchTick = async () => {
       const c = prLists[p.root];
       if (c && c.loading) await c.loading;
       await refreshPrList(p);
+      // the triage issues of each repo once, through its first grouped project
+      if (triageReader(p, projects)) {
+        const t = triageLists[repoOf(p.issuesUrl).toLowerCase()];
+        if (t && t.loading) await t.loading;
+        await refreshTriage(p);
+      }
     }));
     const cache = new Map();
     for (const p of projects) {

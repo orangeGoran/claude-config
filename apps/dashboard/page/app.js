@@ -5754,7 +5754,17 @@ function checklistHtml(d) {
       if (r.step !== 'needs-you' || r.archived || seen.has(k)) return false;
       seen.add(k); return true;
     });
-    if (you.length) h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' + you.map(row).join('') + '</div>';
+    // the open pipeline tickets with needs-triage: a run could not tell which repo has the defect
+    const T = d.triage || { items: [], errors: [] };
+    const tItems = T.items || [], tErrors = T.errors || [];
+    if (you.length || tItems.length || tErrors.length) {
+      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' + you.map(row).join('') +
+        // an issue title is text from anyone who can open an issue: escaped, no links
+        tItems.map((i) => '<div class="ck-row ck-triage">' + projPill(i.project) + '<span class="chip warn">needs triage</span>' +
+          '<a href="' + escA(i.url) + '" target="_blank">#' + esc(String(i.number)) + '</a> ' + esc(i.title) + '</div>').join('') +
+        tErrors.map((e) => '<div class="bad">' + esc('Cannot read the triage tickets of ' + e.project + ': ' + e.error) + '</div>').join('') +
+        (T.full ? '<p class="hint">A repo has more triage tickets: only its newest 100 are shown.</p>' : '') + '</div>';
+    }
     h += '<div class="ck-box"><h3>Tickets</h3>';
     if (!C.tickets.length && !C.untracked.length) h += '<div class="dim">No plans in this group yet.</div>';
     for (const t of C.tickets) {

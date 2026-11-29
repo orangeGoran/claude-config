@@ -298,11 +298,13 @@ const autoSlug = (b) => (b.match(/^auto\/(.+)$/) || [])[1];
 const branchSlug = (b) => slugOfBranch.get(b) ?? autoSlug(b);
 
 // --- auto-pipeline reports -----------------------------------------------------------
-const RUN_SIDE_REPORTS = ['-pr-body.md', '-codex.md', '-decision-sheet.md', '-test-review.md'];
+const RUN_SIDE_REPORTS = ['-pr-body.md', '-pr-body-live.md', '-codex.md', '-decision-sheet.md', '-test-review.md'];
+// the ticket bodies of skill-auto-pipeline item 7.5: <slug>-ticket-D<n>.md
+const TICKET_BODY_RE = /-ticket-D\d+\.md$/;
 const runStatus = Object.create(null);   // no prototype: a plan named `constructor` has no report
 if (existsSync(RUNS_DIR)) {
   for (const f of readdirSync(RUNS_DIR)) {
-    if (!f.endsWith('.md') || RUN_SIDE_REPORTS.some((x) => f.endsWith(x))) continue;
+    if (!f.endsWith('.md') || RUN_SIDE_REPORTS.some((x) => f.endsWith(x)) || TICKET_BODY_RE.test(f)) continue;
     const m = readFileSync(path.join(RUNS_DIR, f), 'utf8').match(/^## Status:\s*(.*)$/m);
     runStatus[f.slice(0, -3)] = m ? m[1].trim() : 'unknown';
   }

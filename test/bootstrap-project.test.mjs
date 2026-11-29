@@ -122,6 +122,129 @@ function pipelineBash(repo, fns, body, env = {}) {
   return spawnSync('bash', ['-c', `set -euo pipefail\n${config}\n${defs}\n${body}`], { encoding: 'utf8', env: { ...process.env, ...env } });
 }
 
+// ---- cross-repo tickets: DASH_RELATED_REPOS, the "to PR" ticket rules, the rendered skill text ----
+const HAS_JQ = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' }).status === 0;
+const NO_JQ = HAS_JQ ? false : 'jq is not on PATH (auto-pipeline.sh needs it)';
+
+test('write_related writes a valid list, keeps it on a hand resume, and removes it otherwise', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const out = path.join(dir, 'x-related.json');
+    const rep = path.join(dir, 'x.md');
+    const run = (body, env) => pipelineBash(repo, ['now', 'write_related'], body, env);
+    const valid = JSON.stringify({ group: 'acme-product', self: 'acme/web', related: [{ repo: 'acme/api', project: 'acme-api', short: 'api' }] });
+    writeFileSync(rep, '# report\n');
+    let r = run(`write_related "${out}" "${rep}"; jq -r '.related[0].repo' "${out}"`, { DASH_RELATED_REPOS: valid });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'acme/api');
+    // unset: a resume keeps the file of the launch, a launch removes an old one
+    r = run(`unset DASH_RELATED_REPOS; write_related "${out}" "${rep}" resume; test -f "${out}" && echo KEPT`);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /KEPT/);
+    r = run(`unset DASH_RELATED_REPOS; write_related "${out}" "${rep}"; test -f "${out}" || echo GONE`);
+    assert.match(r.stdout, /GONE/);
+    // empty: removed, no report line
+    writeFileSync(out, valid);
+    r = run(`write_related "${out}" "${rep}" resume; test -f "${out}" || echo GONE`, { DASH_RELATED_REPOS: '' });
+    assert.match(r.stdout, /GONE/);
+    assert.doesNotMatch(readFileSync(rep, 'utf8'), /related repos ignored/);
+    // bad values: removed, with one report line each
+    const bad = [{ self: 'acme/web', related: [{ repo: 'acme/api; rm -rf x' }] }, { self: 'acme/web --repo x', related: [{ repo: 'acme/api' }] }];
+    for (const b of bad) {
+      writeFileSync(out, valid);
+      writeFileSync(rep, '# report\n');
+      r = run(`write_related "${out}" "${rep}"; test -f "${out}" || echo GONE`, { DASH_RELATED_REPOS: JSON.stringify(b) });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /GONE/, JSON.stringify(b));
+      assert.match(readFileSync(rep, 'utf8'), /related repos ignored: DASH_RELATED_REPOS is not valid/);
+    }
+    writeFileSync(out, valid);
+    r = run(`write_related "${out}" "${rep}"; test -f "${out}" || echo GONE`, { DASH_RELATED_REPOS: JSON.stringify({ self: 'acme/web', related: [] }) });
+    assert.match(r.stdout, /GONE/, 'an empty related list');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the ticket rules are only in the "to PR" overlay', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const pr = path.join(dir, 'out-pr.json'), v = path.join(dir, 'out-v.json');
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'write_run_settings'],
+      `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`);
+    assert.equal(r.status, 0, r.stderr);
+    const rules = ['Bash(gh issue create*)', 'Bash(gh label create*)', 'Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)'];
+    const prAllow = JSON.parse(readFileSync(pr, 'utf8')).permissions.allow;
+    const vAllow = JSON.parse(readFileSync(v, 'utf8')).permissions.allow;
+    for (const rule of rules) {
+      assert.ok(prAllow.includes(rule), 'pr overlay has ' + rule);
+      assert.ok(!vAllow.includes(rule), 'verify overlay has no ' + rule);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launch and resume prompts get --related, and cleanup removes the run files', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(f, 'utf8');
+    const starts = src.split('\n').filter((l) => l.includes('start_session "$wt" "/skill-auto-pipeline $plan_base'));
+    assert.equal(starts.length, 2);
+    for (const l of starts) assert.ok(l.includes('--base=$BASE_BRANCH$related_arg'), l);
+    const cleanup = src.slice(src.indexOf('--cleanup'), src.indexOf('# --- subcommand: resume'));
+    assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-related.json"'));
+    assert.ok(cleanup.includes('-ticket-D*.md'));
+    assert.match(src.match(/^write_related\(\) \{[\s\S]*?^\}/m)[0], /return 0\n\}$/);
+    const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the rendered skills hold the cross-repo ticket text, with and without the tickets answers', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const sk = (s) => readFileSync(path.join(repo, '.claude/skills', s, 'SKILL.md'), 'utf8');
+    const auto = sk('skill-auto-pipeline');
+    for (const s of ['## Defects in other repos', '--related=', 'gh issue create --repo', 'from-pipeline', 'needs-triage', 'Would open a ticket in',
+      'ticket creating: D<n>', '<!-- defects-other-repos:start -->', '<redacted>', 'the writes of item 7.5',
+      // a successful empty recovery read lets a line that an earlier resume left at failed (recovery) be created
+      'set the line to `ticket: open` (also a line that an earlier resume left at `failed (recovery: …)`)'])
+      assert.ok(auto.includes(s), 'skill-auto-pipeline has ' + s);
+    assert.ok(sk('skill-4-verify').includes('other repo ('));
+    assert.ok(sk('skill-1-plan').includes('gh issue list --label from-pipeline'));
+    assert.ok(sk('decision-sheet').includes('Defects in other repos'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const no = bootstrapRepo((p) => { delete p.git.tickets; return p; });
+  try {
+    const plan = readFileSync(path.join(no.repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    assert.ok(plan.includes('gh issue list --label from-pipeline'));
+    assert.ok(plan.includes('- **Tickets**: <the from-pipeline issues this plan works on'));
+  } finally { rmSync(no.dir, { recursive: true, force: true }); }
+});
+
+test('the shared allow list reads issues only, and verify fails on an issue or label write rule', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const f = path.join(repo, '.claude/settings.json');
+    const allow = JSON.parse(readFileSync(f, 'utf8')).permissions.allow;
+    assert.ok(allow.includes('Bash(gh issue list*)'));
+    assert.ok(!allow.some((a) => /^Bash\(gh (issue create|label create)/.test(a)));
+    const verify = () => JSON.parse(node('verify.mjs', ['.', '--registry', path.join(dir, 'none.json'), '--json'], repo).stdout);
+    assert.ok(!verify().failed.includes('issue-allow'));
+    // read-only rules pass
+    {
+      const s = JSON.parse(readFileSync(f, 'utf8'));
+      s.permissions.allow = allow.concat('Bash(gh label list*)', 'Bash(gh issue status*)');
+      writeFileSync(f, JSON.stringify(s));
+      assert.ok(!verify().failed.includes('issue-allow'), 'gh label list and gh issue status read only');
+    }
+    for (const rule of ['Bash(gh issue create*)', 'Bash(gh issue *)', 'Bash(gh label create*)']) {
+      const s = JSON.parse(readFileSync(f, 'utf8'));
+      s.permissions.allow = allow.concat(rule);
+      writeFileSync(f, JSON.stringify(s));
+      assert.ok(verify().failed.includes('issue-allow'), rule);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a browser-test project gets the full-path, QA_* and curl run rules, with $HOME expanded by bash', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   try {
@@ -616,6 +739,11 @@ test('plan-lanes says that the watcher does not start a waiting plan with a run 
     const w = out.waiting.find((x) => x.slug === 'ana-plan');
     assert.ok(w, JSON.stringify(out.waiting));
     assert.match(w.note, /run report \.plans\/auto-runs\/ana-plan\.md exists: the watcher does not check or start it/);
+    // the live PR body and the ticket bodies of a run are side files, not run reports
+    for (const f of ['ana-plan-pr-body-live.md', 'ana-plan-ticket-D1.md', 'ana-plan-ticket-D12.md'])
+      writeFileSync(path.join(c.repo, '.plans/auto-runs', f), '# side file\n');
+    const side = runLanes(c).staleReports.map((r) => r.slug);
+    for (const s of ['ana-plan-pr-body-live', 'ana-plan-ticket-D1', 'ana-plan-ticket-D12']) assert.ok(!side.includes(s), s + ' is no run');
 
     // a plan named like an Object.prototype key has no run report
     writePlans(c.repo, { constructor: waitPlan('constructor', { header: [WAITS_PR12] }) });

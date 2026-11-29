@@ -3229,6 +3229,23 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const j = t.checklistHtml(goal({ contracts: [{ project: 'acme-web', path: 'contracts', branch: 'main', pin: 'a'.repeat(40), tip: 'b'.repeat(40),
     state: 'now', recommended: [], drafts: [], blockers: [] }] }));
   assert.ok(j.indexOf('<h3>Tickets</h3>') < j.indexOf('<h3>Contracts jump</h3>') && j.indexOf('<h3>Contracts jump</h3>') < j.indexOf('Goals &amp; rules'));
+  // needs-triage pipeline tickets: rows in "Needs you now", also when no plan needs the owner
+  assert.ok(!h.includes('ck-triage'), 'no triage field: no triage row');
+  const empty = { tickets: [], untracked: [] };
+  const tr = t.checklistHtml(goal({ chain: empty, triage: {
+    items: [{ project: 'acme-web', repo: 'acme/web', number: 89, title: '<b>Total</b> is null', url: 'https://github.com/acme/web/issues/89' }],
+    errors: [{ project: 'acme-api', error: 'HTTP 502 <x>' }], full: true } }));
+  const box = tr.slice(0, tr.indexOf('<h3>Tickets</h3>'));
+  for (const s of ['Needs you now', 'ck-triage', '<span class="chip warn">needs triage</span>', 'href="https://github.com/acme/web/issues/89"', '>#89</a>',
+    '&lt;b&gt;Total&lt;/b&gt; is null', 'acme-api: HTTP 502 &lt;x&gt;', 'A repo has more triage tickets: only its newest 100 are shown.'])
+    assert.ok(box.includes(s), 'before Tickets: ' + s);
+  assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
+  assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
+    'no plan and no triage ticket: no box');
+  // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /\.ckv \.bad, #grperr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
+  assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
 });
 
 test('the page: jumpCardHtml shows each state, keeps the unticked boxes and escapes every value', () => {

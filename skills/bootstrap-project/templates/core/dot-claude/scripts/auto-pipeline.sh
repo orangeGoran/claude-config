@@ -24,6 +24,7 @@
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
+# DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 #
 # Every launch and resume runs a preflight first: the allow rules of the commands a run
 # needs, PREFLIGHT_CMDS and the browser-test profile in the worktree, and plan-lanes.
@@ -88,7 +89,7 @@ add_dir_args() {
   return 0
 }
 
-usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -228,7 +229,9 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr)
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(git push -u origin auto/*)", "Bash(git push origin auto/*)",
-    "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)"]')"
+    "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
+    "Bash(gh issue create*)", "Bash(gh label create*)",
+    "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]')"
   # rules derived from RUN_EXTRA_ALLOW, one per line (a rule can hold spaces and *)
   local derived=() rule
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules)
@@ -245,6 +248,25 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr)
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
   }' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+}
+
+# the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
+# the run opens its tickets for defects of another repo there. A bad value gives no file.
+write_related() { # $1 = output path, $2 = report, $3 = "resume" on a resume
+  if [ -z "${DASH_RELATED_REPOS+x}" ]; then
+    # not set: a resume by hand keeps the file of the launch; a launch by hand gets no list
+    [ "${3:-}" = "resume" ] || rm -f "$1"
+    return 0
+  fi
+  if printf '%s' "$DASH_RELATED_REPOS" | jq -e '(.self | type == "string") and (.self | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and (.related | type == "array" and length > 0) and all(.related[]; (.repo | type == "string") and (.repo | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")))' >/dev/null 2>&1; then
+    printf '%s' "$DASH_RELATED_REPOS" | jq . > "$1"
+  else
+    rm -f "$1"
+    if [ -n "$DASH_RELATED_REPOS" ] && [ -f "${2:-}" ]; then
+      echo "- $(now) — related repos ignored: DASH_RELATED_REPOS is not valid" >> "$2"
+    fi
+  fi
+  return 0
 }
 
 # merge the repo allowlist + per-run overlay into ALLOW_RULES, passed via --allowedTools:
@@ -523,7 +545,7 @@ if [ "${1:-}" = "--status" ]; then
   if [ -z "$states" ]; then
     echo "Could not get the run states from plan-lanes.mjs. Raw report status lines:"
     for r in "$RUNS_DIR"/*.md; do
-      case "$r" in *-pr-body.md) continue ;; esac
+      case "$r" in *-pr-body.md|*-pr-body-live.md|*-ticket-D[0-9]*.md) continue ;; esac
       printf '%-55s %s\n' "$(basename "$r" .md)" "$(report_status "$r" | cut -c1-70)"
     done
     exit 1
@@ -576,6 +598,8 @@ if [ "${1:-}" = "--cleanup" ]; then
     echo "Deleted branch $branch"
   fi
   rm -f "$RUNS_DIR/$slug-settings.json"
+  # the ticket bodies are on GitHub; these files hold defect evidence
+  rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
   if [ -f "$RUNS_DIR/$slug.md" ]; then
     # the commit that put the plan in .plans/done/ on the base branch, when there is one
     landed="$(git -C "$REPO" log -1 --format=%h "$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
@@ -623,6 +647,9 @@ if [ "${1:-}" = "--resume" ]; then
   # a worktree from an older script may have empty submodule folders: check them out
   [ ! -f "$wt/.gitmodules" ] || git -C "$wt" submodule update --init --recursive >> "$log" 2>&1 || true
   write_run_settings "$run_settings" "$STOP_AFTER"
+  write_related "$RUNS_DIR/$slug-related.json" "$report" resume
+  related_arg=""
+  [ ! -f "$RUNS_DIR/$slug-related.json" ] || related_arg=" --related=$RUNS_DIR/$slug-related.json"
   build_allow_rules "$run_settings"
   check_run_permissions
   problem="$(worktree_problem "$wt" "$log" resume)"
@@ -634,7 +661,7 @@ if [ "${1:-}" = "--resume" ]; then
   echo "- $(now) — resume requested (mode: $STOP_AFTER)" >> "$report"
   set_report_line "$report" Mode "$STOP_AFTER ($(mode_label "$STOP_AFTER"))"
   set_report_line "$report" Outcome running
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
     "$report" "$log" "$run_settings"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
@@ -771,6 +798,10 @@ for plan in "${PLANS[@]}"; do
 - $(now) — worktree created
 EOF
   [ "${#env_missing[@]}" -eq 0 ] || echo "- $(now) — env files not in the main checkout, not copied: ${env_missing[*]}" >> "$report"
+  # each plan of the loop starts with no list
+  related_arg=""
+  write_related "$RUNS_DIR/$slug-related.json" "$report"
+  [ ! -f "$RUNS_DIR/$slug-related.json" ] || related_arg=" --related=$RUNS_DIR/$slug-related.json"
 
   # a new worktree has empty submodule folders; generators, checks and contract
   # syncs read them, so check them out at the commit the base branch pins
@@ -811,7 +842,7 @@ EOF
   echo "- $(now) — preflight passed" >> "$report"
 
   echo "-> launching headless pipeline (log: .plans/auto-runs/$slug.log)"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH" \
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg" \
     "$report" "$log" "$run_settings"
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"

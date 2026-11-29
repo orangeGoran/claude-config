@@ -56,9 +56,53 @@ export function parseTickets(content) {
 export function ticketKey(t, issuesUrl, project) {
   const n = t.number;
   if (t.repo) return { key: t.repo.toLowerCase() + '#' + n, url: 'https://github.com/' + t.repo + '/issues/' + n };
-  const m = String(issuesUrl || '').match(ISSUES_RE);
-  if (m) return { key: m[1].toLowerCase() + '#' + n, url: issuesUrl + n };
+  const r = repoOf(issuesUrl);
+  if (r) return { key: r.toLowerCase() + '#' + n, url: issuesUrl + n };
   return { key: project + '#' + n, url: null };
+}
+
+/**
+ * Gives `'<owner>/<repo>'` of a GitHub issues URL (`https://github.com/<owner>/<repo>/issues/`), as written.
+ * Returns null for an empty value, another host, or a URL that is not the issues list.
+ */
+export function repoOf(issuesUrl) {
+  const m = String(issuesUrl || '').match(ISSUES_RE);
+  return m ? m[1] : null;
+}
+
+/**
+ * Gives the related repos of `proj` for a pipeline run: the other items of `projects` in the same group
+ * that have a GitHub repo other than the own repo, one entry per repo (the first in registry order).
+ * `proj` and the items of `projects` are resolveProject() objects (`name`, `group`, `short`, `issuesUrl`).
+ * Returns `{ group, self, related: [{ repo, project, short }] }`, or null when `proj` has no group,
+ * no GitHub repo of its own, or no related repo.
+ */
+export function relatedRepos(proj, projects) {
+  const self = repoOf(proj && proj.issuesUrl);
+  if (!proj || !proj.group || !self) return null;
+  const seen = new Set([self.toLowerCase()]);
+  const related = [];
+  for (const p of projects || []) {
+    if (!p || p.group !== proj.group || p.name === proj.name) continue;
+    const repo = repoOf(p.issuesUrl);
+    if (!repo || seen.has(repo.toLowerCase())) continue;
+    seen.add(repo.toLowerCase());
+    related.push({ repo, project: p.name, short: p.short || '' });
+  }
+  return related.length ? { group: proj.group, self, related } : null;
+}
+
+/**
+ * Gives the `triage-ticket` events of a new read of the open needs-triage issues.
+ * `savedNumbers` is the list of issue numbers of the last good read, or not an array when there was none:
+ * then the read is a baseline and gives no events. Else each item whose `number` is not in the list
+ * gives `{ type: 'triage-ticket', number, title, url }`.
+ */
+export function triageEvents(savedNumbers, items) {
+  if (!Array.isArray(savedNumbers)) return [];
+  const old = new Set(savedNumbers);
+  return (items || []).filter((i) => !old.has(i.number))
+    .map((i) => ({ type: 'triage-ticket', number: i.number, title: i.title, url: i.url }));
 }
 
 /**

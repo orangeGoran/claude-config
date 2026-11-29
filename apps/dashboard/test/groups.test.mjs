@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate } from '../groups.mjs';
+import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from '../groups.mjs';
 
 test('groups.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../groups.mjs', import.meta.url), 'utf8');
@@ -166,4 +166,39 @@ test('ledgerTemplate: title and three sections, no questions section', () => {
   const t = ledgerTemplate('acme-product');
   for (const s of ['# Ledger: acme-product', '## Goals', '## Holds', '## Notes']) assert.ok(t.includes(s), s);
   assert.ok(!t.includes('## PO questions'));
+});
+
+test('repoOf: the repo of a GitHub issues URL, else null', () => {
+  assert.equal(repoOf('https://github.com/acme/api/issues/'), 'acme/api');
+  for (const bad of ['', null, undefined, 'https://gitlab.example/acme/api/issues/', 'https://github.com/acme/api/issues/7'])
+    assert.equal(repoOf(bad), null, String(bad));
+});
+
+test('relatedRepos: the other repos of the group, one per repo, without the own repo', () => {
+  const gh = (r) => 'https://github.com/' + r + '/issues/';
+  const web = { name: 'acme-web', group: 'acme-product', short: 'web', issuesUrl: gh('acme/web') };
+  const all = [
+    web,
+    { name: 'acme-api', group: 'acme-product', short: 'api', issuesUrl: gh('acme/api') },
+    { name: 'acme-e2e', group: 'acme-product', short: '', issuesUrl: '' },
+    { name: 'beta-api', group: 'beta', short: '', issuesUrl: gh('acme/beta') },
+    { name: 'acme-web-2', group: 'acme-product', short: '', issuesUrl: gh('Acme/Web') },
+  ];
+  assert.deepEqual(relatedRepos(web, all),
+    { group: 'acme-product', self: 'acme/web', related: [{ repo: 'acme/api', project: 'acme-api', short: 'api' }] });
+  // two projects on one repo: the first one only
+  const two = [...all, { name: 'acme-api-2', group: 'acme-product', short: 'a2', issuesUrl: gh('acme/api') }];
+  assert.deepEqual(relatedRepos(web, two).related, [{ repo: 'acme/api', project: 'acme-api', short: 'api' }]);
+  // no group, no own repo, no other repo
+  assert.equal(relatedRepos({ ...web, group: '' }, all), null);
+  assert.equal(relatedRepos({ ...web, issuesUrl: '' }, all), null);
+  assert.equal(relatedRepos(web, [web, all[2], all[3], all[4]]), null);
+});
+
+test('triageEvents: a baseline first, then one event per new number', () => {
+  const i = (n) => ({ number: n, title: 'Total is null', url: 'https://example.test/issues/' + n, createdAt: '2026-11-28T09:00:00Z' });
+  assert.deepEqual(triageEvents(null, [i(89)]), []);
+  assert.deepEqual(triageEvents([89], [i(89), i(90)]),
+    [{ type: 'triage-ticket', number: 90, title: 'Total is null', url: 'https://example.test/issues/90' }]);
+  assert.deepEqual(triageEvents([89, 90], [i(90)]), []);
 });
