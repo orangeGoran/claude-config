@@ -3175,7 +3175,7 @@ test('the page: a sent slash command with args on new lines leaves the live area
 
 test("the page: the chat's session tabs", () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const m = src.match(/^function chatTabsHtml\(tabs, on, busy\) \{[\s\S]*?\n\}$/m);
+  const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const e = src.match(/^const esc = .*$/m), ea = src.match(/^const escA = .*$/m);
   assert.ok(m && e && ea, 'app.js has chatTabsHtml, esc and escA');
   const chatTabsHtml = new Function(e[0] + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
@@ -3183,6 +3183,11 @@ test("the page: the chat's session tabs", () => {
   assert.equal(chatTabsHtml([run], 'ses-mine', false), '', 'one open tab: the row stays hidden');
   assert.equal((chatTabsHtml([run], 'ses-gone', false).match(/class="ctab/g) || []).length, 1, 'the way back to the run');
   const html = chatTabsHtml([run, copy], 'ses-copy', false);
+  // a conductor has no runs: its main tab says "session"
+  const cond = chatTabsHtml([run, copy], 'ses-copy', false, 'session');
+  assert.match(cond, />session ses-mine<\/button>/);
+  assert.doesNotMatch(cond, />run /);
+  assert.match(html, />run ses-mine<\/button>/, 'a plan chat keeps "run"');
   const btns = html.match(/<button[^>]*>[^<]*<\/button>/g);
   assert.equal(btns.length, 2);
   assert.match(btns[0], />run ses-mine<\/button>$/);

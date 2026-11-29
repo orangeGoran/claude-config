@@ -1324,7 +1324,7 @@ function chatBind(p) {
   const C = byId('chat');
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
-    '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="chip">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+    '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -1573,13 +1573,13 @@ function sentLanded(s, it) {
 }
 // Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
 // Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
-function chatTabsHtml(tabs, on, busy) {
+function chatTabsHtml(tabs, on, busy, runWord = 'run') {
   if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
   return tabs.map((t) => {
     const id = String(t.id), open = id === on;
     const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '');
     return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
-      ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? 'run ' : 'copy ') + id.slice(0, 8)) + '</button>';
+      ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) + '</button>';
   }).join('');
 }
 // Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
@@ -1638,7 +1638,9 @@ function chatState(st) {
   byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
-  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy);
+  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy,
+    // a conductor has no runs: its newest own session is its main tab
+    c.p.group ? 'session' : 'run');
   // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
   // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
   const T = byId('ctabs');
