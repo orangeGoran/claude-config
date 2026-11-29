@@ -43,11 +43,14 @@ const typeOf = (f) => TYPES[path.extname(f).slice(1).toLowerCase()] || 'applicat
 const dataUrl = (f) => `data:${typeOf(f)};base64,${readFileSync(f).toString('base64')}`;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// every file under dir except the page itself, as paths relative to dir with / separators
+// every file under dir except the page itself, as paths relative to dir with / separators;
+// a broken link (for example in a browser profile next to the page) is skipped
 const filesUnder = (dir, skip, rel = '') => readdirSync(path.join(dir, rel)).flatMap((n) => {
   const r = rel ? `${rel}/${n}` : n;
   if (n.startsWith('.') || n === 'node_modules') return [];
-  if (statSync(path.join(dir, r)).isDirectory()) return filesUnder(dir, skip, r);
+  let st;
+  try { st = statSync(path.join(dir, r)); } catch { return []; }
+  if (st.isDirectory()) return filesUnder(dir, skip, r);
   return path.join(dir, r) === skip ? [] : [r];
 });
 

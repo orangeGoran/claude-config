@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,15 @@ const setup = (t) => {
 test('--save does not scan the session logs', (t) => {
   const { tmp, run } = setup(t);
   mkdirSync(path.join(tmp, 'page'));
+  const page = path.join(tmp, 'page', 'mockup.html');
+  writeFileSync(page, '<!doctype html><title>Mockup</title><p>Ana Example</p>');
+  assert.ok(existsSync(JSON.parse(run('--save', page)).file), 'the page is saved');
+});
+
+test('--save skips a broken link next to the page', (t) => {
+  const { tmp, run } = setup(t);
+  mkdirSync(path.join(tmp, 'page', 'profile'), { recursive: true });
+  symlinkSync(path.join(tmp, 'gone'), path.join(tmp, 'page', 'profile', 'RunningChromeVersion'));
   const page = path.join(tmp, 'page', 'mockup.html');
   writeFileSync(page, '<!doctype html><title>Mockup</title><p>Ana Example</p>');
   assert.ok(existsSync(JSON.parse(run('--save', page)).file), 'the page is saved');

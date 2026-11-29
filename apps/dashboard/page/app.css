@@ -26,11 +26,23 @@
   header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
-  #home { color:inherit; text-decoration:none; }
-  /* the page title is a button that opens the Plans ▾ menu (#pagemenu); it keeps the look of the old title link */
-  .hdtitle { background:none; border:0; padding:0; border-radius:0; font:inherit; font-weight:600; color:inherit; cursor:pointer; }
-  .hdtitle:hover { color:var(--accent); }
-  /* one header row: Plans, the ⋯ menu, Code, the Plan · PR switch, the open-plan tabs, then the status on the right.
+  /* the page switch (Ship | Stats): the current page is in front, the other page floats behind it (up, right, further
+     away). A click on either swaps them: they turn around each other in 3D (pt-in, pt-out; only after a click, not on load) */
+  .pagetabs { display:grid; perspective:220px; perspective-origin:left center; transform-style:preserve-3d; padding:8px 2em 0 0; margin:-8px 0 0;
+              cursor:pointer; user-select:none; }
+  .pagetab { grid-area:1/1; justify-self:start; color:var(--fg); text-decoration:none; font-weight:600; transform-origin:left center; }
+  .pagetab:not([aria-current="page"]) { color:var(--dim); opacity:.7; transform:translate3d(4.4em, -0.45em, -120px); }
+  .pagetabs:hover .pagetab:not([aria-current="page"]) { opacity:.85; color:var(--accent); }
+  .pagetabs.anim .pagetab[aria-current="page"] { animation:pt-in .45s ease; }
+  .pagetabs.anim .pagetab:not([aria-current="page"]) { animation:pt-out .45s ease; }
+  @keyframes pt-in  { from { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; }
+                      50%  { transform:translate3d(85%, 15%, 30px); opacity:.9; }
+                      to   { transform:none; opacity:1; } }
+  @keyframes pt-out { from { transform:none; opacity:1; }
+                      50%  { transform:translate3d(-30%, -25%, -50px); opacity:.6; }
+                      to   { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; } }
+  @media (prefers-reduced-motion: reduce) { .pagetabs.anim .pagetab { animation:none; } }
+  /* one header row: Ship | Stats, the ⋯ menu, Code, the Plan · PR switch, the open-plan tabs, then the status on the right.
      The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
   /* the Plan / Files switch starts at the same x in the header and in the Files changed bar (.rbar):
@@ -282,7 +294,7 @@
                  border-top:1px solid var(--line); }
   .lanes .lrow input { margin-top:2px; }
   .lanes .lrow .t { flex:1; min-width:0; }
-  .lanes .lrow.gone { opacity:.5; }
+  .lanes .lrow.gone { opacity:.7; }
   .lanes .lsubt { color:var(--dim); font-size:calc(12px * var(--fs)); margin-top:1px; cursor:pointer;
                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .lanes .lsubt::before { content:'▸'; display:inline-block; width:12px; transition:transform .15s; }
@@ -823,7 +835,7 @@
   .note textarea { outline:0; resize:none; background:transparent; color:transparent; caret-color:#1f2328; overflow-y:auto; }
   .note textarea::placeholder { color:rgba(31,35,40,.45); }
   .notemirror { color:inherit; overflow:hidden; pointer-events:none; }
-  .notemirror s { opacity:.5; }
+  .notemirror s { opacity:.7; }
   /* the resize corner: drawn by the page, not the browser (the browser corner does not work on a tilted note in WebKit) */
   .notegrip { position:absolute; right:0; bottom:0; z-index:2; width:16px; height:16px; cursor:nwse-resize; touch-action:none;
               background:linear-gradient(135deg, transparent 0 45%, rgba(0,0,0,.3) 45% 52%, transparent 52% 66%, rgba(0,0,0,.3) 66% 73%, transparent 73%); }
@@ -918,17 +930,40 @@
   body.bpanel:not(.review) section#detail { flex:0 0 clamp(380px, 34vw, 680px); border-left:1px solid var(--line); padding:18px 22px 60px; }
   body.review section#board { display:none; }
   /* Insights (/insights): the run log and the plan counts; it hides the plan list, the plan and the chat */
-  #pagemenu { min-width:160px; }
-  #pagemenu > .hdlink[aria-current="page"] { color:var(--accent); font-weight:600; }
   body.insightsview aside, body.insightsview #asplit, body.insightsview .mainrow { display:none; }
+  body.insightsview #note, body.insightsview #notefab { display:none; }   /* the sticky note is for the plans: Stats hides it, Ship shows it again */
   section#insights[hidden] { display:none; }
   section#insights { flex:1; min-height:0; overflow-y:auto; padding:14px 18px 40px; background:var(--bg);
                      border:1px solid var(--line); border-radius:8px; font-size:calc(13px * var(--fs)); }
   .insbar { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin-bottom:12px; }
-  .insper-g, .inschips { display:flex; flex-wrap:wrap; gap:6px; }
-  .insper, .inschip, .insmini { padding:4px 11px; font-size:calc(12px * var(--fs)); border-radius:99px; }
-  /* the colours of button.primary: accent text on the button grey is too low in contrast */
-  .insper.on { background:var(--accent); border-color:var(--accent); color:var(--accentfg); font-weight:600; }
+  .inschips { display:flex; flex-wrap:wrap; gap:6px; }
+  .inschip, .insgrp, .insmini { padding:4px 11px; font-size:calc(12px * var(--fs)); border-radius:99px; }
+  .insgrp { color:var(--dim); } .insgrp.on { color:var(--fg); border-color:var(--accent); font-weight:600; }
+  /* the period button and its popover (#insperpop): presets on the left, a one-month range calendar on the right */
+  .insperbtn { display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:8px; font-size:calc(12.5px * var(--fs)); }
+  .insperbtn b { font-weight:600; }
+  .insperpop { position:fixed; inset:auto; margin:0; padding:0; background:var(--panel); color:var(--fg); border:1px solid var(--line);
+               border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.35); font-size:calc(13px * var(--fs)); }
+  .insperpop:popover-open { display:flex; }
+  .insprel { display:flex; flex-direction:column; padding:8px; border-right:1px solid var(--line); min-width:150px; }
+  .insprel button { border:0; background:none; border-radius:6px; text-align:left; padding:6px 10px; }
+  .insprel button:hover, .insprel button.cur { background:var(--sel); }
+  .insprel button.cur { font-weight:600; }
+  .inscal { padding:10px 12px; }
+  .inscalhd { display:flex; justify-content:space-between; align-items:center; font-weight:600; margin-bottom:6px; }
+  .inscalhd button { border:0; background:none; padding:0 8px; font-size:calc(15px * var(--fs)); }
+  .inscalhd button:disabled { opacity:.3; cursor:default; }
+  .inscalg { display:grid; grid-template-columns:repeat(7, calc(32px * var(--fs))); row-gap:2px; text-align:center; font-size:calc(12px * var(--fs)); }
+  .inscalg .wd { color:var(--dim); font-size:calc(11px * var(--fs)); padding-bottom:4px; }
+  .insd { height:calc(30px * var(--fs)); line-height:calc(30px * var(--fs)); padding:0; border:0; border-radius:0; background:none; color:var(--fg); font:inherit; }
+  button.insd:hover { outline:1px solid var(--accent); outline-offset:-1px; border-radius:6px; }
+  .insd.out { color:var(--dim); opacity:.4; }
+  .insd.in { background:var(--sel); }
+  .insd.a, .insd.b { background:var(--accent); color:var(--accentfg); font-weight:700; }
+  .insd.a { border-radius:6px 0 0 6px; } .insd.b { border-radius:0 6px 6px 0; } .insd.a.b { border-radius:6px; }
+  .insd.today { text-decoration:underline; }
+  .inscalft { font-size:calc(12px * var(--fs)); margin-top:8px; }
+  @media (max-width:560px) { .insperpop:popover-open { flex-direction:column; } .insprel { flex-direction:row; flex-wrap:wrap; border-right:0; border-bottom:1px solid var(--line); } }
   .inschip { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
   .inschip.on { color:var(--fg); border-color:var(--pc); }
   .insdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--pc); flex-shrink:0; }

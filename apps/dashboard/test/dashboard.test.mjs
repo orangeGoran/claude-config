@@ -315,7 +315,7 @@ test('the tab icon is the Shipyard icon, cut to its square, and the header has n
   assert.ok(fav, 'the page has the favicon link');
   assert.ok(fav[1].startsWith('data:image/svg+xml,'));
   assert.match(decodeURIComponent(fav[1].slice('data:image/svg+xml,'.length)), /viewBox="100 100 824 824"/);
-  assert.match(page, /<button id="home" class="hdtitle"[^>]*>Plans ▾<\/button>/, 'no icon before Plans: Mac apps show none there, and the tab has it');
+  assert.match(page, /<div class="hdl"><h1 id="home" class="pagetabs"><a /, 'no icon before the page switch: Mac apps show none there, and the tab has it');
 });
 
 test('an answer still arriving shows as Markdown, with no raw marks', async () => {
@@ -2052,7 +2052,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insPick, insPrevious, insMedian, insKpis, insWeekStart, insWeeks, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
+    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -2080,13 +2080,42 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
     insRun({ slug: 'b', project: 'demo-web', launched: null, ended: daysAgo(10) }),
     insRun({ slug: 'c', launched: daysAgo(40) }),
   ];
-  const pick = (o) => m.insPick(runs, { off: [], now: INS_NOW, ...o }).map((r) => r.slug);
+  const span = (f) => m.insSpan({ off: [], ...f }, INS_NOW);
+  const pick = (f, off = []) => m.insPick(runs, { span: span(f), off }).map((r) => r.slug);
   assert.deepEqual(pick({ days: 7 }), ['a']);
   assert.deepEqual(pick({ days: 30 }), ['a', 'b'], 'a run with launched null is dated by ended');
   assert.deepEqual(pick({ days: 0 }), ['a', 'b', 'c']);
-  assert.deepEqual(pick({ days: 0, off: ['demo-web'] }), ['a', 'c']);
-  assert.equal(m.insPrevious(runs, { days: 0, off: [], now: INS_NOW }), null);
-  assert.deepEqual(m.insPrevious(runs, { days: 7, off: [], now: INS_NOW }).map((r) => r.slug), ['b'], 'only the runs 7–14 days old');
+  assert.deepEqual(pick({ days: 0 }, ['demo-web']), ['a', 'c']);
+  assert.equal(m.insPrevious(runs, { span: span({ days: 0 }), off: [] }), null);
+  assert.deepEqual(m.insPrevious(runs, { span: span({ days: 7 }), off: [] }).map((r) => r.slug), ['b'], 'only the runs 7–14 days old');
+  // a custom period: from 00:00 of the first day to the end of the last day, both days in
+  const c = (from, to) => ({ days: 'custom', from, to });
+  const s1 = span(c('2026-11-16', '2026-11-23'));
+  assert.deepEqual(s1, { from: new Date(2026, 10, 16).getTime(), to: new Date(2026, 10, 24).getTime() });
+  assert.equal(m.insSpanDays(s1), 8);
+  assert.deepEqual(pick(c('2026-11-16', '2026-11-23')), ['b'], 'the run of 16 Nov is in, the one of 24 Nov is after the period');
+  assert.deepEqual(pick(c('2026-11-16', '2026-11-24')), ['a', 'b'], 'the last day counts to its end');
+  assert.deepEqual(span(c('2026-11-23', '2026-11-16')), s1, 'a reversed pair is swapped');
+  assert.deepEqual(pick(c('2026-11-20', '2026-11-20')), [], 'one day');
+  assert.equal(span(c('2026-11-16', 'bad')), null, 'a bad date is all time');
+  assert.deepEqual(m.insPrevious(runs, { span: span(c('2026-11-25', '2026-11-26')), off: [] }).map((r) => r.slug), ['a'], 'the 2 days before: 23 and 24 Nov');
+  assert.deepEqual(m.insPrevious(runs, { span: s1, off: [] }), [], 'the 8 days before 16 Nov');
+  assert.equal(m.insDayText(new Date(2026, 0, 5, 23, 30).getTime()), '2026-01-05');
+  // the calendar presets: this month and this year run to now, last month is the whole month before
+  assert.deepEqual(span({ days: 'month' }), { from: new Date(2026, 10, 1).getTime(), to: INS_NOW });
+  assert.deepEqual(span({ days: 'lastmonth' }), { from: new Date(2026, 9, 1).getTime(), to: new Date(2026, 10, 1).getTime() });
+  assert.deepEqual(span({ days: 'year' }), { from: new Date(2026, 0, 1).getTime(), to: INS_NOW });
+  assert.equal(m.insSpanDays(span({ days: 'lastmonth' })), 31);
+  assert.deepEqual(pick({ days: 'lastmonth' }), ['c'], 'the run of 17 Oct');
+  assert.deepEqual(m.insPrevious(runs, { span: span({ days: 'month' }), off: [] }).map((r) => r.slug), ['c'], 'the 26 days before 1 Nov');
+  // the text of the period button
+  assert.deepEqual(m.insPeriodText({ days: 30 }, INS_NOW), { label: 'Last 30 days', sub: '28 Oct – 26 Nov' });
+  assert.deepEqual(m.insPeriodText({ days: 'lastmonth' }, INS_NOW), { label: 'Last month', sub: '1 Oct – 31 Oct' });
+  assert.deepEqual(m.insPeriodText({ days: 0 }, INS_NOW), { label: 'All time', sub: '' });
+  assert.deepEqual(m.insPeriodText(c('2026-11-03', '2026-11-14'), INS_NOW), { label: '3 Nov – 14 Nov', sub: '' });
+  assert.deepEqual(m.insPeriodText(c('2025-12-20', '2026-01-04'), INS_NOW), { label: '20 Dec 2025 – 4 Jan', sub: '' }, 'another year shows its year');
+  assert.deepEqual(m.insPeriodText(c('2026-11-03', 'bad'), INS_NOW), { label: 'All time', sub: '' });
+  assert.equal(m.insDayStart('2026-03-31', 1), new Date(2026, 3, 1).getTime(), 'the next day crosses the month');
 
   const rs = [
     insRun({ cost: 3.75, minutes: 30, pr: { number: 7, url: 'https://github.test/o/r/pull/7' } }),
@@ -2110,32 +2139,50 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
   assert.equal(none.Spend.v, '$0.00');
 });
 
-test('the page: insWeekStart and insWeeks give Monday 00:00 local weeks, empty weeks too', async () => {
+test('the page: insWeekStart and insBuckets give local days, Monday weeks and months, empty ones too', async () => {
   const m = await insMath();
+  const page = await (await get('/')).text();
   assert.equal(m.insWeekStart(new Date(2026, 10, 22, 18, 0).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Sunday');
   assert.equal(m.insWeekStart(new Date(2026, 10, 16, 0, 30).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Monday 00:30');
   // across the daylight-saving change of late October (in time zones that have one)
-  const long = m.insWeeks([insRun({ launched: new Date(2026, 9, 14, 12).toISOString() })], INS_NOW);
+  const long = m.insBuckets([insRun({ launched: new Date(2026, 9, 14, 12).toISOString() })], 'week', null, INS_NOW);
   assert.ok(long.length >= 7);
   for (const w of long) {
-    const d = new Date(w.week);
+    const d = new Date(w.start);
     assert.equal(d.getDay(), 1, d.toString());
     assert.equal(d.getHours(), 0, d.toString());
     assert.equal(d.getMinutes(), 0, d.toString());
   }
-  const weeks = m.insWeeks([
+  const weeks = m.insBuckets([
     insRun({ launched: new Date(2026, 10, 4, 12).toISOString(), cost: 1 }),
     insRun({ launched: new Date(2026, 10, 17, 12).toISOString(), cost: 2 }),
     insRun({ project: 'demo-web', launched: new Date(2026, 10, 19, 12).toISOString(), cost: 0.5 }),
     insRun({ project: 'demo-web', launched: new Date(2026, 10, 20, 12).toISOString(), cost: null }),
-  ], INS_NOW);
-  assert.deepEqual(weeks.map((w) => w.week), [2, 9, 16, 23].map((d) => new Date(2026, 10, d).getTime()));
+  ], 'week', null, INS_NOW);
+  assert.deepEqual(weeks.map((w) => w.start), [2, 9, 16, 23].map((d) => new Date(2026, 10, d).getTime()));
   assert.equal(weeks[1].runs, 0, 'the empty week 2026-11-09');
   assert.deepEqual(weeks[2].by, { 'demo-api': 2, 'demo-web': 0.5 });
   assert.equal(weeks[2].total, 2.5);
   assert.equal(weeks[2].runs, 3);
   assert.equal(weeks[3].runs, 0, 'the week of now');
-  assert.deepEqual(m.insWeeks([], INS_NOW), []);
+  assert.deepEqual(m.insBuckets([], 'week', null, INS_NOW), []);
+  // days: every day of the period, empty ones too, across the daylight-saving change
+  const days = m.insBuckets([insRun({ launched: new Date(2026, 10, 24, 9).toISOString(), cost: 3 })], 'day', new Date(2026, 9, 20).getTime(), INS_NOW);
+  assert.equal(days.length, 38, '20 Oct to 26 Nov');
+  assert.ok(days.every((d) => new Date(d.start).getHours() === 0));
+  assert.deepEqual(days.filter((d) => d.runs).map((d) => [d.start, d.total]), [[new Date(2026, 10, 24).getTime(), 3]]);
+  // months
+  const months = m.insBuckets([insRun({ launched: new Date(2026, 0, 31, 23).toISOString() })], 'month', null, INS_NOW);
+  assert.deepEqual(months.map((x) => new Date(x.start).getMonth()), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.equal(months[0].runs, 1);
+  assert.equal(m.insStep(new Date(2026, 0, 31).getTime(), 'month', 1), new Date(2026, 1, 1).getTime(), 'the month after 31 Jan is February');
+  // the step follows the length of the period
+  assert.equal(m.insUnit(7), 'day');
+  assert.equal(m.insUnit(31), 'day');
+  assert.equal(m.insUnit(32), 'week');
+  assert.equal(m.insUnit(183), 'week');
+  assert.equal(m.insUnit(184), 'month');
+  assert.match(page, /const unit = insUnit\(Math\.round\(\(end - \(span \? span\.from : firstRun\)\) \/ INS_DAY\)\);/, 'whole days: October (31 days and 1 hour) is per day');
 });
 
 test('the page: insPhases, insProjects and insFunnel', async () => {
@@ -2168,6 +2215,11 @@ test('the page: the saved filter and the project chips (insFilter, insOff, insTo
   assert.deepEqual(m.insFilter('{"days":14,"off":"demo-web"}'), { days: 30, off: [] }, 'a bad value falls back');
   assert.deepEqual(m.insFilter('not json'), { days: 30, off: [] });
   assert.deepEqual(m.insFilter('null'), { days: 30, off: [] });
+  assert.deepEqual(m.insFilter('{"days":"custom","from":"2026-11-01","to":"2026-11-20"}'), { days: 'custom', from: '2026-11-01', to: '2026-11-20', off: [] });
+  assert.deepEqual(m.insFilter('{"days":"custom","from":"2026-11-01"}'), { days: 30, off: [] }, 'a custom period needs both dates');
+  assert.deepEqual(m.insFilter('{"days":"custom","from":"1 Nov","to":"2026-11-20"}'), { days: 30, off: [] });
+  for (const v of ['month', 'lastmonth', 'year']) assert.deepEqual(m.insFilter(JSON.stringify({ days: v })), { days: v, off: [] }, v);
+  assert.deepEqual(m.INS_PRESETS.map(([, n]) => n), ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'This year', 'All time']);
   const names = ['demo-api', 'demo-web', 'gone-demo'];
   assert.deepEqual(m.insOff(['demo-web', 'removed-demo'], names), ['demo-web'], 'a name that is not a chip is ignored');
   assert.deepEqual(m.insOff(names, names), [], 'every chip off: all turn on');
@@ -2176,6 +2228,13 @@ test('the page: the saved filter and the project chips (insFilter, insOff, insTo
   assert.deepEqual(m.insToggle(['demo-web'], names, 'demo-web'), [], 'a second click turns it on');
   assert.deepEqual(m.insToggle(['demo-api', 'demo-web'], names, 'gone-demo'), ['demo-api', 'demo-web'], 'the last chip that is on stays on');
   assert.deepEqual(m.insToggle(['removed-demo'], names, 'demo-api'), ['demo-api'], 'an old name is dropped');
+  // a group chip: only the projects of the group, and it shows as on only while exactly they are on
+  const grp = ['demo-api', 'demo-web'];
+  assert.deepEqual(m.insGroupOff(names, grp), ['gone-demo']);
+  assert.deepEqual(m.insGroupOff(names, ['other-demo']), [], 'a group with no chip shows all');
+  assert.equal(m.insGroupOn(['gone-demo'], names, grp), true);
+  assert.equal(m.insGroupOn([], names, grp), false, 'all on is not the group');
+  assert.equal(m.insGroupOn(['gone-demo', 'demo-web'], names, grp), false, 'a part of the group is not the group');
 });
 
 test('the page: a project that is only in the run log gets a hue that no registered project has (insFreeHue, insLook)', async () => {
@@ -2214,16 +2273,17 @@ test('the page: insUsd, insMin and insMedian', async () => {
   assert.equal(m.insMedian([null]), null);
 });
 
-test('the page: the Plans ▾ menu, the Insights section and the page switch wiring', async () => {
+test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
   const page = await (await get('/')).text();
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
-  assert.match(page, /<button id="home" class="hdtitle" popovertarget="pagemenu"[^>]*>Plans ▾<\/button>/);
-  const menu = pageBlock(page, '<div id="pagemenu"', '</div>');
-  assert.match(menu, /href="\/dashboard"/);
-  assert.match(menu, /href="\/insights"/);
+  // one click switches the page: two links side by side in the header, no dropdown
+  const sw = pageBlock(page, '<h1 id="home" class="pagetabs">', '</h1>');
+  assert.match(sw, /<a class="pagetab" id="pageDash" href="\/dashboard"[^>]*>Ship<\/a>/);
+  assert.match(sw, /<a class="pagetab" id="pageIns" href="\/insights"[^>]*>Stats<\/a>/);
+  assert.doesNotMatch(page, /pagemenu|popovertarget="pagemenu"/);
   assert.match(page, /<section id="insights" hidden/);
-  const tools = pageBlock(page, '<div id="hdmenu"', '<div id="pagemenu"');
+  const tools = pageBlock(page, '<div id="hdmenu"', '</div>');
   for (const id of ['boardBtn', 'scoutBtn', 'noteBtn', 'qaLink', 'guidebtn', 'settingsbtn', 'alertBtn', 'themeBtn'])
     assert.match(tools, new RegExp('id="' + id + '"'), id + ' stays in the ⋯ menu');
 
@@ -2246,9 +2306,18 @@ test('the page: the Plans ▾ menu, the Insights section and the page switch wir
   assert.doesNotMatch(load, /byId\('insights'\)\.innerHTML/);
   assert.equal(load.split('if (n !== insReq) return;').length - 1, 2, 'an answer of an older request is dropped, on success and on error');
   assert.match(fn('insWeekPanel'), /for \(const f of top \? \[0, 0\.5, 1\] : \[0\]\)/, 'no spend: only the $0.00 line');
-  assert.match(page, /\.hdtitle \{[^}]*background:none;[^}]*font:inherit;/);
-  // the selected period button: accent text on the button grey failed axe (2.75:1 in dark), so it takes the primary colours
-  assert.match(page, /\.insper\.on \{[^}]*background:var\(--accent\);[^}]*color:var\(--accentfg\);/);
+  assert.match(page, /\.pagetab:not\(\[aria-current="page"\]\) \{[^}]*transform:translate3d\(/, 'the other page floats behind the current one');
+  assert.match(page, /\.pagetabs\.anim \.pagetab\[aria-current="page"\] \{ animation:pt-in /, 'the swap animates only after a click');
+  // the period: one button that opens the popover of presets and the range calendar; the popover is outside #insights,
+  // so the 60-second redraw does not close it
+  assert.match(render, /<button id="insPerBtn" class="insperbtn" popovertarget="insperpop"/);
+  assert.match(page, /<div id="insperpop" class="insperpop" popover/);
+  assert.doesNotMatch(page, /type="date"|data-range=/, 'no native date fields');
+  assert.match(page, /\.insd\.a, \.insd\.b \{[^}]*background:var\(--accent\);[^}]*color:var\(--accentfg\);/, 'the range ends take the primary colours');
+  const pop = pageBlock(page, "byId('insperpop').addEventListener('click'", '\n});');
+  assert.match(pop, /if \(insCal\.pending == null\) \{ insCal\.pending = insDayStart\(day\.dataset\.day\); renderInsPeriod\(\); return; \}/, 'the first click is the first day');
+  assert.match(pop, /setInsPeriod\(\{ days: 'custom', from: first <= day\.dataset\.day \? first : day\.dataset\.day/, 'the second click applies the range, in order');
+  assert.match(page, /if \(byId\('insperpop'\)\.matches\(':popover-open'\)\) return;/, 'Esc closes only the popover');
 
   const detail = pageBlock(page, 'async function renderDetail(', 'syncUrl();');
   assert.match(detail, /if \(selected && pageNow !== 'dashboard'\) setPage\('dashboard'\);\s*$/);
@@ -2273,7 +2342,7 @@ test('the page: the Plans ▾ menu, the Insights section and the page switch wir
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
   assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl();\napplyView();\napplyPage();'), 'the drawing block comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
-  assert.match(page, /if \(byId\('pagemenu'\)\.matches\(':popover-open'\)\) return;/);
+  assert.match(page, /body\.insightsview #note, body\.insightsview #notefab \{ display:none; \}/, 'Stats hides the sticky note');
   assert.match(page, /try \{ insF = insFilter\(localStorage\.getItem\('dash-insights'\)\); \} catch \{\}/);
   assert.match(page, /insF\.off = insToggle\(insF\.off, insNames\(\), c\.dataset\.proj\);/, 'a chip click uses the chip rules');
   assert.match(render, /const off = insOff\(insF\.off, names\);/);
@@ -2284,9 +2353,11 @@ test('the page: the Plans ▾ menu, the Insights section and the page switch wir
   assert.match(render, /runs\.length \? '' : '<p class="insmsg">The run log is empty\. Run <code>node apps\/dashboard\/insights\.mjs --migrate<\/code> once to add the old runs\.<\/p>'/);
   assert.match(page, /const insEmpty = '<p class="dim insnone">No runs in this period\.<\/p>';/);
   for (const panel of ['insWeekPanel', 'insPhasePanel', 'insProjPanel']) assert.match(fn(panel), /return insEmpty;/, panel + ' says "No runs in this period."');
-  // the Dashboard item on the Dashboard closes the open plan, as the old title link did; the title has no click handler of its own
-  assert.match(page, /pageNow === 'dashboard' \? goHome\(\) : showDashboard\(\);/);
-  assert.doesNotMatch(page, /byId\('home'\)\.addEventListener\('click'/);
+  // one click on either label goes to the other page
+  const sw2 = pageBlock(page, "byId('home').addEventListener('click'", '});');
+  assert.doesNotMatch(sw2, /if \(!e\.target\.closest\('a'\) \|\| !plainClick/, 'a click on the box (the label behind lies behind it in 3D) switches too');
+  assert.match(sw2, /open\(pageNow === 'insights' \? '\/dashboard' : '\/insights', '_blank'\)/);
+  assert.match(sw2, /byId\('home'\)\.classList\.add\('anim'\);\n  pageNow === 'insights' \? showDashboard\(\) : showInsights\(\);/);
   assert.match(page, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
   assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
 });

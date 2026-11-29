@@ -3876,7 +3876,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key !== 'Escape') return;
   if (byId('hdmenu').matches(':popover-open')) return;   // Esc closes only the ⋯ menu (the browser closes it)
-  if (byId('pagemenu').matches(':popover-open')) return;   // the same for the Plans ▾ menu
+  if (byId('insperpop').matches(':popover-open')) return;   // the same for the period popover of Insights
   if (e.target.closest && e.target.closest('.monaco-editor') && document.querySelector('.monaco-editor .find-widget.visible')) return;
   if (byId('onb').classList.contains('open')) return closeGuide();
   if (e.target.closest && e.target.closest('#chat')) return;   // Esc in the chat closes only its menu
@@ -4977,15 +4977,56 @@ function pageFromUrl(pathname, search, stored) {
 }
 /** Gives the date of a run in ms: `launched`, else `ended` (NaN when neither parses). */
 function insDate(r) { return Date.parse(r.launched || r.ended); }
-/** Gives the runs of the period (the last `days` days before `now`; 0 is all time) whose project is not in `off`. */
-function insPick(runs, { days, off, now }) {
-  const from = now - days * INS_DAY;
-  return runs.filter((r) => !off.includes(r.project) && (!days || insDate(r) > from));
+/** Gives local 00:00 in ms of a 'YYYY-MM-DD' text, `add` days later (NaN for another text). */
+function insDayStart(text, add = 0) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text || '');
+  return m ? new Date(+m[1], m[2] - 1, +m[3] + add).getTime() : NaN;
 }
-/** Gives the runs of the period of the same length just before it, or null for all time (days 0). */
-function insPrevious(runs, { days, off, now }) {
-  if (!days) return null;
-  const to = now - days * INS_DAY, from = to - days * INS_DAY;
+/** Gives the 'YYYY-MM-DD' text of the local day of `t`. */
+function insDayText(t) {
+  const d = new Date(t);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+/** The period presets of the period button, in menu order: [days value, name]. 'custom' is the range picked in the calendar. */
+const INS_PRESETS = [[7, 'Last 7 days'], [30, 'Last 30 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], [0, 'All time']];
+/**
+ * Gives the period { from, to } in ms of the filter `f`, or null for all time (days 0, or a custom period with a bad date).
+ * days 7 or 30: the last days to `now`, today included, from local 00:00 of the first day. 'month', 'year': from local 00:00 of the first day to `now`. 'lastmonth': the whole
+ * month before. 'custom': local 00:00 of `f.from` to the end of the day `f.to`; a reversed pair is swapped.
+ */
+function insSpan(f, now) {
+  const d = new Date(now), y = d.getFullYear(), mo = d.getMonth();
+  if (f.days === 'month') return { from: new Date(y, mo, 1).getTime(), to: now };
+  if (f.days === 'lastmonth') return { from: new Date(y, mo - 1, 1).getTime(), to: new Date(y, mo, 1).getTime() };
+  if (f.days === 'year') return { from: new Date(y, 0, 1).getTime(), to: now };
+  if (f.days !== 'custom') return f.days ? { from: new Date(y, mo, d.getDate() - f.days + 1).getTime(), to: now } : null;
+  const a = f.from <= f.to ? f.from : f.to, b = f.from <= f.to ? f.to : f.from;
+  const from = insDayStart(a), to = insDayStart(b, 1);
+  return Number.isNaN(from) || Number.isNaN(to) ? null : { from, to };
+}
+const INS_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Gives the short text of a local day: "3 Nov", with the year when it is not the year of `now` ("3 Nov 2025"). */
+function insDayShort(t, now) {
+  const d = new Date(t);
+  return d.getDate() + ' ' + INS_MON[d.getMonth()] + (d.getFullYear() === new Date(now).getFullYear() ? '' : ' ' + d.getFullYear());
+}
+/** Gives the text of the period button { label, sub }: the preset name and its days ("Last 30 days", "31 Oct – 29 Nov"), or the custom days as the label. */
+function insPeriodText(f, now) {
+  const span = insSpan(f, now), days = span ? insDayShort(span.from, now) + ' – ' + insDayShort(Math.min(span.to, now) - 1, now) : '';
+  const preset = INS_PRESETS.find(([v]) => v === f.days);
+  if (preset) return { label: preset[1], sub: days };
+  return { label: days || 'All time', sub: '' };
+}
+/** Gives the whole days of a period (the length that the KPI sub lines name), or 0 for all time. */
+const insSpanDays = (span) => (span ? Math.round((span.to - span.from) / INS_DAY) : 0);
+/** Gives the runs of the period `span` (null is all time) whose project is not in `off`. */
+function insPick(runs, { span, off }) {
+  return runs.filter((r) => { const t = insDate(r); return !off.includes(r.project) && (!span || (t > span.from && t <= span.to)); });
+}
+/** Gives the runs of the period of the same length just before `span`, or null for all time. */
+function insPrevious(runs, { span, off }) {
+  if (!span) return null;
+  const to = span.from, from = to - (span.to - span.from);
   return runs.filter((r) => { const t = insDate(r); return !off.includes(r.project) && t > from && t <= to; });
 }
 /** Gives the median of the numbers; a null is left out; no number left gives null. */
@@ -5031,18 +5072,28 @@ function insWeekStart(t) {
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   return d.getTime();
 }
-/** Gives one entry per week [{ week, by: { project: cost }, total, runs }] from the week of the first run to the week of `now`, empty weeks too. */
-function insWeeks(rs, now) {
+/** Gives the start of the day, week (Monday) or month of `t` in local time, `add` steps later. Date parts, not ms, so a daylight-saving change keeps 00:00. */
+function insStep(t, unit, add = 0) {
+  const d = new Date(unit === 'week' ? insWeekStart(t) : t);
+  if (unit === 'month') return new Date(d.getFullYear(), d.getMonth() + add, 1).getTime();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + add * (unit === 'week' ? 7 : 1)).getTime();
+}
+/** Gives the chart step of a period of `days` whole days: a day up to 31, a week up to 183, else a month (the bars stay between about 7 and 31). */
+const insUnit = (days) => (days <= 31 ? 'day' : days <= 183 ? 'week' : 'month');
+/**
+ * Gives one entry per day, week or month [{ start, by: { project: cost }, total, runs }], empty ones too, from the step of `from`
+ * (null: of the first run) to the step of `end`. No run and no `from` gives [].
+ */
+function insBuckets(rs, unit, from, end) {
   const ts = rs.map(insDate).filter((t) => !Number.isNaN(t));
-  if (!ts.length) return [];
-  const out = [], at = new Map(), end = insWeekStart(now);
-  // the next Monday from 12 h after the next 7 days: a daylight-saving change does not move a week off Monday 00:00
-  for (let w = insWeekStart(Math.min(...ts)); w <= end; w = insWeekStart(w + 7 * INS_DAY + 12 * 3600e3)) {
-    const e = { week: w, by: {}, total: 0, runs: 0 };
-    out.push(e); at.set(w, e);
+  if (from == null) { if (!ts.length) return []; from = Math.min(...ts); }
+  const out = [], at = new Map(), last = insStep(end, unit);
+  for (let s = insStep(from, unit); s <= last; s = insStep(s, unit, 1)) {
+    const e = { start: s, by: {}, total: 0, runs: 0 };
+    out.push(e); at.set(s, e);
   }
   for (const r of rs) {
-    const e = at.get(insWeekStart(insDate(r)));
+    const e = at.get(insStep(insDate(r), unit));
     if (!e) continue;
     e.by[r.project] = (e.by[r.project] || 0) + (r.cost || 0);
     e.total += r.cost || 0;
@@ -5087,14 +5138,27 @@ function insMin(m) {
   const r = Math.round(m);
   return r < 60 ? r + ' min' : Math.floor(r / 60) + ' h ' + (r % 60) + ' min';
 }
-/** Gives the saved filter { days, off } from the text of localStorage dash-insights: days 7, 30 or 0 (else 30), off only strings. */
+/**
+ * Gives the saved filter { days, off } from the text of localStorage dash-insights: days a value of INS_PRESETS (else 30), off only strings.
+ * days 'custom' also needs `from` and `to` as 'YYYY-MM-DD' texts, and the filter then keeps them.
+ */
 function insFilter(raw) {
   const f = { days: 30, off: [] };
   let s = {};
   try { s = JSON.parse(raw || '{}') || {}; } catch {}
-  if ([7, 30, 0].includes(s.days)) f.days = s.days;
+  if (INS_PRESETS.some(([v]) => v === s.days)) f.days = s.days;
+  else if (s.days === 'custom' && !Number.isNaN(insDayStart(s.from)) && !Number.isNaN(insDayStart(s.to))) Object.assign(f, { days: 'custom', from: s.from, to: s.to });
   if (Array.isArray(s.off)) f.off = s.off.filter((n) => typeof n === 'string');
   return f;
+}
+/** Gives the hidden names that show only the group: every chip name that is not in `members`. A group with no chip gives [] (all on). */
+function insGroupOff(names, members) {
+  return names.some((n) => members.includes(n)) ? names.filter((n) => !members.includes(n)) : [];
+}
+/** Tells if the chips show exactly the group: the names that are on are the members that have a chip. */
+function insGroupOn(off, names, members) {
+  const on = names.filter((n) => !off.includes(n));
+  return on.length > 0 && on.length === names.filter((n) => members.includes(n)).length && on.every((n) => members.includes(n));
 }
 /** Gives the hidden names that count now: a name that is not a chip is ignored, and when every chip is off, all turn on. */
 function insOff(off, names) {
@@ -5179,6 +5243,7 @@ function applyPage() {
   byId('insights').hidden = !ins;
   for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
     on ? byId(id).setAttribute('aria-current', 'page') : byId(id).removeAttribute('aria-current');
+  byId('home').title = ins ? 'Stats. Click to go to Ship (the plans)' : 'Ship. Click to go to Stats (the run log)';
   try { localStorage.setItem('dash-page', pageNow); } catch {}
   if (ins) loadInsights();
 }
@@ -6177,25 +6242,18 @@ byId('hdmenu').addEventListener('toggle', (e) => {
   M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
 });
 byId('hdmenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('hdmenu').hidePopover(); });
-// the Plans ▾ menu (Dashboard, Insights) opens under the page title, and a pick in it closes it
-byId('pagemenu').addEventListener('toggle', (e) => {
-  if (e.newState !== 'open') return;
-  const r = byId('home').getBoundingClientRect(), M = byId('pagemenu');
-  M.style.top = Math.round(r.bottom + 4) + 'px';
-  M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
-});
-byId('pagemenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('pagemenu').hidePopover(); });
-// the items are links: ⌘, Ctrl or Shift opens the page in a new tab or window
+// the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
+// The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
+// ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
 const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
-byId('pageDash').addEventListener('click', (e) => {
-  if (!plainClick(e)) return;
+byId('home').addEventListener('click', (e) => {
+  if (!plainClick(e)) {
+    if (!e.target.closest('a')) { e.preventDefault(); open(pageNow === 'insights' ? '/dashboard' : '/insights', '_blank'); }
+    return;
+  }
   e.preventDefault();
-  pageNow === 'dashboard' ? goHome() : showDashboard();   // on the Dashboard it closes the open plan, as the old title did
-});
-byId('pageIns').addEventListener('click', (e) => {
-  if (!plainClick(e)) return;
-  e.preventDefault();
-  if (pageNow !== 'insights') showInsights();
+  byId('home').classList.add('anim');
+  pageNow === 'insights' ? showDashboard() : showInsights();
 });
 // --- Insights drawing: the panels of /insights from GET /api/insights. The server sends the runs and the plan
 // counts; the page does the sums (the insights math block), so a period or chip click needs no request.
@@ -6233,6 +6291,11 @@ function insNames() {
   for (const r of insData.runs) if (!names.includes(r.project)) names.push(r.project);
   return names;
 }
+// the groups of the projects (Settings → group) that have a chip: [[group, member names]], sorted by group
+function insGroups(names) {
+  return ckGroups(state).map((g) => [g, state.filter((p) => p.group === g).map((p) => p.name).filter((n) => names.includes(n))])
+    .filter(([, members]) => members.length);
+}
 // the project colour: projLook() for a registered project; a run-log-only project gets a hue that no registered project has
 function insLook(name, names) {
   const reg = (insData.projects || []).length, i = names.indexOf(name);
@@ -6242,13 +6305,17 @@ function insLook(name, names) {
 }
 const insEmpty = '<p class="dim insnone">No runs in this period.</p>';
 const insDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-// Spend per week: stacked bars (one colour per project) or the same numbers as a table
-function insWeekPanel(weeks, shown, look) {
+// the bar name of a step: "24 Nov" for a day and a week (its Monday), "Nov" for a month ("Nov 2025" in another year)
+const insStepName = (t, unit, now) => unit !== 'month' ? insDay(t)
+  : INS_MON[new Date(t).getMonth()] + (new Date(t).getFullYear() === new Date(now).getFullYear() ? '' : ' ' + new Date(t).getFullYear());
+// Spend per day, week or month: stacked bars (one colour per project) or the same numbers as a table
+function insWeekPanel(weeks, shown, look, unit = 'week') {
   if (!weeks.length) return insEmpty;
+  const now = Date.now(), name = (t) => insStepName(t, unit, now), Unit = unit[0].toUpperCase() + unit.slice(1);
   if (insTable) {
-    return '<div class="instscroll"><table class="instable"><tr><th>Week</th><th>Runs</th>' +
+    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>Runs</th>' +
       shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
-      weeks.map((w) => '<tr><td>' + esc(insDay(w.week)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
+      weeks.map((w) => '<tr><td>' + esc(name(w.start)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
         shown.map((n) => '<td>' + esc(insUsd(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(insUsd(w.total)) + '</b></td></tr>').join('') +
       '</table></div>';
   }
@@ -6273,13 +6340,13 @@ function insWeekPanel(weeks, shown, look) {
         '" width="' + bwid.toFixed(1) + '" height="' + Math.max(0, y0 - y1).toFixed(1) + '"/>';
       acc += v;
     }
-    const tip = [insDay(w.week) + ' week', w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + insUsd(w.total),
+    const tip = [(unit === 'week' ? 'Week of ' : '') + name(w.start), w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + insUsd(w.total),
       ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + insUsd(w.by[n]))].join('\n');
     svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (L + i * bw).toFixed(1) + '" y="0" width="' +
       bw.toFixed(1) + '" height="' + (H - B) + '"/>' + segs + '</g>';
-    if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(insDay(w.week)) + '</text>';
+    if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(name(w.start)) + '</text>';
   });
-  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Spend per week">' + svg + '</svg>';
+  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Spend per ' + unit + '">' + svg + '</svg>';
 }
 // Cost by phase: one horizontal bar per phase, with its cost and share
 function insPhasePanel(ph) {
@@ -6317,27 +6384,39 @@ function renderInsights() {
   }
   const fa = el.contains(document.activeElement) ? document.activeElement : null;
   const focusSel = !fa ? null : fa.dataset.days != null ? '[data-days="' + fa.dataset.days + '"]'
-    : fa.dataset.proj != null ? '[data-proj="' + CSS.escape(fa.dataset.proj) + '"]' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
+    : fa.dataset.proj != null ? '[data-proj="' + CSS.escape(fa.dataset.proj) + '"]'
+    : fa.dataset.group != null ? '[data-group="' + CSS.escape(fa.dataset.group) + '"]'
+    : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
   projLook(''); insLookDrawn = projLookKey;
   const names = insNames();
   const off = insOff(insF.off, names);   // every chip off: all turn on
   const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, names);
-  const now = Date.now(), days = insF.days, runs = insData.runs;
-  const rs = insPick(runs, { days, off, now }), prev = insPrevious(runs, { days, off, now });
-  const per = [[7, '7 days'], [30, '30 days'], [0, 'All']].map(([d, t]) =>
-    '<button class="insper' + (d === days ? ' on' : '') + '" data-days="' + d + '" aria-pressed="' + (d === days) + '">' + esc(t) + '</button>').join('');
+  const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
+  const rs = insPick(runs, { span, off }), prev = insPrevious(runs, { span, off });
+  // the period button: the preset name and its days; it opens #insperpop (the presets and the range calendar)
+  const pt = insPeriodText(insF, now);
+  const per = '<button id="insPerBtn" class="insperbtn" popovertarget="insperpop" aria-haspopup="true" title="Pick the period">' +
+    '<b>' + esc(pt.label) + '</b>' + (pt.sub ? '<span class="dim">' + esc(pt.sub) + '</span>' : '') + '<span class="dim">▾</span></button>';
+  // the group chips: a click shows only the projects of the group, a second click shows all projects again
+  const grps = insGroups(names).map(([g, members]) => { const on = insGroupOn(off, names, members);
+    return '<button class="insgrp' + (on ? ' on' : '') + '" data-group="' + escA(g) + '" aria-pressed="' + on + '" title="' +
+      escA(members.join(', ')) + '">' + esc(g) + '</button>'; }).join('');
   const chips = names.map((n) => '<button class="inschip pcx' + (off.includes(n) ? '' : ' on') + '" style="' + escA(look(n)) +
     '" data-proj="' + escA(n) + '" aria-pressed="' + !off.includes(n) + '"><span class="insdot"></span>' + esc(n) + '</button>').join('');
-  const kpis = insKpis(rs, prev, days).map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
+  // the chart step follows the length of the period (all time: from the first run of the period to now)
+  const end = span ? Math.min(span.to, now) - 1 : now, firstRun = Math.min(...rs.map(insDate).filter((t) => !Number.isNaN(t)), end);
+  const unit = insUnit(Math.round((end - (span ? span.from : firstRun)) / INS_DAY));   // whole days: a daylight-saving hour does not count
+  const kpis = insKpis(rs, prev, insSpanDays(span)).map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
     esc(t.v) + '</div><div class="s dim">' + esc(t.s) + '</div></div>').join('');
   const panel = (cls, title, body, extra = '') => '<section class="inspanel ' + cls + '"><div class="insph"><h2>' + esc(title) +
     '</h2>' + extra + '</div>' + body + '</section>';
   const tbl = '<button class="insmini" data-instable aria-pressed="' + insTable + '">' + (insTable ? 'Chart' : 'Table') + '</button>';
-  el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div><div class="inschips" role="group" aria-label="Projects">' +
-    chips + '</div></div>' +
+  el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div>' +
+    (grps ? '<div class="inschips" role="group" aria-label="Groups">' + grps + '</div>' : '') +
+    '<div class="inschips" role="group" aria-label="Projects">' + chips + '</div></div>' +
     (runs.length ? '' : '<p class="insmsg">The run log is empty. Run <code>node apps/dashboard/insights.mjs --migrate</code> once to add the old runs.</p>') +
     '<div class="inskpis">' + kpis + '</div><div class="insgrid">' +
-    panel('w8', 'Spend per week', insWeekPanel(rs.length ? insWeeks(rs, now) : [], shown, look), tbl) +
+    panel('w8', 'Spend per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end) : [], shown, look, unit), tbl) +
     panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
     panel('w7', 'Projects', insProjPanel(insProjects(rs, shown), look)) +
     panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, off))) +
@@ -6345,12 +6424,64 @@ function renderInsights() {
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }
 byId('insights').addEventListener('click', (e) => {
-  const d = e.target.closest('[data-days]'), c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]');
-  if (d) { insF.days = +d.dataset.days; saveInsF(); renderInsights(); }
-  else if (c && insData) {
+  const c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]'), g = e.target.closest('[data-group]');
+  if (g && insData) {
+    const names = insNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
+    insF.off = insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members);
+    saveInsF(); renderInsights();
+  } else if (c && insData) {
     insF.off = insToggle(insF.off, insNames(), c.dataset.proj);   // the last chip that is on stays on
     saveInsF(); renderInsights();
   } else if (t) { insTable = !insTable; renderInsights(); }
+});
+// the period popover (#insperpop, outside #insights, so the 60-second redraw does not close it): the presets on the left,
+// a one-month calendar on the right. A preset applies at once; in the calendar the first click is the first day, the second
+// click the last day, and then the range applies. A future day takes no click.
+let insCal = { month: 0, pending: null };
+/** Sets the period filter, saves it, closes the popover and draws Insights again. */
+function setInsPeriod(f) {
+  insF = { ...insF, ...f };
+  if (insF.days !== 'custom') { delete insF.from; delete insF.to; }
+  saveInsF(); byId('insperpop').hidePopover(); renderInsights();
+}
+/** Draws the presets and the calendar of the month insCal.month, with the period of insF (or the first day picked) marked. */
+function renderInsPeriod() {
+  const now = Date.now(), today = insDayStart(insDayText(now)), span = insSpan(insF, now);
+  const pre = INS_PRESETS.map(([v, n]) => '<button data-preset="' + v + '"' + (v === insF.days ? ' class="cur" aria-current="true"' : '') + '>' + esc(n) + '</button>').join('');
+  const m = new Date(insCal.month), first = new Date(m.getFullYear(), m.getMonth(), 1).getTime(), lead = (new Date(first).getDay() + 6) % 7;
+  const a = insCal.pending ?? (span ? insDayStart(insDayText(span.from)) : null);
+  const b = insCal.pending ?? (span ? insDayStart(insDayText(Math.min(span.to, now) - 1)) : null);
+  let days = '';
+  for (let i = 0; i < 42; i++) {
+    const t = insDayStart(insDayText(first), i - lead), d = new Date(t), inM = d.getMonth() === m.getMonth(), off = !inM || t > today;
+    const cls = ['insd', off ? 'out' : '', a != null && t > a && t < b ? 'in' : '', t === a ? 'a' : '', t === b ? 'b' : '', t === today ? 'today' : ''].filter(Boolean).join(' ');
+    days += off ? '<span class="' + cls + '">' + d.getDate() + '</span>'
+      : '<button class="' + cls + '" data-day="' + insDayText(t) + '" aria-label="' + escA(insDayShort(t, now + 400 * INS_DAY)) + '">' + d.getDate() + '</button>';
+  }
+  byId('insperpop').innerHTML = '<div class="insprel">' + pre + '</div><div class="inscal"><div class="inscalhd">' +
+    '<button data-mon="-1" aria-label="Previous month">‹</button><span>' + INS_MON[m.getMonth()] + ' ' + m.getFullYear() + '</span>' +
+    '<button data-mon="1" aria-label="Next month"' + (first + 31 * INS_DAY > now ? ' disabled' : '') + '>›</button></div><div class="inscalg">' +
+    ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((w) => '<span class="wd">' + w + '</span>').join('') + days + '</div>' +
+    '<div class="dim inscalft">' + (insCal.pending != null ? 'Now click the last day' : 'Click the first day, then the last day') + '</div></div>';
+}
+byId('insperpop').addEventListener('toggle', (e) => {
+  if (e.newState !== 'open') return;
+  const now = Date.now(), span = insSpan(insF, now), end = new Date(span ? Math.min(span.to, now) - 1 : now);
+  insCal = { month: new Date(end.getFullYear(), end.getMonth(), 1).getTime(), pending: null };
+  renderInsPeriod();
+  const r = byId('insPerBtn').getBoundingClientRect(), M = byId('insperpop');
+  M.style.top = Math.round(r.bottom + 4) + 'px';
+  M.style.left = Math.round(Math.max(8, Math.min(r.left, innerWidth - M.offsetWidth - 8))) + 'px';
+});
+byId('insperpop').addEventListener('click', (e) => {
+  const p = e.target.closest('[data-preset]'), mon = e.target.closest('[data-mon]'), day = e.target.closest('[data-day]');
+  if (p) setInsPeriod({ days: /^\d+$/.test(p.dataset.preset) ? +p.dataset.preset : p.dataset.preset });
+  else if (mon) { const m = new Date(insCal.month); insCal.month = new Date(m.getFullYear(), m.getMonth() + +mon.dataset.mon, 1).getTime(); renderInsPeriod(); }
+  else if (day) {
+    if (insCal.pending == null) { insCal.pending = insDayStart(day.dataset.day); renderInsPeriod(); return; }
+    const first = insDayText(insCal.pending);
+    setInsPeriod({ days: 'custom', from: first <= day.dataset.day ? first : day.dataset.day, to: first <= day.dataset.day ? day.dataset.day : first });
+  }
 });
 // the week tooltip: the week, its runs and the spend per project
 byId('insights').addEventListener('pointermove', (e) => {
