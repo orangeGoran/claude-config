@@ -1490,6 +1490,17 @@ test('the step gate reads the worktree the commit runs in, and blocks a commit w
     blocked(guard('bash -c "git commit -m x"', repo, wt2));
     blocked(guard(`bash -c "git -C ${wt2} commit -m x"`, wt, wt), /cannot tell which worktree/);
     blocked(guard(`bash -c "cd ${wt2} && git commit -m x"`, wt, wt), /cannot tell which worktree/);
+    // heredoc text is data: a "git commit" in a note or a script body is no commit (here in the feat/y worktree)
+    assert.equal(guard("cat > notes.md <<'EOF'\nRun git commit -m x after the review.\nEOF", wt2, wt2).status, 0);
+    assert.equal(guard("python3 - <<'PY'\nprint(\"don't git commit yet\")\nPY\necho done", wt2, wt2).status, 0);
+    assert.equal(guard('cat <<-END > a.txt\n\tgit commit -m x\n\tEND', wt2, wt2).status, 0);
+    // a commit after the end word, on the heredoc line, or in text that a shell runs is still a commit
+    blocked(guard("cat > notes.md <<'EOF'\nit's text\nEOF\ngit commit -m x", wt2, wt2));
+    blocked(guard("git commit -F - <<'EOF'\nfeat: x\nEOF", wt2, wt2));
+    blocked(guard('bash <<EOF\ngit commit -m x\nEOF', wt2, wt2));
+    blocked(guard('cat <<EOF | sh\ngit commit -m x\nEOF', wt2, wt2));
+    // a heredoc in another folder does not hide the cd before it
+    assert.equal(guard(`cd ${wt}\ncat > n.md <<EOF\nx\nEOF\ngit commit -m x`, repo).status, 0);
     // a ~ folder of -C is HOME
     assert.equal(guard('git -C ~/other2 commit -m x', repo, null, { HOME: dir }).status, 0);
     // a folder name with a Q resolves to that folder (another repo here)

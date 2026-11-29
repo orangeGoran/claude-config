@@ -12,7 +12,8 @@
 # reads the branch, the index and `.plans/` of the worktree the commit runs in
 # (the `cd` and `-C` folders of the command in shell order, from the hook input's
 # `cwd`). A commit whose folder it cannot tell is blocked. A commit in another
-# repo passes, because the other repo has its own rules.
+# repo passes, because the other repo has its own rules. The text of a heredoc is
+# data (a "git commit" in a note is no commit), unless a shell reads it.
 #
 # Allowed without flags:
 #   - commits on an auto/* branch (the pipeline makes one commit for the plan there),
@@ -50,6 +51,29 @@ process.stdin.on("end", () => {
     if (/\bgit\b[\s\S]*\bcommit\b/.test(raw)) console.log("commit all");
     return;
   }
+  // The text of a heredoc (`cat > notes.md <<EOF` … `EOF`) is data, not commands: drop it, so a "git commit" in a
+  // note or a script body is no commit. Keep it when the line of the heredoc has a shell word (bash, sh, eval,
+  // source, `.`; also `cat <<EOF | bash`): then the text runs as commands. `<<<` (a here-string) is no heredoc.
+  const SHELL_LINE = /(?:^|[\s|;&(`])(?:bash|sh|zsh|dash|ksh|eval|source|\.)(?=[\s;|&)`]|$)/;
+  const HEREDOC = /(?<!<)<<(?!<)(-?)[ \t]*(?:\x27([^\x27\n]*)\x27|"([^"\n]*)"|\\?([A-Za-z_][\w.-]*))/g;
+  const lines = cmd.split("\n"), kept = [];
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++];
+    kept.push(line);
+    const ops = [...line.matchAll(HEREDOC)];
+    if (!ops.length) continue;
+    const run = SHELL_LINE.test(line);
+    // the bodies follow the line in the order of their operators; each ends at a line that is its end word
+    for (const op of ops) {
+      const end = op[2] ?? op[3] ?? op[4];
+      while (i < lines.length) {
+        const body = lines[i++];
+        if ((op[1] ? body.replace(/^\t+/, "") : body) === end) break;
+        if (run) kept.push(body);
+      }
+    }
+  }
+  cmd = kept.join("\n");
   // A command inside a quoted shell string (bash -c "...", eval) runs as a commit too.
   const nested = /\b(?:(?:bash|sh|zsh)\s+(?:-\w+\s+)*-\w*c\b|eval\b)/.test(cmd) && /\bgit\b[\s\S]*\bcommit\b/.test(cmd);
   // Put a sentinel in place of each quoted text, so a commit message or a path cannot look like a command
