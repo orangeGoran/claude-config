@@ -27,7 +27,7 @@ const TAG_SUGGESTIONS = ['small', 'big', 'db-migration', 'frontend-needed', 'ai'
 const BT = String.fromCharCode(96); // backtick, kept out of this template literal
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
-let state = [], plans = [], wts = [], selected = null, logKey = null, logKind = 'log', planCache = {};
+let state = [], plans = [], wts = [], ups = [], selected = null, logKey = null, logKind = 'log', planCache = {};
 let CUR_ISSUES = '';
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
@@ -197,7 +197,9 @@ async function copyText(text) {
     return ok;
   } catch { return false; }
 }
-const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key);
+const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key);
+// the name of an item's kind on its tabs: a plan, a worktree, or the chat of a bootstrap upgrade run
+const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : 'Plan';
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
 const OUT_CLASS = { 'needs-you': 'ok', failed: 'bad', running: 'warn' };
@@ -345,7 +347,8 @@ function visiblePlans() {
 // hundreds of finished plans, they look one up. An open one stays listed.
 function archivedMatches() {
   const q = byId('q').value.toLowerCase();
-  return plans.filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key))
+  // an upgrade chat whose PR is merged or closed is archived too
+  return [...plans, ...ups].filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key))
     .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
 }
 // Project look: every project gets a color and a short tag, so cards from different projects
@@ -610,7 +613,7 @@ function renderList() {
         '<button class="pbtn" data-pull="' + esc(pr) + '" title="Pull: git pull --ff-only in ' + escA(sp.root) +
           ' (the branch it is on, from its remote)" aria-label="Pull">📥</button>' +
         '<button class="pbtn" data-vscode="' + esc(pr) + '" title="Open ' + escA(sp.root) +
-          ' in VS Code" aria-label="Open in VS Code">' + VSCODE_SVG + '</button>' + runBadges +
+          ' in VS Code" aria-label="Open in VS Code">' + VSCODE_SVG + '</button>' + bootstrapRunButtons(pr, sp) + runBadges +
         (sp.setupLevel === 'red' ? '<span class="chip bad x" data-guide="' + escA(sp.root) +
           '" title="something required is missing — see what and how to fix it">needs setup</span>'
           // the unattended upgrade ends in a GitHub PR: a repo with no GitHub origin keeps the copy-prompt chip
@@ -649,6 +652,8 @@ function renderList() {
       el.textContent = 'starting…';
       await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
     }));
+  byId('side').querySelectorAll('[data-upchat]').forEach((el) =>
+    el.addEventListener('click', (e) => { e.stopPropagation(); keepTab(el.dataset.upchat); openSession(el.dataset.upchat); }));
   byId('side').querySelectorAll('[data-bsreport]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
   // the PR link opens in a new tab; the click must not fold the project card
@@ -786,6 +791,7 @@ async function renderDetail(loadPlan) {
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
   lastPrDraw = null;
   if (p.kind === 'wt') return renderWtDetail(p, loadPlan);
+  if (p.kind === 'upgrade') return renderUpgradeDetail(p, loadPlan);
   // a proposal launches nothing until it is confirmed and planned
   const launcherModes = p.status !== 'proposed' && !p.hasPipeline && !p.archived
     ? ((p.launchers || []).length ? `
@@ -1118,8 +1124,8 @@ try { diffFull = localStorage.getItem('dash-diff-full') !== '0'; } catch {}
 const prTabs = (p, tab, inBar) => !p.pr && !hasChat(p) && !localOnly(p) ? '' : '<div class="prtabs">' + [
   // the plan and its PR are one tab; in the review bar it is the way back, beside ‹ Plan
   // short labels ("Plan #292", "Files 50"); the hover title keeps the full meaning
-  (!inBar || p.pr || localOnly(p)) && ['plan', (p.kind === 'wt' ? 'Worktree' : 'Plan') + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''),
-    (p.kind === 'wt' ? 'Worktree' : 'Plan') + (p.pr ? ' and PR #' + p.pr.number : '')],
+  (!inBar || p.pr || localOnly(p)) && ['plan', kindName(p) + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''),
+    kindName(p) + (p.pr ? ' and PR #' + p.pr.number : '')],
   p.pr && ['files', 'Files' + ((n) => n != null ? ' <span class="n">' + n + '</span>' : '')(
     prData[p.key] && prData[p.key].changedFiles != null ? prData[p.key].changedFiles
       : prDiff[p.key] && prDiff[p.key].files ? prDiff[p.key].files.length : null), 'Files changed in the PR'],
@@ -1133,7 +1139,7 @@ function drawHdTabs(p) {
   if (!h) return;
   // an open plan with no PR gets the switch greyed out: its place in the row stays filled, and the tabs do not move
   h.innerHTML = p && (p.pr || localOnly(p)) ? prTabs(p, 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
-    '<button class="on" disabled>' + (p.kind === 'wt' ? 'Worktree' : 'Plan') + '</button><button disabled>Files</button></div>' : '';
+    '<button class="on" disabled>' + kindName(p) + '</button><button disabled>Files</button></div>' : '';
   h.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
     prTab[p.key] = el.dataset.tab; lastPrDraw = null; renderDetail(false);
   }));
@@ -1150,7 +1156,8 @@ function bindPrTabs(p) {
 // in the diff or the plan go with the next message. The panel lives outside #detail, so
 // opening another file or tab does not touch it.
 // a worktree item's sessions run outside the dashboard: they have resume commands, not the chat panel
-const hasChat = (p) => !!(p && p.kind !== 'wt' && ((p.sessions && p.sessions.length) || p.asked));
+// the chat of an upgrade run always has its session (the server lists it only then)
+const hasChat = (p) => !!(p && p.kind !== 'wt' && (p.kind === 'upgrade' || (p.sessions && p.sessions.length) || p.asked));
 // the modes are the server's; only their names on the picker are the page's
 const CHAT_MODE_NAMES = { default: 'Ask before edits', acceptEdits: 'Edit automatically', plan: 'Plan mode', auto: 'Auto' };
 const CHAT_MODES = /*@CHAT_MODES*/[].map((m) => [m, CHAT_MODE_NAMES[m] || m]);
@@ -3285,7 +3292,8 @@ const MERGED_CARD_DAYS = 7;
 /** True when the merged card shows for p: its PR is merged, you did not close the card, and the
  *  worktree is still on disk or the merge is at most MERGED_CARD_DAYS old (old plans stay quiet). */
 function mergedCardShows(p, closed, now) {
-  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key)) return false;
+  // an upgrade run has no plan to close and no worktree of a plan to clean up
+  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key) || p.kind === 'upgrade') return false;
   const at = Date.parse(p.pr.mergedAt || '');
   return !!p.worktree || (!isNaN(at) && now - at < MERGED_CARD_DAYS * 86400000);
 }
@@ -3577,12 +3585,65 @@ const escA = (x) => esc(x).replace(/"/g, '&quot;');
 // the "bootstrap update" chip of an outdated project: it starts the unattended upgrade
 // (POST /api/bootstrap-upgrade) and then shows the state of that run
 function bootstrapUpgradeChip(project, sp) {
-  const run = sp.bootstrapRun || null;
+  return bootstrapRunChip(project, sp, sp.bootstrapRun || null);
+}
+/** Gives the buttons of the last upgrade run on the project row, also when the project is up to date:
+ *  📄 opens its report, 💬 opens its Claude session as a chat. */
+function bootstrapRunButtons(project, sp) {
+  const run = sp.bootstrapRun || null, up = sp.upgradeChat || null;
   // the run report (upgrade-run.mjs writes it when a run ends): the result and the command that continues the Claude session
   const report = run && /^[0-9a-f]{16}$/.test(String(run.hash)) && ['pr', 'committed', 'failed'].includes(run.state)
     ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(run.hash) +
       '" title="the upgrade report and the command that continues its Claude session" aria-label="Upgrade report">📄</button>' : '';
-  return report + bootstrapRunChip(project, sp, run);
+  // an archived upgrade chat (its PR is merged or closed) is in the archived list only
+  const chat = up && !up.archived ? '<button class="pbtn' + (up.chatting ? ' live' : '') + '" data-upchat="' + escA(project + '/' + up.slug) +
+    '" title="Chat with the Claude session of the upgrade run (' + escA(up.hash) + ')" aria-label="Upgrade chat">💬</button>' : '';
+  return report + chat;
+}
+/** Shows the upgrade run of an upgrade chat item like a worktree: its PR (the same PR view and Files tab),
+ *  where it ran, and its run report. The chat panel beside it is the run's Claude session. */
+function renderUpgradeDetail(p, loadPr0) {
+  const withPr = !!p.pr;
+  byId('detail').innerHTML = `
+    <div class="dhead"><div class="dtitle">
+      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / bootstrap upgrade</div>
+      <h2 class="fname">${esc(p.slug)}</h2>
+      <div class="subtitle">${inline(p.title)}</div></div>
+      <div class="btns" id="actions"></div></div>
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
+    <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
+      <div><b>Session:</b> <code>${esc(p.session)}</code>${p.endedAt ? ' <span class="dim">· the run ended ' + esc(chatTime(p.endedAt)) + '</span>' : ''}</div>
+      <div><b>Run folder:</b> <code>${esc(p.runDir)}</code> <span class="dim">${p.runFolderGone ? '(cleaned by the OS: the chat makes it again, empty)' : '(current/, stage/, merged/, decisions.json)'}</span></div>
+      ${p.wtPath ? '<div><b>Worktree:</b> <code>' + esc(p.wtPath) + '</code></div>' : ''}
+      ${p.branch ? '<div><b>Branch:</b> <code>' + esc(p.branch) + '</code></div>' : ''}
+    </div>
+    <div id="sessbox"><details id="upreport"><summary>📄 Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
+    ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
+    ${withPr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
+      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
+      '</span><a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${withPr ? '<div id="prview" class="pvpr"></div>'
+      : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
+  document.body.classList.remove('review');
+  bindPrTabs(p);
+  const key = p.key;
+  fetch('/api/report?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))
+    .then((r) => (r.ok ? r.text() : '')).catch(() => '').then((t) => {
+      const box = selected === key && byId('upreport');
+      if (!box) return;   // another item opened meanwhile
+      // the PR view shows the PR body, and the chat is the session: the report keeps only the run facts
+      const facts = t.replace(/^# .*\n/, '').replace(/\n## (Continue the Claude session|PR body)[\s\S]*$/, '').trim();
+      box.querySelector('.mdc').innerHTML = facts ? md(facts) : '<div class="dim">No report for this run.</div>';
+    });
+  if (!withPr) return;
+  const prNow = () => selected === p.key && byId('prview') && (prTab[p.key] || 'plan') === 'plan';
+  const prOld = loadPr0 || !prData[p.key] || prData[p.key].from !== JSON.stringify(p.pr);
+  if (prData[p.key]) { drawBarAction(p, 'plan'); drawPr(p); }
+  else byId('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
+  if (prOld) {
+    busy(true);
+    loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
+  }
 }
 function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'running')
@@ -4582,7 +4643,13 @@ async function refreshOnce() {
         project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError };
     }).sort((a, b) => (b.agent === 'working') - (a.agent === 'working')   // working first, then the latest active
       || (Date.parse(b.lastActive || b.committedAt) || 0) - (Date.parse(a.lastActive || a.committedAt) || 0)));
-    for (const p of [...plans, ...wts]) if (p.pr) knownPr[p.key] = p.pr;
+    // the chat of the last bootstrap upgrade run (💬 on the project row): an item with a session but no plan file
+    // its PR (from the PR list, with state and base) gets the same PR view and Files tab as a worktree's
+    ups = state.flatMap((proj) => proj.upgradeChat ? [((u, key) => ({ ...u, kind: 'upgrade', key, file: u.slug,
+      title: u.pr && u.pr.title || 'bootstrap upgrade ' + u.hash.slice(0, 8), pr: (u.pr && u.pr.state ? u.pr : null) || knownPr[key] || null,
+      wtPath: u.worktree, worktree: false, sessions: [{ id: u.session }], tags: [], status: null,
+      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))(proj.upgradeChat, proj.name + '/' + proj.upgradeChat.slug)] : []);
+    for (const p of [...plans, ...wts, ...ups]) if (p.pr) knownPr[p.key] = p.pr;
     // don't clobber the pane (and steal focus) while the user is typing in it
     const typing = byId('detail').contains(document.activeElement)
       && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
@@ -4696,6 +4763,7 @@ function keepTab(key) {
 function tabStatus(p) {
   if (p.chatWaits) return ['bad', 'asks you'];
   if (p.kind === 'wt') return p.agent === 'working' ? ['live', 'working'] : ['', 'idle'];
+  if (p.kind === 'upgrade') return p.chatting ? ['live', 'working'] : ['', 'idle'];
   if (p.chatting || p.live || starting(p) || outOf(p) === 'running') return ['live', 'working'];
   if (notStarted(p) || outOf(p) === 'failed') return ['bad', 'failed'];
   if (outOf(p) === 'needs-you') return ['ok', 'your turn'];
@@ -4719,7 +4787,8 @@ const IS_MAC = /Mac/.test(navigator.platform);
 // the key hint of the tab at index i of n tabs: ⌃1–⌃8, and ⌃9 on the last one after the 8th
 const tabHint = (i, n) => !IS_MAC ? '' : i === n - 1 && n > 8 ? '⌃9' : i < 8 ? '⌃' + (i + 1) : '';
 // the dot of a tab or a palette row: a working worktree agent, a chat that asks you, else the run's dot
-const sessionDot = (p) => p.kind === 'wt' ? (p.agent === 'working' ? 'live' : '') : p.chatWaits ? 'warn' : dotClass(p);
+const sessionDot = (p) => p.kind === 'wt' ? (p.agent === 'working' ? 'live' : '') : p.chatWaits ? 'warn'
+  : p.kind === 'upgrade' ? (p.chatting ? 'live' : '') : dotClass(p);
 /** Gives [attribute, key] of a tab-strip button (its go or close control), or null for any other element. */
 const tabControlOf = (el) => !el || !el.dataset ? null : el.dataset.goTab != null ? ['data-go-tab', el.dataset.goTab]
   : el.dataset.closeTab != null ? ['data-close-tab', el.dataset.closeTab] : null;

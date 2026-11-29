@@ -2730,6 +2730,71 @@ test('the upgrade run status shows in /api/state, and a running run whose PID is
   } finally { rmSync(file, { force: true }); }
 });
 
+test('the upgrade chat continues the last upgrade run session in its run folder, and edits its worktree', async () => {
+  const runs = path.join(repo, '.plans', 'auto-runs'), file = path.join(runs, 'bootstrap-upgrade.json');
+  const hash = '0123456789abcdef', slug = 'bootstrap-upgrade-' + hash, id = '11111111-2222-3333-4444-555555555555';
+  const runDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-run-')));
+  const wt = path.join(tmp, 'upgrade-wt');
+  const transcripts = path.join(home, '.claude', 'projects', runDir.replace(/[^a-zA-Z0-9]/g, '-'));
+  const q = 'project=demo&slug=' + slug;
+  mkdirSync(runs, { recursive: true });
+  mkdirSync(transcripts, { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(path.join(transcripts, id + '.jsonl'), JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(),
+    message: { role: 'assistant', content: [{ type: 'text', text: 'I wrote decisions for all 3 changed files.' }] } }) + '\n');
+  const status = (session) => writeFileSync(file, JSON.stringify({ state: 'pr', hash, branch: 'auto/' + slug, worktree: wt,
+    pr: { number: 41, url: 'https://github.com/o/r/pull/41' }, session }));
+  const upChat = async () => (await state()).find((p) => p.name === 'demo').upgradeChat;
+  try {
+    // no session in the status file: no chat
+    status(null);
+    assert.equal(await upChat(), null);
+    // a run folder outside the temp folder is never used (the status file could name any folder)
+    status({ id, runDir: path.join(tmp, 'bootstrap-upgrade-run-abcdef'), hash });
+    assert.equal(await upChat(), null);
+    status({ id, runDir, hash });
+    const up = await upChat();
+    assert.deepEqual([up.slug, up.session, up.runDir, up.worktree, up.pr.number, up.runFolderGone, up.archived], [slug, id, runDir, wt, 41, false, false]);
+    const st = await (await get('/api/chat?' + q)).json();
+    assert.equal(st.session, id);
+    const h = await (await get('/api/chat/history?' + q)).json();
+    assert.deepEqual(h.items.map((i) => i.k + ':' + i.text), ['agent:I wrote decisions for all 3 changed files.']);
+    // the OS cleaned the run folder: the chat makes it again, resumes the session there and may edit the worktree
+    rmSync(runDir, { recursive: true, force: true });
+    assert.equal((await upChat()).runFolderGone, true);
+    assert.deepEqual(await post('/api/chat/send', { project: 'demo', slug, text: 'why keep the lint script?' }), { ok: true });
+    const deadline = Date.now() + 10000;
+    let items = [];
+    while (Date.now() < deadline && !items.some((i) => i.k === 'agent' && /why keep/.test(i.text))) {
+      await sleep(100);
+      items = (await (await get('/api/chat/history?' + q)).json()).items;
+    }
+    assert.ok(items.some((i) => i.k === 'agent' && i.text === 'answer: why keep the lint script?'), JSON.stringify(items));
+    assert.ok(existsSync(runDir), 'the run folder is made again');
+    const call = readFileSync(path.join(ghDir, 'claude-calls.log'), 'utf8').trim().split('\n').reverse().find((l) => l.includes('--resume ' + id));
+    assert.match(call, new RegExp(`--resume ${id} --add-dir ${wt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    // the upgrade PR is merged: the chat is archived, with the PR from the list (state, base) for the PR view
+    const listFile = path.join(ghDir, 'list.json'), list = readFileSync(listFile, 'utf8');
+    try {
+      writeFileSync(listFile, JSON.stringify([...JSON.parse(list), { number: 41, headRefName: 'auto/' + slug, headRefOid: 'u1', baseRefName: 'main',
+        isDraft: false, state: 'MERGED', title: 'chore(claude): upgrade', url: 'https://github.com/o/r/pull/41', mergedAt: '2026-11-29T10:00:00Z' }]));
+      assert.deepEqual(await post('/api/pr-refresh', { project: 'demo', slug: 'demo-plan' }), { ok: true });
+      const merged = await upChat();
+      assert.deepEqual([merged.archived, merged.pr.state, merged.pr.base], [true, 'MERGED', 'main']);
+      assert.equal((await (await get('/api/chat?' + q)).json()).session, id, 'an archived chat still opens');
+    } finally {
+      writeFileSync(listFile, list);
+      await post('/api/pr-refresh', { project: 'demo', slug: 'demo-plan' });
+    }
+    // another slug of the same shape (an older hash) is not an upgrade chat
+    assert.equal((await (await get('/api/chat?project=demo&slug=bootstrap-upgrade-fedcba9876543210')).json()).session, null);
+  } finally {
+    await post('/api/chat/stop', { project: 'demo', slug }).catch(() => {});
+    for (const f of [file, runDir, transcripts, wt, path.join(home, '.claude', 'pipeline-dashboard', 'state', 'demo', 'ask', slug + '.json')])
+      rmSync(f, { recursive: true, force: true });
+  }
+});
+
 test('POST /api/bootstrap-upgrade refuses a project with nothing to upgrade, an unknown project and another site', async () => {
   const r = await post('/api/bootstrap-upgrade', { project: 'demo' });
   assert.equal(r.ok, false);
@@ -2870,8 +2935,16 @@ const upgradeChip = (() => {
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
     pick(/^function bootstrapUpgradeChip\(project, sp\) \{[\s\S]*?\n\}$/m),
-    pick(/^function bootstrapRunChip\(project, sp, run\) \{[\s\S]*?\n\}$/m)].join('\n');
+    pick(/^function bootstrapRunChip\(project, sp, run\) \{[\s\S]*?\n\}$/m),
+    pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n');
   return new Function(body + '\nreturn bootstrapUpgradeChip;')();
+})();
+// the page's bootstrapRunButtons(): 📄 and 💬 of the last upgrade run, on the project row
+const runButtons = (() => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  return new Function([pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapRunButtons;')();
 })();
 
 test('the page: the upgrade chip shows the run state, and only an open PR for the current hash', () => {
@@ -2895,17 +2968,30 @@ test('the page: the upgrade chip shows the run state, and only an open PR for th
 
 test('the page: an ended upgrade run gets a report button; a live run or a run with no hash has none', () => {
   const H = '0123456789abcdef';
-  const sp = (run) => ({ bootstrap: 'outdated', bootstrapHash: H, bootstrapRun: run });
+  // the buttons show also when the project is up to date (no chip)
+  const sp = (run) => ({ bootstrap: '', bootstrapHash: H, bootstrapRun: run });
   const button = /<button class="pbtn" data-bsreport="acme" data-hash="0123456789abcdef"[^>]*>📄<\/button>/;
   for (const run of [{ state: 'pr', hash: H, pr: { number: 41, url: 'https://github.com/o/r/pull/41' } },
-    { state: 'committed', hash: H }, { state: 'failed', hash: H, error: 'x' }]) {
-    const h = upgradeChip('acme', sp(run));
-    assert.match(h, button, run.state);
-    assert.ok(h.indexOf('data-bsreport') < h.indexOf('chip'), 'the button comes before the chip');
-  }
+    { state: 'committed', hash: H }, { state: 'failed', hash: H, error: 'x' }])
+    assert.match(runButtons('acme', sp(run)), button, run.state);
   for (const run of [null, { state: 'running', hash: H }, { state: 'failed', hash: null, error: 'x' }, { state: 'same', hash: H },
     { state: 'failed', hash: '"><img src=x>', error: 'x' }])
-    assert.ok(!/data-bsreport/.test(upgradeChip('acme', sp(run))), JSON.stringify(run));
+    assert.ok(!/data-bsreport/.test(runButtons('acme', sp(run))), JSON.stringify(run));
+  // the chip itself has no report button any more
+  assert.ok(!/data-bsreport/.test(upgradeChip('acme', { ...sp({ state: 'pr', hash: H }), bootstrap: 'outdated' })));
+});
+
+test('the page: an upgrade run with a session gets the chat button, after the report button', () => {
+  const H = '0123456789abcdef';
+  const up = { slug: 'bootstrap-upgrade-' + H, hash: H, chatting: false };
+  const h = runButtons('acme', { bootstrapRun: { state: 'pr', hash: H }, upgradeChat: up });
+  assert.match(h, /<button class="pbtn" data-upchat="acme\/bootstrap-upgrade-0123456789abcdef"[^>]*>💬<\/button>/);
+  assert.ok(h.indexOf('data-bsreport') < h.indexOf('data-upchat'));
+  assert.match(runButtons('acme', { bootstrapRun: null, upgradeChat: { ...up, chatting: true } }), /class="pbtn live" data-upchat=/);
+  assert.ok(!/data-upchat/.test(runButtons('acme', { bootstrapRun: { state: 'pr', hash: H }, upgradeChat: null })));
+  // a merged or closed upgrade PR: the chat is archived, only the report button stays
+  const arch = runButtons('acme', { bootstrapRun: { state: 'pr', hash: H }, upgradeChat: { ...up, archived: true } });
+  assert.ok(!/data-upchat/.test(arch) && /data-bsreport/.test(arch), arch);
 });
 
 test('the page: a sent slash command with args on new lines leaves the live area when the log has it', () => {
