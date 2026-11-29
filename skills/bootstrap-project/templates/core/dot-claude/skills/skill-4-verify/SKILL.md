@@ -28,6 +28,7 @@ You run the **Verify** step: `/skill-1-plan` → `/skill-2-implement` → `/skil
 - Run commands bare, one per call: no pipes, `&&`, redirection or heredocs. Commands come from `AGENTS.md` (**Commands**) and @@MANIFESTS@@ only; a missing one is "not available yet".
 - **Unattended** (`--unattended`): never use AskUserQuestion. Fix rule violations that have one clear fix. Put everything that needs a decision under **Open items**.
 - Do not run `git add`, `git commit` or `git push`. The pipeline commits.
+- **A defect of another repo** (the cause is in code, data or an API answer that this repo does not own): do not fix or work around it. Record it as `F<n>. file:line — gist — other repo (<owner/repo or unclear>)`. It is not an open item for the owner. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.
 
 @@REPORTING_RULES@@
 
@@ -198,7 +199,7 @@ Then **Code review rounds** (per round one line for Claude and one line for Code
 Then **Code review rounds** (one line per round, and why the loop stopped: converged, only deferrals left, no behaviour fix, hit the cap, or escalated), **Findings**, **Violations** (file, line, what is wrong, the fix, and whether you fixed it), and **Open items**.
 @@END@@
 
-- **Findings:** every code-review finding of every round, numbered `F1`, `F2`, … in the order found: `F<n>. file:line — one-line gist — fixed | deferred | decided (<by whom>)`. Keep the numbers when you report again, so that "F3" means the same finding in the report, the PR and a follow-up chat.
+- **Findings:** every code-review finding of every round, numbered `F1`, `F2`, … in the order found: `F<n>. file:line — one-line gist — fixed | deferred | decided (<by whom>) | other repo (<repo>)`. Keep the numbers when you report again, so that "F3" means the same finding in the report, the PR and a follow-up chat.
 - **Security: needs validation:** when the security pass returned `needs_validation` items, one line per item below the table: its title, the missing fact, and who can answer it. These items are questions for a person, not failures. Leave the block out when there are none.
 - **Open items:** the deferred findings (by their `F<n>`), the `needs_validation` items and the decisions for the owner. Write each decision as `Question N: <title>` in ASD-STE100: the facts, one example step by step, Option A (recommended) and Option B, and why A. The owner answers with a reply like "1A 2B", so the text must make sense without this session.
 

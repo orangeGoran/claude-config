@@ -23,6 +23,7 @@ Run shell commands bare: one command per call, no pipes, `&&`, redirection or he
 @@IF HAS_TICKETS@@
 - **Read each ticket in full.** `gh issue view <n> --comments` for each ticket the work covers, and for each ticket its body or comments name as a follow-up or a part (for example a backend ticket). The body is not enough: owner decisions, QA reviews ("NOK", "Expected", "Actual") and added "Done when" lines are often only in comments. Every such decision and every failed review point becomes a line of the plan's **Done when** section, with its source (body, or the comment date and author). A later comment wins over an earlier one; write the one that wins.
 @@END@@
+- **Open pipeline tickets.** `gh issue list --label from-pipeline --state open --json number,title,url,labels --limit 100`. A pipeline run of another repo opened these. Skip the ones that also have the label `needs-triage` (they wait for triage) and list them in one line. When the list has 100 items, write "100 or more open pipeline tickets: only the newest 100 were read" in the overview. For each one that this work touches or that has the same cause (the same endpoint, field or screen), read it in full (`gh issue view <n> --comments`), merge it into this plan, and name it on the plan's `Tickets:` line. Do not make a second plan for a ticket that this plan covers. A failed command (no GitHub remote, gh not logged in) → write "no pipeline tickets read: <reason>" in the overview and continue.
 - If the requirement is unclear, ask. Do not guess. Use the **Question queue** below.
 
 ## Question queue — one question at a time
@@ -136,6 +137,9 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 - **Parent**: <`.plans/<file>-parent.md` when the plan belongs to one; else leave this line out>
 @@IF HAS_TICKETS@@
 - **Tickets**: <#n, #m — the issues this plan works on; "none" for work without a ticket>
+@@END@@
+@@IFNOT HAS_TICKETS@@
+- **Tickets**: <the from-pipeline issues this plan works on; leave this line out when there are none>
 @@END@@
 
 ## @@PLAN_GOAL@@

@@ -128,7 +128,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and retest that screen.
 @@END@@
    - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise list it with `file:line`.
-   - **A backend defect** (wrong data, a missing field, a wrong error): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it.
+   - **A defect of another repo** (wrong data, a missing field, a wrong error from an API or a shared part this repo does not own): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it with its evidence (the request and the answer) as `other repo (<owner/repo or unclear>)`. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.
    - **Outside the plan:** do not fix it. List it as a known limit.
 5. Repeat the browser test on the changed screens until no finding inside the plan is open, at most 3 rounds. Findings still open after round 3 go to the summary as open points.
 6. Stop the server and delete the temporary files of step 2 with the skill's `scripts/cleanup.mjs` (full path, as above; it removes the `vite.qa.config.*` files and `node_modules/.vite-qa-*` caches of this tree, and lists other untracked files a script may have left). Keep the report page link.
@@ -167,10 +167,10 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 - **Fixes made:** file and what changed.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
-- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, backend, outside the plan), test data made (accounts, tenants, records), and the before/after pairs taken for each ticket ("<k> of <n> tickets have a pair"). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
+- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, other repo, outside the plan), test data made (accounts, tenants, records), and the before/after pairs taken for each ticket ("<k> of <n> tickets have a pair"). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
 @@END@@
 @@IFNOT HAS_TICKETS@@
-- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, backend, outside the plan), and test data made (accounts, tenants, records). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
+- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, other repo, outside the plan), and test data made (accounts, tenants, records). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
 @@END@@
 @@END@@
 - **AI output:** the table of Step 2b.1 (field, old value, limit, run 1, run 2, run 3), or "None" when the plan has no AI output lines.

@@ -368,6 +368,9 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `auto-launch-failed` | `slug`, `output` |
 | `submodule-behind` | `path`, `branch`, `pin`, `tip`, `upstream` |
 | `submodule-error` | `path`, `reason` |
+| `triage-ticket` | `number`, `title`, `url` |
+
+A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
 Text that comes from a command (`gh`, `git`, the launcher) has its secrets removed and is cut to 500 characters.
 
@@ -381,7 +384,7 @@ To make a group, click **＋ Group these repos** next to a client name in the si
 
 In the sidebar, the projects of a group sit in one box under the group bar, for example **☑ acme-product · 2 tickets · 1 needs you**. "Tickets" counts the tickets that are not done. "Needs you" counts the plans whose step is `needs-you`. The arrow at the left of the bar folds the group, one step for each click: an arrow down shows the projects and their plans, an arrow right shows only the project headers, a double arrow hides the projects (the bar says how many). The page remembers the fold in this browser. A search shows its matches in a hidden group, and a plan that you open from a tab or the palette shows its group again. Click the bar to show the checklist in the big right area. With no plan open, the right area shows the checklist of the group you picked last. **☑ Checklist** in the **⋯** menu (or "Checklist" in the ⌘K palette) shows it too. On a screen of 600 px or less, the checklist opens in the side pane. It updates at each refresh (5 s).
 
-The checklist has four parts, from the top: "Needs you now" (only when a plan needs you), "Tickets", "Goals & rules" and "Questions". Click a plan to open it; click the group bar to go back. When a project of the group watches a submodule, a "Contracts jump" box shows after "Tickets" (see [Contracts jump](#contracts-jump)).
+The checklist has four parts, from the top: "Needs you now" (only when a plan needs you, a pipeline ticket waits for triage, or the triage tickets cannot be read), "Tickets", "Goals & rules" and "Questions". Click a plan to open it; click the group bar to go back. When a project of the group watches a submodule, a "Contracts jump" box shows after "Tickets" (see [Contracts jump](#contracts-jump)).
 
 The ledger is one Markdown file per group: `~/.claude/pipeline-dashboard/groups/<group>/ledger.md`. People and agents write the goals, holds and notes of the group in it, under `## Goals`, `## Holds` and `## Notes`. "Goals & rules" shows the sections that have text. **✎ Edit** opens the file in VS Code; when the file is missing, it makes it from an empty template first. It never overwrites a file. The dashboard shows at most the first 256 KB. When you rename a group, the dashboard starts a new ledger; the old `groups/<old name>/` folder stays on disk.
 
@@ -401,7 +404,11 @@ The step of a plan (the first one that is true):
 
 A report that `auto-pipeline.sh --cleanup` marked `CLEANED` counts as no run.
 
-`GET /api/ledger?group=<group>` gives the same data as JSON: `group`, `projects`, `ledger` (`path`, `exists`, `text`, `truncated`, and `error` when the file cannot be read), `chain` (`tickets` and `untracked`) and `questions`. Example: `curl -s 'http://127.0.0.1:4899/api/ledger?group=acme-product'`. A group that no project has gives 400 `{ "error": "bad group" }`. `POST /api/ledger/open` with `{ "group": "<group>" }` makes the file when it is missing and opens it in VS Code; it gives `{ ok, path, created }`. In `/api/state`, each project of a group has `groupInfo`: `{ tickets, needsYou }`, the counts of the group bar.
+Each pipeline launch and resume of a project in a group gets the other GitHub repos of that group (the environment variable `DASH_RELATED_REPOS`, one entry per repo, without the project's own repo). When a run finds a defect whose cause is in one of those repos, it does not work around it: in "to PR" mode it opens an issue with the label `from-pipeline` in that repo and links it in the PR body. A run gets no list when its project has no group, has no GitHub remote, or is the only GitHub repo of its group; it then writes the defect into the PR body only.
+
+When a run cannot tell which repo has the defect, it opens an issue in its own repo with the labels `from-pipeline` and `needs-triage`. "Needs you now" shows one row for each such open issue of the group's repos, newest first, with a "needs triage" chip and a link to the issue. The dashboard reads only issues that have both labels, so an ordinary `needs-triage` issue does not show. It reads each repo once a minute (at most the newest 100 issues of each repo; more shows "A repo has more triage tickets: only its newest 100 are shown."), and only for projects with a group and a GitHub remote. The read follows the repo that gh picks for the folder, as the PR list does; in a fork with an `upstream` remote, that can be `upstream`. The counts of the group bar in the sidebar count plans only, not triage tickets.
+
+`GET /api/ledger?group=<group>` gives the same data as JSON: `group`, `projects`, `ledger` (`path`, `exists`, `text`, `truncated`, and `error` when the file cannot be read), `chain` (`tickets` and `untracked`), `triage` (`items`: `project`, `repo`, `number`, `title`, `url`, `createdAt`; `errors`: `project`, `error`; `full`) and `questions`. Example: `curl -s 'http://127.0.0.1:4899/api/ledger?group=acme-product'`. A group that no project has gives 400 `{ "error": "bad group" }`. `POST /api/ledger/open` with `{ "group": "<group>" }` makes the file when it is missing and opens it in VS Code; it gives `{ ok, path, created }`. In `/api/state`, each project of a group has `groupInfo`: `{ tickets, needsYou }`, the counts of the group bar.
 
 The "Questions" part stays empty ("None yet.") until a question source exists.
 
@@ -471,6 +478,7 @@ The ledger stays when you delete run logs or session transcripts. A report edit 
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
+| `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
 | `DASH_NOTIFIER` | the notifier program the watcher calls with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`) |
 
 > [!WARNING]

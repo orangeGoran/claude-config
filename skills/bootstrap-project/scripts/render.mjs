@@ -401,7 +401,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(git fetch*)', 'Bash(git ls-tree*)', 'Bash(git rev-parse*)', 'Bash(git cat-file*)',
     'Bash(gh pr view*)', 'Bash(gh pr diff*)', 'Bash(gh pr list*)',
     'Bash(grep *)', 'Bash(ls *)', 'Bash(diff *)', 'Bash(cp .plans/*)', 'Bash(mkdir -p .plans/*)',
-    'Bash(gh issue view*)', 'Bash(gh run view*)',
+    // gh issue list: skill-1-plan reads the open from-pipeline tickets (read only; issue writes are in the "to PR" overlay)
+    'Bash(gh issue view*)', 'Bash(gh issue list*)', 'Bash(gh run view*)',
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),

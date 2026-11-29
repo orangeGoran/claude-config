@@ -73,7 +73,7 @@ Skip it with `--no-codex`. Otherwise:
    ```
    Keep `</dev/null` (without it, `codex exec` waits for input forever). A non-zero exit, a timeout, an empty `-o` file, or output that mentions a quota, a usage limit, a rate limit or billing → **Codex OFF** with that reason in a few words (`quota: usage limit until 14:00`).
 3. **Codex OFF never fails this skill.** Record the reason and continue.
-4. Codex ON: check each finding against the code as `/apply-validation` does (VALID / PARTIALLY VALID / INVALID with evidence). With `--fix`, fix the VALID findings (max 1 round), then run the scoped tests and lint for the touched files again (AGENTS.md, Commands; a missing command is "not available yet"). A fixed finding is not a question: it is listed on the Codex line with its `file:line`, so the reviewer sees it without a checkbox. Name the files your fixes touched at the end of your output for this skill (the caller reads it; when the pipeline follows this file, continue with its next item), and say whether their scoped tests and lint passed. A VALID finding that you did not fix becomes an open item (Step 3, kind 6). Its "Present but not planned" list feeds kind 5.
+4. Codex ON: check each finding against the code as `/apply-validation` does (VALID / PARTIALLY VALID / INVALID with evidence). With `--fix`, fix the VALID findings (max 1 round), then run the scoped tests and lint for the touched files again (AGENTS.md, Commands; a missing command is "not available yet"). A fixed finding is not a question: it is listed on the Codex line with its `file:line`, so the reviewer sees it without a checkbox. Name the files your fixes touched at the end of your output for this skill (the caller reads it; when the pipeline follows this file, continue with its next item), and say whether their scoped tests and lint passed. A VALID finding that you did not fix becomes an open item (Step 3, kind 6). Its "Present but not planned" list feeds kind 5. With `--fix`, never fix a VALID finding whose cause is in another repo: write it under `## Defects in other repos` of the report (when `--report` is given) as `skill-auto-pipeline` says, else list it on the `Defects in other repos` line (Step 5).
 @@END@@
 
 ## Step 3 — Pick the questions
@@ -89,7 +89,7 @@ Ask only about these six kinds, and only when the facts show one:
 3. **Production impact.** A migration (read each statement: `NOT NULL` on an existing column, an `UPDATE` backfill, a type change, an index on a large table), a manual deploy step, a new key in `.env.example`, a changed default in a seed or a configuration.
 4. **Access change.** Who can now do something that they could not do before, or the reverse: a new or changed access check, permission or role, a public endpoint, a rate limit.
 5. **Choice nobody planned.** A Timeline entry where the pipeline chose a convention because the plan was silent, a merge conflict where the run picked one side, or an unplanned change that a review judged VALID.
-6. **Open finding.** A test-review `POSSIBLE PRODUCTION BUG`, or a SURVIVED or MISSING item that its `--fix` did not fix; a verify finding marked deferred; a VALID review finding that is not fixed; a fact that a security check needs (ask for the missing fact).
+6. **Open finding.** A test-review `POSSIBLE PRODUCTION BUG`, or a SURVIVED or MISSING item that its `--fix` did not fix; a verify finding marked deferred; a VALID review finding that is not fixed; a fact that a security check needs (ask for the missing fact). A defect of another repo is not a question.
 @@IF HAS_BROWSER_TEST@@
    A browser test that the plan requires but that did not run, or that has open findings, is a kind-6 item too.
 @@END@@
@@ -130,6 +130,7 @@ Disagree? Untick or comment, then run `/pr-feedback <PR#>`.
 ✅ Verify: <n> findings fixed, <n> open
 ✅ Test review: <the first two lines of its `## Summary for the PR`>
 ℹ️ Contract changes: <one short item per change, or "none">
+ℹ️ Defects in other repos: <n> (the PR body lists their tickets), or "none"
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 ✅ Browser test: <k> of <n> tickets have before/after pictures; report page <link>

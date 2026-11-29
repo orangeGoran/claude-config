@@ -31,6 +31,8 @@ const freePort = () => new Promise((resolve, reject) => {
 //   pr-<n>.json    one PR (merged_at, baseRefName, headRefName)
 //   fail-list, fail-pr-<n>, fail-merge   that call fails with the file's text
 //   delay-pr-<n>   the single-PR call answers after that many milliseconds
+//   issues.json    the needs-triage issue list, as the TRIAGE_JQ output { full, items } (default: none)
+//   fail-issues    the issues call fails with the file's text
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
@@ -53,6 +55,9 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   process.stdout.write(read('pr-' + n + '.json', JSON.stringify({ merged_at: null, baseRefName: 'main', headRefName: 'auto/x' })));
 } else if (a[0] === 'pr' && a[1] === 'merge') {
   if (fs.existsSync(f('fail-merge'))) fail('fail-merge');
+} else if (a[0] === 'api' && /\\/issues\\?/.test(a[1])) {
+  if (fs.existsSync(f('fail-issues'))) fail('fail-issues');
+  process.stdout.write(read('issues.json', '{"full":false,"items":[]}'));
 } else process.stdout.write('{}');
 `;
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt
@@ -1515,4 +1520,169 @@ test('insights ledger: the watcher logs a run it cannot read once, also when the
     await ticks(3);
     assert.equal(said(), 1, 'the same error path is logged once');
   } finally { unregister(['ledger-broken']); }
+});
+
+// ---- cross-repo tickets: related repos, needs-triage ----
+const RELATED_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$DASH_RELATED_REPOS" >> "$(dirname "$0")/related.log"\n`;
+const relatedLog = (root) => { const f = path.join(root, '.claude', 'scripts', 'related.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
+const setIssues = (name, items, full = false) => writeFileSync(path.join(ghData(name), 'issues.json'), JSON.stringify({ full, items }));
+const issue = (n, at = '2026-11-28T09:00:00Z') => ({ number: n, title: 'Total is null', url: 'https://example.test/issues/' + n, createdAt: at });
+const ghCalls = (name) => { const f = path.join(ghDir, name, 'calls.log'); return existsSync(f) ? readFileSync(f, 'utf8') : ''; };
+const triNotes = (name, n) => notes().filter((l) => l.includes(name + ' · needs triage · #' + n));
+
+test('cross-repo tickets: a launch and a resume get the related repos of the group; no group gives an empty value', async () => {
+  const slug = '20261128-090000-x';
+  const web = makeRepo('ct-web', { plans: { [slug]: planText([]) }, script: RELATED_SCRIPT });
+  gitRemote(web, 'ct-web');
+  const api = makeRepo('ct-api', { pipeline: false });
+  gitRemote(api, 'ct-api');
+  const nogit = makeRepo('ct-nogit', { pipeline: false });
+  const other = makeRepo('ct-other', { pipeline: false });
+  gitRemote(other, 'ct-other');
+  const lone = makeRepo('ct-lone', { plans: { [slug]: planText([]) }, script: RELATED_SCRIPT });
+  gitRemote(lone, 'ct-lone');
+  const want = { group: 'ct-group', self: 'example/ct-web', related: [{ repo: 'example/ct-api', project: 'ct-api', short: '' }] };
+  try {
+    register([{ name: 'ct-web', root: web, group: 'ct-group' }, { name: 'ct-api', root: api, group: 'ct-group' },
+      { name: 'ct-nogit', root: nogit, group: 'ct-group' }, { name: 'ct-other', root: other, group: 'ct-group2' },
+      { name: 'ct-lone', root: lone }]);
+    await post('/api/launch', { project: 'ct-web', items: [{ slug, mode: 'pr' }] });
+    await until(() => relatedLog(web).length === 1, 'the launch line');
+    assert.deepEqual(JSON.parse(relatedLog(web)[0]), want);
+    await post('/api/resume', { project: 'ct-web', slug });
+    await until(() => relatedLog(web).length === 2, 'the resume line');
+    assert.deepEqual(JSON.parse(relatedLog(web)[1]), want);
+    // Clean up run with the artifacts removes the run files of the tickets too
+    const runs = path.join(web, '.plans', 'auto-runs');
+    for (const f of ['-related.json', '-pr-body-live.md']) writeFileSync(path.join(runs, slug + f), 'x');
+    assert.equal((await post('/api/cleanup', { project: 'ct-web', slug, artifacts: true })).ok, true);
+    for (const f of ['-related.json', '-pr-body-live.md']) assert.ok(!existsSync(path.join(runs, slug + f)), 'removed: ' + slug + f);
+    await post('/api/launch', { project: 'ct-lone', items: [{ slug, mode: 'pr' }] });
+    await until(() => relatedLog(lone).length === 1, 'the line of the project with no group');
+    assert.equal(relatedLog(lone)[0], '');
+  } finally { unregister(['ct-web', 'ct-api', 'ct-nogit', 'ct-other', 'ct-lone']); }
+});
+
+test('cross-repo tickets: the watcher reads needs-triage issues, notifies each new one once, and keeps its baseline', async () => {
+  const root = makeRepo('ct-tri', { pipeline: false });
+  gitRemote(root, 'ct-tri');
+  setIssues('ct-tri', [issue(89)]);
+  const triEvents = async () => ofType(await events('ct-tri'), 'triage-ticket');
+  try {
+    register([{ name: 'ct-tri', root, group: 'ct-group3' }]);
+    // the first read is a baseline: no event, no notification
+    await until(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[89]', 'the baseline [89]');
+    assert.deepEqual(await triEvents(), []);
+    assert.deepEqual(triNotes('ct-tri', 89), []);
+    assert.ok(ghCalls('ct-tri').includes('repos/{owner}/{repo}/issues?labels=from-pipeline,needs-triage&state=open&per_page=100'), 'the triage query');
+    // a new issue: one event and one notification that opens the checklist of the group
+    setIssues('ct-tri', [issue(89), issue(90, '2026-11-28T10:00:00Z')]);
+    const ev = await until(async () => { const e = await triEvents(); return e.length && e; }, 'the triage-ticket event');
+    assert.deepEqual({ ...ev[0], at: undefined }, { at: undefined, project: 'ct-tri', type: 'triage-ticket', number: 90,
+      title: 'Total is null', url: 'https://example.test/issues/90' });
+    await until(() => triNotes('ct-tri', 90).length === 1, 'the notification of #90');
+    assert.ok(triNotes('ct-tri', 90)[0].includes('?checklist=ct-group3&issue=90'), triNotes('ct-tri', 90)[0]);
+    await ticks(2);
+    assert.equal(triNotes('ct-tri', 90).length, 1, 'one notification');
+    assert.equal((await triEvents()).length, 1, 'one event');
+    // GET /api/ledger has the triage items, newest first
+    const led = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.items?.length === 2 && r.body; }, 'the ledger triage');
+    assert.deepEqual(led.triage.items[0], { project: 'ct-tri', repo: 'example/ct-tri', number: 90, title: 'Total is null',
+      url: 'https://example.test/issues/90', createdAt: '2026-11-28T10:00:00Z' });
+    assert.equal(led.triage.items[1].number, 89);
+    assert.deepEqual(led.triage.errors, []);
+    assert.equal(led.triage.full, false);
+    // the route guard of every /api/* route
+    assert.equal((await getLedger('ct-group3', { Origin: 'https://evil.example' })).status, 403);
+    // a failed read keeps the baseline and the items of the last good read
+    writeFileSync(path.join(ghData('ct-tri'), 'fail-issues'), 'HTTP 502: Bad Gateway');
+    const bad = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error');
+    assert.equal(bad.triage.errors[0].project, 'ct-tri');
+    assert.match(bad.triage.errors[0].error, /^HTTP 502/);
+    assert.equal(bad.triage.items.length, 2, 'the items of the last good read stay');
+    await ticks(2);
+    assert.deepEqual(watchJson('ct-tri').triage, [89, 90]);
+    assert.equal((await triEvents()).length, 1);
+    unlinkSync(path.join(ghData('ct-tri'), 'fail-issues'));
+    setIssues('ct-tri', [issue(90, '2026-11-28T10:00:00Z')]);
+    await until(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[90]', 'the triage [90]');
+    assert.equal((await triEvents()).length, 1, 'a closed issue gives no event');
+    // a full page: an issue that drops off the page and comes back does not notify again
+    const page = Array.from({ length: 100 }, (_, i) => issue(1000 + i));
+    setIssues('ct-tri', page, true);
+    await until(async () => (await triEvents()).some((e) => e.number === 1000), 'the event of #1000');
+    await until(() => (watchJson('ct-tri')?.triage || []).includes(1099), 'the full baseline');
+    setIssues('ct-tri', page.slice(1), true);
+    await ticks(2);
+    assert.ok(watchJson('ct-tri').triage.includes(1000), 'the full page keeps the old number');
+    setIssues('ct-tri', page, true);
+    await ticks(2);
+    assert.equal((await triEvents()).filter((e) => e.number === 1000).length, 1, 'no second event for #1000');
+    const full = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.full && r.body; }, 'full: true');
+    assert.equal(full.triage.items.length, 100);
+  } finally { unregister(['ct-tri']); }
+});
+
+test('cross-repo tickets: one triage reader per repo, and a project that leaves its group gets a new baseline', async () => {
+  const a = makeRepo('ct-dup-a', { pipeline: false });
+  const b = makeRepo('ct-dup-b', { pipeline: false });
+  for (const r of [a, b]) { git(r, 'init', '-q'); git(r, 'remote', 'add', 'origin', 'https://github.com/example/ct-dup.git'); }
+  setIssues('ct-dup-a', [issue(5)]);
+  // a baseline of ct-dup-b from a time when it was the reader: stale, it must not count when b reads again
+  mkdirSync(stateDir('ct-dup-b'), { recursive: true });
+  writeFileSync(path.join(stateDir('ct-dup-b'), 'watch.json'), JSON.stringify({ triage: [1] }));
+  try {
+    register([{ name: 'ct-dup-a', root: a, group: 'ct-group5' }, { name: 'ct-dup-b', root: b, group: 'ct-group5' }]);
+    await until(() => JSON.stringify(watchJson('ct-dup-a')?.triage) === '[5]', 'the baseline [5]');
+    setIssues('ct-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
+    await until(async () => ofType(await events('ct-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
+    await until(() => triNotes('ct-dup-a', 6).length === 1, 'the notification of #6');
+    await ticks(2);
+    assert.equal(ofType(await events('ct-dup-a'), 'triage-ticket').length, 1);
+    assert.equal(ofType(await events('ct-dup-b'), 'triage-ticket').length, 0, 'the second entry reads nothing');
+    assert.equal(triNotes('ct-dup-b', 6).length, 0);
+    assert.equal(triNotes('ct-dup-a', 6).length, 1);
+    assert.ok(!ghCalls('ct-dup-b').includes('/issues?'), 'no triage call from the second entry');
+    assert.equal(watchJson('ct-dup-b').triage, null, 'the second entry keeps no baseline');
+    const led = await getLedger('ct-group5');
+    assert.deepEqual(led.body.triage.items.filter((i) => i.number === 6).length, 1, 'the issue is listed once');
+    // a failed read of the shared repo gives one error row, not one per registry entry
+    writeFileSync(path.join(ghData('ct-dup-a'), 'fail-issues'), 'HTTP 502: Bad Gateway');
+    const bad = await until(async () => { const r = await getLedger('ct-group5'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error of ct-dup');
+    assert.deepEqual(bad.triage.errors.map((e) => e.project), ['ct-dup-a']);
+    unlinkSync(path.join(ghData('ct-dup-a'), 'fail-issues'));
+    // ct-dup-a leaves the group: ct-dup-b reads now, with a new baseline, so #5 and #6 do not notify again
+    setIssues('ct-dup-b', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
+    writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'ct-dup-a' ? { name: e.name, root: e.root } : e)) }));
+    await until(() => watchJson('ct-dup-a')?.triage === null, 'triage null after the group is removed');
+    await until(() => JSON.stringify(watchJson('ct-dup-b')?.triage) === '[5,6]', 'the new baseline of ct-dup-b');
+    await ticks(1);
+    assert.equal(ofType(await events('ct-dup-b'), 'triage-ticket').length, 0, 'the new reader gives no event for old issues');
+    assert.equal(triNotes('ct-dup-b', 6).length, 0);
+  } finally { unregister(['ct-dup-a', 'ct-dup-b']); }
+});
+
+test('cross-repo tickets: the notification subtitle has no link and no secret of the issue title', async () => {
+  const root = makeRepo('ct-sub', { pipeline: false });
+  gitRemote(root, 'ct-sub');
+  setIssues('ct-sub', [issue(1)]);
+  try {
+    register([{ name: 'ct-sub', root, group: 'ct-group6' }]);
+    await until(() => JSON.stringify(watchJson('ct-sub')?.triage) === '[1]', 'the baseline [1]');
+    setIssues('ct-sub', [issue(1), { ...issue(2), title: 'Total is null https://example.test/x?y=1 token=sk-test-0000' }]);
+    const line = await until(() => triNotes('ct-sub', 2)[0], 'the notification of #2');
+    assert.ok(line.includes('-subtitle Total is null token=[redacted] -message'), line);
+    assert.ok(!line.includes('example.test/x') && !line.includes('sk-test-0000'), line);
+  } finally { unregister(['ct-sub']); }
+});
+
+test('cross-repo tickets: a project with no group makes no triage call', async () => {
+  const root = makeRepo('ct-solo', { pipeline: false });
+  gitRemote(root, 'ct-solo');
+  try {
+    register([{ name: 'ct-solo', root }]);
+    await seen('ct-solo');
+    assert.ok(!ghCalls('ct-solo').includes('/issues?'), ghCalls('ct-solo'));
+    assert.equal(watchJson('ct-solo').triage, null);
+  } finally { unregister(['ct-solo']); }
 });

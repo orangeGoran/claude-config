@@ -1011,6 +1011,9 @@
   .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
   .ck-you .ck-row { padding-left:0; }
   .ck-you .chip.warn { display:none; }
+  /* a needs-triage pipeline ticket in "Needs you now": its warn chip shows */
+  .ck-you .ck-triage { border-left:3px solid var(--warn); padding-left:8px; overflow-wrap:anywhere; }
+  .ck-you .ck-triage .chip.warn { display:inline-block; }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
   .ck-waits { color:var(--dim); font-size:calc(11.5px * var(--fs)); overflow-wrap:anywhere; }

@@ -7,14 +7,14 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--resume]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
 
 ## Operating context — read first
 
-You run **unattended** (headless `claude -p`, nobody watching) inside a dedicated **git worktree** on a branch `auto/<slug>`, created from `origin/<base>` by `.claude/scripts/auto-pipeline.sh`. `<base>` is `--base` (default `@@BASE_BRANCH@@`). Other runs may work in sibling worktrees. Never touch anything outside this worktree, except the report files in the main repo's `.plans/auto-runs/`.
+You run **unattended** (headless `claude -p`, nobody watching) inside a dedicated **git worktree** on a branch `auto/<slug>`, created from `origin/<base>` by `.claude/scripts/auto-pipeline.sh`. `<base>` is `--base` (default `@@BASE_BRANCH@@`). Other runs may work in sibling worktrees. Never touch anything outside this worktree, except the report files in the main repo's `.plans/auto-runs/` and the GitHub issues of item 7.5.
 
 **Authorization (owner-granted, this skill only):** you may `git add` and `git commit` on the current `auto/*` branch, in the **Commit** phase only. This is an exception to the global "never commit" rule.
 
@@ -22,7 +22,7 @@ You run **unattended** (headless `claude -p`, nobody watching) inside a dedicate
 
 **Hard rules:**
 
-- **Never** `git push`, `gh pr create` or another network write — except in `--stop-after=pr`, where `/skill-5-ship` pushes the current `auto/*` branch (never `--force`) and opens a **draft** PR. The owner granted this by choosing the "to PR" mode.
+- **Never** `git push`, `gh pr create` or another network write — except in `--stop-after=pr`, where `/skill-5-ship` pushes the current `auto/*` branch (never `--force`) and opens a **draft** PR, and, after the PR exists, the writes of item 7.5 (`gh label create`, `gh issue create`, and `gh pr edit` of the defects section), to `self` and the `--related` repos only. The owner granted this by choosing the "to PR" mode.
 - **Never** switch branches, touch `<base>` or `@@PROD_BRANCH@@`, or change other worktrees.
 - **Never** use AskUserQuestion. Nobody can answer it.
 - **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue".
@@ -41,7 +41,7 @@ You run **unattended** (headless `claude -p`, nobody watching) inside a dedicate
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>` and the optional `--resume`.
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>` and the optional `--resume`. When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
@@ -91,6 +91,7 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
    - If its review loop (with the lint run after it) or its test review changed a file, run the full test command once (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") as a regression gate. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "@@PLAN_VERIFY@@" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: run it again after that round.
    - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree).
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
+   - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see that section). It is not an open item and not a "deferred" item.
    - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision**. Otherwise status `VERIFIED`.
 
 **Failure budget:** each phase gets at most 2 fix-and-retry rounds beyond the skills' own loops. Then set `FAILED: <phase>` with a diagnosis and end the session.
@@ -99,7 +100,29 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 
 When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`. Add a `## Questions` section with each question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
 
+A defect of another repo (next section) is never a question of this section.
+
+## Defects in other repos
+
+@@IF MOD_DECISION_SHEET@@
+A finding of any phase (verify, the browser test, the decision sheet's Codex review) whose cause is in another repo is not fixed or worked around here. "Another repo" means: the wrong behavior comes from code, data or an API answer that this repo does not own, and a change here would only hide it. Write it as one line under `## Defects in other repos` in the report, and continue the run:
+
+    - D<n>. <owner/repo | unclear (<owner/repo>, <owner/repo>) | no list> — <one line> — source: <verify F<n> | browser test | decision sheet (Codex)> — evidence: <file:line, request and answer> — ticket: open
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+A finding of any phase (verify, the browser test) whose cause is in another repo is not fixed or worked around here. "Another repo" means: the wrong behavior comes from code, data or an API answer that this repo does not own, and a change here would only hide it. Write it as one line under `## Defects in other repos` in the report, and continue the run:
+
+    - D<n>. <owner/repo | unclear (<owner/repo>, <owner/repo>) | no list> — <one line> — source: <verify F<n> | browser test> — evidence: <file:line, request and answer> — ticket: open
+@@END@@
+
+- **The target.** The one `related[].repo` of the `--related` file that owns the cause (by its project name, its short name or its repo name, and the evidence). Two or more candidates, or none of the list → `unclear (<candidates>)`. No `--related` file → `no list`.
+- Such a defect is never a `NEEDS DECISION` question and never a verify "deferred" item. The owner decided already: it becomes a ticket.
+- **Redaction.** A `D<n>` line, a ticket title, a ticket body and a `failed (<reason>)` text hold no header value except `Content-Type`, no cookie, token, key or password value, no URL query string, and no real person's name or address. Write such a value as `<redacted>`. Cut an error text to 160 characters.
+- Only "to PR" mode opens tickets (item 7.5). The other modes write what they would open (below).
+
 ## If `--stop-after=verify`
+
+Before the "Take over" text: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target.
 
 Set status `VERIFIED — AWAITING REVIEW`, then append and end the session:
 
@@ -164,7 +187,8 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 **commit mode:**
 
 1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool: a summary of the change, the plan file, the verification table and the test results. No AI attribution.
-2. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
+2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5).
+3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
 
 ```markdown
 ## Hand-off
@@ -189,7 +213,15 @@ After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/
    - Its browser-test gate can stop the ship with `BLOCKED — browser test (<reason>)` and no PR. Copy the reason under `## Diagnosis`: the test did not run, it has no report page, or the PR body does not link it.
 @@END@@
 @@END@@
-8. On `PR OPEN`, append and end the session:
+7.5. **Tickets** — after item 7 reached `PR OPEN`, before item 8, when the report has `D<n>` lines. This is the one path for every issue a run opens. When `/skill-5-ship` stopped with `BLOCKED` and no PR, skip this item: the `D<n>` lines keep their state for a later resume, and no PR body block is written.
+   1. **Recovery first.** For each `D<n>` with a Timeline line `ticket creating: D<n> <recorded repo>` and no `ticket opened: D<n>` after it, before any list check, run `gh api repos/<recorded repo>/issues -X GET -f labels=from-pipeline -f state=all -f sort=created -f direction=desc -f per_page=100 --jq '.[] | {url: .html_url, body}'`. An issue whose body has the exact line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->` → take its URL and go to item 7.5.5 for that line (it exists, so it is linked also when the recorded repo left the group or the list is gone). No hit and fewer than 100 rows → the issue was not created: set the line to `ticket: open` (also a line that an earlier resume left at `failed (recovery: …)`) and handle it in item 7.5.2. 100 rows without a hit, or the call fails → `ticket: failed (recovery: <reason>)`, and create nothing for that line.
+   2. **Which lines.** Each `D<n>` whose ticket is `open`, `would open in <repo>` or `failed (…)` (a resume tries again; not a `failed (recovery: …)` line), and that has no Timeline line `ticket opened: D<n>`. Check the target against the `--related` file of now, only for a new create: no file → `ticket: none (no list)`; a repo that is not `self` and not in `related[]` → `unclear (<that repo>)`. The repo of the ticket is the target, or `self` for `unclear`.
+   3. **Labels.** `gh label create from-pipeline --repo <repo> --color 5319E7 --description "Opened by a pipeline run"`, and for `unclear` also `gh label create needs-triage --repo <repo> --color D93F0B --description "A pipeline run could not tell which repo has the defect"`. Never `--force`. An "already exists" error is fine. Any other error → `ticket: failed (label: <reason>)` and no issue; go to the next line.
+   4. **Create.** Write the body with the Write tool to `<report dir>/<slug>-ticket-D<n>.md`, after the redaction rule: what is wrong, the evidence, how the run found it, for `unclear` the candidate repos, then `Source PR: <PR url>` and the line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->`. Add the Timeline line `ticket creating: D<n> <repo>`. Run `gh issue create --repo <repo> --title '<one line>' --label from-pipeline [--label needs-triage] --body-file <abs path>`; its output is the issue URL. Put the title in single quotes, and write it without `'`, backticks or `$` (the shell reads them in a title, and a headless run refuses the command). A failure → `ticket: failed (<redacted first line of the error>)`; the run goes on.
+   5. **Record.** Write `ticket: <url>` on the `D<n>` line and the Timeline line `ticket opened: D<n> <url>`.
+   6. **PR body.** `gh pr view <number> --json body --jq .body` gives the live body. Write it with the Write tool to `<report dir>/<slug>-pr-body-live.md`, with the block `<!-- defects-other-repos:start -->`, `## Defects in other repos` (one line per `D<n>`: the target, the one line, and the ticket link or the reason it has none), `<!-- defects-other-repos:end -->` in place of the old block, or added once at the end. Then `gh pr edit <number> --body-file <abs path>`. A failure of either command → the Timeline line `pr body: defects section not written (<reason>)` and an Open items line; the tickets keep their URLs, and a resume does item 7.5.6 again. Success → the Timeline line `pr body: defects section written`.
+   7. Only `self` and the repos of the `--related` file get a new ticket. A cross-repo defect is not an owner question.
+8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again.
 
 ```markdown
 ## Next — your part
