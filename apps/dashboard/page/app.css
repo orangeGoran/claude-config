@@ -42,15 +42,46 @@
                       50%  { transform:translate3d(-30%, -25%, -50px); opacity:.6; }
                       to   { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; } }
   @media (prefers-reduced-motion: reduce) { .pagetabs.anim .pagetab { animation:none; } }
-  /* one header row: Ship | Stats, the ⋯ menu, Code, the Plan · PR switch, the open-plan tabs, then the status on the right.
-     The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds the open-plan tabs */
+  /* one header row of Shipyard: Ship | Stats, the ⋯ menu, Code, the project picker, the Plan · PR switch, the open-plan
+     tabs, then the status on the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
+     the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
   /* the Plan / Files switch starts at the same x in the header and in the Files changed bar (.rbar):
-     both bars have the same padding and gap, and a left group of the same fixed width (--hdl). Its slot (--hdsw)
-     fills the rest of the sidebar width (aside), so the open-plan tabs start at the sidebar's right edge,
-     and stays when the open plan has no PR, so the tabs never move */
-  :root { --asw:calc(400px * var(--fs)); --hdl:calc(200px * var(--fs)); --hdsw:calc(var(--asw) - 14px - var(--hdl) - 20px); }
+     both bars have the same padding and gap, and a left group of the same fixed width (--hdl), so the switch x is fixed
+     by --hdl and does not move when the pick changes. The open-plan tabs start right after the switch, or at the
+     sidebar's right edge when a dragged wider sidebar leaves room (--hdsw > 0; a negative --hdsw counts as 0).
+     The switch stays (greyed) with no plan open or no PR, so the tabs never move */
+  :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); --hdl:calc(380px * var(--fs)); --hdsw:calc(var(--asw) - 14px - var(--hdl) - 20px); }
+  /* a window of 1200 px or less: Code shows only its icon, and the picker is narrower */
+  @media (max-width:1200px) {
+    :root { --scw:calc(128px * var(--fs)); --hdl:calc(310px * var(--fs)); }
+    .mainhd .hdlbl { display:none; }
+  }
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:var(--hdl); flex-shrink:0; white-space:nowrap; }
+  /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */
+  .scopebox { width:var(--scw); flex-shrink:0; display:flex; min-width:0; }
+  .scopebox #scopeBtn { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
+  .scopebox.on #scopeBtn { border-color:var(--accent); border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scopebox #scopeBtn .ppill { font-size:calc(11px * var(--fs)); }
+  .scopebox #scopeClr { flex-shrink:0; padding:2px 7px; border-left:0; border-color:var(--accent);
+                        border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scopebox #scopeClr[hidden] { display:none; }
+  /* the picker menu: a filter box, then client names, groups and projects in sidebar order */
+  .scopemenu { min-width:calc(280px * var(--fs)); max-height:70vh; }
+  .scopemenu:popover-open { overflow:hidden; }
+  .scopemenu .scopeq { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:6px;
+                       padding:5px 8px; margin:0 0 4px; font-size:calc(13px * var(--fs)); }
+  .scopemenu .scoperows { overflow-y:auto; display:flex; flex-direction:column; gap:1px; min-height:0; }
+  .scopemenu .scopecl { font-size:calc(11px * var(--fs)); color:var(--dim); text-transform:uppercase; letter-spacing:.04em; padding:6px 10px 2px; }
+  .scopemenu .scoperow { display:flex; align-items:center; gap:6px; text-align:left; border:0; background:none; border-radius:6px;
+                         padding:5px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); cursor:pointer; }
+  .scopemenu .scoperow:hover, .scopemenu .scoperow:focus-visible { background:var(--sel); outline:none; }
+  .scopemenu .scoperow.ind { padding-left:28px; }
+  .scopemenu .scoperow.cur { color:var(--accent); }
+  .scopemenu .scopeck { width:1em; flex-shrink:0; }
+  .scopemenu .scopen { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .scopemenu .scoperepos { font-size:calc(11px * var(--fs)); }
+  .scopemenu .scopecnt { margin-left:auto; display:flex; gap:4px; }
   #hdtabs { flex-shrink:0; white-space:nowrap; min-width:var(--hdsw); display:flex; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
   .mainhd .hright > * { white-space:nowrap; }
@@ -564,6 +595,8 @@
   .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:var(--hdl) auto minmax(0,1fr) max-content;
           align-items:center; gap:10px; padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-shrink:0; }
   .rbar { min-height:calc(40px * var(--fs)); }
+  /* a narrow window: the left group gives up its fixed width (--hdl), as in the header, so the bar fits the window */
+  @media (max-width:600px) { .rbar { grid-template-columns:minmax(0,auto) auto minmax(0,1fr) max-content; } }
   .rbar .rsw { display:flex; justify-self:start; }
   #hdtabs .prtabs.off button { opacity:.55; cursor:default; }
   .rbar .rleft { display:flex; align-items:center; gap:4px; min-width:0; }
@@ -1181,6 +1214,10 @@
   .stabx { color:var(--dim); border-radius:5px; padding:1px 6px; }
   .stabx:hover { color:var(--fg); background:var(--sel); }
   body.review #stabs { display:none; }
+  /* the open tabs that the project picker hides: one button at the end of the strip brings them back */
+  .stabmore { flex-shrink:0; border:1px dashed var(--line); border-radius:7px; background:none; color:var(--dim);
+              font-size:calc(12px * var(--fs)); padding:2px 8px; cursor:pointer; white-space:nowrap; }
+  .stabmore:hover { color:var(--fg); background:var(--hover); }
   /* the ⌘K palette: a panel like the chat's / menu, centered at the top */
   .palette { position:fixed; top:12vh; left:50%; transform:translateX(-50%); z-index:60; width:min(1100px, 94vw);
              background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 18px 60px rgba(0,0,0,.45);
