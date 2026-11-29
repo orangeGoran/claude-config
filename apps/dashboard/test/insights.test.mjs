@@ -760,6 +760,31 @@ test('planCounts: open, parent and done plan files; missing folders give 0', () 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('planCounts: a file is read again only when its size or change time changed; a removed file leaves the cache', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'insights-counts-cache-'));
+  try {
+    const plansDir = path.join(dir, '.plans'), doneDir = path.join(plansDir, 'done'), cache = new Map();
+    mkdirSync(plansDir, { recursive: true });
+    const a = path.join(plansDir, 'a.md'), b = path.join(plansDir, 'b.md');
+    writeFileSync(a, '# Plan: A\n\n## Goal\n');
+    writeFileSync(b, '# Plan: B\n\n## Goal\n');
+    assert.deepEqual(planCounts({ plansDir, doneDir }, cache), { open: 2, parent: 0, done: 0 });
+    // an unchanged file keeps its last answer: a cache entry set by hand to "parent" counts, so the file was not read
+    cache.get(plansDir).get('a.md').parent = true;
+    assert.deepEqual(planCounts({ plansDir, doneDir }, cache), { open: 2, parent: 1, done: 0 });
+    // an edit that makes b a parent plan (new size) is read again, though the folder has the same files
+    writeFileSync(b, '# Demo work\n\n> **Master plan.** No steps.\n\n## Plans\n');
+    assert.deepEqual(planCounts({ plansDir, doneDir }, cache), { open: 2, parent: 2, done: 0 });
+    // an edit with the same size and a new change time is read again too
+    writeFileSync(a, '# Plan: Z\n\n## Goal\n');
+    utimesSync(a, new Date(2026, 0, 1), new Date(2026, 0, 1));
+    assert.deepEqual(planCounts({ plansDir, doneDir }, cache), { open: 2, parent: 1, done: 0 });
+    rmSync(b);
+    assert.deepEqual(planCounts({ plansDir, doneDir }, cache), { open: 1, parent: 0, done: 0 });
+    assert.deepEqual([...cache.get(plansDir).keys()], ['a.md'], 'the removed file left the cache');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('insightsRuns: v 1 lines only, the page fields only, newest first by launched or ended', () => {
   const src = { logSize: 1, logMtimeMs: 1, reportSize: null, reportMtimeMs: null };
   const ledger = new Map([

@@ -180,18 +180,32 @@ const mdFiles = (dir) => {
   catch { return []; }
 };
 
+// plansDir -> Map(file name -> { mtimeMs, size, parent }): the isParentPlan() answer of each open plan file
+const parentCache = new Map();
+
 /**
  * Counts the plan files of one project. `open` is the number of `*.md` files in `plansDir`,
  * `parent` the number of those that isParentPlan() matches (a file that cannot be read is not a
  * parent), `done` the number of `*.md` files in `doneDir`. A missing folder gives 0.
- * Returns `{ open, parent, done }`.
+ * A file is read again only when its size or change time changed since the last call (`cache`);
+ * the others take their last answer. Returns `{ open, parent, done }`.
  */
-export function planCounts({ plansDir, doneDir }) {
+export function planCounts({ plansDir, doneDir }, cache = parentCache) {
   const open = plansDir ? mdFiles(plansDir) : [];
+  const old = cache.get(plansDir) || new Map(), now = new Map();
   let parent = 0;
   for (const n of open) {
-    try { if (isParentPlan(readFileSync(path.join(plansDir, n), 'utf8'))) parent++; } catch {}
+    const f = path.join(plansDir, n);
+    try {
+      const st = statSync(f), o = old.get(n);
+      const e = o && o.mtimeMs === st.mtimeMs && o.size === st.size ? o
+        : { mtimeMs: st.mtimeMs, size: st.size, parent: isParentPlan(readFileSync(f, 'utf8')) };
+      now.set(n, e);
+      if (e.parent) parent++;
+    } catch {}
   }
+  // only the files that are in the folder now: a removed file leaves the cache
+  if (plansDir) cache.set(plansDir, now);
   return { open: open.length, parent, done: doneDir ? mdFiles(doneDir).length : 0 };
 }
 

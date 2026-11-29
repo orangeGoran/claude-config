@@ -2052,7 +2052,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insPick, insPrevious, insMedian, insKpis, insWeekStart, insWeeks, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle };')();
+    'return { pageFromUrl, insDate, insPick, insPrevious, insMedian, insKpis, insWeekStart, insWeeks, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -2176,6 +2176,27 @@ test('the page: the saved filter and the project chips (insFilter, insOff, insTo
   assert.deepEqual(m.insToggle(['demo-web'], names, 'demo-web'), [], 'a second click turns it on');
   assert.deepEqual(m.insToggle(['demo-api', 'demo-web'], names, 'gone-demo'), ['demo-api', 'demo-web'], 'the last chip that is on stays on');
   assert.deepEqual(m.insToggle(['removed-demo'], names, 'demo-api'), ['demo-api'], 'an old name is dropped');
+});
+
+test('the page: a project that is only in the run log gets a hue that no registered project has (insFreeHue, insLook)', async () => {
+  const m = await insMath();
+  const page = await (await get('/')).text();
+  const projHues = JSON.parse(/const PROJ_HUES = (\[[^\]]*\])/.exec(page)[1]);
+  assert.deepEqual(m.INS_EXTRA_HUES.slice(0, projHues.length), projHues, 'the list starts with the six project hues');
+  assert.equal(new Set(m.INS_EXTRA_HUES).size, m.INS_EXTRA_HUES.length, 'no hue twice');
+  // 2 registered projects: the first run-log-only project takes the third project hue
+  assert.equal(m.insFreeHue([205, 320], 0), 25);
+  // 7 registered projects use all six hues (the 7th repeats 205): the run-log-only ones get hues between them
+  const six = projHues;
+  assert.equal(m.insFreeHue([...six, 205], 0), 185);
+  assert.equal(m.insFreeHue([...six, 205], 1), 235);
+  for (let k = 0; k < 8; k++) assert.ok(!six.includes(m.insFreeHue(six, k)), 'run-log-only project ' + k + ' has a hue of its own');
+  // every hue in use: it starts the list again
+  assert.equal(m.insFreeHue(m.INS_EXTRA_HUES, 0), 205);
+  // the page uses it for the run-log-only projects
+  const look = pageBlock(page, 'function insLook(', '\n}\n');
+  assert.match(look, /insFreeHue\(used, i - reg\)/);
+  assert.doesNotMatch(look, /PROJ_HUES\[i %/);
 });
 
 test('the page: insUsd, insMin and insMedian', async () => {

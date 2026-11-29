@@ -5107,6 +5107,17 @@ function insToggle(off, names, name) {
   if (o.includes(name)) return o.filter((n) => n !== name);
   return names.filter((n) => !o.includes(n)).length > 1 ? [...o, name] : o;
 }
+// the hues for projects that are only in the run log: PROJ_HUES (a copy: this block runs alone in the tests), then hues between them (no red, yellow or green)
+const INS_EXTRA_HUES = [205, 320, 25, 170, 265, 290, 185, 235, 340, 305, 250, 220, 275, 195];
+/**
+ * Gives the hue of the k-th project that is only in the run log (k from 0). `used` holds the hues of the registered projects.
+ * It takes the k-th hue of INS_EXTRA_HUES that no registered project has. When all are in use, it starts again at the first free one.
+ */
+function insFreeHue(used, k) {
+  const free = INS_EXTRA_HUES.filter((h) => !used.includes(h));
+  const list = free.length ? free : INS_EXTRA_HUES;
+  return list[k % list.length];
+}
 // --- end insights math ---
 // --- Board: every plan of every project in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
@@ -6222,10 +6233,12 @@ function insNames() {
   for (const r of insData.runs) if (!names.includes(r.project)) names.push(r.project);
   return names;
 }
-// the project colour: projLook() for a registered project; a run-log-only project gets the next hue after them
+// the project colour: projLook() for a registered project; a run-log-only project gets a hue that no registered project has
 function insLook(name, names) {
   const reg = (insData.projects || []).length, i = names.indexOf(name);
-  return i < reg ? projLook(name).style : '--ph:' + PROJ_HUES[i % PROJ_HUES.length];
+  if (i < reg) return projLook(name).style;
+  const used = names.slice(0, reg).map((n) => /--ph:(\d+)/.exec(projLook(n).style)).filter(Boolean).map((m) => +m[1]);
+  return '--ph:' + insFreeHue(used, i - reg);
 }
 const insEmpty = '<p class="dim insnone">No runs in this period.</p>';
 const insDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
