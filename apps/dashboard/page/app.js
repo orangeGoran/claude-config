@@ -1477,6 +1477,11 @@ function chatTabsHtml(tabs, on, busy) {
       ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? 'run ' : 'copy ') + id.slice(0, 8)) + '</button>';
   }).join('');
 }
+// Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
+function tabsTitlesOnly(was, now) {
+  const noTitles = (h) => String(h || '').replace(/ title="[^"]*"/g, '');
+  return !!was && was !== now && noTitles(was) === noTitles(now);
+}
 const chatTime = (at) => at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 // the hover time of an answer, a tool or a note: seconds, and the day only when it is not today
 const clock = (at) => {
@@ -1529,9 +1534,17 @@ function chatState(st) {
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
   const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy);
-  // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip
+  // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
+  // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
   const T = byId('ctabs');
-  if (T.dataset.html !== tabsHtml) { T.dataset.html = tabsHtml; T.innerHTML = tabsHtml; }
+  if (T.dataset.html !== tabsHtml) {
+    if (tabsTitlesOnly(T.dataset.html, tabsHtml)) {
+      const fresh = document.createElement('div');
+      fresh.innerHTML = tabsHtml;
+      fresh.querySelectorAll('.ctab').forEach((b, i) => { const old = T.children[i]; if (old && old.title !== b.title) old.title = b.title; });
+    } else T.innerHTML = tabsHtml;
+    T.dataset.html = tabsHtml;
+  }
   T.hidden = !tabsHtml;
   byId('cfork').disabled = !!st.fork;
   byId('cgo').textContent = st.busy ? 'Queue' : 'Send';

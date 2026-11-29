@@ -7,6 +7,7 @@ internal: |
   New POST /api/chat/switch { project, slug, id } -> { ok: true } or { ok: false, output } (busy, or the id is not a tab); same loopback, cross-site and bad-request guards as the other /api/chat/* routes.
   GET /api/chat and the chat state event get a new field tabs: [{ id, kind: 'run' | 'copy', at, last }]. A session with no transcript file gets no tab. `last` (your last message, max 120 characters) is cached per transcript on size + mtime (tabLastCache, 100 entries).
   ask/<slug>.json gets an optional bases map (copy id -> base id), written when a fork lands and when you switch away from a VS Code copy. A switch to the run tab of a root chat pins the root session, so the next message resumes it.
-  The page drops the #cnew button (POST /api/chat/new still works) and paints #ctabs with chatTabsHtml().
+  The run tab is the latest run session that is not a VS Code copy (runSessions: planSessions without the targets of .vscode-copies.json); with no tab picked the chat opens that session or its newer VS Code copy (defaultSession). A switch pins the picked session with at (the click time); followVscodeCopy follows only a copy that changed after it. The tab text reads the end of the transcript (256 KB, more when needed), not through the shared transcript cache.
+  The page drops the #cnew button (POST /api/chat/new still works) and paints #ctabs with chatTabsHtml(); when only the tooltips change it updates the titles and keeps the buttons. The Fork button is an icon.
 customer:
   en: When you fork a chat, the chat panel now shows a tab for the run's session and a tab for each copy. Click a tab to go back to that conversation and continue it. The run's tab replaces the New chat button.

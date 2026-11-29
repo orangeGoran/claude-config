@@ -935,7 +935,11 @@ test("the chat continues the plan's session live: history, permission prompts, s
   assert.deepEqual([st.fork, st.session], [false, 'ses-mine']);
   // switch to the copy: the panel shows it, and the next message continues it, not a new fork
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-copy' }), { ok: true });
-  assert.deepEqual((await chat()).current, { id: 'ses-copy', base: 'ses-mine', copy: true });
+  // the pin keeps the time of the click (at): a VS Code copy older than the click is not followed
+  const pin = (c) => c && { id: c.id, base: c.base, copy: c.copy };
+  st = await chat();
+  assert.deepEqual(pin(st.current), { id: 'ses-copy', base: 'ses-mine', copy: true });
+  assert.ok(Math.abs(st.current.at - Date.now()) < 10000, 'at is the time of the click');
   assert.equal((await history()).session, 'ses-copy');
   assert.deepEqual(await send({ text: 'back in the copy' }), { ok: true });
   await until(async () => (await history()).items.some((i) => i.text === 'answer: back in the copy'), 'the answer in the copy');
@@ -956,14 +960,14 @@ test("the chat continues the plan's session live: history, permission prompts, s
   // back to the run tab: the copy is still not a run session
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
   st = await chat();
-  assert.deepEqual([st.session, st.current], ['ses-mine', null]);
+  assert.deepEqual([st.session, pin(st.current)], ['ses-mine', { id: 'ses-mine', base: 'ses-mine', copy: false }]);
   assert.deepEqual((await onlyPlan()).sessions.map((s) => s.id), ['ses-mine']);
   // a switch to another tab cancels a pending Fork, and the copy's base comes from bases
   writeFileSync(askFile, JSON.stringify({ ...ask(), bases: { 'ses-copy': 'ses-other' } }));
   assert.deepEqual(await post('/api/chat/fork', who), { ok: true });
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-copy' }), { ok: true });
   st = await chat();
-  assert.deepEqual([st.fork, st.current], [false, { id: 'ses-copy', base: 'ses-other', copy: true }]);
+  assert.deepEqual([st.fork, pin(st.current)], [false, { id: 'ses-copy', base: 'ses-other', copy: true }]);
   writeFileSync(askFile, JSON.stringify({ ...ask(), bases: { 'ses-copy': 'ses-mine' } }));
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
   // a copy with no transcript gets no tab, and an id that is not a tab is refused
@@ -976,7 +980,7 @@ test("the chat continues the plan's session live: history, permission prompts, s
   writeFileSync(askFile, JSON.stringify({ ...ask(), current: { id: 'ses-gone', base: 'ses-mine', copy: true } }));
   assert.deepEqual((await chat()).tabs.map((t) => t.id), ['ses-mine', 'ses-copy']);
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
-  assert.equal((await chat()).current, null);
+  assert.deepEqual(pin((await chat()).current), { id: 'ses-mine', base: 'ses-mine', copy: false });
   writeFileSync(askFile, JSON.stringify({ ...ask(), copies: ask().copies.filter((id) => id !== 'ses-gone') }));
 });
 
@@ -1115,12 +1119,15 @@ test("a root chat's run tab resumes its own session", async () => {
   try {
     assert.deepEqual((await chat()).tabs.map((t) => [t.id, t.kind]), [['ses-root', 'run'], ['ses-rootcopy', 'copy']]);
     assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-root' }), { ok: true });
-    assert.deepEqual((await chat()).current, { id: 'ses-root', base: 'ses-root', copy: false }, 'pinned, so the next message resumes it');
+    assert.deepEqual({ ...(await chat()).current, at: 0 }, { id: 'ses-root', base: 'ses-root', copy: false, at: 0 }, 'pinned, so the next message resumes it');
     assert.deepEqual(await post('/api/chat/send', { ...who, text: 'home again' }), { ok: true });
     await until(async () => (await history()).items.some((i) => i.text === 'answer: home again'), 'the answer');
     await until(async () => !(await chat()).busy, 'the end of the turn');
     assert.match(spawns().at(-1), /--resume ses-root$/);
   } finally {
+    // a failed assertion can leave the fake claude busy, and New chat refuses a busy chat
+    await post('/api/chat/stop', who);
+    for (let i = 0; i < 100 && (await chat()).busy; i++) await sleep(100);
     await post('/api/chat/new', who);
     for (const f of files) rmSync(f, { force: true });
   }
@@ -1154,9 +1161,68 @@ test('a fork of a VS Code copy keeps the copy it came from as a tab', async () =
     assert.equal(tab.last, text.slice(0, 120));
     assert.equal(tab.at, statSync(path.join(transcripts, 'ses-copy.jsonl')).mtimeMs, 'at is the transcript mtime');
   } finally {
+    await post('/api/chat/stop', who);
+    for (let i = 0; i < 100 && (await chat()).busy; i++) await sleep(100);
     await post('/api/chat/new', who);
     writeFileSync(askFile, saved);
     rmSync(vsc, { force: true });
+  }
+});
+
+test('a pipeline run continued in VS Code: the run tab is the run session, and a click on it stays there', async () => {
+  const root = path.join(tmp, 'vscpipe'), slug = '20261129-000000-vsc-pipe', q = 'project=vscpipe&slug=' + slug;
+  const who = { project: 'vscpipe', slug };
+  const wt = path.join(tmp, 'worktrees', 'vscpipe', slug);
+  const dir = path.join(home, '.claude', 'projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# VS Code pipe\n');
+  const you = (text) => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, timestamp: '2026-11-29T10:00:00Z' }) + '\n';
+  const run = path.join(dir, 'ses-run.jsonl'), vsc = path.join(dir, 'ses-vsc.jsonl');
+  writeFileSync(run, you('run the plan'));
+  // a long copy: its last message is far before the end, so the tab text reads more than the end
+  const filler = (JSON.stringify({ type: 'progress', data: 'x'.repeat(1000) }) + '\n').repeat(300);
+  writeFileSync(vsc, you('go on in vs code') + filler);
+  const old = new Date(Date.now() - 120000), mid = new Date(Date.now() - 60000);
+  utimesSync(run, old, old);
+  utimesSync(vsc, mid, mid);
+  writeFileSync(path.join(dir, '.vscode-copies.json'), JSON.stringify({ 'ses-run': 'ses-vsc' }));
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'vscpipe', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  const askFile = path.join(home, '.claude', 'pipeline-dashboard', 'state', 'vscpipe', 'ask', slug + '.json');
+  const chat = async () => (await get('/api/chat?' + q)).json();
+  try {
+    let st = await chat();
+    // no tab picked: the chat opens the VS Code copy, as before, and the run session has the run tab
+    assert.equal(st.latest, 'ses-vsc');
+    assert.equal(st.session, 'ses-vsc');
+    assert.deepEqual(st.tabs.map((t) => [t.id, t.kind]), [['ses-run', 'run'], ['ses-vsc', 'copy']]);
+    assert.equal(st.tabs[1].last, 'go on in vs code', 'found before the last 256 KB');
+    assert.equal(st.tabs[0].last, 'run the plan');
+    // a click on the run tab stays on the run session, though its VS Code copy is newer
+    assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-run' }), { ok: true });
+    st = await chat();
+    assert.equal(st.current.id, 'ses-run');
+    assert.equal(st.session, 'ses-run');
+    assert.deepEqual(st.tabs.map((t) => [t.id, t.kind]), [['ses-run', 'run'], ['ses-vsc', 'copy']], 'the copy keeps its tab');
+    assert.equal(JSON.parse(readFileSync(askFile, 'utf8')).bases['ses-vsc'], 'ses-run');
+    // back to the copy, then to the run again: the run tab still wins
+    assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-vsc' }), { ok: true });
+    assert.equal((await chat()).current.id, 'ses-vsc');
+    assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-run' }), { ok: true });
+    assert.equal((await chat()).current.id, 'ses-run');
+    // you go on in the VS Code copy after the click: the chat follows it again
+    const later = new Date(Date.now() + 60000);
+    utimesSync(vsc, later, later);
+    assert.equal((await chat()).current.id, 'ses-vsc');
+  } finally {
+    writeFileSync(reg, was);
+    rmSync(askFile, { force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2879,6 +2945,19 @@ test("the page: the chat's session tabs", () => {
   const busy = chatTabsHtml([run, copy], 'ses-copy', true).match(/<button[^>]*>/g);
   assert.ok(busy.length === 2 && busy.every((b) => / disabled/.test(b)), 'busy disables every tab');
   assert.doesNotMatch(src, /id="cnew"/);
+  // during a turn only the open tab's last change time moves: the buttons stay, only the titles change
+  const t = src.match(/^function tabsTitlesOnly\(was, now\) \{[\s\S]*?\n\}$/m);
+  assert.ok(t, 'app.js has tabsTitlesOnly');
+  const tabsTitlesOnly = new Function(t[0] + '\nreturn tabsTitlesOnly;')();
+  const later = chatTabsHtml([run, { ...copy, at: 60000 }], 'ses-copy', true);
+  const busyHtml = chatTabsHtml([run, copy], 'ses-copy', true);
+  assert.notEqual(later, busyHtml);
+  assert.equal(tabsTitlesOnly(busyHtml, later), true, 'a new time: titles only');
+  assert.equal(tabsTitlesOnly(busyHtml, chatTabsHtml([run, copy], 'ses-mine', true)), false, 'another open tab: a new row');
+  assert.equal(tabsTitlesOnly(busyHtml, html), false, 'the end of the turn enables the tabs: a new row');
+  assert.equal(tabsTitlesOnly(undefined, busyHtml), false, 'the first paint');
+  assert.equal(tabsTitlesOnly(busyHtml, busyHtml), false);
+  assert.match(src, /if \(tabsTitlesOnly\(T\.dataset\.html, tabsHtml\)\)/, 'chatState uses it');
 });
 
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
