@@ -63,6 +63,12 @@ const dir = process.env.FAKE_DIR, a = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'gh.log'), a.join(' ') + '\\n');
 const has = (f) => fs.existsSync(path.join(dir, f));
 if (a[0] === 'repo' && a[1] === 'view') { process.stdout.write('acme-co\\n'); process.exit(0); }
+// the open PR list of the repo (old upgrade PRs): open.json, or none
+if (a[0] === 'api' && a[1] === '--paginate') {
+  if (has('fail-open-list')) { process.stderr.write('open list failed'); process.exit(1); }
+  process.stdout.write(has('open.json') ? fs.readFileSync(path.join(dir, 'open.json')) : '[]'); process.exit(0);
+}
+if (a[0] === 'pr' && a[1] === 'close') { process.exit(has('fail-close') ? 1 : 0); }
 if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   if (has('fail-list')) { process.stderr.write(process.env.FAKE_GH_STDERR || 'list failed'); process.exit(1); }
   process.stdout.write(has('list.json') ? fs.readFileSync(path.join(dir, 'list.json')) : '[]'); process.exit(0);
@@ -905,6 +911,58 @@ test('a PR for a newer hash names the older upgrade PR, also after a failed run 
     assert.deepEqual(status(t).replaces, { number: 40, hash: '0123456789abcdef' });
     assert.equal(up(t, ['--no-push']).status, 0);
     assert.match(read(names(t).body), /- \[ \] This PR replaces upgrade PR #40 \(template hash `0123456789abcdef`\): close #40 without a merge\./);
+  } finally { done(t); }
+});
+
+// an open PR of the fake repo: head branch, number; fork = the head branch lives in another repo
+const openPr = (number, ref, fork = false) => ({ number, html_url: `https://github.com/acme-co/acme-api/pull/${number}`,
+  head: { ref, repo: { full_name: fork ? 'someone/acme-api' : 'acme-co/acme-api' } }, base: { repo: { full_name: 'acme-co/acme-api' } } });
+
+test('the run closes the older open upgrade PRs after the new PR opens, and names them in its body', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    touch(t, 'open.json', JSON.stringify([
+      openPr(25, 'auto/bootstrap-upgrade-50500d60ffba8a40'),
+      openPr(30, 'auto/bootstrap-upgrade-0123456789abcdef'),
+      openPr(31, 'feature/bootstrap-upgrade-notes'),                // a person's PR
+      openPr(32, 'auto/bootstrap-upgrade-fedcba9876543210', true),  // the same name from a fork
+      openPr(33, n.branch),                                          // this hash: never closed
+    ]));
+    const r = up(t);
+    assert.equal(r.status, 0, r.stderr);
+    const log = ghLog(t).split('\n');
+    const closed = log.filter((l) => l.startsWith('pr close')).map((l) => l.split(' ')[2]);
+    assert.deepEqual(closed, ['25', '30']);
+    assert.ok(log.find((l) => l.startsWith('pr close 25')).includes('--comment Replaced by #41'));
+    assert.ok(log.findIndex((l) => l.startsWith('pr create')) < log.findIndex((l) => l.startsWith('pr close')), 'close only after the new PR exists');
+    const body = read(path.join(t.dir, 'created-body.md'));
+    assert.match(body, /It replaces the older upgrade PRs #25 \(`50500d60ffba8a40`\), #30 \(`0123456789abcdef`\): the run closes them/);
+    assert.ok(!/close #\d+ without a merge\./.test(body), 'no owner checkbox when the run closes them itself');
+    assert.equal(status(t).state, 'pr');
+    assert.equal(status(t).error, null);
+  } finally { done(t); }
+});
+
+test('an older upgrade PR is also closed when the PR for this hash is already open', () => {
+  const t = setup();
+  try {
+    touch(t, 'list.json', JSON.stringify([{ number: 41, html_url: 'https://github.com/acme-co/acme-api/pull/41', state: 'open', merged_at: null }]));
+    touch(t, 'open.json', JSON.stringify([openPr(25, 'auto/bootstrap-upgrade-50500d60ffba8a40')]));
+    assert.equal(up(t).status, 0);
+    assert.ok(ghLog(t).includes('pr close 25 --comment Replaced by #41'));
+    assert.ok(!ghLog(t).includes('pr create'));
+  } finally { done(t); }
+});
+
+test('an older upgrade PR that gh cannot close becomes a note, and the run still ends with its PR', () => {
+  const t = setup();
+  try {
+    touch(t, 'open.json', JSON.stringify([openPr(25, 'auto/bootstrap-upgrade-50500d60ffba8a40')]));
+    touch(t, 'fail-close', '');
+    assert.equal(up(t).status, 0);
+    assert.equal(status(t).state, 'pr');
+    assert.match(status(t).error, /close the older upgrade PR #25 by hand/);
   } finally { done(t); }
 });
 

@@ -19,6 +19,7 @@ When `$ARGUMENTS` has `--unattended <task.json>`, `scripts/upgrade-run.mjs` runs
 - **Never** write under `~/.claude` with Edit or Write (Claude Code refuses). `register.mjs` prints shell commands with a backup; run them only after the owner says yes.
 - **Never** replace an existing file without showing its diff and getting a yes for that file.
 - Never invent a command, a field or a rule. A command that does not exist yet is "not available yet".
+- After a hand edit of `.claude/bootstrap.json` whose effect is already in the repo files (for example an allow rule removed from both `bootstrap.json` and `settings.json`), run `node $SKILL_DIR/scripts/render.mjs <repo> --rehash`. Without it, the dashboard shows "bootstrap update" again.
 - Ask decision questions one per message, in the owner's format (`## Question N of M`, the facts, one example step by step with real values, Option A (recommended) and Option B, why A; ASD-STE100; end with "Please reply with A or B"). Do not use the AskUserQuestion popup for them.
 - Run shell commands bare, one command per call.
 

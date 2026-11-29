@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The "bootstrap update" run now finds the older upgrade PRs that are still open in the project (branches `auto/bootstrap-upgrade-<other hash>`). The new PR names them, and the run closes each one with a "Replaced by #<new>" comment right after the new PR opens. A PR that a person opened, or one from a fork, is never touched. New `render.mjs <repo> --rehash`: after a hand edit of `.claude/bootstrap.json` that the repo files already reflect, it stores the new hash, so the dashboard stops showing "bootstrap update" again after the merge.
+internal: |
+  upgrade-run.mjs: oldUpgradePrs() lists the open PRs (gh api --paginate pulls?state=open) whose head ref matches auto/bootstrap-upgrade-<16 hex>, from the same repo, with another hash; ctx.oldPrs is null with --no-push. finishPr() (publish and the "already open" path) adds the label rule, then closeOldPrs() runs gh pr close <n> --comment; a failed close becomes a note in error. prBody() takes oldPrs: it names them in the TLDR, and the old "close #<n> without a merge" checkbox shows only when oldPrs is null (--no-push). The run report tells a follow-up session to run --rehash after an edit of bootstrap.json. render.mjs --rehash writes only renderHash. SKILL.md and contracts.md describe both. Tests in test/bootstrap-upgrade-run.test.mjs and test/bootstrap-project.test.mjs.
