@@ -315,7 +315,7 @@ test('the tab icon is the Shipyard icon, cut to its square, and the header has n
   assert.ok(fav, 'the page has the favicon link');
   assert.ok(fav[1].startsWith('data:image/svg+xml,'));
   assert.match(decodeURIComponent(fav[1].slice('data:image/svg+xml,'.length)), /viewBox="100 100 824 824"/);
-  assert.match(page, /title="close the open plan">Plans<\/a>/, 'no icon before Plans: Mac apps show none there, and the tab has it');
+  assert.match(page, /<button id="home" class="hdtitle"[^>]*>Plans ▾<\/button>/, 'no icon before Plans: Mac apps show none there, and the tab has it');
 });
 
 test('an answer still arriving shows as Markdown, with no raw marks', async () => {
@@ -1153,8 +1153,8 @@ test('adding a project keeps existing entries and registers the wrapper launcher
 });
 
 // fetch() forbids setting Host, so raw http.request plays the hostile browser here
-const raw = (method, p, headers, data) => new Promise((resolve, reject) => {
-  const r = http.request({ host: '127.0.0.1', port, method, path: p, headers }, (res) => {
+const raw = (method, p, headers, data, toPort = port) => new Promise((resolve, reject) => {
+  const r = http.request({ host: '127.0.0.1', port: toPort, method, path: p, headers }, (res) => {
     res.resume(); res.on('end', () => resolve(res.statusCode));
   });
   r.on('error', reject);
@@ -1621,6 +1621,49 @@ test('the worktrees section lists a worktree a session made, with its PR and the
   } finally { writeFileSync(reg, was); }
 });
 
+test('Files of a run with no PR yet: the worktree against the base of auto-pipeline.sh, read only', async () => {
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const root = path.join(tmp, 'nopr'), origin = path.join(tmp, 'nopr-origin.git'), slug = '20261129-120000-no-pr-yet';
+  const wt = path.join(tmp, 'worktrees', 'nopr', slug);
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'develop');
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nBASE_BRANCH="develop"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# No PR yet\n');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', 'origin', 'develop');
+  git(root, 'worktree', 'add', '-q', '-b', 'auto/' + slug, wt, 'origin/develop');
+  // the run: one commit, one edit not committed, one new file
+  writeFileSync(path.join(wt, 'b.txt'), 'b\n');
+  git(wt, 'add', 'b.txt'); git(wt, 'commit', '-qm', 'step 1');
+  writeFileSync(path.join(wt, 'a.txt'), 'a changed\n');
+  writeFileSync(path.join(wt, 'c.txt'), 'c\n');
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'noprdemo', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const r = await (await get('/api/local?project=noprdemo&slug=' + slug)).json();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.noPr, true);
+    assert.equal(r.base, 'develop', 'the base comes from BASE_BRANCH in auto-pipeline.sh');
+    assert.equal(r.branch, 'auto/' + slug);
+    assert.equal(r.ahead, 1);
+    assert.equal(r.dirty, 2);
+    assert.equal(r.vsPr, '');
+    for (const f of ['a.txt', 'b.txt', 'c.txt']) assert.match(r.vsBase, new RegExp('\\+\\+\\+ b/' + f.replace('.', '\\.')), f + ' is in the diff');
+    // the whole file of a local change is read from the worktree
+    assert.deepEqual(await (await get('/api/local-file?project=noprdemo&slug=' + slug + '&path=a.txt')).json(), { ok: true, text: 'a changed\n' });
+    // nothing to push without a PR
+    const push = await post('/api/local-push', { project: 'noprdemo', slug, head: r.head, sig: r.sig });
+    assert.equal(push.ok, false);
+    assert.match(push.output, /no worktree with an open PR/);
+  } finally { writeFileSync(reg, was); }
+});
+
 test("a plan that names its branch shows that branch's PR, and its worktree leaves the worktrees section", async () => {
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -1887,6 +1930,365 @@ test('/api/state: one build for requests that come together, a result cache, and
     await stop(child);
     rmSync(box, { recursive: true, force: true });
   }
+});
+
+test('/api/insights: the runs and the plan counts, a cache that a run-log change or a POST clears, the access rules and the page routes', async () => {
+  const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-insights-')));
+  let child;
+  try {
+    const insHome = path.join(box, 'home'), insRepo = path.join(box, 'repo'), insPlans = path.join(insRepo, '.plans');
+    mkdirSync(path.join(insHome, '.claude'), { recursive: true });
+    mkdirSync(path.join(insPlans, 'done'), { recursive: true });
+    writeFileSync(path.join(insPlans, 'a.md'), '# Plan: A\n\n- **Parent**: .plans/b-parent.md\n\n## Goal\n');
+    writeFileSync(path.join(insPlans, 'b-parent.md'), '# Demo work\n\n> **Master plan.** No steps.\n\n## Plans\n');
+    writeFileSync(path.join(insPlans, 'done', 'c.md'), '# Plan: C\n');
+    writeFileSync(path.join(insHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
+      projects: [{ name: 'insights-demo', client: 'Test', root: insRepo, plansDir: insPlans, launchers: [] }],
+    }));
+    mkdirSync(path.join(box, 'gh'));
+    const insPort = await freePort(), insQaPort = await freePort();
+    child = spawn(process.execPath, [SCRIPT], {
+      env: { ...process.env, HOME: insHome, DASH_PORT: String(insPort), QA_REPORTS_PORT: String(insQaPort),
+             DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
+             DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',
+             PATH: path.join(ghDir, 'bin') + ':' + process.env.PATH, FAKE_GH_DIR: path.join(box, 'gh') },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let err = '';
+    child.stderr.on('data', (c) => (err += c));
+    const at = (p, init) => fetch(`http://127.0.0.1:${insPort}${p}`, init);
+    let up = false;
+    for (const deadline = Date.now() + 15000; Date.now() < deadline && child.exitCode == null; await sleep(100)) {
+      try { if ((await at('/api/usage')).ok) { up = true; break; } } catch {}
+    }
+    assert.ok(up, 'the insights server answers: ' + err);
+    const read = async () => {
+      const r = await at('/api/insights');
+      assert.equal(r.status, 200);
+      const text = await r.text();
+      return { text, ...JSON.parse(text) };
+    };
+
+    // an empty run log: no runs, the plan counts of the registry entry, no local paths
+    const empty = await read();
+    assert.deepEqual(empty.runs, []);
+    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 } }]);
+    assert.ok(Number.isInteger(empty.build));
+    assert.doesNotMatch(empty.text, /plansDir|"src"/);
+    assert.ok(!empty.text.includes(insHome) && !empty.text.includes(box), 'the body has no local path');
+
+    // runs: the last line of a pair, a project that is only in the run log, an unparsable line skipped
+    const logFile = path.join(insHome, '.claude', 'pipeline-dashboard', 'insights.jsonl');
+    mkdirSync(path.dirname(logFile), { recursive: true });
+    const src = { logSize: 10, logMtimeMs: 1, reportSize: 5, reportMtimeMs: 1 };
+    const line = (project, slug, cost, day) => JSON.stringify({ v: 1, project, slug, src, launched: `2026-11-${day}T10:00:00.000Z`,
+      ended: `2026-11-${day}T11:00:00.000Z`, mode: 'pr', outcome: 'needs-you', status: 'PR OPEN', pr: null, results: 1, cost,
+      costSource: 'total', tokens: null, phases: {}, minutes: 20 }) + '\n';
+    writeFileSync(logFile, line('insights-demo', 'run-one', 1, 20) + line('insights-demo', 'run-one', 2, 20)
+      + line('gone-demo', 'run-two', 3, 22) + '{ not json\n');
+    const full = await read();
+    assert.equal(full.runs.length, 2);
+    assert.equal(full.runs.find((r) => r.slug === 'run-one').cost, 2, 'the last line of the pair');
+    assert.ok(full.runs.some((r) => r.project === 'gone-demo'));
+    assert.ok(full.build > empty.build, 'a new build');
+    assert.doesNotMatch(full.text, /"src"|"tokens"|"costSource"|"status"/);
+
+    // the cache: a new plan file does not show; a new run-log line clears it
+    writeFileSync(path.join(insPlans, 'd.md'), '# Plan: D\n');
+    const cached = await read();
+    assert.equal(cached.build, full.build);
+    assert.equal(cached.projects[0].plans.open, 2);
+    appendFileSync(logFile, line('insights-demo', 'run-three', 4, 24));
+    const grown = await read();
+    assert.ok(grown.build > full.build);
+    assert.equal(grown.projects[0].plans.open, 3);
+    assert.equal(grown.runs.length, 3);
+
+    // a request that is not a GET clears it
+    writeFileSync(path.join(insPlans, 'e.md'), '# Plan: E\n');
+    const meta = await at('/api/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'insights-demo', slug: 'a', status: 'ready' }) });
+    assert.equal(meta.status, 200);
+    const posted = await read();
+    assert.ok(posted.build > grown.build);
+    assert.equal(posted.projects[0].plans.open, 4);
+
+    // access (13A): the same checks as every other route
+    const self = `127.0.0.1:${insPort}`;
+    assert.equal(await raw('GET', '/api/insights', { Host: self, 'Sec-Fetch-Site': 'cross-site' }, undefined, insPort), 403);
+    assert.equal(await raw('GET', '/api/insights', { Host: `evil.example:${insPort}` }, undefined, insPort), 403);
+    assert.equal(await raw('GET', '/api/insights', { Host: self, Origin: 'https://evil.example' }, undefined, insPort), 403);
+    assert.equal(await raw('GET', '/api/insights', { Host: self, 'Sec-Fetch-Site': 'same-origin' }, undefined, insPort), 200);
+
+    // a read error: a folder in place of the run log gives no runs or a clean 500, and the server keeps answering
+    rmSync(logFile);
+    mkdirSync(logFile);
+    const bad = await at('/api/insights');
+    const badText = await bad.text();
+    if (bad.status === 200) assert.deepEqual(JSON.parse(badText).runs, []);
+    else {
+      assert.equal(bad.status, 500);
+      assert.equal(badText, '{"error":"Cannot read the run log or the plan files. See the server log."}');
+    }
+    assert.equal((await at('/api/state')).status, 200);
+    rmSync(logFile, { recursive: true, force: true });
+
+    // the page routes
+    const rootPage = await (await at('/')).text();
+    for (const p of ['/insights', '/dashboard']) {
+      const r = await at(p);
+      assert.equal(r.status, 200, p);
+      assert.match(r.headers.get('content-type'), /^text\/html/);
+      assert.equal(await r.text(), rootPage, p + ' serves the page');
+    }
+    assert.equal((await at('/insightsx')).status, 404);
+  } finally {
+    await stop(child);
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+// the insights math block of the page, run outside the page, with a fixed local "now" and made-up runs
+const insMath = async () => {
+  const page = await (await get('/')).text();
+  return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
+    'return { pageFromUrl, insDate, insPick, insPrevious, insMedian, insKpis, insWeekStart, insWeeks, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
+};
+const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
+const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
+const insRun = (o) => ({ project: 'demo-api', slug: 'run', launched: null, ended: null, mode: 'pr', outcome: 'needs-you',
+  pr: null, results: 1, cost: 1, phases: {}, minutes: 10, ...o });
+
+test('the page: pageFromUrl picks Insights or the Dashboard from the path, the query and the page used last', async () => {
+  const { pageFromUrl } = await insMath();
+  for (const [args, want] of [
+    [['/insights', '', null], 'insights'],
+    [['/dashboard', '', 'insights'], 'dashboard'],
+    [['/', '', null], 'insights'],
+    [['/', '', 'dashboard'], 'dashboard'],
+    [['/', '', 'junk'], 'insights'],
+    [['/', '?sel=demo/x', 'insights'], 'dashboard'],
+    [['/', '?view=board', null], 'dashboard'],
+    [['/insights', '?sel=demo/x', 'dashboard'], 'insights'],
+  ]) assert.equal(pageFromUrl(...args), want, args.join(' '));
+});
+
+test('the page: insPick, insPrevious and insKpis sum the runs of the period', async () => {
+  const m = await insMath();
+  const runs = [
+    insRun({ slug: 'a', launched: daysAgo(2) }),
+    insRun({ slug: 'b', project: 'demo-web', launched: null, ended: daysAgo(10) }),
+    insRun({ slug: 'c', launched: daysAgo(40) }),
+  ];
+  const pick = (o) => m.insPick(runs, { off: [], now: INS_NOW, ...o }).map((r) => r.slug);
+  assert.deepEqual(pick({ days: 7 }), ['a']);
+  assert.deepEqual(pick({ days: 30 }), ['a', 'b'], 'a run with launched null is dated by ended');
+  assert.deepEqual(pick({ days: 0 }), ['a', 'b', 'c']);
+  assert.deepEqual(pick({ days: 0, off: ['demo-web'] }), ['a', 'c']);
+  assert.equal(m.insPrevious(runs, { days: 0, off: [], now: INS_NOW }), null);
+  assert.deepEqual(m.insPrevious(runs, { days: 7, off: [], now: INS_NOW }).map((r) => r.slug), ['b'], 'only the runs 7–14 days old');
+
+  const rs = [
+    insRun({ cost: 3.75, minutes: 30, pr: { number: 7, url: 'https://github.test/o/r/pull/7' } }),
+    insRun({ cost: 1.25, minutes: null, outcome: 'failed' }),
+    insRun({ cost: null, minutes: 12, outcome: 'running' }),
+  ];
+  const k = (tiles) => Object.fromEntries(tiles.map((t) => [t.k, t]));
+  const t = k(m.insKpis(rs, [insRun({ cost: 2.5 })], 30));
+  assert.equal(t.Spend.v, '$5.00');
+  assert.equal(t.Spend.s, '+100% vs the 30 days before');
+  assert.equal(t.Runs.v, '3');
+  assert.equal(t['Median cost per run'].v, '$2.50', 'the null cost is left out');
+  assert.equal(t['Median run time'].v, '21 min');
+  assert.equal(t['Draft PRs opened'].v, '1');
+  assert.equal(t['Failed runs'].v, '1');
+  assert.match(t['Failed runs'].s, /33% of the runs/);
+  assert.match(t['Failed runs'].s, /1 ended without a result/);
+  assert.equal(k(m.insKpis(rs, [], 30)).Spend.s, 'no earlier period');
+  const none = k(m.insKpis([], null, 0));
+  assert.equal(none['Median cost per run'].v, '–');
+  assert.equal(none.Spend.v, '$0.00');
+});
+
+test('the page: insWeekStart and insWeeks give Monday 00:00 local weeks, empty weeks too', async () => {
+  const m = await insMath();
+  assert.equal(m.insWeekStart(new Date(2026, 10, 22, 18, 0).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Sunday');
+  assert.equal(m.insWeekStart(new Date(2026, 10, 16, 0, 30).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Monday 00:30');
+  // across the daylight-saving change of late October (in time zones that have one)
+  const long = m.insWeeks([insRun({ launched: new Date(2026, 9, 14, 12).toISOString() })], INS_NOW);
+  assert.ok(long.length >= 7);
+  for (const w of long) {
+    const d = new Date(w.week);
+    assert.equal(d.getDay(), 1, d.toString());
+    assert.equal(d.getHours(), 0, d.toString());
+    assert.equal(d.getMinutes(), 0, d.toString());
+  }
+  const weeks = m.insWeeks([
+    insRun({ launched: new Date(2026, 10, 4, 12).toISOString(), cost: 1 }),
+    insRun({ launched: new Date(2026, 10, 17, 12).toISOString(), cost: 2 }),
+    insRun({ project: 'demo-web', launched: new Date(2026, 10, 19, 12).toISOString(), cost: 0.5 }),
+    insRun({ project: 'demo-web', launched: new Date(2026, 10, 20, 12).toISOString(), cost: null }),
+  ], INS_NOW);
+  assert.deepEqual(weeks.map((w) => w.week), [2, 9, 16, 23].map((d) => new Date(2026, 10, d).getTime()));
+  assert.equal(weeks[1].runs, 0, 'the empty week 2026-11-09');
+  assert.deepEqual(weeks[2].by, { 'demo-api': 2, 'demo-web': 0.5 });
+  assert.equal(weeks[2].total, 2.5);
+  assert.equal(weeks[2].runs, 3);
+  assert.equal(weeks[3].runs, 0, 'the week of now');
+  assert.deepEqual(m.insWeeks([], INS_NOW), []);
+});
+
+test('the page: insPhases, insProjects and insFunnel', async () => {
+  const m = await insMath();
+  const ph = m.insPhases([
+    insRun({ phases: { implement: { cost: 2, wall: 1, active: 1 }, test: { cost: 1, wall: 1, active: 1 }, verify: { cost: null, wall: 1, active: 1 } } }),
+    insRun({ phases: { implement: { cost: 1, wall: 1, active: 1 } } }),
+  ]);
+  assert.deepEqual(ph, [{ name: 'implement', cost: 3, share: 0.75 }, { name: 'test', cost: 1, share: 0.25 }]);
+
+  const rows = m.insProjects([insRun({ cost: 3 }), insRun({ cost: 1, outcome: 'failed', pr: { number: 2, url: 'https://github.test/o/r/pull/2' } })],
+    ['demo-web', 'demo-api']);
+  assert.deepEqual(rows, [
+    { name: 'demo-api', runs: 2, spend: 4, median: 2, prs: 1, failed: 1 },
+    { name: 'demo-web', runs: 0, spend: 0, median: null, prs: 0, failed: 0 },
+  ]);
+
+  const projects = [{ name: 'demo-api', plans: { open: 5, parent: 1, done: 12 } }, { name: 'demo-web', plans: { open: 2, parent: 0, done: 3 } }];
+  const pr = { number: 1, url: 'https://github.test/o/r/pull/1' };
+  const runs = [insRun({ pr }), insRun({ project: 'demo-web', pr }), insRun({ project: 'demo-web' })];
+  assert.deepEqual(m.insFunnel(projects, runs, []), { open: 6, parent: 1, started: 3, prs: 2, done: 15 });
+  assert.deepEqual(m.insFunnel(projects, runs, ['demo-web']), { open: 4, parent: 1, started: 1, prs: 1, done: 12 });
+});
+
+test('the page: the saved filter and the project chips (insFilter, insOff, insToggle)', async () => {
+  const m = await insMath();
+  assert.deepEqual(m.insFilter(null), { days: 30, off: [] }, 'the default: 30 days, all projects on');
+  assert.deepEqual(m.insFilter('{"days":7,"off":["demo-web",3,null]}'), { days: 7, off: ['demo-web'] });
+  assert.deepEqual(m.insFilter('{"days":0}'), { days: 0, off: [] }, 'All is 0');
+  assert.deepEqual(m.insFilter('{"days":14,"off":"demo-web"}'), { days: 30, off: [] }, 'a bad value falls back');
+  assert.deepEqual(m.insFilter('not json'), { days: 30, off: [] });
+  assert.deepEqual(m.insFilter('null'), { days: 30, off: [] });
+  const names = ['demo-api', 'demo-web', 'gone-demo'];
+  assert.deepEqual(m.insOff(['demo-web', 'removed-demo'], names), ['demo-web'], 'a name that is not a chip is ignored');
+  assert.deepEqual(m.insOff(names, names), [], 'every chip off: all turn on');
+  assert.deepEqual(m.insOff([], []), []);
+  assert.deepEqual(m.insToggle([], names, 'demo-web'), ['demo-web'], 'a click turns a chip off');
+  assert.deepEqual(m.insToggle(['demo-web'], names, 'demo-web'), [], 'a second click turns it on');
+  assert.deepEqual(m.insToggle(['demo-api', 'demo-web'], names, 'gone-demo'), ['demo-api', 'demo-web'], 'the last chip that is on stays on');
+  assert.deepEqual(m.insToggle(['removed-demo'], names, 'demo-api'), ['demo-api'], 'an old name is dropped');
+});
+
+test('the page: a project that is only in the run log gets a hue that no registered project has (insFreeHue, insLook)', async () => {
+  const m = await insMath();
+  const page = await (await get('/')).text();
+  const projHues = JSON.parse(/const PROJ_HUES = (\[[^\]]*\])/.exec(page)[1]);
+  assert.deepEqual(m.INS_EXTRA_HUES.slice(0, projHues.length), projHues, 'the list starts with the six project hues');
+  assert.equal(new Set(m.INS_EXTRA_HUES).size, m.INS_EXTRA_HUES.length, 'no hue twice');
+  // 2 registered projects: the first run-log-only project takes the third project hue
+  assert.equal(m.insFreeHue([205, 320], 0), 25);
+  // 7 registered projects use all six hues (the 7th repeats 205): the run-log-only ones get hues between them
+  const six = projHues;
+  assert.equal(m.insFreeHue([...six, 205], 0), 185);
+  assert.equal(m.insFreeHue([...six, 205], 1), 235);
+  for (let k = 0; k < 8; k++) assert.ok(!six.includes(m.insFreeHue(six, k)), 'run-log-only project ' + k + ' has a hue of its own');
+  // every hue in use: it starts the list again
+  assert.equal(m.insFreeHue(m.INS_EXTRA_HUES, 0), 205);
+  // the page uses it for the run-log-only projects
+  const look = pageBlock(page, 'function insLook(', '\n}\n');
+  assert.match(look, /insFreeHue\(used, i - reg\)/);
+  assert.doesNotMatch(look, /PROJ_HUES\[i %/);
+});
+
+test('the page: insUsd, insMin and insMedian', async () => {
+  const m = await insMath();
+  assert.equal(m.insUsd(0), '$0.00');
+  assert.equal(m.insUsd(3.756), '$3.76');
+  assert.equal(m.insUsd(12.4), '$12');
+  assert.equal(m.insUsd(1234.5), '$1,235');
+  assert.equal(m.insMin(0.5), '<1 min');
+  assert.equal(m.insMin(21), '21 min');
+  assert.equal(m.insMin(75), '1 h 15 min');
+  assert.equal(m.insMin(119.6), '2 h 0 min');
+  assert.equal(m.insMedian([3, null, 1]), 2);
+  assert.equal(m.insMedian([]), null);
+  assert.equal(m.insMedian([null]), null);
+});
+
+test('the page: the Plans ▾ menu, the Insights section and the page switch wiring', async () => {
+  const page = await (await get('/')).text();
+  const server = readFileSync(SCRIPT, 'utf8');
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  assert.match(page, /<button id="home" class="hdtitle" popovertarget="pagemenu"[^>]*>Plans ▾<\/button>/);
+  const menu = pageBlock(page, '<div id="pagemenu"', '</div>');
+  assert.match(menu, /href="\/dashboard"/);
+  assert.match(menu, /href="\/insights"/);
+  assert.match(page, /<section id="insights" hidden/);
+  const tools = pageBlock(page, '<div id="hdmenu"', '<div id="pagemenu"');
+  for (const id of ['boardBtn', 'scoutBtn', 'noteBtn', 'qaLink', 'guidebtn', 'settingsbtn', 'alertBtn', 'themeBtn'])
+    assert.match(tools, new RegExp('id="' + id + '"'), id + ' stays in the ⋯ menu');
+
+  const applyPage = fn('applyPage');
+  assert.match(applyPage, /try \{ localStorage\.setItem\('dash-page', pageNow\); \} catch \{\}/);
+  assert.match(applyPage, /if \(ins\) loadInsights\(\)/);
+  const readUrl = fn('readUrl');
+  assert.match(readUrl, /try \{ stored = localStorage\.getItem\('dash-page'\); \} catch \{\}/);
+  assert.match(readUrl, /dashSearch = location\.search;\n  const q/, 'a Dashboard path sets dashSearch');
+  const api = pageBlock(server, "url.pathname === '/api/insights'", 'return res.end(body)');
+  assert.ok(api.indexOf('insightsBody()') >= 0 && api.indexOf('insightsBody()') < api.indexOf('res.writeHead'), 'the body is built before the headers');
+  // the read error: the end-to-end test cannot force a throw (readLedger and planCounts catch their own), so the branch is checked here
+  assert.match(api, /try \{ body = insightsBody\(\); \} catch \(e\) \{\n\s+console\.log\('insights: ' \+ redact\(String\(e\.message \|\| e\)\)\);\n\s+return json\(res, 500, \{ error: 'Cannot read the run log or the plan files\. See the server log\.' \}\);/,
+    'a read error is a 500 with a fixed message; the message with a path stays in the server log');
+  const render = fn('renderInsights');
+  assert.match(render, /if \(!insData\) \{\n    el\.innerHTML = insErr \? '<div class="insmsg">Cannot load Insights: ' \+ esc\(insErr\) \+ '<\/div>' : '<div class="insmsg dim">loading…<\/div>';/);
+  assert.match(render, /if \(focusSel\) el\.querySelector\(focusSel\)\?\.focus\(/, 'a redraw keeps the focus on the period, chip or Table button');
+  const load = pageBlock(page, 'async function loadInsights(', '\n}\n');
+  assert.match(load, /if \(pageNow === 'insights' && !insData\) renderInsights\(\);/, 'a failed reload keeps the numbers that are on the page');
+  assert.doesNotMatch(load, /byId\('insights'\)\.innerHTML/);
+  assert.equal(load.split('if (n !== insReq) return;').length - 1, 2, 'an answer of an older request is dropped, on success and on error');
+  assert.match(fn('insWeekPanel'), /for \(const f of top \? \[0, 0\.5, 1\] : \[0\]\)/, 'no spend: only the $0.00 line');
+  assert.match(page, /\.hdtitle \{[^}]*background:none;[^}]*font:inherit;/);
+  // the selected period button: accent text on the button grey failed axe (2.75:1 in dark), so it takes the primary colours
+  assert.match(page, /\.insper\.on \{[^}]*background:var\(--accent\);[^}]*color:var\(--accentfg\);/);
+
+  const detail = pageBlock(page, 'async function renderDetail(', 'syncUrl();');
+  assert.match(detail, /if \(selected && pageNow !== 'dashboard'\) setPage\('dashboard'\);\s*$/);
+  const show = fn('showInsights');
+  assert.ok(show.indexOf('dashSearch = location.search') < show.indexOf('selected = null; boardOn = false'));
+  assert.match(show, /if \(logKey\) closeLog\(\);/, 'the run log of the open plan closes with the plan');
+  assert.match(readUrl, /selected = null; boardOn = false;\n    if \(logKey\) closeLog\(\);/, 'Back to /insights closes the run log too');
+  assert.ok(show.indexOf("setPage('insights')") < show.indexOf('renderEmptyDetail()'));
+  const sync = fn('syncUrl');
+  assert.match(sync, /^function syncUrl\(\) \{\n  if \(pageNow === 'insights'\) return;/);
+  assert.match(sync, /location\.pathname === '\/dashboard'/);
+  assert.match(sync, /const push = !here \|\|/, 'a new path (/insights?sel=x → /dashboard?sel=x) is a new history entry');
+  assert.match(sync, /const url = '\/dashboard' \+/);
+  assert.doesNotMatch(sync, /location\.pathname \+/);
+  assert.match(fn('openBoard'), /^function openBoard\(\) \{\n  setPage\('dashboard'\);/);
+  // the checklist paints in the big right area of the Dashboard, which Insights hides
+  assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  renderEmptyDetail\(true\);/);
+  // a state tick draws Insights again only when the project colours change, so the week tooltip stays
+  assert.match(page, /if \(pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn\) renderInsights\(\); \}/);
+  assert.match(render, /projLook\(''\); insLookDrawn = projLookKey;/);
+  const tour = fn('startTour');
+  assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
+  assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl();\napplyView();\napplyPage();'), 'the drawing block comes before the init lines');
+  assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
+  assert.match(page, /if \(byId\('pagemenu'\)\.matches\(':popover-open'\)\) return;/);
+  assert.match(page, /try \{ insF = insFilter\(localStorage\.getItem\('dash-insights'\)\); \} catch \{\}/);
+  assert.match(page, /insF\.off = insToggle\(insF\.off, insNames\(\), c\.dataset\.proj\);/, 'a chip click uses the chip rules');
+  assert.match(render, /const off = insOff\(insF\.off, names\);/);
+  // the address: `/` becomes /insights or /dashboard + its query, so a reload and Back keep the page
+  assert.match(readUrl, /if \(location\.pathname !== '\/insights'\) history\.replaceState\(null, '', '\/insights'\);/);
+  assert.match(readUrl, /if \(location\.pathname !== '\/dashboard'\) history\.replaceState\(null, '', '\/dashboard' \+ location\.search\);/);
+  // the empty states
+  assert.match(render, /runs\.length \? '' : '<p class="insmsg">The run log is empty\. Run <code>node apps\/dashboard\/insights\.mjs --migrate<\/code> once to add the old runs\.<\/p>'/);
+  assert.match(page, /const insEmpty = '<p class="dim insnone">No runs in this period\.<\/p>';/);
+  for (const panel of ['insWeekPanel', 'insPhasePanel', 'insProjPanel']) assert.match(fn(panel), /return insEmpty;/, panel + ' says "No runs in this period."');
+  // the Dashboard item on the Dashboard closes the open plan, as the old title link did; the title has no click handler of its own
+  assert.match(page, /pageNow === 'dashboard' \? goHome\(\) : showDashboard\(\);/);
+  assert.doesNotMatch(page, /byId\('home'\)\.addEventListener\('click'/);
+  assert.match(page, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
+  assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
 });
 
 test('two state builds that overlap: an archived plan that names its branch still hides its worktree', async () => {
@@ -2923,4 +3325,61 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(src, /const r = await saveGroups\(picked, name\);/);
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
   assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
+});
+
+test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has trackButtonFetches');
+  assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
+  const track = new Function(m[0] + '\nreturn trackButtonFetches;')();
+  const makeBtn = () => {
+    const cls = new Set(), attrs = {};
+    const b = { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), has: (c) => cls.has(c) },
+      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs };
+    b.closest = (sel) => (sel === 'button' ? b : null);
+    return b;
+  };
+  let capture = null, laters = [], answers = [], fails = [], handlerRuns = 0;
+  const doc = { addEventListener: (type, fn, cap) => { if (type === 'click' && cap) capture = fn; } };
+  const realFetch = () => new Promise((res, rej) => { answers.push(res); fails.push(rej); });
+  const f = track(doc, realFetch, (fn) => laters.push(fn));
+  const click = (target) => {
+    const e = { target, stopped: false, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; } };
+    capture(e);
+    if (!e.stopped) { handlerRuns++; return true; }
+    return false;
+  };
+  const tick = () => { laters.splice(0).forEach((fn) => fn()); };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  const b = makeBtn();
+  assert.equal(click(b), true);
+  const r1 = f('/api/x'), r2 = f('/api/y');
+  tick();
+  assert.ok(b.classList.has('loading'), 'the button shows the spinner');
+  assert.equal(b.attrs['aria-busy'], 'true');
+  assert.equal(click(b), false, 'a second click is blocked');
+  answers[0]('one'); await flush();
+  assert.ok(b.classList.has('loading'), 'it waits for every request it started');
+  answers[1]('two'); await flush();
+  assert.equal(await r1, 'one'); assert.equal(await r2, 'two');
+  assert.ok(!b.classList.has('loading'), 'the spinner goes away when the requests answer');
+  assert.equal(b.attrs['aria-busy'], undefined);
+  assert.equal(click(b), true, 'the button takes clicks again');
+  tick();
+
+  // a request after the click turn (a poll) holds no button
+  const c = makeBtn();
+  click(c); tick(); f('/api/state');
+  assert.ok(!c.classList.has('loading'));
+  // a failed request frees the button too
+  const d = makeBtn();
+  click(d); const rd = f('/api/z'); tick();
+  assert.ok(d.classList.has('loading'));
+  fails[fails.length - 1](new Error('offline'));
+  await assert.rejects(rd, /offline/, 'the caller still sees the error');
+  await flush();
+  assert.ok(!d.classList.has('loading'), 'a failed request frees the button');
+  assert.equal(click(d), true);
 });

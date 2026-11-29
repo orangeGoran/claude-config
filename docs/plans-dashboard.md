@@ -19,6 +19,7 @@ A single-file, dependency-free Node server that lists the `*.md` plan files of e
 | **Apply my code changes to shipyard.test** | `npm run restart` in this repo — see [After editing](#after-editing-the-dashboard-code) |
 | Read the logs | `~/.claude/pipeline-dashboard/server.log` |
 | Run the tests | `npm test` |
+| See what the runs cost | open /insights, or **Plans ▾** → Insights — see [Insights](#insights) |
 | Uninstall | see [Uninstall](#uninstall) |
 
 ## Start it
@@ -163,9 +164,35 @@ Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboar
 
 Every column fills in by itself. Tick **queue** on a Ready card and use **▶ Launch queued**. The filters narrow the board by client or project and by tag. Done shows plans from the last 14 days (by merge date, else by the date in the file name), the newest 40; **older archived** adds the rest.
 
+## Insights
+
+Insights shows what the pipeline runs cost and how far the plans got, for all projects on one page. The page is at `/insights`; the plan list is at `/dashboard`. Click the page title **Plans ▾** to switch between **Dashboard** and **Insights** (⌘-click opens the page in a new tab).
+`/` opens the page that this browser used last (`localStorage` `dash-page`), and Insights on the first visit. `/` with a query (`/?sel=<plan>`, `/?view=board`, `/?scout=1`, `/?checklist=<group>`, `/?settings=1`, `/?tour=1`, `/?guide=1`) always opens the Dashboard, so the links of notifications and of the scout keep working. On `/insights`, the path wins over a query.
+Insights hides the plan list, the plan and the chat. To open a plan from Insights (a tab, the palette, an alert, a link), the page switches to the Dashboard. **⋯** → Board, **⋯** → Checklist (on a wide screen) and the tour also switch to the Dashboard. The Scout, Settings, Add project, QA reports and the sticky note open over either page. **Plans ▾** → Dashboard brings back the plan or the Board that was open before Insights; on the Dashboard it closes the open plan.
+
+The numbers come from the [Insights run log](#insights-run-log). The server sends the runs and the plan counts (`GET /api/insights`); the page does the sums in the browser, so a click on a period or a project needs no new request.
+
+| Panel | What it counts |
+|---|---|
+| Spend, Runs | the cost and the number of the runs in the period, compared with the period of the same length before it |
+| Median cost per run, Median run time | the median of the runs that have a cost or minutes |
+| Draft PRs opened | the runs with a PR |
+| Failed runs | the runs with outcome `failed`; a run whose outcome is still `running` shows as "ended without a result" |
+| Spend per week | one bar per week (Monday to Sunday, local time), one colour per project; **Table** shows the same numbers as a table |
+| Cost by phase | the cost of each phase (implement, test, verify …) and its share |
+| Projects | runs, spend, median cost, PRs and failed runs of each project |
+| Plans pipeline | open plans (without parent plans), parent plans, runs started, draft PRs and plans done; it ignores the period: plan files now, all runs |
+
+- **The period**: 7 days, 30 days (the default) or All. **The project chips**: click a chip to hide or show the runs of a project; the last chip that is on stays on. The chips list every registered project, then every project that is only in the run log. The period and the hidden chips stay in this browser (`localStorage` `dash-insights`).
+- **The date of a run** is its launch time, else its end time. A run with no cost (`cost: null`) counts as $0 spend and is left out of the medians.
+- **A parent plan** is a plan file with the parent rule of `.claude/scripts/plan-lanes.mjs` (a heading with "parent" or "master plan", or "Master plan." before the first `## `). Plans done also counts plans that you moved to `done/` by hand.
+- **Fresh data**: the page loads `/api/insights` when Insights opens, then every 60 seconds while it shows. The server keeps the answer for 10 seconds, and builds it again at once when the run log changes or after a request that changes something (a POST).
+- **An empty run log**: the page says so and names the command `node apps/dashboard/insights.mjs --migrate`, which adds the old runs.
+- **Access**: `GET /api/insights`, `/insights` and `/dashboard` have the same checks as every other route (local clients only, no other sites). The answer has no local paths.
+
 ## Tabs and keyboard shortcuts
 
-Each plan or worktree you open becomes a tab in the header row, right of **Plans**, **⋯**, **Code** and the **Plan · PR** switch. A tab shows the project, the PR number (a short title when the plan has no PR) and a status dot; its tooltip has the full title, the status word and the ⌃ key. When the tabs do not fit, the mouse wheel scrolls them sideways. Drag a tab onto another tab to move it (the left half puts it before, the right half after), or use **Move tab left** / **Move tab right** in the palette. When the open plan has no PR, the switch shows greyed out (**Plan · no PR**), so the tabs do not move. The other header buttons (Board, Scout, Checklist, QA reports, Add project, Settings, alerts, theme) are in the **⋯** menu; a dot on **⋯** means that the scout needs a look. The header keeps the status: runs, plans to review and usage. You open it from the sidebar, the run strip, a board card, an alert, a link or the palette. Click a tab to open its plan, and **×** to close the tab.
+Each plan or worktree you open becomes a tab in the header row, right of **Plans ▾**, **⋯**, **Code** and the **Plan · PR** switch. A tab shows the project, the PR number (a short title when the plan has no PR) and a status dot; its tooltip has the full title, the status word and the ⌃ key. When the tabs do not fit, the mouse wheel scrolls them sideways. Drag a tab onto another tab to move it (the left half puts it before, the right half after), or use **Move tab left** / **Move tab right** in the palette. When the open plan has no PR, the switch shows greyed out (**Plan · no PR**), so the tabs do not move. The other header buttons (Board, Scout, Checklist, QA reports, Add project, Settings, alerts, theme) are in the **⋯** menu; a dot on **⋯** means that the scout needs a look. The header keeps the status: runs, plans to review and usage. You open it from the sidebar, the run strip, a board card, an alert, a link or the palette. Click a tab to open its plan, and **×** to close the tab.
 A plan you open from the sidebar, a board card or the drawer goes into the preview tab (its title is in italics). The next plan you open that way takes its place, so you can look through plans without making a tab for each one. Double-click the row, click the preview tab, or send a chat message in it, to keep it as a normal tab. The box on a row (not a double-click) queues the plan for ▶ Launch queued.
 A tab shows the project label, the PR number, the plan title and a status word: working, asks you, your turn, failed, answered, merged or idle. A chat whose turn ended while a background agent or shell still runs counts as working; the chat says "waiting for a background task…" until it ends. The tab strip sits above the plan, right of the sidebar.
 When the open plan's PR is merged, a card on the right says so. **🧹 Clean up worktree and branch** runs the project's `auto-pipeline.sh --cleanup <slug>` (the run report stays; it refuses when the worktree has changes that are not committed). **Okay, close** closes the card and the tab; the card does not come back for that plan. The card shows for a merge of the last 7 days, or while the worktree is still on disk. Closing a tab never stops an agent or a run: the plan stays in the sidebar and in the run strip. Esc closes the open plan, and its tab stays.
@@ -448,21 +475,21 @@ While a jump plan of the path waits, runs or has an open PR, the card offers no 
 
 Projects made with `/bootstrap-project` can turn on the module `contracts-jump` (off by default). It adds the `/contracts-jump` skill with the rules of a jump plan, and the jump plan follows it.
 
-## Insights ledger
+## Insights run log
 
-The insights ledger is one file, `~/.claude/pipeline-dashboard/insights.jsonl`, with one JSON line per finished pipeline run of every registered project: the cost, the tokens, the cost and minutes of each phase, the mode, the outcome, the status and the PR. The file is outside the repo.
+The insights run log is one file, `~/.claude/pipeline-dashboard/insights.jsonl`, with one JSON line per finished pipeline run of every registered project: the cost, the tokens, the cost and minutes of each phase, the mode, the outcome, the status and the PR. The file is outside the repo. The [Insights](#insights) page reads it.
 
-Each line has `v: 1`, `project`, `slug`, `src` (the size and change time of the run log and the report), `launched`, `ended`, `mode`, `outcome` (`running`, `needs-you`, `failed` or null), `status` (first 80 characters), `pr` (`{ number, url }`), `results`, `cost`, `costSource`, `tokens`, `phases` and `minutes`. The cost and the tokens come from the result lines of the log; the split across phases is an estimate (`.claude/scripts/run-usage.mjs`).
+Each line has `v: 1`, `project`, `slug`, `src` (the size and change time of the run's `.log` file and its report), `launched`, `ended`, `mode`, `outcome` (`running`, `needs-you`, `failed` or null), `status` (first 80 characters), `pr` (`{ number, url }`), `results`, `cost`, `costSource`, `tokens`, `phases` and `minutes`. The cost and the tokens come from the result lines of the log; the split across phases is an estimate (`.claude/scripts/run-usage.mjs`).
 
 A run can have more than one line. The last line of a project + slug pair is the valid one. A re-launch or a resume of the same slug writes to the same log, so the valid line holds the cost of all sessions of that plan. When a line has no outcome, mode, PR or launch time, it keeps the value of the line before it. So a cleanup (`auto-pipeline.sh --cleanup` sets `CLEANED` and removes the Outcome line) keeps the outcome of the finished run.
 
-The event watcher adds the line of a finished run at each tick, at most 20 runs or 40 MB of logs per tick (one larger log is still read). A run is finished when no pipeline process runs for it, and its report has an Outcome line other than `running`, or its report and log did not change for 30 minutes. A run with no report or no Outcome line counts as `running`. A new line comes only when the log or the report changed. Projects without `.claude/scripts/auto-pipeline.sh` (the generic flavor) are not in the ledger.
+The event watcher adds the line of a finished run at each tick, at most 20 runs or 40 MB of logs per tick (one larger log is still read). A run is finished when no pipeline process runs for it, and its report has an Outcome line other than `running`, or its report and log did not change for 30 minutes. A run with no report or no Outcome line counts as `running`. A new line comes only when the log or the report changed. Projects without `.claude/scripts/auto-pipeline.sh` (the generic flavor) are not in the run log.
 
-One writer at a time: the watcher and the migration command hold `insights.jsonl.lock` while they read and write the ledger.
+One writer at a time: the watcher and the migration command hold `insights.jsonl.lock` while they read and write the run log.
 
-To add the runs that finished before the ledger existed, run `node apps/dashboard/insights.mjs --migrate` once (add `--dry-run` to only count). It exits 0, or 1 when a run could not be read (the output names the log), when the registry or the ledger cannot be read, or when the dashboard holds the lock for more than 60 seconds. Run it again at any time: it adds only the runs that changed.
+To add the runs that finished before the run log existed, run `node apps/dashboard/insights.mjs --migrate` once (add `--dry-run` to only count). It exits 0, or 1 when a run could not be read (the output names the log), when the registry or the run log cannot be read, or when the dashboard holds the lock for more than 60 seconds. Run it again at any time: it adds only the runs that changed.
 
-The ledger stays when you delete run logs or session transcripts. A report edit after the transcripts are gone keeps the phase split of the earlier line.
+The run log stays when you delete the `.log` files of the runs or the session transcripts. A report edit after the transcripts are gone keeps the phase split of the earlier line.
 
 ## Environment
 

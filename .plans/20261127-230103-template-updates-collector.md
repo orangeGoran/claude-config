@@ -2,7 +2,7 @@
 
 - **Base**: main
 - **Parent**: .plans/20261124-123512-bootstrap-fleet-upgrade-parent.md
-- **Waits for**: claude-config plan 20261127-230102-cross-repo-defect-tickets merged
+- **Waits for**: claude-config plan 20261129-172837-conductor-chat-and-events merged
 
 ## Goal
 
@@ -13,7 +13,7 @@ Each unattended upgrade run (`skills/bootstrap-project/scripts/upgrade-run.mjs`)
 - Parent plan sections: "Goal", "Decisions taken by the owner (2026-11-24)" (2A: one collector PR per wave, duplicates removed), "Phases" entry 2.
 - Decisions taken for this plan (owner, 2026-11-27): 9A — the wave list is a local file per template hash, `~/.claude/pipeline-dashboard/bootstrap-waves/<template-hash>.jsonl`, one JSON line per update, never committed; 10A — the owner starts the collector with a "Collect template updates" button on the dashboard, and the start is a server function that phase 3 can call.
 - Open decisions this plan does not take: phase 3 canary and trigger (parent plan "Open decisions"); phase 5 tooling-file list.
-- Plans that run before this one and edit `apps/dashboard/server.mjs` and `apps/dashboard/page/app.js`: 20261127-230101 and 20261127-230102 (the `Waits for` line). The run starts from `origin/main` after both merged, so the symbol citations below stay valid; line numbers are not cited.
+- Plans that run before this one and edit `apps/dashboard/server.mjs` and `apps/dashboard/page/app.js`: 20261127-230101, 20261127-230102 and 20261129-172837 (the conductor chat, orchestrator phase 3a; the `Waits for` line names it, and it waits for 20261127-230102). The run starts from `origin/main` after all three merged, so the symbol citations below stay valid; line numbers are not cited.
 
 ## Decisions taken for the owner
 

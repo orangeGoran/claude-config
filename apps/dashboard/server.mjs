@@ -41,7 +41,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLau
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
-import { syncLedger, LEDGER } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
 const VERSION = '1.0.0';
@@ -104,7 +104,7 @@ Files
   ${CENTRAL}
       logs, run records and per-project state for projects with no plan-meta.json
   ${LEDGER}
-      the insights ledger: one line per finished pipeline run (docs/plans-dashboard.md)`);
+      the insights run log: one line per finished pipeline run (docs/plans-dashboard.md)`);
   process.exit(0);
 }
 // macOS lets unprivileged processes bind low ports (e.g. 80) only on 0.0.0.0,
@@ -706,6 +706,29 @@ const buildStateBody = () => {
     }
   })();
   return b.promise;
+};
+
+// One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
+const INSIGHTS_CACHE_MS = 10000;
+let insightsBuilds = 0, insightsCache = null;
+/**
+ * Gives the JSON text of GET /api/insights: `{ build, runs, projects }`. `runs` comes from the
+ * run log (insightsRuns(readLedger())), `projects` holds the name and the plan counts of each
+ * registry entry, with no local paths. The body is kept while the run log has the same size and
+ * change time and the body is less than INSIGHTS_CACHE_MS old. A request that is not a GET clears it.
+ * The function is synchronous, so two requests cannot build at the same time.
+ */
+const insightsBody = () => {
+  let key = 'none';
+  try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
+  if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
+  const body = JSON.stringify({
+    build: ++insightsBuilds,
+    runs: insightsRuns(readLedger(LEDGER)),
+    projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p) })),
+  });
+  insightsCache = { key, at: performance.now(), body };
+  return body;
 };
 
 // ---------- background summarizer (auto, sequential, cached per project) ----------
@@ -2681,7 +2704,7 @@ const watchTick = async () => {
       try { await watchProject(p, projects, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
     }
-    // the insights ledger: one line per finished run (docs/plans-dashboard.md, "Insights ledger")
+    // the insights run log: one line per finished run (docs/plans-dashboard.md, "Insights run log")
     try {
       const r = await syncLedger({
         projects: projects.filter((p) => p.hasPipeline), limit: 20, maxBytes: 40e6, staleMs: STALE_RUN_MS,
@@ -2777,12 +2800,47 @@ const localTarget = (proj, slug) => {
   }
   const branch = 'auto/' + slug, pr = prsFor(proj)[branch];
   const wt = proj.hasPipeline ? worktreeOf(proj, slug) : null;
-  if (!pr || pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '') || !wt || !existsSync(wt)) return null;
+  if (!wt || !existsSync(wt)) return null;
+  // a run with no PR yet: only what the worktree changed against its base, nothing to push
+  if (!pr) return { pr: null, wt, branch, base: pipelineBase(proj) };
+  if (pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '')) return null;
   return { pr, wt, branch };
+};
+/** Gives the base branch of a project's runs: the BASE_BRANCH line of its auto-pipeline.sh, else main. */
+const pipelineBase = (proj) => {
+  try {
+    const m = readFileSync(path.join(proj.root, '.claude/scripts/auto-pipeline.sh'), 'utf8').match(/^BASE_BRANCH="([\w./-]+)"/m);
+    if (m) return m[1];
+  } catch {}
+  return 'main';
+};
+// the worktree of a run with no PR: its commits and edits against the base, read only
+const localNoPr = async (t) => {
+  const { wt } = t;
+  const [br, head, st, un, mb] = await Promise.all([
+    gitRaw(wt, ['rev-parse', '--abbrev-ref', 'HEAD']), gitRaw(wt, ['rev-parse', 'HEAD']),
+    gitRaw(wt, ['status', '--porcelain']), gitRaw(wt, ['ls-files', '--others', '--exclude-standard', '-z']),
+    gitRaw(wt, ['merge-base', 'origin/' + t.base, 'HEAD'])]);
+  if (!mb.ok) return { ok: false, output: 'The worktree has no origin/' + t.base + ' to compare with.' };
+  const from = mb.out.trim();
+  const [ahead, d] = await Promise.all([gitRaw(wt, ['rev-list', '--count', from + '..HEAD']),
+    gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', from])]);
+  if (!d.ok) return { ok: false, output: 'git diff against ' + t.base + ' failed.' };
+  return { ok: true, noPr: true, branch: br.out.trim(), wanted: t.branch, base: t.base, head: head.out.trim(),
+    ahead: +ahead.out || 0, dirty: st.out.split('\n').filter(Boolean).length, vsPr: '', vsBase: d.out + await untrackedDiff(wt, un) };
+};
+// git diff leaves out untracked files: each one is a diff against /dev/null (exit 1 = they differ)
+const untrackedDiff = async (wt, un) => {
+  const news = un.out.split('\0').filter(Boolean).slice(0, UNTRACKED_MAX), parts = [];
+  for (let i = 0; i < news.length; i += UNTRACKED_AT_ONCE)
+    parts.push(...await Promise.all(news.slice(i, i + UNTRACKED_AT_ONCE).map((f) =>
+      gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', f]).then((r) => r.out))));
+  return parts.join('');
 };
 const localState = async (proj, slug) => {
   const t = localTarget(proj, slug);
   if (!t) return { ok: true, none: true };
+  if (!t.pr) return localNoPr(t);
   const { pr, wt } = t;
   // pushed from elsewhere (GitHub, another Mac): the PR's head is not here yet. At most one
   // fetch a minute, so a fetch that fails (offline) is not tried again at every poll.
@@ -2796,12 +2854,7 @@ const localState = async (proj, slug) => {
     gitRaw(wt, ['status', '--porcelain']), gitRaw(wt, ['ls-files', '--others', '--exclude-standard', '-z']),
     gitRaw(wt, ['merge-base', 'origin/' + pr.base, 'HEAD'])]);
   if (!ahead.ok) return { ok: false, output: 'The PR head ' + pr.head.slice(0, 7) + ' is not in ' + tilde(wt) + '.' };
-  // git diff leaves out untracked files: each one is a diff against /dev/null (exit 1 = they differ)
-  const news = un.out.split('\0').filter(Boolean).slice(0, UNTRACKED_MAX), parts = [];
-  for (let i = 0; i < news.length; i += UNTRACKED_AT_ONCE)
-    parts.push(...await Promise.all(news.slice(i, i + UNTRACKED_AT_ONCE).map((f) =>
-      gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', f]).then((r) => r.out))));
-  const untracked = parts.join('');
+  const untracked = await untrackedDiff(wt, un);
   const diff = async (from) => {
     const d = await gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', from]);
     return d.ok ? d.out + untracked : null;
@@ -2822,7 +2875,7 @@ const localFor = async (proj, slug, since) => {
 // Push and Discard act only on what the page showed: a commit or an edit made since stops them
 const localGuard = async (proj, slug, b) => {
   const t = localTarget(proj, slug);
-  if (!t) return { error: 'This plan has no worktree with an open PR.' };
+  if (!t || !t.pr) return { error: 'This plan has no worktree with an open PR.' };
   if ((await localFor(proj, slug, '')).sig !== b.sig)
     return { error: 'The worktree changed since the page showed it. Look at the new changes first, then try again.' };
   const ch = chats.get(proj.name + '/' + slug);
@@ -2862,7 +2915,7 @@ const localDiscard = (proj, slug, b) => localLocked(proj, slug, b, async (t) => 
 // one worktree file as it is on disk: the whole-file view of a local change
 const localFile = (proj, slug, file) => {
   const t = localTarget(proj, slug);
-  if (!t) return { ok: false, output: 'This plan has no worktree with an open PR.' };
+  if (!t) return { ok: false, output: 'This plan has no worktree.' };
   try {
     const root = realpathSync(t.wt), f = realpathSync(path.join(t.wt, file));
     if (!f.startsWith(root + path.sep)) return { ok: false, output: 'outside the worktree' };
@@ -3863,13 +3916,13 @@ const server = http.createServer(async (req, res) => {
   if (refused) { res.writeHead(403); return res.end('refused: ' + refused); }
   // a request that is not a GET can change the state: clear the shared /api/state build before and after it
   const changes = req.method !== 'GET';
-  if (changes) invalidateState();
+  if (changes) { invalidateState(); insightsCache = null; }
   const url = new URL(req.url, 'http://x');
   const slug = url.searchParams.get('slug');
   const pname = url.searchParams.get('project');
   const getProj = () => (safeName(pname) ? projByName(pname) : null);
   try {
-    if (url.pathname === '/') {
+    if (url.pathname === '/' || url.pathname === '/insights' || url.pathname === '/dashboard') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(PAGE);
     }
@@ -3878,6 +3931,16 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') {
       const { n, body } = await buildStateBody();
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
+      return res.end(body);
+    }
+    if (url.pathname === '/api/insights' && req.method === 'GET') {
+      // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
+      let body;
+      try { body = insightsBody(); } catch (e) {
+        console.log('insights: ' + redact(String(e.message || e)));
+        return json(res, 500, { error: 'Cannot read the run log or the plan files. See the server log.' });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(body);
     }
     if (url.pathname === '/api/lanes') {
@@ -4121,7 +4184,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     json(res, 500, { error: String(e) });
   } finally {
-    if (changes) invalidateState();
+    if (changes) { invalidateState(); insightsCache = null; }
   }
 });
 

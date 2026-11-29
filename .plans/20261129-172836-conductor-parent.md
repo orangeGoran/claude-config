@@ -1,0 +1,44 @@
+# Plan: The conductor and sprints (orchestrator phase 3) — parent plan
+
+> **Master plan.** This file holds no implementation steps. Each plan below gets its own child plan through `/skill-1-plan`, and only those child plans are implemented. Each child plan names this file in its `- **Parent**:` line.
+
+- **Base**: main
+- **Parent**: .plans/20261123-100855-orchestrator-parent.md (phase 3)
+
+## Goal
+
+One AI chat per project group, the conductor, does the coordination that the owner does by hand today: it gets every watcher event, gives work to one lead chat per repo, and works through sprints (a short, ordered list of tickets with a deadline). The owner pastes a priority request, confirms the sprint, and comes back to draft PRs.
+
+## Example, end to end
+
+1. The group `acme` has the repos `acme-api` and `acme-web`. The owner turned the conductor on.
+2. The owner pastes a request: "Today: #41 language support, then #42. If time runs out, #41 first. MUST bugs after that: #50, #51."
+3. The conductor writes the sprint file `sprints/lang-demo.md` (3c): goal, deadline, ordered tickets, checkpoints, holds, cut rule.
+4. The conductor tells the `acme-api` lead chat to plan #41 (3b). The plan gets `- **Sprint**: lang-demo`.
+5. The run opens a PR; the owner merges it on GitHub. The watcher writes `pr-merged acme-api #7`.
+6. The server sends the conductor one message with the events since its last turn (3a). The conductor tells the `acme-web` lead chat to plan the frontend part of #41.
+7. The owner sees one notification per checkpoint and one draft PR per plan.
+
+## Decisions taken by the owner (2026-11-29)
+
+- **Q1 A — a new chat kind.** The conductor is a "group chat" with the key `group:<group>` and the slug `conductor`. It runs in the group folder `~/.claude/pipeline-dashboard/groups/<group>/`, next to `ledger.md`. No placeholder plan file. This also takes the Shipyard parent plan's open decision "where a chat without a plan lives".
+- **Q2 A — events in one batch.** The server collects the events of the group in a queue file and sends one message when the conductor is idle. It never sends an event into a turn that runs.
+- **Q3 A — the server wakes the conductor.** When the conductor's `claude` process is stopped (15 minutes idle), the next batch starts it again. Only a group with the conductor turned on (a group setting, off by default) gets this.
+- **Q4 A — a fresh session at a token limit.** When the conductor's context reaches a fixed number of tokens (a group setting, default 200,000, not a percent of the 1M window), the server first asks the old session to write its notes to `ledger.md`, then starts a new session that reads the files. Claude Code's auto-compact is not the plan.
+- **Sprints: one conductor per group.** A sprint is a file, not a chat. One conductor handles all sprints of its group, and gives run slots (at most 4 per project, decision Q6 of the orchestrator parent) to the sprints in priority order.
+- **Sprint branches: chosen per sprint, default "on the base branch".** A short sprint works on the repo's base branch, as today. A long sprint with breaking changes (contracts move, the frontend does not follow yet) gets a branch `sprint/<name>` in each repo of the group, gets the base branch merged in daily, and merges back once, in order. The conductor proposes the kind; the owner confirms.
+- **A plan with no sprint works exactly as today.** It gets a worktree from the repo's base branch, a branch `auto/<slug>` and a PR to the base branch. Launch, `Waits for:` and the 4-run limit do not change. Every plan below keeps this.
+
+## Plans, in order
+
+1. **3a — The conductor chat and event delivery** — `.plans/20261129-172837-conductor-chat-and-events.md`. The group chat kind (Q1 A), the group settings file (on/off, fresh-session limit), the event queue and the batch message (Q2 A), the wake-up (Q3 A), the fresh session at the limit (Q4 A), a `dash` CLI (`ledger`, `events`, `plan` read; `note` appends a line to the ledger's `## Notes`), and the conductor chat beside the ☑ Checklist. The conductor reads and advises; it writes only ledger notes and does not launch anything yet. The owner can try it alone: turn the conductor on, merge a PR, and the event arrives in the chat.
+2. **3b — Lead chats and conductor actions.** One lead chat per repo (a group-chat-like chat in the repo root), `dash send <project> <text>`, `dash launch <project> <slug>`, engineering decisions batched into one owner message, the "how many validation rounds?" question (`--max-rounds`, orchestrator phase 3 owner input), and the plan's `## Decisions taken for the owner` shown before launch. Open decision: the access of `dash launch` from the conductor (the same as every route, orchestrator 4A, or a confirm step).
+3. **3c — Sprints on the base branch.** The sprint file `groups/<group>/sprints/<name>.md` (goal, deadline, ordered tickets, checkpoints, holds, cut rule, "everything else waits"), the plan header line `- **Sprint**: <name>`, the conductor turning a pasted priority request into a sprint the owner confirms, run slots by sprint priority, one notification per checkpoint, and the sprint view in the ☑ Checklist. It replaces the daily ticket proposal of orchestrator decision Q5. Open decision: where a project names its priority columns or labels (orchestrator open decision); sprints may make it unnecessary.
+4. **3d — Long sprints on a sprint branch.** A plan's `- **Base**:` line becomes the base of its run (`auto-pipeline.sh` today uses one fixed `BASE_BRANCH` per repo), with no `Base:` line meaning the repo's base branch as today; `sprint/<name>` in every repo of the group; the contracts on a sprint branch; the daily merge of the base branch into the sprint branch (`/merge-parent`); the ordered merge-back (backend, contracts, frontend). Open facts from the owner: which branch staging and production deploy from, and whether the backend CI publishes contracts from any branch or only after a merge to the base branch.
+5. **Later — the coordinator above all groups.** One view (and later one chat) that shows what each group's conductor does: its sprints, the runs in flight and what is blocked. It reads each group's sprint files and ledger. Not planned yet.
+
+## Open decisions
+
+- 3b: whether `dash launch` from the conductor needs a confirm step.
+- 3c: whether a project still needs named priority columns or labels once sprints exist.
+- 3d: the deploy branches of staging and production, and where the backend CI publishes contracts from a sprint branch (owner facts).
