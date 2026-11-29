@@ -52,7 +52,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 ### Plans that overlap
 
 - Pipeline diet plan 2, `.plans/20261127-230102-cross-repo-defect-tickets.md`: the run opens a ticket in another repo of the 2a group (item 7.5 "Tickets" of `skill-auto-pipeline`), labels `from-pipeline` and `needs-triage`, only in "to PR" mode, the target list from the group (its 5A), never the own repo except for triage. The first target project files backend issues in its own repo with a backend label, so it needs one routing rule more.
-- Orchestrator parent `.plans/20261123-100855-orchestrator-parent.md`, phase 4: the question source, one parent issue with one sub-issue per question, three question kinds (blocking, check after push, for information), the plan section `## Decisions taken for the owner` and its "do you agree?" lines in the decision sheet.
+- Orchestrator parent `.plans/20261123-100855-orchestrator-parent.md`, phase 4: the question source, one parent issue with one sub-issue per question, three question kinds (blocking, check after push, for information), the plan section `## Decisions taken for the owner` and its lines in the decision sheet (ticked "Decided in the plan" notes since Q1 of this plan).
 - `.plans/20261125-125414-run-command-allow-rules.md` (written, never launched): allow rules for the repo's own command rows that a run uses (`run: true`), and the launch preflight check.
 - The chain of `Waits for` lines now: 2a (PR #13) → `20261127-230101-contracts-jump-autopilot` (orchestrator phase 5) → `20261127-230102-cross-repo-defect-tickets` (diet 2) → `20261127-230103-template-updates-collector` (fleet 2) → `20261127-230104-plans-mac-native-parts` (Shipyard 2b). Diet 2 and fleet 2 change `render.mjs`, `references/contracts.md` and `test/bootstrap-project.test.mjs`, which every plan below changes too. Shipyard 2b changes `apps/dashboard/server.mjs` and `app.js`, which plan 4 changes.
 
@@ -66,7 +66,15 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - Never push the base branch, never force-push. Shell commands in skills stay bare.
 - No em dash in skill text, ASD-STE100, no AI attribution.
 
+### Owner decisions on Q1 to Q3 (2026-11-29)
+
+- **Q1: decisions of the plan step are notes, not questions.** An access, data or product choice that the owner confirmed while planning (it is in the plan, for example under `## Decisions taken for the owner` or in the Context decisions) shows on the sheet as a ticked note "Decided in the plan: <choice>", with no owner confirmation. "Needs you" stays only for a risky change that the plan did not name (an access or security change, data loss, a deletion or a migration in production that the run added by itself), a ticket text that contradicts the plan, and a review loop that oscillates. Those items stay unticked and the PR status is red. The pipeline never picks an option for them.
+- **Q2: A, done by a script with no LLM.** The watcher sees a `pr-merged` event and a plain Node script updates every other open `auto/*` PR on the same base: it merges the base; when the only conflicts are the version lines (`package.json`, `package-lock.json`), it sets the version to the base version plus the same kind of step the PR made (patch or minor or major), commits and pushes. Example: base 1.4.0, PRs A, B, C each set 1.5.0. A merges (base 1.5.0): B and C become 1.6.0. C merges (base 1.6.0): B becomes 1.7.0. Any other conflict: the script stops for that PR, leaves the branch as it was, and starts the LLM update run (`/merge-parent` rules) or notifies the owner. Never a force-push, never a push to the base.
+- **Q3: B, on by default.** The automatic PR update runs for every project with a pipeline. A registry field can turn it off for one project (opt-out, for example `"autoUpdatePrs": false`).
+
 ## Proposed design
+
+> The child plans (entries 1 to 6 below) are the current design. Where this section differs, the child plan wins: Q1 makes plan decisions ticked notes, not "do you agree?" items; the duplicate check uses diet 2's `gh issue list` (no `gh search issues` rule); Part D is a plain Node flow in the server (Q2, no `--update` and no LLM run); the PR body order comes from plan 2 (Summary from the changelog entry, Screens, Needs you, Findings, Architecture, After merge, a Checks line, one collapsed block; no Open points) and the dashboard PR tab from plan 6.
 
 ### A. The policy file `.claude/decision-policy.md`
 
@@ -79,7 +87,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 | UI, product or accessibility choice | Ship A; post the question as a comment on the plan's ticket (what, why, A shipped, B), assign the PO | Decided by policy |
 | Backend gap (the frontend needs data or behavior the API lacks) | Open a backend issue through the one ticket path of diet 2, with the project's routing values | Decided by policy |
 | Older defect found on the way | Fix it when the fix is small and in a file the PR touches; else a follow-up ticket through the same ticket path | Decided by policy |
-| Release coupling (this PR needs another PR first) | State the standing rule in the PR body Open points; do not ask | Decided by policy |
+| Release coupling (this PR needs another PR first) | State the standing rule in the PR body (After merge); do not ask | Decided by policy |
 | Access or security change; data loss, deletion or migration in production; ticket text and plan disagree; the review loop oscillates on the same code; no rule covers it | Ask the owner (Q1) | Needs you |
 
 - New `bootstrap.json` fields (`references/contracts.md` "bootstrap.json"), all optional, empty = the action falls back to "write it in the PR body": `policy.po.assignee` (the PO's GitHub login, for example `ana-po`), `policy.backend.repo` (`self` or `owner/repo`, for example `acme/api`), `policy.backend.labels[]` (for example `["backend"]`), `policy.backend.assignee`, `policy.backend.board` (`{owner, number}`; default `git.tickets.board`), `policy.backend.status` (`same-as-ticket`, or a column name).
@@ -92,7 +100,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - The numbers run across both sections, so `/pr-feedback` keeps matching boxes by text.
 - Status: zero "Needs you" items and every check ran → 🟢. The 5-question limit counts only "Needs you" items.
 - An item whose action is not done yet (plan 1 runs before the finish step exists) is ticked with `action: open (<what>)`, so the owner sees the work that plan 3 later does by itself.
-- The plan's `## Decisions taken for the owner` lines (orchestrator phase 4) go into "Decided by policy" as "decided in the plan, do you agree?" items. Unticking one is a "no", and the owner comments and runs `/pr-feedback`.
+- The plan's `## Decisions taken for the owner` lines (orchestrator phase 4) go into "Decided by policy" as ticked "Decided in the plan" notes, with no confirmation (Q1, 2026-11-29). Unticking one is still a "no": the owner comments and runs `/pr-feedback`.
 
 ### C. The finish step `/skill-6-finish`
 
@@ -132,45 +140,53 @@ The evidence comes from the sessions of the first target project (a frontend rep
 
 ## Plans in order
 
-### 1. Decision policy and the two-section sheet: `.plans/<ts>-hands-off-decision-policy.md`
+### 1. Decision policy and the two-section sheet: `.plans/20261129-085801-hands-off-decision-policy.md`
 
-- **Scope:** Parts A and B. The policy template, the `policy` fields in `bootstrap.json` and the interview, the sheet's two sections, the owner's question format for "Needs you", the green status rule, the plan's `## Decisions taken for the owner` lines as "do you agree?" items. The owner can try it on the next run: the sheet shows what the policy decided and what needs a person, before any action is automatic.
+- **Scope:** Parts A and B. The policy template, the `policy` fields in `bootstrap.json` and the interview, the sheet's two sections, the owner's question format for "Needs you", the green status rule, the plan's `## Decisions taken for the owner` lines as ticked "Decided in the plan" notes (Q1). The owner can try it on the next run: the sheet shows what the policy decided and what needs a person, before any action is automatic.
 - **Files:** `skills/bootstrap-project/templates/modules/decision-sheet/dot-claude/decision-policy.md` (new), `templates/modules/decision-sheet/dot-claude/skills/decision-sheet/SKILL.md`, `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (the Needs decision section points to the policy), `scripts/render.mjs` (the `policy` vars, `checkParams()`), `references/contracts.md` ("bootstrap.json" rows, "Fixed names": the file and the two section names), `references/checklist.md` (the interview rows), `references/bootstrap.example.json`, `test/bootstrap-project.test.mjs`, `changelog.d/<ts>-hands-off-decision-policy.yaml`.
 - **Owner decisions:** the policy table above (2026-11-27). Q1 decides the last table row.
-- **Open decisions:** Q1.
-- **Waits for:** `claude-config plan 20261127-230103-template-updates-collector merged` (fleet 2 changes `render.mjs`, `contracts.md` and the test file). It can run at the same time as Shipyard 2b (no shared file except a changelog entry of its own).
+- **Open decisions:** none (Q1 decided 2026-11-29).
+- **Waits for:** `claude-config plan 20261125-125414-run-command-allow-rules merged` (it runs after fleet 2 and changes `render.mjs`, `contracts.md`, `checklist.md` and the test file, as plan 1 does). It can run at the same time as Shipyard 2b (no shared file except a changelog entry of its own).
 
-### 2. The PR body leads with the evidence: `.plans/<ts>-pr-body-evidence-first.md`
+### 2. The PR body leads with the evidence: `.plans/20261129-085802-pr-body-evidence-first.md`
 
 - **Scope:** Part E. The body order of `skill-5-ship` Step 5, the collapsed machine checks, "Needs you" at the bottom, the commit-mode PR body of `skill-auto-pipeline` in the same order.
-- **Files:** `templates/core/dot-claude/skills/skill-5-ship/SKILL.md`, `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (commit mode item 1), `templates/modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md` (it rewrites the body), `test/bootstrap-project.test.mjs`, `changelog.d/<ts>-pr-body-evidence-first.yaml`.
+- **Files:** `templates/core/dot-claude/skills/skill-5-ship/SKILL.md`, `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (commit mode item 1), `templates/modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md` (it rewrites the body), `test/bootstrap-project.test.mjs`, `changelog.d/20261129-pr-body-evidence-first.yaml`.
 - **Owner decisions:** none beyond the goal.
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan <ts>-hands-off-decision-policy merged` (the section names, and both change `skill-auto-pipeline` and the test file).
+- **Waits for:** `claude-config plan 20261129-085801-hands-off-decision-policy merged` (the section names, and both change `skill-auto-pipeline` and the test file).
 
-### 3. The finish step: `.plans/<ts>-pipeline-finish-step.md`
+### 3. The finish step: `.plans/20261129-085803-pipeline-finish-step.md`
 
 - **Scope:** Part C. The `skill-6-finish` template, its call in `skill-auto-pipeline` after item 7.5, the policy routing in item 7.5 (own repo with the backend label, assignee, board and Status column), the PO comment with the phase 4 marker, the duplicate check, the merge and the browser test on the merged tree, the rebuilt sheet and body, the push. The owner tries it on one run: it ends with "Needs you: none" and the comments and issues linked.
-- **Files:** `templates/modules/decision-sheet/dot-claude/skills/skill-6-finish/SKILL.md` (new), `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md`, `templates/core/dot-claude/scripts/auto-pipeline.sh` (the finish part of the overlay, if one is missing after diet 2), `templates/core/AGENTS.md.tmpl` (Workflow line), `scripts/render.mjs` (`Bash(gh search issues*)`, the module file list), `scripts/verify.mjs` (the finish rules are not in the shared list), `references/contracts.md` (Fixed names: `skill-6-finish`, the Timeline lines, the marker), `test/bootstrap-project.test.mjs`, `changelog.d/<ts>-pipeline-finish-step.yaml`.
+- **Files:** `templates/modules/decision-sheet/dot-claude/skills/skill-6-finish/SKILL.md` (new), `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md`, `templates/modules/decision-sheet/dot-claude/skills/decision-sheet/SKILL.md` (the `## Finish` links and line), `templates/core/dot-claude/scripts/auto-pipeline.sh` (`Bash(gh issue edit*)` and `Bash(gh project item-add*)` in the "to PR" overlay), `templates/core/AGENTS.md.tmpl` (Workflow line), `scripts/render.mjs` (the pipeline chain and the module text; the duplicate check uses diet 2's `gh issue list` rule, so no `gh search issues` rule), `scripts/verify.mjs` (the finish commands in the overlay check; `issue-allow` also refuses a shared `gh project item-add` rule), `references/contracts.md` (Fixed names: `skill-6-finish`, the Timeline lines, the marker), `references/checklist.md` (the decision-sheet row), `templates/core/dot-claude/skills/skill-1-plan/SKILL.md` (skip own-repo backend issues), `test/bootstrap-project.test.mjs`, `changelog.d/20261129-pipeline-finish-step.yaml`.
 - **Owner decisions:** the finish step is a new skill; the names of the existing skills stay.
-- **Open decisions:** none of its own; it follows Q1.
-- **Waits for:** `claude-config plan <ts>-pr-body-evidence-first merged` (it uses the body order, and the three plans change the same files).
+- **Open decisions:** none of its own; it follows Q1 (2026-11-29).
+- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (it uses the body order, and the three plans change the same files).
 
-### 4. Keep open `auto/*` PRs up to date: `.plans/<ts>-keep-auto-prs-updated.md`
+### 4. Keep open `auto/*` PRs up to date: `.plans/20261129-085804-keep-auto-prs-updated.md`
 
-- **Scope:** Part D. The watcher follow-up of `pr-merged`, the new registry field (Q3), `auto-pipeline.sh --update <slug>`, the `--update` argument of `skill-auto-pipeline`, the base tip in `watch.json`, the notification rule, tests with the fake `gh`.
-- **Files:** `apps/dashboard/server.mjs` (`watchProject()` follow-up, `resolveProject()` and `cleanEntry()` field), `apps/dashboard/watch.mjs` (a pure helper that picks the PRs to update), `apps/dashboard/test/watcher.test.mjs`, `apps/dashboard/test/` unit case of the helper, `apps/dashboard/page/app.js` (the Settings input of the field), `templates/core/dot-claude/scripts/auto-pipeline.sh` (`--update`), `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (`--update`), `docs/plans-dashboard.md` (registry row, events table), `changelog.d/<ts>-keep-auto-prs-updated.yaml`.
-- **Owner decisions:** started by the watcher; never push the base, never force-push.
-- **Open decisions:** Q2 (the script or CI sets the version), Q3 (opt-in per project). With Q2 B this plan shrinks to the CI change and a changelog gate change.
-- **Waits for:** `claude-config plan <ts>-pipeline-finish-step merged` and `claude-config plan 20261127-230104-plans-mac-native-parts merged` (Shipyard 2b changes `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
+- **Scope:** Part D, with the Q2 and Q3 decisions of 2026-11-29 in place of the LLM design (no `auto-pipeline.sh --update`, no `--update` argument of `skill-auto-pipeline`, no template change). The watcher follow-up of `pr-merged`: a plain Node flow in the dashboard server queues every other open `auto/*` PR on the same base (`watch.json` `prUpdates`), merges the base in a temporary detached worktree, sets the version to the base version plus the PR's own step (also after a clean merge), commits and pushes with no force, and moves a clean run worktree forward with `--ff-only`. A busy PR (live run, busy chat) waits in the queue; a conflict other than the version lines aborts the merge, leaves the branch as it was, and gives one `pr-update` event `stopped` plus one notification (the owner uses **Fix conflicts**; no LLM run starts). The registry field `autoUpdatePrs: false` turns it off (Q3) and gets a Settings checkbox. Unit tests of the pure helpers; watcher end-to-end cases with real temporary git repos and the fake `gh`.
+- **Files:** `apps/dashboard/pr-update.mjs` (new, pure helpers: version step, conflict classifier, format-safe version write, PR picker, worktree verdict), `apps/dashboard/server.mjs` (`resolveProject()` and `cleanEntry()` field, `loadWatch()` `prUpdates`, `updateOnePr()`, `updateQueuedPrs()`, `watchProject()` steps 1, 3b and 7, `refreshWorktrees()` filter), `apps/dashboard/page/app.js` (the Settings checkbox), `apps/dashboard/test/pr-update.test.mjs` (new), `apps/dashboard/test/watcher.test.mjs`, `docs/plans-dashboard.md` (registry row, watcher paragraph, events table), `changelog.d/20261129-keep-auto-prs-updated.yaml`.
+- **Owner decisions:** started by the watcher; never push the base, never force-push; Q2 (a plain script, no LLM) and Q3 (on by default, opt-out), 2026-11-29. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
+- **Open decisions:** none (Q2: a script, Q3: on by default with an opt-out, 2026-11-29).
+- **Waits for:** `claude-config plan 20261129-085803-pipeline-finish-step merged` and `claude-config plan 20261127-230104-plans-mac-native-parts merged` (Shipyard 2b changes `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
 
-### 5. Close the permission gaps: `.plans/<ts>-pipeline-permission-gaps.md`
+### 5. Close the permission gaps: `.plans/20261129-085805-pipeline-permission-gaps.md`
 
-- **Scope:** Part F. The command shapes from the owner's `/fewer-permission-prompts` pass, added to the shared allow list (read only) or the run overlay (pipeline writes), plus the commands of the skills of plans 1 to 4 that a test run still shows missing.
-- **Files:** `scripts/render.mjs`, `templates/core/dot-claude/scripts/auto-pipeline.sh` (overlay), `scripts/verify.mjs` (only when a new write rule needs a guard), `references/lessons.md` (one lesson line), `test/bootstrap-project.test.mjs`, `changelog.d/<ts>-pipeline-permission-gaps.yaml`.
-- **Owner decisions:** the transcripts stay in the client project; only generic command shapes come into this repo.
+- **Scope:** Part F. The planning session read the transcripts of 26 to 27 Nov read-only in place of the owner's `/fewer-permission-prompts` pass and kept only generic command shapes (the plan's Evidence table). Read-only shapes go into the shared allow list (`git remote get-url`, `git rev-list`), with shared deny rules for the git options that write a file or start a program (`--output`, `--ext-diff`); no `git grep` rule (its `-O` starts a program). The run overlay gets exact-path `git -C <absolute path>` read rules (ref verbs only for the main checkout and the group's sibling repos from `DASH_LOCAL_REPOS`, also content verbs for the run worktree), the browser-test `lsof` rules, and in "to PR" mode push and fast-forward rules that name `auto/<slug>` exactly in place of `auto/*`. Deny rules go to `claude` as `--disallowedTools`. The chat of an open "to PR" run in its worktree gets the run's rules from `auto-pipeline.sh --chat-rules <slug>`, so it does not ask again for what the run was allowed. No rule for arbitrary code, in-place `sed`, secrets or writes under `~/.claude/`.
+- **Files:** `scripts/render.mjs`, `templates/core/dot-claude/scripts/auto-pipeline.sh` (`local_git_rules()`, `browser_port_rules()`, `deny_args()`, `write_run_settings()`, `--chat-rules`), `scripts/verify.mjs` (one overlay sample), `references/contracts.md`, `references/lessons.md` (one lesson), `apps/dashboard/run-rules.mjs` (new), `apps/dashboard/server.mjs` (`repoAllowRules()`, `chatStart()`, `runLauncher()`), `docs/plans-dashboard.md`, `test/bootstrap-project.test.mjs`, `apps/dashboard/test/run-rules.test.mjs` (new), `apps/dashboard/test/watcher.test.mjs`, `changelog.d/20261129-pipeline-permission-gaps.yaml`.
+- **Owner decisions:** the transcripts stay in the client project; only generic command shapes come into this repo. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan <ts>-keep-auto-prs-updated merged` (so it sees the commands of every new skill). `20261125-125414-run-command-allow-rules` goes before plan 1 (proposal below), so its rules are there first.
+- **Waits for:** `claude-config plan 20261129-085804-keep-auto-prs-updated merged` (so it sees the commands of every new skill, and plan 4 changes `server.mjs` too). `20261125-125414-run-command-allow-rules` goes before plan 1 (proposal below), so its rules are there first. After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
+
+### 6. The dashboard PR tab leads with the evidence: `.plans/20261129-094556-dashboard-pr-tab-evidence-first.md`
+
+- **Scope:** the dashboard Pull request tab (also in Shipyard) for the plan 2 body: every `## ` section open by default (Summary, Screens, Needs you, Findings, Architecture, After merge), the "Checks and details" block folded, the `Checks:` line visible in color (a failure in red), the fold choice remembered per viewer (`dash-pr-sections`), and the Screens pictures inline through a new same-origin endpoint `GET /api/pr-image` (only GitHub user-attachments and the PR's own repo; the server checks the bytes; the local report link stays a link). A body without the "Checks and details" block renders as today. `inline()` also stops linking addresses that hold a quote.
+- **Files:** `apps/dashboard/pr-images.mjs` (new), `apps/dashboard/server.mjs` (`ghBytes()`, `prHtml()`, `prImage()`, the `/api/pr-image` route), `apps/dashboard/page/app.js` (`inline()`, `prImgSrc()`, `prSections()`, `checksTone()`, `prTaskRender()`, `prBodyHtml()`, `drawPr()`), `apps/dashboard/page/app.css`, `apps/dashboard/test/pr-images.test.mjs` (new), `apps/dashboard/test/pr-image-cases.mjs` (new), `apps/dashboard/test/dashboard.test.mjs`, `docs/plans-dashboard.md`, `changelog.d/20261129-dashboard-pr-tab-evidence-first.yaml`.
+- **Owner decisions:** "6 yes" (2026-11-29): the sections above open, the block folded, the `Checks:` line visible, the pictures inline with a safe allow rule, older bodies still sensible, the per-viewer choice in `localStorage` allowed. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
+- **Open decisions:** none.
+- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (the body format). Plan 4 waits for this plan (both change `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes"); no Shipyard rebuild.
 
 ### Place in the chain
 
@@ -181,7 +197,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 ### Changes that other plans need
 
 - Diet 2 (`20261127-230102-cross-repo-defect-tickets`), "Decisions taken for the owner": "Item 7.5 'Tickets' is the one path for every issue a run opens. A later plan of `.plans/20261127-233245-hands-off-pipeline-parent.md` adds the policy routing of `.claude/decision-policy.md` to this item (a target `self` with the project's backend label, an assignee, a board and a Status column); it adds no second ticket path." No step of diet 2 changes.
-- Orchestrator parent, phase 4: "The `## Decisions taken for the owner` lines and their 'do you agree?' boxes come from hands-off plan 1 (`.plans/20261127-233245-hands-off-pipeline-parent.md`, 'Decided by policy'); the first PO channel is the ticket comment of hands-off plan 3, with the `<!-- po-q … -->` marker. Phase 4 replaces only the transport (sub-issues), and maps 'Needs you' to blocking and 'Decided by policy' to check after push or for information."
+- Orchestrator parent, phase 4: "The `## Decisions taken for the owner` lines (ticked "Decided in the plan" notes) come from hands-off plan 1 (`.plans/20261127-233245-hands-off-pipeline-parent.md`, 'Decided by policy'); the first PO channel is the ticket comment of hands-off plan 3, with the `<!-- po-q … -->` marker. Phase 4 replaces only the transport (sub-issues), and maps 'Needs you' to blocking and 'Decided by policy' to check after push or for information."
 - `docs/roadmap.md`, "Parent plans": "- **Hands-off pipeline runs**: [.plans/20261127-233245-hands-off-pipeline-parent.md](../.plans/20261127-233245-hands-off-pipeline-parent.md): after a "to PR" run the owner only looks at the screens and merges; a written policy decides the usual questions, a finish step posts the PO comments and the backend issues and fixes the deferred findings, and the watcher keeps open PRs up to date with the base. Five plans; none written yet."
 
 ## Done when
@@ -194,6 +210,4 @@ The evidence comes from the sessions of the first target project (a frontend rep
 
 ## Open decisions
 
-- **Q1: Who decides the items that no rule covers** (an access change, data loss in production, ticket text against the plan, a loop that oscillates). A (recommended): the owner. They are "Needs you" items and the PR status is red until the owner ticks them; this is about 1 PR in 5 in the evidence. B: the pipeline picks the safer option, ticks it and writes a ticket comment. Why A: these are the cases the orchestrator parent already keeps with the owner (Q2 there: "data loss, security, a breaking contract, production impact"), and a wrong guess there is costly and hard to undo.
-- **Q2: Who resolves the version conflict between open PRs.** A (recommended): the watcher starts the update of each open `auto/*` PR, which merges the base and takes the next free version step (Part D). B: CI sets the version at merge and a PR carries only its changelog entry; this changes the "one version step per PR" rule and the changelog gate of every project. Why A: it uses the rule `skill-5-ship` Step 2 already has, it keeps every project's release process, and it also keeps PRs free of other conflicts.
-- **Q3: Which projects get the automatic PR update.** A (recommended): opt-in per project with a new registry field (off by default), as `watchSubmodules` in orchestrator phase 5 (its 1A). B: on for every project with a pipeline. The owner must decide because the update pushes to PR branches without a run launch, which today only the "to PR" launch permits. Why A: the owner turns it on first for the first target project, and nothing changes for the others.
+- None. Q1 to Q3 are decided, see "Owner decisions on Q1 to Q3" above.
