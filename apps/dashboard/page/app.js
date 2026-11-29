@@ -1226,6 +1226,9 @@ function chatBind(p) {
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
     '<div class="chead"><b>Chat</b>' + projPill(p.project) + '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
+      '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>' +
       '<button id="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
@@ -1278,6 +1281,8 @@ function chatBind(p) {
   paintSync();
   byId('cstop').addEventListener('click', () => post('/api/chat/stop', { project: c.p.project, slug: c.p.slug }));
   byId('cfork').addEventListener('click', () => post('/api/chat/fork', { project: c.p.project, slug: c.p.slug }));
+  // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
+  byId('crefresh').addEventListener('click', () => { if (ch === c) chatBind(find(c.key) || c.p); });
   byId('ctabs').addEventListener('click', (e) => {
     const b = e.target.closest('.ctab');
     if (b && !b.disabled) post('/api/chat/switch', { project: c.p.project, slug: c.p.slug, id: b.dataset.id });
