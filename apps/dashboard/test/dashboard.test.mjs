@@ -3659,6 +3659,13 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.equal(t.synced.length, syncs, 'the drawer shows no conductor chat');
 });
 
+test('the page: a value in an attribute is escaped with escA(), so a quote in a project name or a tag cannot end it', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  // esc() keeps the quote: name="' + esc(x) + '" breaks when x has a "
+  const bad = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\s[\w-]+="' \+ esc\(|="\$\{esc\(/.test(l));
+  assert.deepEqual(bad.map(([n]) => 'app.js:' + n), []);
+});
+
 test('the page: a link in Markdown cannot leave its href (a PR title that the conductor repeats)', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
@@ -3994,7 +4001,7 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(css, /\.grpfold \{[^}]*display:inline-flex; align-items:center; justify-content:center;[^}]*padding:0;/);
 
   // the project header is the handle; the form and the drop save the same way
-  assert.match(src, /data-toggle="' \+ esc\(pr\) \+ '" draggable="true" data-drag-proj="'/);
+  assert.match(src, /data-toggle="' \+ escA\(pr\) \+ '" draggable="true" data-drag-proj="'/);
   assert.match(src, /const r = await saveGroups\(picked, name\);/);
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
   assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);

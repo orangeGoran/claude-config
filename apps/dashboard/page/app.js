@@ -673,14 +673,14 @@ function renderList() {
         (liveN ? '<span class="chip live">● ' + liveN + ' running</span>' : '') +
         (flightN ? '<span class="chip warn">⏳ ' + flightN + '</span>' : '');
       // one card per project: header, plans and worktrees end together at its bottom edge
-      return '<div class="pgrp pcx"' + projStyle(pr) + '><div class="phead pcx" data-toggle="' + esc(pr) + '" draggable="true" data-drag-proj="' +
+      return '<div class="pgrp pcx"' + projStyle(pr) + '><div class="phead pcx" data-toggle="' + escA(pr) + '" draggable="true" data-drag-proj="' +
         escA(pr) + '"' + projStyle(pr) + '><span class="chev">' +
         (closed ? '▸' : '▾') + '</span><span class="pname">' + esc(pr) + '</span>' +
-        (hasLanes ? '<button class="pbtn" data-suggest="' + esc(pr) +
+        (hasLanes ? '<button class="pbtn" data-suggest="' + escA(pr) +
           '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
-        '<button class="pbtn" data-pull="' + esc(pr) + '" title="Pull: git pull --ff-only in ' + escA(sp.root) +
+        '<button class="pbtn" data-pull="' + escA(pr) + '" title="Pull: git pull --ff-only in ' + escA(sp.root) +
           ' (the branch it is on, from its remote)" aria-label="Pull">📥</button>' +
-        '<button class="pbtn" data-vscode="' + esc(pr) + '" title="Open ' + escA(sp.root) +
+        '<button class="pbtn" data-vscode="' + escA(pr) + '" title="Open ' + escA(sp.root) +
           ' in VS Code" aria-label="Open in VS Code">' + VSCODE_SVG + '</button>' + bootstrapRunButtons(pr, sp) + runBadges +
         (sp.setupLevel === 'red' ? '<span class="chip bad x" data-guide="' + escA(sp.root) +
           '" title="something required is missing — see what and how to fix it">needs setup</span>'
@@ -910,7 +910,7 @@ async function renderDetail(loadPlan) {
         ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
       </select>
       <b>Tags:</b><span id="tagRow" class="chiprow">
-        ${p.tags.map((t) => '<span class="chip x" data-del="' + esc(t) + '">' + esc(t) + ' ✕</span>').join('')}</span>
+        ${p.tags.map((t) => '<span class="chip x" data-del="' + escA(t) + '">' + esc(t) + ' ✕</span>').join('')}</span>
       <input id="tagIn" list="tagOpts" placeholder="+ add tag ⏎" size="12">
       <datalist id="tagOpts">${TAG_SUGGESTIONS.map((t) => '<option>' + t + '</option>').join('')}</datalist>
     </div>
