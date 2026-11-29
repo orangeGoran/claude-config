@@ -567,10 +567,15 @@ function renderList() {
   // the search box narrows the strip too; the header counters above keep the full counts
   const sq = byId('q').value.toLowerCase();
   const strip = (list) => sq ? list.filter((p) => matchesQ(p, sq)) : list;
+  // the bootstrap upgrade runs of the pick, as rows of the same groups (running, failed, waiting on you)
+  const ups = state.filter((s) => scopeHas(projScope, s.name, state)).map((s) => ({ sp: s, u: upgradeStripOf(s) }))
+    .filter((x) => x.u && (!sq || (x.sp.name + ' bootstrap upgrade').toLowerCase().includes(sq)));
+  const upsOf = (g) => ups.filter((x) => x.u.group === g);
+  const uLive = upsOf('live'), uBad = upsOf('bad'), uReady = upsOf('ok');
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
     sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' +
-    (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ? ' on' : '');
+  rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+    ups.length ? ' on' : '');
   let sh = '';
   const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + chatChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
@@ -579,8 +584,22 @@ function renderList() {
     (sub ? '<div class="rst" title="' + escA(sub) + '">' + esc(sub) + '</div>' : '') +
     (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   // each group is one section, so its caption sticks at the top while its rows scroll, as a project name does
-  const stripGroup = (cls, cap, list, row) => list.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap + ' · ' + list.length + '</div>' +
-    '<div class="sgrp ' + cls + '">' + list.map(row).join('') + '</div></div>' : '';
+  // `extra`: the bootstrap upgrade rows of the group (upRow), after its plans
+  const stripGroup = (cls, cap, list, row, extra = []) => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
+    ' · ' + (list.length + extra.length) + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
+  // one upgrade row: a click opens the chat of the run (its Claude session), or its report when it has no chat
+  const upRow = ({ sp, u }) => {
+    const run = sp.bootstrapRun, up = sp.upgradeChat && !sp.upgradeChat.archived && sp.upgradeChat.hash === run.hash ? sp.upgradeChat : null;
+    const hasReport = /^[0-9a-f]{16}$/.test(String(run.hash)) && run.state !== 'running';
+    const key = up ? sp.name + '/' + up.slug : '';
+    const acts = (run.pr && u.group === 'ok' ? '<button class="mini" data-upurl="' + escA(run.pr.url) + '">Open PR #' + esc(String(run.pr.number)) + '</button>' : '') +
+      (hasReport ? '<button class="mini" data-bsreport="' + escA(sp.name) + '" data-hash="' + escA(run.hash) + '">📋 report</button>' : '') +
+      (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + escA(sp.name) + '">↻ start again</button>' : '');
+    return '<div class="rp' + (key && key === selected ? ' sel' : '') + '" data-upgo="' + escA(key) + '" data-uprep="' + escA(hasReport ? sp.name : '') +
+      '" data-hash="' + escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
+      '<div class="t"><div class="n">' + projPill(sp.name) + 'bootstrap upgrade' + (up && up.chatting ? ' 💬' : '') + '</div>' +
+      '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
+  };
   const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
@@ -589,11 +608,25 @@ function renderList() {
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
-  sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'));
+  sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'), uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
-  sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'));
-  sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'));
+  sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
+  sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
   rs.innerHTML = sh;
+  rs.querySelectorAll('[data-upgo]').forEach((el) =>
+    el.addEventListener('click', () => {
+      if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
+      else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+    }));
+  rs.querySelectorAll('[data-upurl]').forEach((el) =>
+    el.addEventListener('click', (e) => { e.stopPropagation(); window.open(el.dataset.upurl, '_blank', 'noopener'); }));
+  rs.querySelectorAll('[data-bsreport]').forEach((el) =>
+    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
+  rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
+    el.addEventListener('click', async (e) => {
+      e.stopPropagation(); el.textContent = 'starting…';
+      await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
+    }));
   rs.querySelectorAll('[data-go]').forEach((el) => {
     if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
     el.addEventListener('click', () => {
@@ -616,11 +649,14 @@ function renderList() {
       openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
     }));
   const hd = byId('hdrun');
-  hd.style.display = live.length ? '' : 'none';
-  hd.textContent = '● ' + live.length + ' running';
+  // the header counters count the upgrade runs of the pick too (not narrowed by the search box)
+  const upAll = (g) => state.filter((s) => scopeHas(projScope, s.name, state) && (upgradeStripOf(s) || {}).group === g).length;
+  const liveN = live.length + upAll('live'), readyN = ready.length + upAll('ok');
+  hd.style.display = liveN ? '' : 'none';
+  hd.textContent = '● ' + liveN + ' running';
   const ho = byId('hdok');
-  ho.style.display = ready.length ? '' : 'none';
-  ho.textContent = '✓ ' + ready.length + ' to review';
+  ho.style.display = readyN ? '' : 'none';
+  ho.textContent = '✓ ' + readyN + ' to review';
   // grouped list: client → project → plans; project sections collapse on header click
   const vis = visiblePlans();
   // Unfiltered, every registered project shows — an empty one included, so a project
@@ -3724,6 +3760,24 @@ function renderUpgradeDetail(p, loadPr0) {
     busy(true);
     loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
   }
+}
+/**
+ * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:
+ * 'live' (it runs), 'bad' (it failed and the project is still outdated) or 'ok' (its draft PR waits for a review,
+ * or the PR is merged and the main checkout needs a pull). It uses the same rules as bootstrapRunChip.
+ * @returns {{ group: 'live' | 'bad' | 'ok', sub: string } | null}
+ */
+function upgradeStripOf(sp) {
+  const run = sp && sp.bootstrapRun;
+  if (!run) return null;
+  if (run.state === 'running') return { group: 'live', sub: 'bootstrap upgrade' + (run.step ? ' · step ' + run.step : '') };
+  if (sp.bootstrap !== 'outdated') return null;   // the project is up to date: an old run needs nothing
+  if (run.state === 'failed') return { group: 'bad', sub: 'bootstrap upgrade failed: ' + (run.error || 'see the report') };
+  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
+    return { group: 'ok', sub: 'bootstrap upgrade PR #' + run.pr.number + ' is merged: pull the main checkout' };
+  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED')
+    return { group: 'ok', sub: 'bootstrap upgrade: review draft PR #' + run.pr.number };
+  return null;
 }
 function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'running')

@@ -554,6 +554,27 @@ test('the Board filters load drops the old project filter', async () => {
     assert.deepEqual(boardFLoad(bad), { tag: '', archived: false }, bad);
 });
 
+test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
+  const page = await (await get('/')).text();
+  const m = /^function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
+  assert.ok(m, 'the page has upgradeStripOf');
+  const of = new Function(m[0] + '\nreturn upgradeStripOf;')();
+  const h = 'aaaaaaaaaaaaaaaa', pr = { number: 7, url: 'https://github.test/x/pull/7' };
+  assert.equal(of({ bootstrap: 'outdated' }), null);
+  assert.equal(of({ bootstrapRun: { state: 'running', step: 'render' } }).group, 'live', 'running shows also when up to date');
+  assert.equal(of({ bootstrap: 'outdated', bootstrapRun: { state: 'failed', error: 'boom' } }).group, 'bad');
+  assert.equal(of({ bootstrap: null, bootstrapRun: { state: 'failed' } }), null, 'an old failed run of an up-to-date project hides');
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }).group, 'ok');
+  assert.match(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'MERGED' } }).sub, /pull/);
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'CLOSED' } }), null);
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: 'b'.repeat(16), bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }), null, 'a PR of older templates hides');
+  // renderList adds the upgrade rows to the groups of the pick
+  assert.match(page, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(page, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(page, /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
+});
+
 test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<title>Shipyard<\/title>/);
@@ -3501,7 +3522,7 @@ test('the page: the first paint and Back reveal and scroll to the open plan', ()
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
   assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row\) => list\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\]\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
   assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
   assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
