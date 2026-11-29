@@ -587,18 +587,21 @@ function renderList() {
   // `extra`: the bootstrap upgrade rows of the group (upRow), after its plans
   const stripGroup = (cls, cap, list, row, extra = []) => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
     ' · ' + (list.length + extra.length) + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
-  // one upgrade row: a click opens the chat of the run (its Claude session), or its report when it has no chat
+  // one upgrade row, built like a plan row (stripRow): PR chip, project pill and name (the slug of its chat),
+  // the run status under it, then its buttons. A click opens the chat of the run (its Claude session), or its report.
   const upRow = ({ sp, u }) => {
     const run = sp.bootstrapRun, up = sp.upgradeChat && !sp.upgradeChat.archived && sp.upgradeChat.hash === run.hash ? sp.upgradeChat : null;
     const hasReport = /^[0-9a-f]{16}$/.test(String(run.hash)) && run.state !== 'running';
     const key = up ? sp.name + '/' + up.slug : '';
-    const acts = (run.pr && u.group === 'ok' ? '<button class="mini" data-upurl="' + escA(run.pr.url) + '">Open PR #' + esc(String(run.pr.number)) + '</button>' : '') +
-      (hasReport ? '<button class="mini" data-bsreport="' + escA(sp.name) + '" data-hash="' + escA(run.hash) + '">📋 report</button>' : '') +
+    // the upgrade opens its PR as a draft; the chat item has the PR as GitHub lists it
+    const pr = up && up.pr || (run.pr && { ...run.pr, state: run.prState || 'OPEN', isDraft: run.prState !== 'MERGED' });
+    const acts = (hasReport ? '<button class="mini" data-bsreport="' + escA(sp.name) + '" data-hash="' + escA(run.hash) + '">📋 report</button>' : '') +
       (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + escA(sp.name) + '">↻ start again</button>' : '');
     return '<div class="rp' + (key && key === selected ? ' sel' : '') + '" data-upgo="' + escA(key) + '" data-uprep="' + escA(hasReport ? sp.name : '') +
       '" data-hash="' + escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
-      '<div class="t"><div class="n">' + projPill(sp.name) + 'bootstrap upgrade' + (up && up.chatting ? ' 💬' : '') + '</div>' +
-      '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
+      '<div class="t"><div class="n">' + (pr && u.group === 'ok' ? prNumChip(pr) : '') + (key && key === selected ? openMark : '') + projPill(sp.name) +
+      'bootstrap-upgrade-' + esc(String(run.hash || '')) + (up ? chatChip({ ...up, key }) : '') + '</div>' +
+      (u.sub ? '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' : '') + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   };
   const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
@@ -618,8 +621,6 @@ function renderList() {
       if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
       else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
     }));
-  rs.querySelectorAll('[data-upurl]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); window.open(el.dataset.upurl, '_blank', 'noopener'); }));
   rs.querySelectorAll('[data-bsreport]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
   rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
@@ -3770,13 +3771,13 @@ function renderUpgradeDetail(p, loadPr0) {
 function upgradeStripOf(sp) {
   const run = sp && sp.bootstrapRun;
   if (!run) return null;
-  if (run.state === 'running') return { group: 'live', sub: 'bootstrap upgrade' + (run.step ? ' · step ' + run.step : '') };
+  if (run.state === 'running') return { group: 'live', sub: run.step ? 'step ' + run.step : '' };
   if (sp.bootstrap !== 'outdated') return null;   // the project is up to date: an old run needs nothing
-  if (run.state === 'failed') return { group: 'bad', sub: 'bootstrap upgrade failed: ' + (run.error || 'see the report') };
+  if (run.state === 'failed') return { group: 'bad', sub: 'FAILED: ' + (run.error || 'see the report') };
   if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
-    return { group: 'ok', sub: 'bootstrap upgrade PR #' + run.pr.number + ' is merged: pull the main checkout' };
+    return { group: 'ok', sub: 'PR MERGED — pull the main checkout (git pull)' };
   if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED')
-    return { group: 'ok', sub: 'bootstrap upgrade: review draft PR #' + run.pr.number };
+    return { group: 'ok', sub: 'PR OPEN — ' + run.pr.url };
   return null;
 }
 function bootstrapRunChip(project, sp, run) {
