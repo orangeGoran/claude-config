@@ -58,6 +58,38 @@ const modeOf = (p) => {
 };
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const byId = (i) => document.getElementById(i);
+/**
+ * Wraps fetch so that the button that started a request shows a spinner and takes no more clicks until the request answers.
+ * A click on a button marks it for the rest of that turn (until `later` runs); each request started in that turn holds the button.
+ * Returns the wrapped fetch.
+ */
+function trackButtonFetches(doc, realFetch, later) {
+  let clicked = null;
+  const held = new Map(); // button -> requests still open
+  doc.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (b && held.has(b)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    clicked = b;
+    if (b) later(() => { if (clicked === b) clicked = null; });
+  }, true);
+  return function (...args) {
+    const b = clicked, res = realFetch(...args);
+    if (!b) return res;
+    held.set(b, (held.get(b) || 0) + 1);
+    b.classList.add('loading');
+    b.setAttribute('aria-busy', 'true');
+    const done = () => {
+      const n = held.get(b) - 1;
+      if (n > 0) { held.set(b, n); return; }
+      held.delete(b);
+      b.classList.remove('loading');
+      b.removeAttribute('aria-busy');
+    };
+    res.then(done, done);
+    return res;
+  };
+}
+window.fetch = trackButtonFetches(document, window.fetch.bind(window), (f) => setTimeout(f, 0));
 // A "Jump to bottom" button over the foot of a scrolling list, shown while the list is not at its end.
 // It sits in a zero-height box right after the list, so a repaint of the list keeps it.
 function jumpToBottom(L) {

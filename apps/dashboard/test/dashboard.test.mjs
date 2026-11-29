@@ -2911,3 +2911,60 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
   assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
 });
+
+test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has trackButtonFetches');
+  assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
+  const track = new Function(m[0] + '\nreturn trackButtonFetches;')();
+  const makeBtn = () => {
+    const cls = new Set(), attrs = {};
+    const b = { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), has: (c) => cls.has(c) },
+      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs };
+    b.closest = (sel) => (sel === 'button' ? b : null);
+    return b;
+  };
+  let capture = null, laters = [], answers = [], fails = [], handlerRuns = 0;
+  const doc = { addEventListener: (type, fn, cap) => { if (type === 'click' && cap) capture = fn; } };
+  const realFetch = () => new Promise((res, rej) => { answers.push(res); fails.push(rej); });
+  const f = track(doc, realFetch, (fn) => laters.push(fn));
+  const click = (target) => {
+    const e = { target, stopped: false, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; } };
+    capture(e);
+    if (!e.stopped) { handlerRuns++; return true; }
+    return false;
+  };
+  const tick = () => { laters.splice(0).forEach((fn) => fn()); };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  const b = makeBtn();
+  assert.equal(click(b), true);
+  const r1 = f('/api/x'), r2 = f('/api/y');
+  tick();
+  assert.ok(b.classList.has('loading'), 'the button shows the spinner');
+  assert.equal(b.attrs['aria-busy'], 'true');
+  assert.equal(click(b), false, 'a second click is blocked');
+  answers[0]('one'); await flush();
+  assert.ok(b.classList.has('loading'), 'it waits for every request it started');
+  answers[1]('two'); await flush();
+  assert.equal(await r1, 'one'); assert.equal(await r2, 'two');
+  assert.ok(!b.classList.has('loading'), 'the spinner goes away when the requests answer');
+  assert.equal(b.attrs['aria-busy'], undefined);
+  assert.equal(click(b), true, 'the button takes clicks again');
+  tick();
+
+  // a request after the click turn (a poll) holds no button
+  const c = makeBtn();
+  click(c); tick(); f('/api/state');
+  assert.ok(!c.classList.has('loading'));
+  // a failed request frees the button too
+  const d = makeBtn();
+  click(d); const rd = f('/api/z'); tick();
+  assert.ok(d.classList.has('loading'));
+  fails[fails.length - 1](new Error('offline'));
+  await assert.rejects(rd, /offline/, 'the caller still sees the error');
+  await flush();
+  assert.ok(!d.classList.has('loading'), 'a failed request frees the button');
+  assert.equal(click(d), true);
+});
