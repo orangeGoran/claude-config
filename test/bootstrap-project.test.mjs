@@ -1016,6 +1016,29 @@ test('--apply saves renderHash; --status ignores an owner edit but reports chang
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('--rehash stores the hash of a hand-edited answers file and writes no other file', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const status = () => { const r = node('render.mjs', ['.', '--status'], repo); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+    const answersFile = path.join(repo, '.claude/bootstrap.json');
+    const answers = JSON.parse(readFileSync(answersFile, 'utf8'));
+    const settings = path.join(repo, '.claude/settings.json');
+    const before = readFileSync(settings, 'utf8');
+    // a hand edit of the answers whose effect the owner already put into the repo files by hand
+    writeFileSync(answersFile, JSON.stringify({ ...answers, project: { ...answers.project, summary: 'Another summary.' } }, null, 2));
+    const want = status().hash;
+    assert.notEqual(status().saved, want);
+    const r = node('render.mjs', ['.', '--rehash'], repo);
+    assert.equal(r.status, 0, r.stderr);
+    const s = status();
+    assert.equal(s.saved, want);
+    assert.equal(s.hash, want);
+    const after = JSON.parse(readFileSync(answersFile, 'utf8'));
+    assert.equal(after.project.summary, 'Another summary.', 'the hand edit stays');
+    assert.equal(readFileSync(settings, 'utf8'), before, 'no rendered file is written');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('--unused lists the modules, registrations, commands and settings the answers leave out, and skips what the repo has', () => {
   const { dir, repo } = bootstrapRepo((p) => ({ ...p, modules: { ...p.modules, codex: false }, registry: { ...p.registry, browserTest: false }, git: { ...p.git, tickets: {} } }));
   try {

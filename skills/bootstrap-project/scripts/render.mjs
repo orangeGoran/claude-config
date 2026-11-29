@@ -4,6 +4,7 @@
 //   node render.mjs <repo> [--params <file>] [--stage <dir>] [--upgrade] [--json]
 //   node render.mjs <repo> --apply new|all|<path,path,...> [--params <file>] [--upgrade]
 //   node render.mjs <repo> --status   print {hash, saved, counts} as JSON; writes nothing
+//   node render.mjs <repo> --rehash   store the hash of the answers now in bootstrap.json; writes no other file
 //   node render.mjs --vars            list every placeholder name and exit
 //
 // <repo>        the target repo. The answers are in <repo>/.claude/bootstrap.json
@@ -27,6 +28,9 @@
 //               now (renderHash), "saved" is the hash the last --apply stored in
 //               bootstrap.json, "counts" the file statuses of an upgrade. hash != saved means
 //               the templates or the answers changed since the last apply.
+// --rehash      after a hand edit of bootstrap.json whose effect is already in the repo files
+//               (for example an allow-list entry removed from settings.json too): store the
+//               new hash as "saved", so the dashboard stops showing "bootstrap update".
 // --unused      print the parts these answers leave out (modules off, registrations off,
 //               missing commands, empty settings, things the skill never makes), numbered,
 //               each with the bootstrap.json change that turns it on. Writes nothing.
@@ -1025,6 +1029,7 @@ function main(argv) {
     else if (a === '--json') opt.json = true;
     else if (a === '--vars') opt.vars = true;
     else if (a === '--status') opt.status = true;
+    else if (a === '--rehash') opt.rehash = true;
     else if (a === '--unused') opt.unused = true;
     else if (a.startsWith('--')) die('unknown option ' + a);
     else pos.push(a);
@@ -1061,6 +1066,13 @@ function main(argv) {
     const counts = {};
     for (const f of plan(repo, renderAll(params, { upgrade: true, repo }))) counts[f.status] = (counts[f.status] || 0) + 1;
     console.log(JSON.stringify({ hash: renderHash(params, repo), saved: params.renderHash || null, counts }));
+    return;
+  }
+  if (opt.rehash) {
+    // the owner already put the effect of the answers into the repo files: only the hash changes
+    params.renderHash = renderHash(params, repo);
+    writeFileSync(paramsFile, JSON.stringify(params, null, 2) + '\n');
+    console.log(`renderHash ${params.renderHash} stored in ${path.relative(repo, paramsFile) || paramsFile}`);
     return;
   }
   if (!params.firstPlanTs && !opt.upgrade) {

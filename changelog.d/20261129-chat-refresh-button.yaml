@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The chat header has a refresh button next to Fork. When the chat view stops updating, a click connects the chat again and loads its messages again, without a reload of the whole page. The unsent text and pictures stay.
+internal: |
+  `#crefresh` in the chat header calls `chatBind()` again for the open plan: it closes the chat `EventSource`, opens a new one and runs `chatLoad('init')`. `chatDraft` and `chatImgs` are kept per plan key, so they survive the rebind.
+customer:
+  en: The chat panel has a refresh button. It loads the chat again when the view stops updating, and the rest of the page stays as it is.

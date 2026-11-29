@@ -951,7 +951,7 @@ test('e2e: the routes: bad groups and slugs, cross-site requests, and a plan cha
     assert.equal((await call(port, r + '?group=nobody&slug=conductor')).status, 400, r);
     assert.equal((await call(port, r + '?group=' + w.g + '&slug=other')).status, 400, r);
   }
-  for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new']) {
+  for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new', 'switch']) {
     assert.equal((await call(port, '/api/chat/' + r, { method: 'POST', body: { group: 'nobody', slug: 'conductor' } })).status, 400, r);
     assert.equal((await call(port, '/api/chat/' + r, { method: 'POST', body: { group: w.g, slug: 'other' } })).status, 400, r);
   }
@@ -986,7 +986,7 @@ test('e2e: a second dashboard with the same HOME refuses the conductor chat rout
   const p2 = await freePort();
   const second = await startServer(envFor(home, p2));
   try {
-  for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new']) {
+  for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new', 'switch']) {
     const x = await call(p2, '/api/chat/' + r, { method: 'POST', body: { group: w.g, slug: 'conductor', text: 'x', id: 'y' } });
     assert.deepEqual(x.body, { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' }, r);
   }
