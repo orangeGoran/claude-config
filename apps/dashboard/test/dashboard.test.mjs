@@ -1621,6 +1621,49 @@ test('the worktrees section lists a worktree a session made, with its PR and the
   } finally { writeFileSync(reg, was); }
 });
 
+test('Files of a run with no PR yet: the worktree against the base of auto-pipeline.sh, read only', async () => {
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const root = path.join(tmp, 'nopr'), origin = path.join(tmp, 'nopr-origin.git'), slug = '20261129-120000-no-pr-yet';
+  const wt = path.join(tmp, 'worktrees', 'nopr', slug);
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'develop');
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nBASE_BRANCH="develop"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# No PR yet\n');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', 'origin', 'develop');
+  git(root, 'worktree', 'add', '-q', '-b', 'auto/' + slug, wt, 'origin/develop');
+  // the run: one commit, one edit not committed, one new file
+  writeFileSync(path.join(wt, 'b.txt'), 'b\n');
+  git(wt, 'add', 'b.txt'); git(wt, 'commit', '-qm', 'step 1');
+  writeFileSync(path.join(wt, 'a.txt'), 'a changed\n');
+  writeFileSync(path.join(wt, 'c.txt'), 'c\n');
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'noprdemo', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const r = await (await get('/api/local?project=noprdemo&slug=' + slug)).json();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.noPr, true);
+    assert.equal(r.base, 'develop', 'the base comes from BASE_BRANCH in auto-pipeline.sh');
+    assert.equal(r.branch, 'auto/' + slug);
+    assert.equal(r.ahead, 1);
+    assert.equal(r.dirty, 2);
+    assert.equal(r.vsPr, '');
+    for (const f of ['a.txt', 'b.txt', 'c.txt']) assert.match(r.vsBase, new RegExp('\\+\\+\\+ b/' + f.replace('.', '\\.')), f + ' is in the diff');
+    // the whole file of a local change is read from the worktree
+    assert.deepEqual(await (await get('/api/local-file?project=noprdemo&slug=' + slug + '&path=a.txt')).json(), { ok: true, text: 'a changed\n' });
+    // nothing to push without a PR
+    const push = await post('/api/local-push', { project: 'noprdemo', slug, head: r.head, sig: r.sig });
+    assert.equal(push.ok, false);
+    assert.match(push.output, /no worktree with an open PR/);
+  } finally { writeFileSync(reg, was); }
+});
+
 test("a plan that names its branch shows that branch's PR, and its worktree leaves the worktrees section", async () => {
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -2788,6 +2831,17 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteDistrict(1000, 300, 240, 180, boxes(), 'pane'), { x: 23, y: 329 }, 'a scroll in the side pane: the note leaves the pane, never to a place under it');
   rects['#logpane'] = null;
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['list', 0, 320], ['main', 320, 1440]], 'a closed pane: the districts are as before');
+  // the file view of a PR: the file list, the diff and the chat are three districts
+  rects['#ptree'] = [320, 90, 620, 900];
+  rects['#chat'] = [1040, 50, 1440, 900];
+  rects['#detail'] = [320, 50, 1040, 900];
+  delete rects.aside;
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['tree', 320, 620], ['main', 620, 1040], ['chat', 1040, 1440]], 'the file list cuts the middle page at its right edge');
+  assert.deepEqual(noteDistrict(320, 90, 240, 180, boxes(), 'tree'), { x: 1040, y: 50 }, 'a click in the file list: the note leaves the list');
+  const fb = boxes(); fb.find((x) => x.id === 'chat').at = 5;
+  assert.deepEqual(noteDistrict(320, 90, 240, 180, fb, 'tree'), { x: 620, y: 50 }, 'the chat was clicked last: the note goes to the diff, not under the file list');
+  delete rects['#ptree'];
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['main', 320, 1040], ['chat', 1040, 1440]], 'no file list: the middle page is whole');
   // a new random tilt each time the note lands at a new place: after a move away and after a drag
   const rt = src.match(/^const noteRetilt = \(\) => \{[^\n]*\};$/m);
   assert.ok(rt, 'app.js has noteRetilt');
@@ -3237,4 +3291,61 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(src, /const r = await saveGroups\(picked, name\);/);
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
   assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
+});
+
+test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has trackButtonFetches');
+  assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
+  const track = new Function(m[0] + '\nreturn trackButtonFetches;')();
+  const makeBtn = () => {
+    const cls = new Set(), attrs = {};
+    const b = { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), has: (c) => cls.has(c) },
+      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs };
+    b.closest = (sel) => (sel === 'button' ? b : null);
+    return b;
+  };
+  let capture = null, laters = [], answers = [], fails = [], handlerRuns = 0;
+  const doc = { addEventListener: (type, fn, cap) => { if (type === 'click' && cap) capture = fn; } };
+  const realFetch = () => new Promise((res, rej) => { answers.push(res); fails.push(rej); });
+  const f = track(doc, realFetch, (fn) => laters.push(fn));
+  const click = (target) => {
+    const e = { target, stopped: false, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; } };
+    capture(e);
+    if (!e.stopped) { handlerRuns++; return true; }
+    return false;
+  };
+  const tick = () => { laters.splice(0).forEach((fn) => fn()); };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  const b = makeBtn();
+  assert.equal(click(b), true);
+  const r1 = f('/api/x'), r2 = f('/api/y');
+  tick();
+  assert.ok(b.classList.has('loading'), 'the button shows the spinner');
+  assert.equal(b.attrs['aria-busy'], 'true');
+  assert.equal(click(b), false, 'a second click is blocked');
+  answers[0]('one'); await flush();
+  assert.ok(b.classList.has('loading'), 'it waits for every request it started');
+  answers[1]('two'); await flush();
+  assert.equal(await r1, 'one'); assert.equal(await r2, 'two');
+  assert.ok(!b.classList.has('loading'), 'the spinner goes away when the requests answer');
+  assert.equal(b.attrs['aria-busy'], undefined);
+  assert.equal(click(b), true, 'the button takes clicks again');
+  tick();
+
+  // a request after the click turn (a poll) holds no button
+  const c = makeBtn();
+  click(c); tick(); f('/api/state');
+  assert.ok(!c.classList.has('loading'));
+  // a failed request frees the button too
+  const d = makeBtn();
+  click(d); const rd = f('/api/z'); tick();
+  assert.ok(d.classList.has('loading'));
+  fails[fails.length - 1](new Error('offline'));
+  await assert.rejects(rd, /offline/, 'the caller still sees the error');
+  await flush();
+  assert.ok(!d.classList.has('loading'), 'a failed request frees the button');
+  assert.equal(click(d), true);
 });

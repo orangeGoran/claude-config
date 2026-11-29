@@ -2689,12 +2689,47 @@ const localTarget = (proj, slug) => {
   }
   const branch = 'auto/' + slug, pr = prsFor(proj)[branch];
   const wt = proj.hasPipeline ? worktreeOf(proj, slug) : null;
-  if (!pr || pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '') || !wt || !existsSync(wt)) return null;
+  if (!wt || !existsSync(wt)) return null;
+  // a run with no PR yet: only what the worktree changed against its base, nothing to push
+  if (!pr) return { pr: null, wt, branch, base: pipelineBase(proj) };
+  if (pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '')) return null;
   return { pr, wt, branch };
+};
+/** Gives the base branch of a project's runs: the BASE_BRANCH line of its auto-pipeline.sh, else main. */
+const pipelineBase = (proj) => {
+  try {
+    const m = readFileSync(path.join(proj.root, '.claude/scripts/auto-pipeline.sh'), 'utf8').match(/^BASE_BRANCH="([\w./-]+)"/m);
+    if (m) return m[1];
+  } catch {}
+  return 'main';
+};
+// the worktree of a run with no PR: its commits and edits against the base, read only
+const localNoPr = async (t) => {
+  const { wt } = t;
+  const [br, head, st, un, mb] = await Promise.all([
+    gitRaw(wt, ['rev-parse', '--abbrev-ref', 'HEAD']), gitRaw(wt, ['rev-parse', 'HEAD']),
+    gitRaw(wt, ['status', '--porcelain']), gitRaw(wt, ['ls-files', '--others', '--exclude-standard', '-z']),
+    gitRaw(wt, ['merge-base', 'origin/' + t.base, 'HEAD'])]);
+  if (!mb.ok) return { ok: false, output: 'The worktree has no origin/' + t.base + ' to compare with.' };
+  const from = mb.out.trim();
+  const [ahead, d] = await Promise.all([gitRaw(wt, ['rev-list', '--count', from + '..HEAD']),
+    gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', from])]);
+  if (!d.ok) return { ok: false, output: 'git diff against ' + t.base + ' failed.' };
+  return { ok: true, noPr: true, branch: br.out.trim(), wanted: t.branch, base: t.base, head: head.out.trim(),
+    ahead: +ahead.out || 0, dirty: st.out.split('\n').filter(Boolean).length, vsPr: '', vsBase: d.out + await untrackedDiff(wt, un) };
+};
+// git diff leaves out untracked files: each one is a diff against /dev/null (exit 1 = they differ)
+const untrackedDiff = async (wt, un) => {
+  const news = un.out.split('\0').filter(Boolean).slice(0, UNTRACKED_MAX), parts = [];
+  for (let i = 0; i < news.length; i += UNTRACKED_AT_ONCE)
+    parts.push(...await Promise.all(news.slice(i, i + UNTRACKED_AT_ONCE).map((f) =>
+      gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', f]).then((r) => r.out))));
+  return parts.join('');
 };
 const localState = async (proj, slug) => {
   const t = localTarget(proj, slug);
   if (!t) return { ok: true, none: true };
+  if (!t.pr) return localNoPr(t);
   const { pr, wt } = t;
   // pushed from elsewhere (GitHub, another Mac): the PR's head is not here yet. At most one
   // fetch a minute, so a fetch that fails (offline) is not tried again at every poll.
@@ -2708,12 +2743,7 @@ const localState = async (proj, slug) => {
     gitRaw(wt, ['status', '--porcelain']), gitRaw(wt, ['ls-files', '--others', '--exclude-standard', '-z']),
     gitRaw(wt, ['merge-base', 'origin/' + pr.base, 'HEAD'])]);
   if (!ahead.ok) return { ok: false, output: 'The PR head ' + pr.head.slice(0, 7) + ' is not in ' + tilde(wt) + '.' };
-  // git diff leaves out untracked files: each one is a diff against /dev/null (exit 1 = they differ)
-  const news = un.out.split('\0').filter(Boolean).slice(0, UNTRACKED_MAX), parts = [];
-  for (let i = 0; i < news.length; i += UNTRACKED_AT_ONCE)
-    parts.push(...await Promise.all(news.slice(i, i + UNTRACKED_AT_ONCE).map((f) =>
-      gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', f]).then((r) => r.out))));
-  const untracked = parts.join('');
+  const untracked = await untrackedDiff(wt, un);
   const diff = async (from) => {
     const d = await gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', from]);
     return d.ok ? d.out + untracked : null;
@@ -2734,7 +2764,7 @@ const localFor = async (proj, slug, since) => {
 // Push and Discard act only on what the page showed: a commit or an edit made since stops them
 const localGuard = async (proj, slug, b) => {
   const t = localTarget(proj, slug);
-  if (!t) return { error: 'This plan has no worktree with an open PR.' };
+  if (!t || !t.pr) return { error: 'This plan has no worktree with an open PR.' };
   if ((await localFor(proj, slug, '')).sig !== b.sig)
     return { error: 'The worktree changed since the page showed it. Look at the new changes first, then try again.' };
   const ch = chats.get(proj.name + '/' + slug);
@@ -2774,7 +2804,7 @@ const localDiscard = (proj, slug, b) => localLocked(proj, slug, b, async (t) => 
 // one worktree file as it is on disk: the whole-file view of a local change
 const localFile = (proj, slug, file) => {
   const t = localTarget(proj, slug);
-  if (!t) return { ok: false, output: 'This plan has no worktree with an open PR.' };
+  if (!t) return { ok: false, output: 'This plan has no worktree.' };
   try {
     const root = realpathSync(t.wt), f = realpathSync(path.join(t.wt, file));
     if (!f.startsWith(root + path.sep)) return { ok: false, output: 'outside the worktree' };

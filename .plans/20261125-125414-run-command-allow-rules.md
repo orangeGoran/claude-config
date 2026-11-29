@@ -1,6 +1,7 @@
 # Plan: Run-command allow rules — a project command that runs may use gets its rule, and the launch checks it
 
 - **Base**: main
+- **Waits for**: claude-config plan 20261127-230103-template-updates-collector merged
 
 ## Goal
 

@@ -58,6 +58,38 @@ const modeOf = (p) => {
 };
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const byId = (i) => document.getElementById(i);
+/**
+ * Wraps fetch so that the button that started a request shows a spinner and takes no more clicks until the request answers.
+ * A click on a button marks it for the rest of that turn (until `later` runs); each request started in that turn holds the button.
+ * Returns the wrapped fetch.
+ */
+function trackButtonFetches(doc, realFetch, later) {
+  let clicked = null;
+  const held = new Map(); // button -> requests still open
+  doc.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (b && held.has(b)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    clicked = b;
+    if (b) later(() => { if (clicked === b) clicked = null; });
+  }, true);
+  return function (...args) {
+    const b = clicked, res = realFetch(...args);
+    if (!b) return res;
+    held.set(b, (held.get(b) || 0) + 1);
+    b.classList.add('loading');
+    b.setAttribute('aria-busy', 'true');
+    const done = () => {
+      const n = held.get(b) - 1;
+      if (n > 0) { held.set(b, n); return; }
+      held.delete(b);
+      b.classList.remove('loading');
+      b.removeAttribute('aria-busy');
+    };
+    res.then(done, done);
+    return res;
+  };
+}
+window.fetch = trackButtonFetches(document, window.fetch.bind(window), (f) => setTimeout(f, 0));
 // A "Jump to bottom" button over the foot of a scrolling list, shown while the list is not at its end.
 // It sits in a zero-height box right after the list, so a repaint of the list keeps it.
 function jumpToBottom(L) {
@@ -748,10 +780,10 @@ async function renderDetail(loadPlan) {
   // the Ask tab is now the chat panel: an old ?tab=ask link opens it beside the diff
   if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
   if (tab === 'pr') prTab[p.key] = tab = 'plan';   // the plan and its PR are one tab
-  if (tab !== 'plan' && !p.pr) tab = 'plan';
+  if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
   syncChat(p);
   drawHdTabs(p);
-  if (tab !== 'plan') return renderPrTab(p, tab, loadPlan);
+  if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
   lastPrDraw = null;
   if (p.kind === 'wt') return renderWtDetail(p, loadPlan);
   // a proposal launches nothing until it is confirmed and planned
@@ -1062,13 +1094,17 @@ const prChip = (pr) => {
 let prViewed = {};   // PR url -> { path: hash of its diff } — a file changed since is unviewed again
 try { prViewed = JSON.parse(localStorage.getItem('dash-pr-viewed') || '{}'); } catch {}
 const saveViewed = () => { try { localStorage.setItem('dash-pr-viewed', JSON.stringify(prViewed)); } catch {} };
-const isViewed = (p, f) => (prViewed[p.pr.url] || {})[f.path] === f.hash;
+// a run with a worktree and no PR yet: Files shows the worktree's changes against the base, read only
+const localOnly = (p) => !!(p && !p.pr && p.worktree && p.kind !== 'wt');
+// the key of a plan's viewed and recheck marks: its PR, or its worktree before the PR exists
+const marksKey = (p) => p.pr ? p.pr.url : 'local:' + p.key;
+const isViewed = (p, f) => (prViewed[marksKey(p)] || {})[f.path] === f.hash;
 // a third mark next to viewed: "recheck" (⚑), a file to come back to. One file is unmarked,
 // viewed or to recheck: flagging takes the viewed tick off, ticking viewed takes the flag off.
 let prRecheck = {};   // PR url -> { path: true }
 try { prRecheck = JSON.parse(localStorage.getItem('dash-pr-recheck') || '{}'); } catch {}
 const saveRecheck = () => { try { localStorage.setItem('dash-pr-recheck', JSON.stringify(prRecheck)); } catch {} };
-const isRecheck = (p, f) => !!(prRecheck[p.pr.url] || {})[f.path];
+const isRecheck = (p, f) => !!(prRecheck[marksKey(p)] || {})[f.path];
 const marksText = (p, files) => {
   const k = files.filter((x) => isRecheck(p, x)).length;
   return files.filter((x) => isViewed(p, x)).length + ' of ' + files.length + ' viewed' + (k ? ' · ⚑ ' + k + ' to recheck' : '');
@@ -1079,14 +1115,16 @@ try { diffFull = localStorage.getItem('dash-diff-full') !== '0'; } catch {}
 
 // inBar ('hd'): the switch of the main header and of the Files changed bar, the same in both, at the same place.
 // Without inBar: the switch row of a plan with no PR
-const prTabs = (p, tab, inBar) => !p.pr && !hasChat(p) ? '' : '<div class="prtabs">' + [
+const prTabs = (p, tab, inBar) => !p.pr && !hasChat(p) && !localOnly(p) ? '' : '<div class="prtabs">' + [
   // the plan and its PR are one tab; in the review bar it is the way back, beside ‹ Plan
   // short labels ("Plan #292", "Files 50"); the hover title keeps the full meaning
-  (!inBar || p.pr) && ['plan', (p.kind === 'wt' ? 'Worktree' : 'Plan') + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''),
+  (!inBar || p.pr || localOnly(p)) && ['plan', (p.kind === 'wt' ? 'Worktree' : 'Plan') + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''),
     (p.kind === 'wt' ? 'Worktree' : 'Plan') + (p.pr ? ' and PR #' + p.pr.number : '')],
   p.pr && ['files', 'Files' + ((n) => n != null ? ' <span class="n">' + n + '</span>' : '')(
     prData[p.key] && prData[p.key].changedFiles != null ? prData[p.key].changedFiles
       : prDiff[p.key] && prDiff[p.key].files ? prDiff[p.key].files.length : null), 'Files changed in the PR'],
+  localOnly(p) && ['files', 'Files' + (localOn(prLocal[p.key]) ? ' <span class="n">' + prLocal[p.key].base.length + '</span>' : ''),
+    'Files the run changed in its worktree (no PR yet)'],
 ].filter(Boolean).map(([id, label, title]) => '<button class="' + (id === tab ? 'on' : '') + '" data-tab="' + id + '" title="' + title + '">' + label + '</button>').join('') + '</div>';
 // the same switch in the main header, so the plan view has it where Files changed has it
 function drawHdTabs(p) {
@@ -1094,7 +1132,7 @@ function drawHdTabs(p) {
   const h = byId('hdtabs');
   if (!h) return;
   // an open plan with no PR gets the switch greyed out: its place in the row stays filled, and the tabs do not move
-  h.innerHTML = p && p.pr ? prTabs(p, 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
+  h.innerHTML = p && (p.pr || localOnly(p)) ? prTabs(p, 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
     '<button class="on" disabled>' + (p.kind === 'wt' ? 'Worktree' : 'Plan') + '</button><button disabled>Files</button></div>' : '';
   h.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
     prTab[p.key] = el.dataset.tab; lastPrDraw = null; renderDetail(false);
@@ -1451,7 +1489,7 @@ function chatItemHtml(it, c) {
   if (it.k === 'think') return '<details class="cnote" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
   if (it.k === 'tool') return '<details class="ctool' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b> ' +
     '<span>' + esc(it.sum) + '</span>' + (it.done ? '' : ' <i class="dim">running…</i>') +
-    (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && c.p.pr
+    (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && (c.p.pr || localOnly(c.p))
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
     (it.input ? '<pre>' + esc(it.input) + '</pre>' : '') + (it.out ? '<pre class="out">' + esc(it.out) + '</pre>' : '') + '</details>' +
     // a picture the tool gave back shows under its row, also when the row is closed
@@ -1842,6 +1880,35 @@ async function loadPr(p) {
   const r = await answer(await fetch('/api/pr?project=' + p.project + '&number=' + p.pr.number));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
   paintSync();
+}
+// Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
+// (its commits and edits against the base). Read only: Push and Discard need a PR.
+async function renderLocalTab(p) {
+  const sig = p.key + 'files#local';
+  document.body.classList.add('review');
+  if (lastPrDraw === sig && byId('prview')) return;   // a state refresh: the 3-second tick redraws the files
+  lastPrDraw = sig;
+  prDiff[p.key] = { files: [], from: 'local' };
+  byId('detail').innerHTML = `
+    <div class="rbar">
+      <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <div class="rsw">${prTabs(p, 'files', 'hd')}</div>
+      <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
+      <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>
+    <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the worktree…</div>`;
+  byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });
+  bindPrTabs(p);
+  const vs = document.createElement('button');
+  vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = 'Open the plan’s worktree in VS Code';
+  vs.setAttribute('aria-label', 'Open the plan’s worktree in VS Code');
+  vs.addEventListener('click', () => post('/api/vscode', { project: p.project, slug: p.slug }));
+  byId('ract').appendChild(vs);
+  delete prLocal[p.key];   // read it again: the run changes it all the time
+  busy(true);
+  try {
+    await loadLocal(p);
+    if (lastPrDraw === sig) drawFilesView(p);
+  } finally { busy(false); }
 }
 async function renderPrTab(p, tab, force) {
   // a new PR or a new commit redraws the tab; a state change (draft, ready, merged) only the bar
@@ -2304,7 +2371,7 @@ let closedGroups = new Set();
 try { closedGroups = new Set(JSON.parse(localStorage.getItem('dash-closed-groups') || '[]')); } catch {}
 const FRESH_MS = 10000;   // a file the agent changed this recently has a yellow edge
 async function loadLocal(p) {
-  if (!p.worktree || !p.pr) return false;
+  if (!p.worktree || !(p.pr || localOnly(p))) return false;
   const L = prLocal[p.key];
   let r;
   try {
@@ -2330,6 +2397,7 @@ const localOn = (L) => !!(L && L.d.ok && !L.d.none && (L.d.ahead || L.d.dirty ||
 // where each file's changes are: 'local' (only here), 'both' (in the PR, changed again here), 'pr'
 function viewFiles(p, df) {
   const L = prLocal[p.key];
+  if (!p.pr) return L && L.d.ok && !L.d.none ? L.base.map((f) => { f.where = null; return f; }) : [];
   if (!localOn(L)) { for (const f of df.files) f.where = null; return df.files; }
   const inPr = new Set(df.files.map((f) => f.path)), inLocal = new Set(L.pr.map((f) => f.path));
   const where = (f) => { f.where = inLocal.has(f.path) ? (inPr.has(f.path) ? 'both' : 'local') : 'pr'; return f; };
@@ -2344,6 +2412,13 @@ function localStrip(p) {
   if (!L || L.d.none) return '';
   const d = L.d;
   if (!d.ok) return '<div class="lstrip"><span class="lwarn">⚠️ Could not read the worktree: ' + esc(d.output || d.error || '') + '</span></div>';
+  if (d.noPr) {
+    const parts = [d.ahead && plural(d.ahead, 'commit', 'commits'), d.dirty && plural(d.dirty, 'file', 'files') + ' not committed'].filter(Boolean);
+    return '<div class="lstrip"><span class="ldot' + (p.live ? ' live' : '') + '"></span><span><b>No PR yet:</b> ' +
+      esc(parts.join(' + ') || 'no changes') + ' on ' + esc(d.branch) + ', compared with ' + esc(d.base) +
+      (p.live ? ' <span class="dim">· the run is working</span>' : '') + '</span>' +
+      (d.branch !== d.wanted ? '<span class="lwarn">⚠️ The worktree is on ' + esc(d.branch) + ', not ' + esc(d.wanted) + '.</span>' : '') + '</div>';
+  }
   const has = localOn(L), off = d.branch !== d.wanted;
   if (!has && !d.behind && !off) return '';
   const working = d.agentBusy || p.live;
@@ -2420,7 +2495,7 @@ async function localAct(p, what, btn, label) {
 let localTicking = false, localTimer = null;
 async function localTick() {
   const p = selected && find(selected), v = byId('prview');
-  if (localTicking || monoDragging || document.hidden || !p || !p.worktree || !p.pr || prTab[p.key] !== 'files'
+  if (localTicking || monoDragging || document.hidden || !p || !p.worktree || !(p.pr || localOnly(p)) || prTab[p.key] !== 'files'
     || !v || !v.classList.contains('pvfiles') || selectionLive()) return;
   localTicking = true;
   try {
@@ -2432,7 +2507,7 @@ const localSoon = () => { clearTimeout(localTimer); localTimer = setTimeout(loca
 setInterval(localTick, 3000);
 // "view in diff" on a chat tool line: that file in Files changed
 function chatJump(p, file) {
-  if (!p || !p.pr) return;
+  if (!p || !(p.pr || localOnly(p))) return;
   prFile[p.key] = file;
   if (localShow !== 'all') localShow = 'all';
   if (selected === p.key && prTab[p.key] === 'files' && byId('prview')) return drawFilesView(p);
@@ -2830,7 +2905,7 @@ function drawFilesView(p) {
   // with local changes the list has two parts: the files the PR does not have yet, then the PR's files.
   // A PR file changed again here stays in its place in the PR part, with its PR+local tag.
   const groups = localShow === 'all' && files.some((f) => f.where) ? [
-    ['Not in the PR yet', files.filter((f) => f.where === 'local'), 'local'], ['In PR #' + p.pr.number, files.filter((f) => f.where !== 'local'), 'pr'],
+    ['Not in the PR yet', files.filter((f) => f.where === 'local'), 'local'], ['In PR #' + (p.pr && p.pr.number), files.filter((f) => f.where !== 'local'), 'pr'],
   ].filter((g) => g[1].length) : [[null, files]];
   const fresh = (f) => f.where && f.where !== 'pr' && Date.now() - (L.fresh[f.path] || 0) < FRESH_MS;
   const LTAG = { local: '<span class="ltag local" title="Changed only in the worktree, not pushed">local</span>',
@@ -3007,12 +3082,12 @@ function drawFilesView(p) {
     }
   });
   const markSeen = (list, on) => {
-    const m = prViewed[p.pr.url] = prViewed[p.pr.url] || {}, r = prRecheck[p.pr.url] = prRecheck[p.pr.url] || {};
+    const k = marksKey(p), m = prViewed[k] = prViewed[k] || {}, r = prRecheck[k] = prRecheck[k] || {};
     for (const f of list) { if (on) { m[f.path] = f.hash; delete r[f.path]; } else delete m[f.path]; }
     saveViewed(); saveRecheck(); paintMarks();
   };
   const markRecheck = (f, on) => {
-    const m = prViewed[p.pr.url] = prViewed[p.pr.url] || {}, r = prRecheck[p.pr.url] = prRecheck[p.pr.url] || {};
+    const k = marksKey(p), m = prViewed[k] = prViewed[k] || {}, r = prRecheck[k] = prRecheck[k] || {};
     if (on) { r[f.path] = true; delete m[f.path]; } else delete r[f.path];
     saveViewed(); saveRecheck(); paintMarks();
   };
@@ -5995,13 +6070,17 @@ window.addEventListener('resize', () => { if (note.open) paintNote(); });
 // sends the note (or its round button) to another district (noteDistrict). A click outside the districts (the header) moves it off
 // the clicked part only (noteDodge); a scroll there does not move it. A click or a scroll on the note itself keeps it in place.
 // The side pane (#logpane: logs, reports) lies over the right part of the page, so it comes first and cuts the districts under it.
-const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
+// In the file view of a PR the file list (#ptree) is a district of its own: it cuts the middle page at its right edge.
+const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['tree', '#ptree'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
 const noteClickAt = {};
-/** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts under it at its left edge. */
+/** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts under it at its left edge.
+ * The file list of the file view cuts the middle page at its right edge. */
 function noteDistrictBoxes() {
-  const boxes = noteDistricts.map(([id, sel]) => [id, document.querySelector(sel)])
+  let boxes = noteDistricts.map(([id, sel]) => [id, document.querySelector(sel)])
     .filter(([, el]) => el && !el.hidden && el.offsetWidth)
     .map(([id, el]) => { const r = el.getBoundingClientRect(); return { id, l: r.left, t: r.top, r: r.right, b: r.bottom, at: noteClickAt[id] || 0 }; });
+  const tree = boxes.find((d) => d.id === 'tree');
+  if (tree) boxes = boxes.map((d) => (d.id === 'main' && d.l <= tree.l && d.r > tree.r ? { ...d, l: Math.max(d.l, tree.r) } : d));
   const pane = boxes.find((d) => d.id === 'pane');
   if (!pane) return boxes;
   return boxes.map((d) => (d === pane ? d : { ...d, r: Math.min(d.r, pane.l) })).filter((d) => d.r - d.l >= 40);
