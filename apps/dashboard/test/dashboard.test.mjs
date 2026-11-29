@@ -3171,6 +3171,10 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
   assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
     'no plan and no triage ticket: no box');
+  // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /\.ckv \.bad, #grperr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
+  assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
 });
 
 test('the page: jumpCardHtml shows each state, keeps the unticked boxes and escapes every value', () => {

@@ -170,7 +170,8 @@
   .pcx { --pc:hsl(var(--ph, 210) 40% 66%); }
   :root[data-theme="light"] .pcx { --pc:hsl(var(--ph, 210) 45% 48%); }
   .ppill { display:inline-block; font:700 calc(10.5px * var(--fs))/1.5 system-ui,sans-serif; padding:0 7px;
-           border-radius:99px; color:var(--pc); background:color-mix(in srgb, var(--pc) 12%, transparent);
+           /* the text is the project color mixed with --fg: every automatic hue then has 4.5:1 or more in both themes */
+           border-radius:99px; color:color-mix(in srgb, var(--pc) 55%, var(--fg)); background:color-mix(in srgb, var(--pc) 12%, transparent);
            border:1px solid color-mix(in srgb, var(--pc) 35%, transparent); vertical-align:1px; margin-right:5px;
            white-space:nowrap; word-break:normal; }
   .phead.pcx { border-left:4px solid var(--pc); }
@@ -1093,6 +1094,8 @@
   /* a needs-triage pipeline ticket in "Needs you now": its warn chip shows */
   .ck-you .ck-triage { border-left:3px solid var(--warn); padding-left:8px; overflow-wrap:anywhere; }
   .ck-you .ck-triage .chip.warn { display:inline-block; }
+  /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
+  .ckv .bad, #grperr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
   .ck-waits { color:var(--dim); font-size:calc(11.5px * var(--fs)); overflow-wrap:anywhere; }
