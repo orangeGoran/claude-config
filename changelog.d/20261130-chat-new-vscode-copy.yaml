@@ -1,0 +1,16 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  The plan chat now opens the run session after a pipeline run, not the VS Code copy of it.
+  The copy only opens when you continued it in VS Code. The project header has no Pull button
+  any more, and the Code button in the page header shows only its icon.
+  After the pull, restart the dashboard (check `pgrep -fl chat-relay.mjs` first).
+internal: |
+  `followCopies()` does not follow a copy that `copyUntouched()` finds unchanged: its last
+  record is still the `ai-title` "Auto-pipeline: …" record that vscode-session-copy.mjs adds.
+  The script writes the copy just after the run, so the copy file was always newer, and the
+  chat took it as continued. `POST /api/pull` and the 📥 button are removed; the merge still
+  pulls with `pullRoot()`. The `.hdlbl` label and its narrow-window CSS rule are removed.
+customer:
+  en: After a pipeline run, the plan chat now continues the run session itself. It opens the VS Code copy only when you continued that copy in VS Code.
