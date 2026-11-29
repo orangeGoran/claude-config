@@ -1621,6 +1621,49 @@ test('the worktrees section lists a worktree a session made, with its PR and the
   } finally { writeFileSync(reg, was); }
 });
 
+test('Files of a run with no PR yet: the worktree against the base of auto-pipeline.sh, read only', async () => {
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const root = path.join(tmp, 'nopr'), origin = path.join(tmp, 'nopr-origin.git'), slug = '20261129-120000-no-pr-yet';
+  const wt = path.join(tmp, 'worktrees', 'nopr', slug);
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'develop');
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nBASE_BRANCH="develop"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# No PR yet\n');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', 'origin', 'develop');
+  git(root, 'worktree', 'add', '-q', '-b', 'auto/' + slug, wt, 'origin/develop');
+  // the run: one commit, one edit not committed, one new file
+  writeFileSync(path.join(wt, 'b.txt'), 'b\n');
+  git(wt, 'add', 'b.txt'); git(wt, 'commit', '-qm', 'step 1');
+  writeFileSync(path.join(wt, 'a.txt'), 'a changed\n');
+  writeFileSync(path.join(wt, 'c.txt'), 'c\n');
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'noprdemo', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const r = await (await get('/api/local?project=noprdemo&slug=' + slug)).json();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.noPr, true);
+    assert.equal(r.base, 'develop', 'the base comes from BASE_BRANCH in auto-pipeline.sh');
+    assert.equal(r.branch, 'auto/' + slug);
+    assert.equal(r.ahead, 1);
+    assert.equal(r.dirty, 2);
+    assert.equal(r.vsPr, '');
+    for (const f of ['a.txt', 'b.txt', 'c.txt']) assert.match(r.vsBase, new RegExp('\\+\\+\\+ b/' + f.replace('.', '\\.')), f + ' is in the diff');
+    // the whole file of a local change is read from the worktree
+    assert.deepEqual(await (await get('/api/local-file?project=noprdemo&slug=' + slug + '&path=a.txt')).json(), { ok: true, text: 'a changed\n' });
+    // nothing to push without a PR
+    const push = await post('/api/local-push', { project: 'noprdemo', slug, head: r.head, sig: r.sig });
+    assert.equal(push.ok, false);
+    assert.match(push.output, /no worktree with an open PR/);
+  } finally { writeFileSync(reg, was); }
+});
+
 test("a plan that names its branch shows that branch's PR, and its worktree leaves the worktrees section", async () => {
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
