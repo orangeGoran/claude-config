@@ -3058,14 +3058,22 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     ${pick(/^const ckPick = .*$/m)}
     const checklistHtml = (d) => 'G:' + d.group + '/' + d.n;
     const bindJumpCard = () => {};
+    // the conductor chat beside the checklist (a wide screen: matchMedia says no)
+    const synced = [];
+    const syncChat = (p) => synced.push(p);
+    let narrow = false;
+    const window = { matchMedia: () => ({ matches: narrow }) };
+    const matchMedia = window.matchMedia;
+    let pageNow = 'dashboard';
+    const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }) }));
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, els,
+    return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
-        if ('drawer' in o) drawerOpen = o.drawer; } };`;
+        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page; } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
@@ -3103,6 +3111,19 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.equal(shown(), 'G:b/2', 'the answer for the removed group b does not paint');
   t.calls[t.calls.length - 1].answer(4); await Promise.all([p4, p5]);
   assert.equal(shown(), 'G:a/4');
+  // the right area shows the conductor chat of the picked group beside the checklist
+  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' });
+  // a screen of 600 px or less, and the Insights page: no conductor chat (null closes the panel)
+  for (const o of [{ narrow: true }, { page: 'insights' }]) {
+    t.set(o);
+    const pn = t.renderChecklist(true);
+    t.calls[t.calls.length - 1].answer(4); await pn;
+    assert.equal(t.synced.at(-1), null, JSON.stringify(o));
+    t.set({ narrow: false, page: 'dashboard' });
+  }
+  const pw = t.renderChecklist(true);
+  t.calls[t.calls.length - 1].answer(4); await pw;
+  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' }, 'a wide screen shows it again');
 
   // a refresh tick never paints over a text selection; a call by the owner does
   t.set({ sel: true });
@@ -3126,10 +3147,83 @@ test('the page: renderChecklist paints only the newest answer and never a remove
 
   // a narrow screen: the drawer shows the checklist and gets the paint, the right area stays as it is
   t.set({ drawer: true });
+  const syncs = t.synced.length;
   const p7 = t.renderChecklist(true);
   t.calls[t.calls.length - 1].answer(8); await p7;
   assert.equal(shown(t.els.logbody), 'G:a/8');
   assert.equal(shown(), 'G:a/6');
+  assert.equal(t.synced.length, syncs, 'the drawer shows no conductor chat');
+});
+
+test('the page: a link in Markdown cannot leave its href (a PR title that the conductor repeats)', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
+  const inline = new Function([pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "const CUR_ISSUES = '';", inlineFn].join('\n') + '\nreturn inline;')();
+  // the text of a merge event line, as a conductor answer or a ledger note can repeat it
+  for (const s of ['- 14:00 acme-api PR #7 merged: https://x"onmouseover=alert(1)//', '[open](https://x"onmouseover=alert(1))']) {
+    const h = inline(s);
+    assert.doesNotMatch(h, /href="[^"]*"onmouseover/, s);
+    assert.match(h, /href="https:\/\/x&quot;onmouseover=alert\(1/, s);
+  }
+  // a plain link stays a link
+  assert.equal(inline('see https://example.test/pull/7'), 'see <a href="https://example.test/pull/7" target="_blank">https://example.test/pull/7</a>');
+  assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
+});
+
+test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function([pick(/^const chatWho = .*$/m), pick(/^const chatQs = .*$/m), pick(/^const chatMetaKey = .*$/m), pick(/^const hasChat = .*$/m)].join('\n') +
+    '\nreturn { chatWho, chatQs, chatMetaKey, hasChat };')();
+  const plan = { project: 'demo', slug: 'a-b' }, cond = { group: 'acme', slug: 'conductor' };
+  assert.deepEqual(t.chatWho(plan), { project: 'demo', slug: 'a-b' });
+  assert.equal(t.chatQs(plan), 'project=demo&slug=a-b');
+  assert.equal(t.chatMetaKey(plan), 'demo');
+  assert.deepEqual(t.chatWho(cond), { group: 'acme', slug: 'conductor' });
+  assert.equal(t.chatQs(cond), 'group=acme&slug=conductor');
+  assert.equal(t.chatMetaKey(cond), 'group:acme');
+  assert.equal(t.chatQs({ project: 'a&b c', slug: 'x y' }), 'project=a%26b%20c&slug=x%20y');
+  assert.equal(t.chatQs({ group: 'g&h', slug: 'conductor' }), 'group=g%26h&slug=conductor');
+  assert.equal(t.hasChat(cond), true, 'a conductor always has a chat: its first message starts it');
+  assert.equal(t.hasChat({ project: 'demo', slug: 'x' }), false);
+});
+
+test('the page: every chat request names its chat through chatWho, chatQs or chatMetaKey', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  // the three helpers themselves are the only place that builds the project form
+  const rest = src.replace(/^const (chatWho|chatQs|chatMetaKey) = .*$/gm, '');
+  assert.doesNotMatch(rest, /\/api\/chat[\w/]*\?project=/, 'a /api/chat URL builds project= by hand');
+  assert.doesNotMatch(rest, /project: c\.p\.project|project: ch\.p\.project/, 'a chat body names the project by hand');
+  assert.doesNotMatch(rest, /chatMetas\[[\w.]*\.project\]/, 'chatMetas is keyed by the project by hand');
+});
+
+test('the page: checklistHtml shows the conductor box with its switch, its counts and its state', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  const body = [
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
+    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d\) \{[\s\S]*?\n\}$/m),
+  ].join('\n');
+  const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...(conductor ? { conductor } : {}) });
+  const on = { on: true, freshAtTokens: 200000, queued: 2, sending: 0, paused: false, live: false, busy: false, asks: false, context: { used: 41000, max: 1000000 } };
+  const h = t.checklistHtml(base(on));
+  assert.match(h, /<div class="ck-box ck-cond"><h3>Conductor<\/h3>/);
+  assert.match(h, /<input type="checkbox" id="ckCond" checked>/);
+  assert.ok(h.includes('2 events wait'));
+  assert.ok(h.includes('41000/200000'));
+  assert.ok(h.includes('Open the conductor on a wider screen'));
+  assert.ok(!h.includes('paused —') && !h.includes('asks you'));
+  assert.ok(t.checklistHtml(base({ ...on, paused: true })).includes('paused — send the conductor a message to go on'));
+  assert.ok(t.checklistHtml(base({ ...on, asks: true })).includes('asks you'));
+  assert.match(t.checklistHtml(base({ ...on, on: false })), /<input type="checkbox" id="ckCond">/);
+  assert.ok(!t.checklistHtml(base(null)).includes('ckCond'), 'no conductor field, no box');
+  const x = t.checklistHtml(base(on, '<b>x</b>'));
+  assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
 });
 
 test('the page: checklistHtml shows what needs you first, escapes every value, links tickets and PRs, and keeps CUR_ISSUES', () => {

@@ -1139,6 +1139,11 @@
   .ck-jump label { display:block; margin:4px 0; }
   .ck-jump .mini { margin-top:6px; }
   .ck-push { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:calc(11.5px * var(--fs)); }
+  /* the conductor box: its chat shows beside the checklist; on a narrow screen the box says to use a wider one */
+  .ck-cond-on { display:flex; align-items:center; gap:8px; margin:0 0 4px; cursor:pointer; }
+  .ck-cond-on input { flex:none; }
+  .ck-cond-narrow { display:none; margin:4px 0 0; }
+  @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

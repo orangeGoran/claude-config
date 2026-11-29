@@ -1,0 +1,13 @@
+kind: added
+audience: internal
+scope: dashboard-conductor
+summary: |
+  Each project group now has a conductor: one AI chat beside the group's checklist that gets the group's events, such as a merged pull request. When the switch is on, the dashboard sends the events in one message when the chat is idle, and starts the chat again when it was closed. The conductor reads the checklist, the events and the plans with a small dash command, and writes only notes into the group's ledger; it does not launch, push or merge.
+internal: |
+  New `apps/dashboard/conductor.mjs` (pure helpers) and `apps/dashboard/dash.mjs` (CLI: ledger, events, plan, note).
+  New routes `POST /api/conductor` (`{ group, on, freshAtTokens }`) and `POST /api/ledger/note` (`{ group, text }`, 409 when the ledger changed during a rewrite).
+  The chat routes take `group=<group>&slug=conductor` instead of `project`; on a dashboard that does not hold the watcher lock the six POST chat routes refuse a group chat.
+  `GET /api/ledger` has a new field `conductor`. Files in `groups/<group>/`: `conductor.json`, `conductor-queue.jsonl`, `conductor-sending.jsonl`, `ask/conductor.json`.
+  Delivery is at least once from the queue; a session is renewed with a notes turn at `freshAtTokens` (default 200,000) when it also grew by 20,000 tokens since its first measure.
+  Markdown links in the page now escape `"` in the link target.
+  `.claude/settings.json` needs the allow rule `Bash(node apps/dashboard/dash.mjs:*)` (added by hand before the merge).

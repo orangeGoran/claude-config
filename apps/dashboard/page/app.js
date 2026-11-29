@@ -209,8 +209,10 @@ function inline(s) {
   const parts = []; // protect inline code from further replacement
   s = s.replace(codeRe, (m, c) => { parts.push('<code>' + c + '</code>'); return '\u0000' + (parts.length - 1) + '\u0000'; });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank">$2</a>');
+  // esc() leaves " as it is: a link target escapes it, so a URL from a PR title or an agent cannot leave href="…"
+  const href = (u) => u.replace(/"/g, '&quot;');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
+  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
   if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g,
     '$1<a href="' + CUR_ISSUES + '$2" target="_blank">#$2</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
@@ -1150,7 +1152,14 @@ function bindPrTabs(p) {
 // in the diff or the plan go with the next message. The panel lives outside #detail, so
 // opening another file or tab does not touch it.
 // a worktree item's sessions run outside the dashboard: they have resume commands, not the chat panel
-const hasChat = (p) => !!(p && p.kind !== 'wt' && ((p.sessions && p.sessions.length) || p.asked));
+// a group's conductor chat (p.group) always has one: its first message starts the session
+const hasChat = (p) => !!(p && (p.group || (p.kind !== 'wt' && ((p.sessions && p.sessions.length) || p.asked))));
+/** Gives the fields that name a chat in a request body: `{ group, slug }` for a conductor, else `{ project, slug }`. */
+const chatWho = (p) => (p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
+/** Gives the same fields as a query string of the /api/chat* URLs. */
+const chatQs = (p) => Object.entries(chatWho(p)).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+/** Gives the key of a chat's commands and models in chatMetas: `group:<group>` for a conductor, else the project. */
+const chatMetaKey = (p) => (p.group ? 'group:' + p.group : p.project);
 // the modes are the server's; only their names on the picker are the page's
 const CHAT_MODE_NAMES = { default: 'Ask before edits', acceptEdits: 'Edit automatically', plan: 'Plan mode', auto: 'Auto' };
 const CHAT_MODES = /*@CHAT_MODES*/[].map((m) => [m, CHAT_MODE_NAMES[m] || m]);
@@ -1225,7 +1234,8 @@ function chatBind(p) {
   const C = byId('chat');
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
-    '<div class="chead"><b>Chat</b>' + projPill(p.project) + '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
+    '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="chip">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+      '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
       '<button id="cfork" title="The next message goes on in a copy of this session. The session so far stays as it is.">Fork</button>' +
       '<button id="cnew" hidden title="The next message starts again from the run’s latest session">New chat</button></div>' +
     '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
@@ -1274,9 +1284,9 @@ function chatBind(p) {
     chatSendMsg('/merge-parent ' + d.baseRefName);
   });
   paintSync();
-  byId('cstop').addEventListener('click', () => post('/api/chat/stop', { project: c.p.project, slug: c.p.slug }));
-  byId('cfork').addEventListener('click', () => post('/api/chat/fork', { project: c.p.project, slug: c.p.slug }));
-  byId('cnew').addEventListener('click', () => post('/api/chat/new', { project: c.p.project, slug: c.p.slug }));
+  byId('cstop').addEventListener('click', () => post('/api/chat/stop', { ...chatWho(c.p) }));
+  byId('cfork').addEventListener('click', () => post('/api/chat/fork', { ...chatWho(c.p) }));
+  byId('cnew').addEventListener('click', () => post('/api/chat/new', { ...chatWho(c.p) }));
   byId('cmode').addEventListener('change', (e) => chatSetMode(e.target.value, chatModel));
   byId('cmodel').addEventListener('change', (e) => chatSetMode(chatMode, e.target.value));
   const L = byId('clog');
@@ -1301,7 +1311,7 @@ function chatBind(p) {
   paintSel();
   chatLoad('init');
   chatMetaLoad(p);
-  c.es = new EventSource('/api/chat/events?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug));
+  c.es = new EventSource('/api/chat/events?' + chatQs(p));
   c.es.addEventListener('state', (e) => { if (ch === c) { chatState(JSON.parse(e.data)); localSoon(); } });
   c.es.addEventListener('history', () => { if (ch === c) { chatLoad('new'); localSoon(); } });
   c.es.addEventListener('delta', (e) => {
@@ -1313,14 +1323,14 @@ function chatBind(p) {
   });
 }
 async function chatMetaLoad(p) {
-  let m = chatMetas[p.project];
+  let m = chatMetas[chatMetaKey(p)];
   if (!m) {
-    m = await fetch('/api/chat/meta?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))
+    m = await fetch('/api/chat/meta?' + chatQs(p))
       .then((r) => r.json()).catch(() => null);
-    if (m && m.ok) chatMetas[p.project] = m;
+    if (m && m.ok) chatMetas[chatMetaKey(p)] = m;
   }
   const S = byId('cmodel');
-  if (!m || !S || !ch || ch.p.project !== p.project) return;
+  if (!m || !S || !ch || chatMetaKey(ch.p) !== chatMetaKey(p)) return;
   S.innerHTML = (m.models.length ? m.models : [{ value: '', name: 'Model: default' }]).map((x) =>
     '<option value="' + escA(x.value === 'default' ? '' : x.value) + '" title="' + escA(x.description || '') + '">' + esc(x.name) + '</option>').join('');
   S.value = chatModel;
@@ -1334,7 +1344,7 @@ function paintContext() {
   if (!c || !E || !B) return;
   B.disabled = !!c.st.busy;
   B.title = c.st.busy ? 'Wait for the agent to finish this step' : 'Run /compact: replace the earlier conversation with a summary, to free up context';
-  const x = c.st.context, max = (x && x.max) || (chatMetas[c.p.project] || {}).contextMax || 0;
+  const x = c.st.context, max = (x && x.max) || (chatMetas[chatMetaKey(c.p)] || {}).contextMax || 0;
   E.hidden = !x;
   if (!x) return;
   const tok = (n) => n >= 1e6 ? +(n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
@@ -1381,7 +1391,7 @@ function chatSetMode(mode, model) {
   chatMode = mode; chatModel = model;
   try { localStorage.setItem('dash-chat-mode', mode); localStorage.setItem('dash-chat-model', model); } catch {}
   byId('cmode').value = mode;
-  if (ch) post('/api/chat/mode', { project: ch.p.project, slug: ch.p.slug, mode, model: model || 'default' });
+  if (ch) post('/api/chat/mode', { ...chatWho(ch.p), mode, model: model || 'default' });
 }
 // 'init': the last page; 'old': the page before the first item shown; 'new': what changed at the end
 async function chatLoad(how) {
@@ -1413,7 +1423,7 @@ async function chatLoadEnd(c, how) {
       && c.items[y].text.startsWith('/')) from = Math.min(from, y);
     q = '&from=' + from;
   }
-  const r = await fetch('/api/chat/history?project=' + encodeURIComponent(c.p.project) + '&slug=' + encodeURIComponent(c.p.slug) + q)
+  const r = await fetch('/api/chat/history?' + chatQs(c.p) + q)
     .then((x) => x.json()).catch(() => null);
   if (how === 'old') c.loadingOld = false;
   if (ch !== c || !r) return;
@@ -1480,8 +1490,8 @@ function chatItemHtml(it, c) {
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
-      : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?project=' +
-        encodeURIComponent(c.p.project) + '&slug=' + encodeURIComponent(c.p.slug) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
+      : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
+        chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
       : it.imgs ? '<span class="cchip">🖼 ' + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
     (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div></div>';
   if (it.k === 'agent') return '<div class="amsg agent mdc" data-i="' + it.i + '">' + md(it.text) +
@@ -1493,8 +1503,8 @@ function chatItemHtml(it, c) {
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
     (it.input ? '<pre>' + esc(it.input) + '</pre>' : '') + (it.out ? '<pre class="out">' + esc(it.out) + '</pre>' : '') + '</details>' +
     // a picture the tool gave back shows under its row, also when the row is closed
-    (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?project=' +
-      encodeURIComponent(c.p.project) + '&slug=' + encodeURIComponent(c.p.slug) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +
+    (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
+      chatQs(c.p) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +
       '" alt="' + escA(it.sum || 'Tool image') + '"></span>').join('') + '</div>' : '');
   if (it.report) return '<details class="cnote report" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + esc(it.text) + '</summary><div class="mdc">' + md(it.body) + '</div></details>';
   const err = it.err ? ' err' : '';
@@ -1576,14 +1586,14 @@ function paintWaits(waits) {
     const id = b.closest('[data-w]').dataset.w, a = +b.dataset.a, inp = byId('cin');
     if (a === 4) {
       W.querySelectorAll('button').forEach((x) => (x.disabled = true));
-      post('/api/chat/answer', { project: c.p.project, slug: c.p.slug, id, allow: true, answers: askAnswers(b.closest('[data-w]')) })
+      post('/api/chat/answer', { ...chatWho(c.p), id, allow: true, answers: askAnswers(b.closest('[data-w]')) })
         .then((r) => { if (!r.ok) { W.dataset.sig = ''; paintWaits(waits); } });
       return;
     }
     const message = a === 0 && inp.value.trim() ? inp.value.trim() : undefined;
     if (message) { inp.value = ''; delete chatDraft[c.key]; }
     W.querySelectorAll('button').forEach((x) => (x.disabled = true));
-    post('/api/chat/answer', { project: c.p.project, slug: c.p.slug, id, allow: a > 0, always: a === 2, edits: a === 3, message });
+    post('/api/chat/answer', { ...chatWho(c.p), id, allow: a > 0, always: a === 2, edits: a === 3, message });
   }));
   if (waits.length) byId('clog').scrollTop = byId('clog').scrollHeight;
 }
@@ -1619,7 +1629,8 @@ async function chatSendMsg(command) {
   const imgs = command || !c ? [] : chatImgs[c.key] || [];
   if (!c || (!text && !imgs.length)) return;
   byId('cmenu').hidden = true;
-  const s = command ? null : chatSel;
+  // a conductor chat takes no selected lines: it has no plan file and no worktree (D10)
+  const s = command || c.p.group ? null : chatSel;
   // shown at once; the session log has it only when the agent reads it
   const mine = { text, from: c.total, queued: !!c.st.busy,
     sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
@@ -1628,7 +1639,7 @@ async function chatSendMsg(command) {
   c.sent.push(mine);
   paintLive();
   byId('clog').scrollTop = byId('clog').scrollHeight;
-  const r = await post('/api/chat/send', { project: c.p.project, slug: c.p.slug, text, mode: chatMode, model: chatModel || 'default',
+  const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: chatMode, model: chatModel || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
     images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })) });
   if (!r.ok) c.sent = c.sent.filter((x) => x !== mine);
@@ -1651,7 +1662,7 @@ let chatMenuItems = [], chatMenuAt = 0, chatMenuPick = 0;
 function chatMenu() {
   const inp = byId('cin'), M = byId('cmenu');
   const before = inp.value.slice(0, inp.selectionStart);
-  const meta = chatMetas[ch.p.project] || { commands: [] };
+  const meta = chatMetas[chatMetaKey(ch.p)] || { commands: [] };
   let m;
   chatMenuItems = [];
   // a / at the start of any line or after a space, so a skill can be named on a later line too
@@ -1795,7 +1806,8 @@ function chatPickFromEditor(e, side, file, s) {
   setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) });
 }
 document.addEventListener('mouseup', (e) => {
-  if (!ch || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
+  // a conductor chat takes no selected lines (D10): no chip that the send then drops
+  if (!ch || ch.p.group || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
   setTimeout(() => {
     const s = window.getSelection(), t = s ? String(s) : '';
     if (!t.trim()) { if (chatSel && chatSel.from === 'dom') setChatSel(null); return; }
@@ -3934,12 +3946,15 @@ function markDetailProject(name) {
 function renderEmptyDetail(byUser) {
   syncUrl();
   markDetailProject(null);
-  syncChat(null);
+  const checklist = !boardOn && ckGroups(state).length;
+  // a group checklist keeps its conductor chat (renderChecklist shows it); else the chat area is hidden
+  // on Insights the right area is hidden: its chat stream closes too
+  if (!checklist || pageNow === 'insights' || (ch && !ch.p.group)) syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
   document.body.classList.remove('review');
   const d = byId('detail');
-  if (!boardOn && ckGroups(state).length) {
+  if (checklist) {
     // the checklist stays on screen while its next answer loads: only a first paint shows "loading…"
     if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
       d.innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
@@ -5765,6 +5780,17 @@ function checklistHtml(d) {
         tErrors.map((e) => '<div class="bad">' + esc('Cannot read the triage tickets of ' + e.project + ': ' + e.error) + '</div>').join('') +
         (T.full ? '<p class="hint">A repo has more triage tickets: only its newest 100 are shown.</p>' : '') + '</div>';
     }
+    // the conductor: the group's chat that gets the events of the group (docs/plans-dashboard.md, "The conductor")
+    const K = d.conductor;
+    if (K) {
+      const ctx = K.context && Number.isFinite(K.context.used) ? ' · context ' + K.context.used + '/' + K.freshAtTokens : '';
+      h += '<div class="ck-box ck-cond"><h3>Conductor</h3>' +
+        '<label class="ck-cond-on"><input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + '> On: the conductor gets the events of this group and starts by itself</label>' +
+        '<div class="dim">' + esc(String(K.queued || 0)) + ' events wait' + esc(ctx) + '</div>' +
+        (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
+        (K.asks ? '<div><span class="chip bad">asks you</span></div>' : '') +
+        '<p class="hint ck-cond-narrow">Open the conductor on a wider screen.</p></div>';
+    }
     h += '<div class="ck-box"><h3>Tickets</h3>';
     if (!C.tickets.length && !C.untracked.length) h += '<div class="dim">No plans in this group yet.</div>';
     for (const t of C.tickets) {
@@ -5853,9 +5879,22 @@ async function renderChecklist(byUser) {
     return;
   }
   const key = want + '|' + text;
+  // the conductor chat shows beside the checklist in the big right area, as a plan's chat beside the plan (D8)
+  // on a screen of 600 px or less there is no room for it: the conductor box says so; Insights hides the right area
+  if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
+    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
   paint(checklistHtml(JSON.parse(text)));
+  const cond = byId('ckCond');
+  if (cond) cond.addEventListener('change', async () => {
+    try {
+      const r = await post('/api/conductor', { group: pick, on: cond.checked });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the conductor switch: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  });
   byId('ckEdit').addEventListener('click', async () => {
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
     try {
