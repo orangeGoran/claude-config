@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
+  isParentPlan, planCounts, insightsRuns,
 } from '../insights.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'insights.mjs');
@@ -723,4 +724,59 @@ test('runRecord: mtime-based reuse needs the same log size and change time', () 
   const changed = runRecord({ project: 'demo-api', slug: 'x', logText: LOG_ONE(9), reportText: reportOf(), previous,
     src: { ...SRC, logMtimeMs: SRC.logMtimeMs + 1 }, projectsDir: '/nonexistent' });
   assert.equal(changed.cost, 9, 'a changed log is parsed again');
+});
+
+// ---------- the Insights page: plan counts and the run list ----------
+test('isParentPlan: the looksRoadmap rule of plan-lanes.mjs', () => {
+  assert.equal(isParentPlan('# Parent plan: Demo\n\nText.\n'), true);
+  assert.equal(isParentPlan('# Demo work\n\n> **Master plan.** This file holds no implementation steps.\n\n## Plans\n'), true);
+  assert.equal(isParentPlan('# Plan: Demo\n\n- **Parent**: .plans/x-parent.md\n\n## Goal\n'), false);
+  assert.equal(isParentPlan('# Plan: Demo\n\n- **Base**: main\n\n## Goal\n\nThe parent file says Master plan. at the top.\n'), false,
+    'a "Master plan." after the first ## heading does not count');
+  assert.equal(isParentPlan(null), false);
+  // a heading with "parent" counts only in the first 5 lines
+  assert.equal(isParentPlan('# Plan: Demo\n\n- **Base**: main\n- **Waits for**: none\n\nText.\n# Notes on the parent\n\n## Goal\n'), false,
+    'a "parent" heading on line 7 is no parent plan');
+});
+
+test('isParentPlan: the whole header block counts, also after 9 KB', () => {
+  const long = '# Demo work\n\n' + ('- a long header line of made-up text\n'.repeat(260)) + '\n> **Master plan.** No steps.\n\n## Plans\n';
+  assert.ok(long.indexOf('Master plan.') > 9000);
+  assert.equal(isParentPlan(long), true);
+});
+
+test('planCounts: open, parent and done plan files; missing folders give 0', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'insights-counts-'));
+  try {
+    const plansDir = path.join(dir, '.plans'), doneDir = path.join(plansDir, 'done');
+    mkdirSync(doneDir, { recursive: true });
+    writeFileSync(path.join(plansDir, 'a.md'), '# Plan: A\n\n- **Parent**: .plans/b-parent.md\n\n## Goal\n');
+    writeFileSync(path.join(plansDir, 'b-parent.md'), '# Demo work\n\n> **Master plan.** No steps.\n\n## Plans\n');
+    writeFileSync(path.join(plansDir, 'notes.txt'), 'not a plan');
+    writeFileSync(path.join(doneDir, 'c.md'), '# Plan: C\n');
+    writeFileSync(path.join(doneDir, 'd.md'), '# Plan: D\n');
+    assert.deepEqual(planCounts({ plansDir, doneDir }), { open: 2, parent: 1, done: 2 });
+    assert.deepEqual(planCounts({ plansDir: path.join(dir, 'gone'), doneDir: path.join(dir, 'gone', 'done') }), { open: 0, parent: 0, done: 0 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('insightsRuns: v 1 lines only, the page fields only, newest first by launched or ended', () => {
+  const src = { logSize: 1, logMtimeMs: 1, reportSize: null, reportMtimeMs: null };
+  const ledger = new Map([
+    ['demo-api/run-a', { v: 1, project: 'demo-api', slug: 'run-a', src, launched: '2026-11-20T10:00:00.000Z', ended: '2026-11-20T11:00:00.000Z',
+      mode: 'pr', outcome: 'needs-you', status: 'PR OPEN — x', pr: { number: 7, url: 'https://github.test/o/r/pull/7' },
+      results: 3, cost: 3.75, costSource: 'model_usage', tokens: { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 },
+      phases: { implement: { cost: 2, wall: 10, active: 8 } }, minutes: 30 }],
+    ['demo-web/run-b', { v: 1, project: 'demo-web', slug: 'run-b', src, launched: null, ended: '2026-11-24T09:00:00.000Z',
+      mode: 'verify', outcome: 'failed', status: 'FAILED: test', pr: null, results: 1, cost: 1.25, costSource: 'total', tokens: null, minutes: 5 }],
+    ['demo-web/run-c', { v: 2, project: 'demo-web', slug: 'run-c', src, launched: '2026-11-25T09:00:00.000Z', ended: '2026-11-25T09:00:00.000Z' }],
+  ]);
+  const runs = insightsRuns(ledger);
+  assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a']);
+  for (const r of runs) for (const k of ['src', 'tokens', 'status', 'costSource', 'v']) assert.equal(k in r, false, k + ' is left out');
+  assert.deepEqual(runs[0].phases, {});
+  assert.equal(runs[0].launched, null);
+  assert.deepEqual(runs[1].pr, { number: 7, url: 'https://github.test/o/r/pull/7' });
+  assert.equal(runs[1].cost, 3.75);
+  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project', 'results', 'slug']);
 });

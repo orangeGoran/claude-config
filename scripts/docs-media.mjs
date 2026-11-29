@@ -306,7 +306,7 @@ async function onboardingShots(b, theme) {
   const w = onboardingWorld();
   const d = await startDashboard(w);
   const f = (n) => `add-project-${n}-${theme}.png`;
-  await b.open(d.base + '/', theme);
+  await b.open(d.base + '/dashboard', theme);
   await b.waitFor('#onb.open');
   await b.shot(f('1-guide'));
 
@@ -335,7 +335,7 @@ async function onboardingShots(b, theme) {
 async function dashboardShots(b, theme) {
   const w = busyWorld();
   const d = await startDashboard(w);
-  await b.open(d.base + '/', theme);
+  await b.open(d.base + '/dashboard', theme);
   await b.waitFor('[data-go="storefront-api/checkout-idempotency-keys"]');
   await b.click('[data-go="storefront-api/checkout-idempotency-keys"]');
   await b.waitFor('#detail .summary');
@@ -459,7 +459,7 @@ async function demoVideo(b) {
   // ---- one project, from first run to reviewing a finished plan ----
   const ow = onboardingWorld();
   const od = await startDashboard(ow);
-  await b.open(od.base + '/', 'dark');
+  await b.open(od.base + '/dashboard', 'dark');
   await b.waitFor('#onb.open');
   await b.js(OVERLAY);
   await b.js(`(() => { const c = document.getElementById('demo-card'); c.style.transition = 'none'; c.style.opacity = 1;

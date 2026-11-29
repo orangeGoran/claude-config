@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// insights.mjs — the insights ledger: one JSON line per finished pipeline run of every
+// insights.mjs — the insights run log: one JSON line per finished pipeline run of every
 // registered project, in ~/.claude/pipeline-dashboard/insights.jsonl.
 //
 //   node apps/dashboard/insights.mjs --migrate [--dry-run]
@@ -10,7 +10,7 @@
 // pair is the valid one. The dashboard's event watcher (server.mjs, "event watcher") adds the
 // line of a new run by itself; the --migrate command adds the lines of all old runs. Both call
 // syncLedger(), which holds insights.jsonl.lock while it reads and appends.
-// Guide: docs/plans-dashboard.md, "Insights ledger".
+// Guide: docs/plans-dashboard.md, "Insights run log".
 import {
   readFileSync, readdirSync, statSync, existsSync, mkdirSync, appendFileSync, writeFileSync,
   linkSync, unlinkSync, renameSync, realpathSync,
@@ -160,6 +160,60 @@ export function readLedger(file = LEDGER) {
   let text = '';
   try { text = readFileSync(file, 'utf8'); } catch { return new Map(); }
   return parseLedger(text);
+}
+
+/**
+ * Tells if a plan text is a parent plan. The rule is a copy of `looksRoadmap` in
+ * .claude/scripts/plan-lanes.mjs, so the dashboard and the lane checker agree: true when a
+ * heading in the first 5 lines says "master plan" or "parent", or the text before the first
+ * `## ` heading says "Master plan.", "Parent plan." or "parent roadmap".
+ */
+export function isParentPlan(text) {
+  const t = String(text ?? '');
+  return /^#.*(master plan|parent)/im.test(t.split('\n').slice(0, 5).join('\n'))
+    || /\bMaster plan\.|\bParent plan\.|\bparent roadmap\b/i.test(t.split(/\n## /)[0]);
+}
+
+// the *.md names of a folder, not recursive (the count of planFiles() and doneFiles() in server.mjs); a missing folder gives []
+const mdFiles = (dir) => {
+  try { return readdirSync(dir).filter((f) => f.endsWith('.md')); }
+  catch { return []; }
+};
+
+/**
+ * Counts the plan files of one project. `open` is the number of `*.md` files in `plansDir`,
+ * `parent` the number of those that isParentPlan() matches (a file that cannot be read is not a
+ * parent), `done` the number of `*.md` files in `doneDir`. A missing folder gives 0.
+ * Returns `{ open, parent, done }`.
+ */
+export function planCounts({ plansDir, doneDir }) {
+  const open = plansDir ? mdFiles(plansDir) : [];
+  let parent = 0;
+  for (const n of open) {
+    try { if (isParentPlan(readFileSync(path.join(plansDir, n), 'utf8'))) parent++; } catch {}
+  }
+  return { open: open.length, parent, done: doneDir ? mdFiles(doneDir).length : 0 };
+}
+
+const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'results', 'cost', 'phases', 'minutes'];
+const runTime = (r) => { const t = Date.parse(r.launched || r.ended); return Number.isNaN(t) ? 0 : t; };
+
+/**
+ * Makes the run list of GET /api/insights from the Map of readLedger(). Keeps the lines with
+ * `v === 1`, copies only the fields project, slug, launched, ended, mode, outcome, pr, results,
+ * cost, phases and minutes (a missing field gives null, a missing `phases` gives {}), and sorts
+ * the runs newest first by `launched`, else `ended`.
+ */
+export function insightsRuns(ledger) {
+  const out = [];
+  for (const line of ledger.values()) {
+    if (!line || line.v !== 1) continue;
+    const r = {};
+    for (const k of RUN_FIELDS) r[k] = line[k] ?? null;
+    if (!r.phases || typeof r.phases !== 'object') r.phases = {};
+    out.push(r);
+  }
+  return out.sort((a, b) => runTime(b) - runTime(a));
 }
 
 /**
