@@ -649,7 +649,9 @@
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
   .chead { display:flex; align-items:center; gap:8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }
-  .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); }
+  .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
+  .chead .cicon { padding:4px 6px; line-height:0; }
+  .chead .cicon svg { display:block; }
   .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }

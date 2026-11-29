@@ -1139,7 +1139,7 @@ test('a fork of a VS Code copy keeps the copy it came from as a tab', async () =
   const vsc = path.join(transcripts, 'ses-vsc.jsonl'), saved = readFileSync(askFile, 'utf8');
   writeFileSync(vsc, '{}\n');
   // the chat followed a VS Code copy: pinned to it, but the copy is not in copies
-  writeFileSync(askFile, JSON.stringify({ ...JSON.parse(saved), current: { id: 'ses-vsc', base: 'ses-mine', copy: false }, fork: false }));
+  writeFileSync(askFile, JSON.stringify({ ...JSON.parse(saved), current: { id: 'ses-vsc', base: 'ses-mine', copy: false }, copies: [], bases: {}, fork: false }));
   try {
     assert.deepEqual(await post('/api/chat/fork', who), { ok: true });
     // a long message: the tab's last text is cut to 120 characters
@@ -1148,7 +1148,7 @@ test('a fork of a VS Code copy keeps the copy it came from as a tab', async () =
     await until(async () => (await chat()).current?.id === 'ses-copy', 'the new copy');
     await until(async () => !(await chat()).busy, 'the end of the turn');
     const st = await chat();
-    assert.deepEqual(st.tabs.map((t) => [t.id, t.kind]), [['ses-mine', 'run'], ['ses-copy', 'copy'], ['ses-vsc', 'copy']]);
+    assert.deepEqual(st.tabs.map((t) => [t.id, t.kind]), [['ses-mine', 'run'], ['ses-vsc', 'copy'], ['ses-copy', 'copy']]);
     assert.equal(JSON.parse(readFileSync(askFile, 'utf8')).bases['ses-vsc'], 'ses-mine');
     const tab = st.tabs.find((t) => t.id === 'ses-copy');
     assert.equal(tab.last, text.slice(0, 120));
