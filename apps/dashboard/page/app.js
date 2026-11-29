@@ -719,17 +719,33 @@ function renderList() {
 // The address bar follows the open plan, tab and file, so a reload reopens them and Back
 // goes to the previous plan or tab. A new plan or tab is a history entry; a file is not.
 function syncUrl() {
+  if (pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in dashSearch
   const q = new URLSearchParams(location.search);
   const want = { sel: selected, tab: selected && prTab[selected] !== 'plan' ? prTab[selected] : null,
     file: selected && prTab[selected] === 'files' ? prFile[selected] : null, view: boardOn ? 'board' : null };
   const same = (k) => (q.get(k) || null) === (want[k] || null);
-  if (same('sel') && same('tab') && same('file') && same('view')) return;
-  const push = !same('sel') || !same('tab') || !same('view');
+  const here = location.pathname === '/dashboard';
+  if (here && same('sel') && same('tab') && same('file') && same('view')) return;
+  const push = !here || !same('sel') || !same('tab') || !same('view');
   for (const [k, v] of Object.entries(want)) v ? q.set(k, v) : q.delete(k);
-  const url = location.pathname + (q.toString() ? '?' + q : '');
+  const url = '/dashboard' + (q.toString() ? '?' + q : '');
   push ? history.pushState(null, '', url) : history.replaceState(null, '', url);
 }
 function readUrl() {
+  let stored = null;
+  try { stored = localStorage.getItem('dash-page'); } catch {}
+  pageNow = pageFromUrl(location.pathname, location.search, stored);
+  if (pageNow === 'insights') {
+    // the path wins over a query: the plan of /insights?sel=… waits in dashSearch for the Dashboard item
+    selected = null; boardOn = false;
+    if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
+    if (location.search) dashSearch = location.search;
+    if (location.pathname !== '/insights') history.replaceState(null, '', '/insights');
+    lastPrDraw = null;
+    return;
+  }
+  if (location.pathname !== '/dashboard') history.replaceState(null, '', '/dashboard' + location.search);
+  dashSearch = location.search;
   const q = new URLSearchParams(location.search);
   selected = q.get('sel') || null;
   boardOn = q.get('view') === 'board';
@@ -741,10 +757,12 @@ function readUrl() {
 }
 window.addEventListener('popstate', () => {
   readUrl(); if (selected) revealInSide(selected);
-  applyView(); renderList(); renderDetail(true); renderBoard(); scrollToSelected();
+  applyView(); applyPage(); renderList(); renderDetail(true); renderBoard(); scrollToSelected();
 });
 async function renderDetail(loadPlan) {
   applyView();
+  // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
+  if (selected && pageNow !== 'dashboard') setPage('dashboard');
   syncUrl();
   const p = find(selected);
   if (!p) { tabPreviewNext = false; paintMergedCard(null); return renderEmptyDetail(); }
@@ -3858,6 +3876,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key !== 'Escape') return;
   if (byId('hdmenu').matches(':popover-open')) return;   // Esc closes only the ⋯ menu (the browser closes it)
+  if (byId('pagemenu').matches(':popover-open')) return;   // the same for the Plans ▾ menu
   if (e.target.closest && e.target.closest('.monaco-editor') && document.querySelector('.monaco-editor .find-widget.visible')) return;
   if (byId('onb').classList.contains('open')) return closeGuide();
   if (e.target.closest && e.target.closest('#chat')) return;   // Esc in the chat closes only its menu
@@ -3886,10 +3905,6 @@ document.addEventListener('click', (e) => {
 // the empty home screen: no plan open, no drawer
 // on the board it closes the plan panel and stays on the board
 function goHome() { closeLog(); selected = null; applyView(); renderList(); renderDetail(false); renderBoard(); }
-byId('home').addEventListener('click', (e) => {
-  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;   // a new tab opens the page as a link does
-  e.preventDefault(); goHome();
-});
 byId('q').addEventListener('input', () => { renderList(); renderBoard(); });
 byId('suggestAll').addEventListener('click', openSuggestAll);
 byId('collapseAll').addEventListener('click', () => {
@@ -4208,6 +4223,7 @@ const TOUR = [
 ];
 let tourStep = -1;
 function startTour() {
+  setPage('dashboard'); syncUrl();   // the tour shows the Dashboard: the address is /dashboard also when no plan opens
   // open a plan first, so the plan pane shows something real rather than "Select a plan"
   if (!selected) {
     const first = plans.find((p) => !p.archived);
@@ -4546,6 +4562,8 @@ async function refreshOnce() {
     if (selected && !typing) renderDetail(false);
     else if (!selected) renderEmptyDetail();
     renderBoard();
+    // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
+    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn) renderInsights(); }
     if (!firstPaint && !state.length && !byId('onb').classList.contains('open')) {
       let closed = null;
       try { closed = sessionStorage.getItem('dash-guide-closed'); } catch {}
@@ -4947,6 +4965,160 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu };
+// --- insights math ---
+// The sums of the Insights page. Pure functions (no document, no localStorage), so the test runs them outside the page.
+const INS_DAY = 864e5;
+/** Gives the page of a URL: /insights or /dashboard by the path; on / a query means the Dashboard, else the stored page (first visit: Insights). */
+function pageFromUrl(pathname, search, stored) {
+  if (pathname === '/insights') return 'insights';
+  if (pathname === '/dashboard') return 'dashboard';
+  if (search && search !== '?') return 'dashboard';
+  return stored === 'dashboard' ? 'dashboard' : 'insights';
+}
+/** Gives the date of a run in ms: `launched`, else `ended` (NaN when neither parses). */
+function insDate(r) { return Date.parse(r.launched || r.ended); }
+/** Gives the runs of the period (the last `days` days before `now`; 0 is all time) whose project is not in `off`. */
+function insPick(runs, { days, off, now }) {
+  const from = now - days * INS_DAY;
+  return runs.filter((r) => !off.includes(r.project) && (!days || insDate(r) > from));
+}
+/** Gives the runs of the period of the same length just before it, or null for all time (days 0). */
+function insPrevious(runs, { days, off, now }) {
+  if (!days) return null;
+  const to = now - days * INS_DAY, from = to - days * INS_DAY;
+  return runs.filter((r) => { const t = insDate(r); return !off.includes(r.project) && t > from && t <= to; });
+}
+/** Gives the median of the numbers; a null is left out; no number left gives null. */
+function insMedian(values) {
+  const v = values.filter((x) => typeof x === 'number' && Number.isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+const insSum = (rs) => rs.reduce((s, r) => s + (r.cost || 0), 0);
+const insPct = (n, d) => (d ? Math.round((n / d) * 100) + '% of the runs' : '');
+/** Gives the KPI tiles [{ k, v, s }] of the runs `rs`, with `prev` (the period before, or null) for the Spend and Runs sub lines. */
+function insKpis(rs, prev, days) {
+  const spend = insSum(rs);
+  let spendSub = 'all time', runsSub = 'all time';
+  if (prev) {
+    const before = 'the ' + days + ' days before';
+    if (!prev.length) spendSub = runsSub = 'no earlier period';
+    else {
+      const p = insSum(prev);
+      spendSub = p ? (spend >= p ? '+' : '-') + Math.abs(Math.round(((spend - p) / p) * 100)) + '% vs ' + before : insUsd(0) + ' ' + before;
+      runsSub = prev.length + ' ' + before;
+    }
+  }
+  const costs = rs.map((r) => r.cost), mins = rs.map((r) => r.minutes);
+  const withCost = costs.filter((c) => c != null).length, withMin = mins.filter((m) => m != null).length;
+  const mc = insMedian(costs), mm = insMedian(mins);
+  const prs = rs.filter((r) => r.pr).length, failed = rs.filter((r) => r.outcome === 'failed').length;
+  const open = rs.filter((r) => r.outcome === 'running').length;
+  return [
+    { k: 'Spend', v: insUsd(spend), s: spendSub },
+    { k: 'Runs', v: String(rs.length), s: runsSub },
+    { k: 'Median cost per run', v: mc == null ? '–' : insUsd(mc), s: withCost + ' with cost data' },
+    { k: 'Median run time', v: mm == null ? '–' : insMin(mm), s: withMin + ' with time data' },
+    { k: 'Draft PRs opened', v: String(prs), s: insPct(prs, rs.length) },
+    { k: 'Failed runs', v: String(failed), s: [insPct(failed, rs.length), open ? open + ' ended without a result' : ''].filter(Boolean).join(' · ') },
+  ];
+}
+/** Gives the start of the week of `t` in ms: Monday 00:00, local time. */
+function insWeekStart(t) {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d.getTime();
+}
+/** Gives one entry per week [{ week, by: { project: cost }, total, runs }] from the week of the first run to the week of `now`, empty weeks too. */
+function insWeeks(rs, now) {
+  const ts = rs.map(insDate).filter((t) => !Number.isNaN(t));
+  if (!ts.length) return [];
+  const out = [], at = new Map(), end = insWeekStart(now);
+  // the next Monday from 12 h after the next 7 days: a daylight-saving change does not move a week off Monday 00:00
+  for (let w = insWeekStart(Math.min(...ts)); w <= end; w = insWeekStart(w + 7 * INS_DAY + 12 * 3600e3)) {
+    const e = { week: w, by: {}, total: 0, runs: 0 };
+    out.push(e); at.set(w, e);
+  }
+  for (const r of rs) {
+    const e = at.get(insWeekStart(insDate(r)));
+    if (!e) continue;
+    e.by[r.project] = (e.by[r.project] || 0) + (r.cost || 0);
+    e.total += r.cost || 0;
+    e.runs++;
+  }
+  return out;
+}
+/** Gives the cost per phase [{ name, cost, share }] over the phase names of the runs, largest first; a null cost is left out. */
+function insPhases(rs) {
+  const sum = {};
+  for (const r of rs) for (const [name, p] of Object.entries(r.phases || {})) {
+    if (!p || p.cost == null) continue;
+    sum[name] = (sum[name] || 0) + p.cost;
+  }
+  const total = Object.values(sum).reduce((a, b) => a + b, 0);
+  return Object.entries(sum).map(([name, cost]) => ({ name, cost, share: total ? cost / total : 0 })).sort((a, b) => b.cost - a.cost);
+}
+/** Gives one row per project name [{ name, runs, spend, median, prs, failed }] of the runs `rs`, largest spend first. */
+function insProjects(rs, names) {
+  return names.map((name) => {
+    const own = rs.filter((r) => r.project === name);
+    return { name, runs: own.length, spend: insSum(own), median: insMedian(own.map((r) => r.cost)),
+      prs: own.filter((r) => r.pr).length, failed: own.filter((r) => r.outcome === 'failed').length };
+  }).sort((a, b) => b.spend - a.spend);
+}
+/** Gives the plan pipeline { open, parent, started, prs, done } of the projects and runs not in `off`, over all time; `open` leaves the parent plans out. */
+function insFunnel(projects, runs, off) {
+  const ps = projects.filter((p) => !off.includes(p.name)), rs = runs.filter((r) => !off.includes(r.project));
+  const add = (f) => ps.reduce((s, p) => s + (f(p.plans) || 0), 0);
+  return { open: add((c) => c.open - c.parent), parent: add((c) => c.parent), started: rs.length,
+    prs: rs.filter((r) => r.pr).length, done: add((c) => c.done) };
+}
+/** Gives a dollar text: two decimals under $10, else whole dollars with thousands marks. */
+function insUsd(v) {
+  if (v == null) return '–';
+  return Math.abs(v) < 10 ? '$' + v.toFixed(2) : '$' + Math.round(v).toLocaleString('en-US');
+}
+/** Gives a minutes text: "<1 min", "21 min" or "1 h 15 min" (the whole minutes are rounded before the hours split). */
+function insMin(m) {
+  if (m == null) return '–';
+  if (m < 1) return '<1 min';
+  const r = Math.round(m);
+  return r < 60 ? r + ' min' : Math.floor(r / 60) + ' h ' + (r % 60) + ' min';
+}
+/** Gives the saved filter { days, off } from the text of localStorage dash-insights: days 7, 30 or 0 (else 30), off only strings. */
+function insFilter(raw) {
+  const f = { days: 30, off: [] };
+  let s = {};
+  try { s = JSON.parse(raw || '{}') || {}; } catch {}
+  if ([7, 30, 0].includes(s.days)) f.days = s.days;
+  if (Array.isArray(s.off)) f.off = s.off.filter((n) => typeof n === 'string');
+  return f;
+}
+/** Gives the hidden names that count now: a name that is not a chip is ignored, and when every chip is off, all turn on. */
+function insOff(off, names) {
+  const o = off.filter((n) => names.includes(n));
+  return names.length && o.length >= names.length ? [] : o;
+}
+/** Gives the hidden names after a click on the chip `name`: it turns on or off, but the last chip that is on stays on. */
+function insToggle(off, names, name) {
+  const o = insOff(off, names);
+  if (o.includes(name)) return o.filter((n) => n !== name);
+  return names.filter((n) => !o.includes(n)).length > 1 ? [...o, name] : o;
+}
+// the hues for projects that are only in the run log: PROJ_HUES (a copy: this block runs alone in the tests), then hues between them (no red, yellow or green)
+const INS_EXTRA_HUES = [205, 320, 25, 170, 265, 290, 185, 235, 340, 305, 250, 220, 275, 195];
+/**
+ * Gives the hue of the k-th project that is only in the run log (k from 0). `used` holds the hues of the registered projects.
+ * It takes the k-th hue of INS_EXTRA_HUES that no registered project has. When all are in use, it starts again at the first free one.
+ */
+function insFreeHue(used, k) {
+  const free = INS_EXTRA_HUES.filter((h) => !used.includes(h));
+  const list = free.length ? free : INS_EXTRA_HUES;
+  return list[k % list.length];
+}
+// --- end insights math ---
 // --- Board: every plan of every project in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
 // a card opens its plan in a panel beside the board (#detail), so the board stays in view. The filters, the
@@ -4989,10 +5161,45 @@ function applyView() {
 }
 function showBoard(on) { boardOn = on; applyView(); renderBoard(); }
 function openBoard() {
+  setPage('dashboard');   // the Board is a view of the Dashboard: from Insights it switches back
   closeLog(); selected = null; boardOn = true;
   renderList(); renderEmptyDetail(); showBoard(true);
 }
 function leaveBoard() { boardOn = false; selected = null; applyView(); renderList(); renderEmptyDetail(); }
+// --- page switch: the Dashboard (/dashboard) or Insights (/insights). The path names the page; `/` opens the page
+// used last (dash-page). Insights hides the plan list, the plan and the chat; it keeps the Dashboard query in
+// dashSearch and clears `selected`, so a state refresh cannot pull the page back. A new way to show something in
+// #detail (a plan, the Board, a checklist) calls setPage('dashboard') first, as renderDetail, openBoard, startTour and
+// showChecklist do: Insights hides that area.
+let pageNow = 'dashboard', dashSearch = '';
+/** Shows the page of pageNow, marks its menu item, saves it as the page used last, and loads the Insights data. */
+function applyPage() {
+  const ins = pageNow === 'insights';
+  document.body.classList.toggle('insightsview', ins);
+  byId('insights').hidden = !ins;
+  for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
+    on ? byId(id).setAttribute('aria-current', 'page') : byId(id).removeAttribute('aria-current');
+  try { localStorage.setItem('dash-page', pageNow); } catch {}
+  if (ins) loadInsights();
+}
+/** Sets the page and shows it. It writes no history. */
+function setPage(name) { pageNow = name; applyPage(); }
+/** Leaves the Dashboard for Insights: keeps the Dashboard query, closes the open plan, its run log and the Board, and adds a history entry. */
+function showInsights() {
+  dashSearch = location.search;
+  if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
+  selected = null; boardOn = false; applyView();
+  setPage('insights');
+  renderEmptyDetail();   // after setPage: its syncUrl() returns at once; it clears the plan tabs and the chat stream
+  history.pushState(null, '', '/insights');
+}
+/** Goes back to the Dashboard with the plan, tab or Board that was open when Insights opened. */
+function showDashboard() {
+  history.pushState(null, '', '/dashboard' + dashSearch);
+  setPage('dashboard');
+  readUrl(); if (selected) revealInSide(selected);
+  applyView(); renderList(); renderDetail(true); renderBoard(); scrollToSelected();
+}
 function openFromBoard(key) {
   if (selected === key) return;
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
@@ -5531,6 +5738,7 @@ function showChecklist(group) {
     renderChecklist(true);
     return;
   }
+  setPage('dashboard');   // the big right area is a part of the Dashboard: from Insights it switches back
   byId('detail')._ck = null;
   renderEmptyDetail(true);
 }
@@ -5969,8 +6177,196 @@ byId('hdmenu').addEventListener('toggle', (e) => {
   M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
 });
 byId('hdmenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('hdmenu').hidePopover(); });
+// the Plans ▾ menu (Dashboard, Insights) opens under the page title, and a pick in it closes it
+byId('pagemenu').addEventListener('toggle', (e) => {
+  if (e.newState !== 'open') return;
+  const r = byId('home').getBoundingClientRect(), M = byId('pagemenu');
+  M.style.top = Math.round(r.bottom + 4) + 'px';
+  M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
+});
+byId('pagemenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('pagemenu').hidePopover(); });
+// the items are links: ⌘, Ctrl or Shift opens the page in a new tab or window
+const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
+byId('pageDash').addEventListener('click', (e) => {
+  if (!plainClick(e)) return;
+  e.preventDefault();
+  pageNow === 'dashboard' ? goHome() : showDashboard();   // on the Dashboard it closes the open plan, as the old title did
+});
+byId('pageIns').addEventListener('click', (e) => {
+  if (!plainClick(e)) return;
+  e.preventDefault();
+  if (pageNow !== 'insights') showInsights();
+});
+// --- Insights drawing: the panels of /insights from GET /api/insights. The server sends the runs and the plan
+// counts; the page does the sums (the insights math block), so a period or chip click needs no request.
+let insData = null, insErr = null, insReq = 0, insTable = false;
+let insLookDrawn = null;   // the projLook() key of the last drawing with data; refreshOnce draws again only when it changes
+let insF = { days: 30, off: [] };
+try { insF = insFilter(localStorage.getItem('dash-insights')); } catch {}
+const saveInsF = () => { try { localStorage.setItem('dash-insights', JSON.stringify(insF)); } catch {} };
+/**
+ * Loads GET /api/insights and draws it. An answer of an older request is dropped; an answer while Insights does not show is kept, not drawn.
+ * A failed load shows its error only while no data came yet: a failed 60-second reload keeps the numbers on the page.
+ */
+async function loadInsights() {
+  const n = ++insReq;
+  if (!insData) renderInsights();
+  let data;
+  try {
+    const res = await fetch('/api/insights');
+    data = await res.json().catch(() => null);
+    if (!res.ok || !data || !Array.isArray(data.runs)) throw new Error((data && data.error) || 'HTTP ' + res.status);
+  } catch (e) {
+    if (n !== insReq) return;
+    insErr = String((e && e.message) || e);
+    if (pageNow === 'insights' && !insData) renderInsights();
+    return;
+  }
+  if (n !== insReq) return;
+  insData = data; insErr = null;
+  if (pageNow === 'insights') renderInsights();
+}
+setInterval(() => { if (pageNow === 'insights') loadInsights(); }, 60000);
+// the chip names: every registered project, then every project that is only in the run log
+function insNames() {
+  const names = (insData.projects || []).map((p) => p.name);
+  for (const r of insData.runs) if (!names.includes(r.project)) names.push(r.project);
+  return names;
+}
+// the project colour: projLook() for a registered project; a run-log-only project gets a hue that no registered project has
+function insLook(name, names) {
+  const reg = (insData.projects || []).length, i = names.indexOf(name);
+  if (i < reg) return projLook(name).style;
+  const used = names.slice(0, reg).map((n) => /--ph:(\d+)/.exec(projLook(n).style)).filter(Boolean).map((m) => +m[1]);
+  return '--ph:' + insFreeHue(used, i - reg);
+}
+const insEmpty = '<p class="dim insnone">No runs in this period.</p>';
+const insDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+// Spend per week: stacked bars (one colour per project) or the same numbers as a table
+function insWeekPanel(weeks, shown, look) {
+  if (!weeks.length) return insEmpty;
+  if (insTable) {
+    return '<div class="instscroll"><table class="instable"><tr><th>Week</th><th>Runs</th>' +
+      shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
+      weeks.map((w) => '<tr><td>' + esc(insDay(w.week)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
+        shown.map((n) => '<td>' + esc(insUsd(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(insUsd(w.total)) + '</b></td></tr>').join('') +
+      '</table></div>';
+  }
+  const W = 640, H = 190, L = 44, B = 22, T = 8, top = Math.max(...weeks.map((w) => w.total), 0), max = top || 0.01;
+  const bw = (W - L) / weeks.length, gap = Math.min(6, bw * 0.25), y = (v) => H - B - (v / max) * (H - B - T);
+  const every = Math.ceil(weeks.length / 8);
+  let svg = '';
+  // no spend at all (every cost null or 0): only the $0.00 line, not a made-up $0.01 scale
+  for (const f of top ? [0, 0.5, 1] : [0]) {
+    const yy = y(max * f).toFixed(1);
+    svg += '<line class="insgl" x1="' + L + '" x2="' + W + '" y1="' + yy + '" y2="' + yy + '"/>' +
+      '<text class="insax" x="' + (L - 6) + '" y="' + yy + '" text-anchor="end" dominant-baseline="middle">' + esc(insUsd(max * f)) + '</text>';
+  }
+  weeks.forEach((w, i) => {
+    const x = L + i * bw + gap / 2, bwid = Math.max(1, bw - gap);
+    let acc = 0, segs = '';
+    for (const n of shown) {
+      const v = w.by[n] || 0;
+      if (!v) continue;
+      const y1 = y(acc + v), y0 = y(acc);
+      segs += '<rect class="pcx" style="' + escA(look(n)) + ';fill:var(--pc)" x="' + x.toFixed(1) + '" y="' + y1.toFixed(1) +
+        '" width="' + bwid.toFixed(1) + '" height="' + Math.max(0, y0 - y1).toFixed(1) + '"/>';
+      acc += v;
+    }
+    const tip = [insDay(w.week) + ' week', w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + insUsd(w.total),
+      ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + insUsd(w.by[n]))].join('\n');
+    svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (L + i * bw).toFixed(1) + '" y="0" width="' +
+      bw.toFixed(1) + '" height="' + (H - B) + '"/>' + segs + '</g>';
+    if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(insDay(w.week)) + '</text>';
+  });
+  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Spend per week">' + svg + '</svg>';
+}
+// Cost by phase: one horizontal bar per phase, with its cost and share
+function insPhasePanel(ph) {
+  if (!ph.length) return insEmpty;
+  const max = ph[0].cost || 1;
+  return ph.map((p) => '<div class="inshb"><span class="n">' + esc(p.name) + '</span><span class="bar"><i style="width:' +
+    (Math.max(0, p.cost / max) * 100).toFixed(1) + '%"></i></span><span class="v">' + esc(insUsd(p.cost)) + ' · ' +
+    esc(String(Math.round(p.share * 100))) + '%</span></div>').join('');
+}
+// Projects: one row per project that is on
+function insProjPanel(rows, look) {
+  if (!rows.some((r) => r.runs)) return insEmpty;
+  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Runs</th><th>Spend</th><th>Median / run</th><th>PRs</th><th>Failed</th></tr>' +
+    rows.map((r) => '<tr><td><span class="pcx insdot" style="' + escA(look(r.name)) + '"></span>' + esc(r.name) + '</td><td>' +
+      esc(String(r.runs)) + '</td><td>' + esc(insUsd(r.spend)) + '</td><td>' + esc(insUsd(r.median)) + '</td><td>' +
+      esc(String(r.prs)) + '</td><td' + (r.failed ? ' class="bad"' : '') + '>' + esc(String(r.failed)) + '</td></tr>').join('') +
+    '</table></div>';
+}
+// the Plans pipeline: plan files now and all runs (it ignores the period)
+function insFunnelPanel(f) {
+  const steps = [['Open plans', f.open], ['Parent plans', f.parent], ['Runs started', f.started], ['Draft PRs', f.prs], ['Plans done', f.done]];
+  return '<div class="insfunnel">' + steps.map(([k, v]) => '<div class="insstep"><div class="v">' + esc(String(v)) +
+    '</div><div class="k dim">' + esc(k) + '</div></div>').join('') + '</div>' +
+    '<p class="dim insnote">Plan files now and all runs, for every period. Plans done also counts plans done by hand, with no run.</p>';
+}
+/**
+ * Draws the Insights page from insData and insF: the period and the chips, the KPI row and the panels. Before the first
+ * answer it shows "loading…", or the error of the failed load. A focused period, chip or Table button keeps the focus.
+ */
+function renderInsights() {
+  const el = byId('insights');
+  if (!insData) {
+    el.innerHTML = insErr ? '<div class="insmsg">Cannot load Insights: ' + esc(insErr) + '</div>' : '<div class="insmsg dim">loading…</div>';
+    return;
+  }
+  const fa = el.contains(document.activeElement) ? document.activeElement : null;
+  const focusSel = !fa ? null : fa.dataset.days != null ? '[data-days="' + fa.dataset.days + '"]'
+    : fa.dataset.proj != null ? '[data-proj="' + CSS.escape(fa.dataset.proj) + '"]' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
+  projLook(''); insLookDrawn = projLookKey;
+  const names = insNames();
+  const off = insOff(insF.off, names);   // every chip off: all turn on
+  const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, names);
+  const now = Date.now(), days = insF.days, runs = insData.runs;
+  const rs = insPick(runs, { days, off, now }), prev = insPrevious(runs, { days, off, now });
+  const per = [[7, '7 days'], [30, '30 days'], [0, 'All']].map(([d, t]) =>
+    '<button class="insper' + (d === days ? ' on' : '') + '" data-days="' + d + '" aria-pressed="' + (d === days) + '">' + esc(t) + '</button>').join('');
+  const chips = names.map((n) => '<button class="inschip pcx' + (off.includes(n) ? '' : ' on') + '" style="' + escA(look(n)) +
+    '" data-proj="' + escA(n) + '" aria-pressed="' + !off.includes(n) + '"><span class="insdot"></span>' + esc(n) + '</button>').join('');
+  const kpis = insKpis(rs, prev, days).map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
+    esc(t.v) + '</div><div class="s dim">' + esc(t.s) + '</div></div>').join('');
+  const panel = (cls, title, body, extra = '') => '<section class="inspanel ' + cls + '"><div class="insph"><h2>' + esc(title) +
+    '</h2>' + extra + '</div>' + body + '</section>';
+  const tbl = '<button class="insmini" data-instable aria-pressed="' + insTable + '">' + (insTable ? 'Chart' : 'Table') + '</button>';
+  el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div><div class="inschips" role="group" aria-label="Projects">' +
+    chips + '</div></div>' +
+    (runs.length ? '' : '<p class="insmsg">The run log is empty. Run <code>node apps/dashboard/insights.mjs --migrate</code> once to add the old runs.</p>') +
+    '<div class="inskpis">' + kpis + '</div><div class="insgrid">' +
+    panel('w8', 'Spend per week', insWeekPanel(rs.length ? insWeeks(rs, now) : [], shown, look), tbl) +
+    panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
+    panel('w7', 'Projects', insProjPanel(insProjects(rs, shown), look)) +
+    panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, off))) +
+    '</div><div class="instip" hidden></div>';
+  if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
+}
+byId('insights').addEventListener('click', (e) => {
+  const d = e.target.closest('[data-days]'), c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]');
+  if (d) { insF.days = +d.dataset.days; saveInsF(); renderInsights(); }
+  else if (c && insData) {
+    insF.off = insToggle(insF.off, insNames(), c.dataset.proj);   // the last chip that is on stays on
+    saveInsF(); renderInsights();
+  } else if (t) { insTable = !insTable; renderInsights(); }
+});
+// the week tooltip: the week, its runs and the spend per project
+byId('insights').addEventListener('pointermove', (e) => {
+  const tip = byId('insights').querySelector('.instip');
+  if (!tip) return;
+  const g = e.target.closest && e.target.closest('[data-tip]');
+  if (!g) { tip.hidden = true; return; }
+  tip.textContent = g.dataset.tip;
+  tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (e.clientY + 14) + 'px';
+});
+byId('insights').addEventListener('pointerleave', () => { const tip = byId('insights').querySelector('.instip'); if (tip) tip.hidden = true; });
 readUrl();
 applyView();
+applyPage();
 byId('side').innerHTML = '<div class="dim" style="padding:14px">loading plans…</div>';
 refresh();
 let lastTick = Date.now();

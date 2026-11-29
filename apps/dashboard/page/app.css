@@ -27,6 +27,9 @@
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
   #home { color:inherit; text-decoration:none; }
+  /* the page title is a button that opens the Plans ▾ menu (#pagemenu); it keeps the look of the old title link */
+  .hdtitle { background:none; border:0; padding:0; border-radius:0; font:inherit; font-weight:600; color:inherit; cursor:pointer; }
+  .hdtitle:hover { color:var(--accent); }
   /* one header row: Plans, the ⋯ menu, Code, the Plan · PR switch, the open-plan tabs, then the status on the right.
      The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
@@ -34,11 +37,17 @@
      both bars have the same padding and gap, and a left group of the same fixed width (--hdl). Its slot (--hdsw)
      fills the rest of the sidebar width (aside), so the open-plan tabs start at the sidebar's right edge,
      and stays when the open plan has no PR, so the tabs never move */
-  :root { --asw:calc(400px * var(--fs)); --hdl:calc(184px * var(--fs)); --hdsw:calc(var(--asw) - 14px - var(--hdl) - 20px); }
+  :root { --asw:calc(400px * var(--fs)); --hdl:calc(200px * var(--fs)); --hdsw:calc(var(--asw) - 14px - var(--hdl) - 20px); }
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:var(--hdl); flex-shrink:0; white-space:nowrap; }
   #hdtabs { flex-shrink:0; white-space:nowrap; min-width:var(--hdsw); display:flex; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
   .mainhd .hright > * { white-space:nowrap; }
+  /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
+  @media (max-width:600px) {
+    header.mainhd { flex-wrap:wrap; }
+    .mainhd .hdl { width:auto; }
+    #hdtabs { min-width:0; }
+  }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
   .mainhd .hdnote { display:none; }
   body.busy .mainhd .hdnote { display:inline; }
@@ -908,6 +917,70 @@
   body.boardview section#board { flex:1; min-width:0; order:-1; }
   body.bpanel:not(.review) section#detail { flex:0 0 clamp(380px, 34vw, 680px); border-left:1px solid var(--line); padding:18px 22px 60px; }
   body.review section#board { display:none; }
+  /* Insights (/insights): the run log and the plan counts; it hides the plan list, the plan and the chat */
+  #pagemenu { min-width:160px; }
+  #pagemenu > .hdlink[aria-current="page"] { color:var(--accent); font-weight:600; }
+  body.insightsview aside, body.insightsview #asplit, body.insightsview .mainrow { display:none; }
+  section#insights[hidden] { display:none; }
+  section#insights { flex:1; min-height:0; overflow-y:auto; padding:14px 18px 40px; background:var(--bg);
+                     border:1px solid var(--line); border-radius:8px; font-size:calc(13px * var(--fs)); }
+  .insbar { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin-bottom:12px; }
+  .insper-g, .inschips { display:flex; flex-wrap:wrap; gap:6px; }
+  .insper, .inschip, .insmini { padding:4px 11px; font-size:calc(12px * var(--fs)); border-radius:99px; }
+  /* the colours of button.primary: accent text on the button grey is too low in contrast */
+  .insper.on { background:var(--accent); border-color:var(--accent); color:var(--accentfg); font-weight:600; }
+  .inschip { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
+  .inschip.on { color:var(--fg); border-color:var(--pc); }
+  .insdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--pc); flex-shrink:0; }
+  .inschip:not(.on) .insdot { background:none; border:1px solid var(--pc); }
+  td .insdot { margin-right:7px; }
+  .insmsg { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0 0 12px; }
+  .inskpis { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+  .inskpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }
+  .inskpi .k { font-size:calc(11px * var(--fs)); color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .inskpi .v { font-size:calc(22px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; line-height:1.3; }
+  .inskpi .s { font-size:calc(11.5px * var(--fs)); }
+  .insgrid { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:12px; }
+  .inspanel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
+  .inspanel.w8 { grid-column:span 8; } .inspanel.w4 { grid-column:span 4; }
+  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; }
+  .insph { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .insph h2 { font-size:calc(13px * var(--fs)); margin:0; flex:1; }
+  .insnone { margin:6px 0; }
+  .insweeks { width:100%; height:auto; display:block; }
+  .insgl { stroke:var(--line); stroke-width:1; }
+  .insax { fill:var(--dim); font-size:10px; }
+  .inshit { fill:transparent; }
+  .insweek:hover .inshit { fill:var(--sel); }
+  .inshb { display:grid; grid-template-columns:minmax(70px, 30%) 1fr auto; gap:8px; align-items:center; margin:5px 0; }
+  .inshb .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .inshb .bar { height:10px; background:var(--sel); border-radius:5px; overflow:hidden; }
+  .inshb .bar i { display:block; height:100%; background:var(--accent); border-radius:5px; }
+  .inshb .v { font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; }
+  .instscroll { overflow-x:auto; }
+  .instable { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  .instable th, .instable td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .instable th:first-child, .instable td:first-child { text-align:left; }
+  .instable th { color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); }
+  .instable td.bad { color:var(--bad); }
+  .insfunnel { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
+  .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
+  .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
+  .insstep .k { font-size:calc(11px * var(--fs)); }
+  .insnote { font-size:calc(11.5px * var(--fs)); margin:8px 0 0; }
+  .instip { position:fixed; z-index:40; pointer-events:none; white-space:pre-line; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:calc(12px * var(--fs));
+            box-shadow:0 6px 20px rgba(0,0,0,.3); }
+  .instip[hidden] { display:none; }
+  @media (max-width:900px) {
+    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5 { grid-column:1 / -1; }
+    .inskpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width:520px) {
+    section#insights { padding:10px 10px 30px; }
+    .inskpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .insfunnel { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  }
   .bbar input[type=search] { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px;
           padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }
   .bbar button.primary:disabled { opacity:.5; cursor:default; }

@@ -41,7 +41,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLau
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate } from './groups.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
-import { syncLedger, LEDGER } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
 const VERSION = '1.0.0';
@@ -104,7 +104,7 @@ Files
   ${CENTRAL}
       logs, run records and per-project state for projects with no plan-meta.json
   ${LEDGER}
-      the insights ledger: one line per finished pipeline run (docs/plans-dashboard.md)`);
+      the insights run log: one line per finished pipeline run (docs/plans-dashboard.md)`);
   process.exit(0);
 }
 // macOS lets unprivileged processes bind low ports (e.g. 80) only on 0.0.0.0,
@@ -706,6 +706,29 @@ const buildStateBody = () => {
     }
   })();
   return b.promise;
+};
+
+// One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
+const INSIGHTS_CACHE_MS = 10000;
+let insightsBuilds = 0, insightsCache = null;
+/**
+ * Gives the JSON text of GET /api/insights: `{ build, runs, projects }`. `runs` comes from the
+ * run log (insightsRuns(readLedger())), `projects` holds the name and the plan counts of each
+ * registry entry, with no local paths. The body is kept while the run log has the same size and
+ * change time and the body is less than INSIGHTS_CACHE_MS old. A request that is not a GET clears it.
+ * The function is synchronous, so two requests cannot build at the same time.
+ */
+const insightsBody = () => {
+  let key = 'none';
+  try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
+  if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
+  const body = JSON.stringify({
+    build: ++insightsBuilds,
+    runs: insightsRuns(readLedger(LEDGER)),
+    projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p) })),
+  });
+  insightsCache = { key, at: performance.now(), body };
+  return body;
 };
 
 // ---------- background summarizer (auto, sequential, cached per project) ----------
@@ -2570,7 +2593,7 @@ const watchTick = async () => {
       try { await watchProject(p, projects, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
     }
-    // the insights ledger: one line per finished run (docs/plans-dashboard.md, "Insights ledger")
+    // the insights run log: one line per finished run (docs/plans-dashboard.md, "Insights run log")
     try {
       const r = await syncLedger({
         projects: projects.filter((p) => p.hasPipeline), limit: 20, maxBytes: 40e6, staleMs: STALE_RUN_MS,
@@ -3782,13 +3805,13 @@ const server = http.createServer(async (req, res) => {
   if (refused) { res.writeHead(403); return res.end('refused: ' + refused); }
   // a request that is not a GET can change the state: clear the shared /api/state build before and after it
   const changes = req.method !== 'GET';
-  if (changes) invalidateState();
+  if (changes) { invalidateState(); insightsCache = null; }
   const url = new URL(req.url, 'http://x');
   const slug = url.searchParams.get('slug');
   const pname = url.searchParams.get('project');
   const getProj = () => (safeName(pname) ? projByName(pname) : null);
   try {
-    if (url.pathname === '/') {
+    if (url.pathname === '/' || url.pathname === '/insights' || url.pathname === '/dashboard') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(PAGE);
     }
@@ -3797,6 +3820,16 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') {
       const { n, body } = await buildStateBody();
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
+      return res.end(body);
+    }
+    if (url.pathname === '/api/insights' && req.method === 'GET') {
+      // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
+      let body;
+      try { body = insightsBody(); } catch (e) {
+        console.log('insights: ' + redact(String(e.message || e)));
+        return json(res, 500, { error: 'Cannot read the run log or the plan files. See the server log.' });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(body);
     }
     if (url.pathname === '/api/lanes') {
@@ -4040,7 +4073,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     json(res, 500, { error: String(e) });
   } finally {
-    if (changes) invalidateState();
+    if (changes) { invalidateState(); insightsCache = null; }
   }
 });
 
