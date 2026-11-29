@@ -32,7 +32,6 @@ import { sameNameIn, writeVersioned } from './page-versions.mjs';
 
 export const QA_HOME = process.env.QA_HOME || path.join(os.homedir(), '.claude', 'browser-usability-test', 'projects');
 export const OTHER = '_other';
-const LOGS = path.join(os.homedir(), '.claude', 'projects');
 const QA_PORT = +(process.env.QA_REPORTS_PORT || 4898);
 
 const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
@@ -119,10 +118,8 @@ const slug = (s) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
   .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
 
 // Which browser-usability-test project an artifact belongs to, so the QA list shows it
-// next to that project's reports. First the session that published it: Claude Code's log
-// says "Published <file> at <url>" or "Created a new Artifact at <url>", and the log's
-// folder names the repo Claude ran in (a worktree counts by its git remote). Without such
-// a log (an older artifact, or one made on claude.ai), the project named most in the page.
+// next to that project's reports. A saved page: the repo you run the command in (a
+// worktree counts by its git remote). A downloaded artifact: the project named most in it.
 const home = (p) => p.replace(/^~(?=\/)/, os.homedir());
 const logFolder = (dir) => dir.replace(/[^A-Za-z0-9]/g, '-');
 const remoteOf = (dir) => {
@@ -152,22 +149,14 @@ const projectFinder = () => {
       if (project) byFolder.set(logFolder(full), project);
     }
   }
-  // artifact id → log folder of the session that published or created it
-  const published = new Map();
-  try {
-    const out = execFileSync('grep', ['-roE', '--include=*.jsonl', '-e', '"content":"(Published [^"]* at|Created a new Artifact at) https://claude\\.ai/artifact/[A-Za-z0-9]+', LOGS],
-      { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
-    for (const line of out.split('\n')) {
-      const m = line.match(/^(.+?\.jsonl):.*claude\.ai\/artifact\/([A-Za-z0-9]+)$/);
-      if (m && !published.has(m[2])) published.set(m[2], path.relative(LOGS, m[1]).split(path.sep)[0]);
-    }
-  } catch {}
   const words = profiles.map((p) => ({ name: p.name,
     re: new RegExp(`\\b(${[p.name, ...(p.repos || []).map((r) => path.basename(home(r.path)))].map(esc).join('|')})\\b`, 'gi') }));
   return {
-    forArtifact: (url, title, html = '') => {
-      const project = byFolder.get(published.get(url.split('/').pop()));
-      if (project) return { project, projectFrom: 'log' };
+    // a downloaded artifact: the project named most in its title and text. Claude no longer
+    // publishes artifacts, so no session log names a new one; a page placed from a log before
+    // keeps its project (saveDownloads and reassign pass it as `kept`).
+    forArtifact: (url, title, html = '', kept) => {
+      if (kept?.['project-from'] === 'log') return { project: kept.project, projectFrom: 'log' };
       const text = title + ' ' + visibleText(html);
       const [best] = words.map((w) => ({ name: w.name, n: (text.match(w.re) || []).length })).sort((a, b) => b.n - a.n);
       return best?.n ? { project: best.name, projectFrom: 'content' } : {};
@@ -226,8 +215,9 @@ const saveDownloads = (manifests) => {
     const remoteOnly = !!(m.error || !existsSync(page) || /artifact-type\//.test(readFileSync(page, 'utf8')));
     const urls = Object.fromEntries((m.assets || []).map((a) => [a.url, a.saved]));
     const html = remoteOnly ? stub(m.title, m.url) : inlineHtml(readFileSync(page, 'utf8'), m.dir, { page, urls });
-    const { project, projectFrom } = finder.forArtifact(m.url, m.title, remoteOnly ? '' : html);
-    const old = byUrl.get(m.url), file = old?.file || `${m.updated}-${slug(m.title)}.html`;
+    const old = byUrl.get(m.url);
+    const { project, projectFrom } = finder.forArtifact(m.url, m.title, remoteOnly ? '' : html, old && { ...old.meta, project: old.project });
+    const file = old?.file || `${m.updated}-${slug(m.title)}.html`;
     if (old && old.project !== (project || OTHER)) unlinkSync(old.path);
     // saved data, comments and "ask Claude" only work on claude.ai
     write(project, file, stamp(html, { title: m.title, updated: m.updated, source: m.url, issues: findIssues(m.title + ' ' + html),
@@ -241,7 +231,7 @@ const reassign = () => {
   const finder = projectFinder();
   for (const p of savedPages().filter((x) => x.meta.source)) {
     const html = readFileSync(p.path, 'utf8');
-    const { project = OTHER, projectFrom } = finder.forArtifact(p.meta.source, p.meta.title || '', p.meta['remote-only'] ? '' : html);
+    const { project = OTHER, projectFrom } = finder.forArtifact(p.meta.source, p.meta.title || '', p.meta['remote-only'] ? '' : html, { ...p.meta, project: p.project });
     if (project === p.project && projectFrom === p.meta['project-from']) continue;
     write(project, p.file, stamp(html, { ...Object.fromEntries(Object.entries(p.meta).filter(([k]) => k !== 'project-from')), 'project-from': projectFrom }));
     if (project !== p.project) unlinkSync(p.path);
