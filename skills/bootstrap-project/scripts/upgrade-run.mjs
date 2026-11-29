@@ -134,6 +134,38 @@ function branchPrs(repo, branch) {
   }
 }
 
+const UPGRADE_BRANCH = /^auto\/bootstrap-upgrade-([0-9a-f]{16})$/;
+
+/**
+ * Gives the open upgrade PRs of this repo for another template hash, as `[{ number, url, hash }]`,
+ * lowest number first. Only PRs whose head branch is `auto/bootstrap-upgrade-<hash>` in this repo
+ * count, so a PR that a person opened is never in the list. It throws when gh cannot list the PRs.
+ */
+export function oldUpgradePrs(repo, hash) {
+  let list;
+  try { list = JSON.parse(must('gh', ['api', '--paginate', 'repos/{owner}/{repo}/pulls?state=open&per_page=100'], repo)); }
+  catch (e) { throw new Error(`gh cannot see this repo's PRs: run gh auth status (${e.message})`); }
+  if (!Array.isArray(list)) throw new Error('gh cannot see this repo\'s PRs: the PR list is not a list');
+  return list.flatMap((p) => {
+    const m = UPGRADE_BRANCH.exec(String(p?.head?.ref || ''));
+    // a PR from a fork can have the same branch name: it is not ours
+    const own = p?.head?.repo?.full_name && p?.base?.repo?.full_name ? p.head.repo.full_name === p.base.repo.full_name : true;
+    return m && m[1] !== hash && own && Number.isInteger(p.number) ? [{ number: p.number, url: p.html_url, hash: m[1] }] : [];
+  }).sort((a, b) => a.number - b.number);
+}
+
+/** Closes the older upgrade PRs with a comment that names the new PR. Gives a note for each PR that gh could not close. */
+function closeOldPrs(ctx, number) {
+  const notes = [];
+  for (const p of ctx.oldPrs || []) {
+    if (p.number === number) continue;
+    const comment = `Replaced by #${number} (template hash \`${ctx.hash}\`). Closed by the bootstrap upgrade run without a merge.`;
+    if (run('gh', ['pr', 'close', String(p.number), '--comment', comment], ctx.repo).status === 0) console.log(`closed the older upgrade PR #${p.number}`);
+    else notes.push(`close the older upgrade PR #${p.number} by hand: gh could not close it`);
+  }
+  return notes;
+}
+
 /**
  * Adds the label no-changelog when the changelog module is on. When that fails, the PR body gets
  * an owner checkbox. Gives null, or a note for the status `error` when the owner must add the
@@ -179,9 +211,15 @@ function publish(ctx, push) {
   const url = out.trim().split('\n').reverse().find((l) => /^https?:\/\/\S+\/\d+$/.test(l.trim()))?.trim();
   if (!url) throw new Error('gh pr create printed no PR URL');
   const number = Number(url.split('/').pop());
-  const note = labelRule(ctx, number);
-  writeStatus(repo, { state: 'pr', pr: { number, url }, error: note, endedAt: now() });
-  console.log(`upgrade PR #${number}: ${url}`);
+  return finishPr(ctx, { number, url }, `upgrade PR #${number}: ${url}`);
+}
+
+/** Adds the label rule, closes the older upgrade PRs and writes status `pr`. A step that gh cannot do becomes the note in `error`. Gives 0. */
+function finishPr(ctx, pr, line) {
+  const notes = [labelRule(ctx, pr.number), ...closeOldPrs(ctx, pr.number)].filter(Boolean);
+  const note = notes.length ? notes.join('; ') : null;
+  writeStatus(ctx.repo, { state: 'pr', step: 'pr', pr, error: note, endedAt: now() });
+  console.log(line);
   if (note) console.error('upgrade-run: ' + note);
   return 0;
 }
@@ -289,7 +327,7 @@ function runClaude(repo, runDir, hash) {
 const cell = (xs) => (Array.isArray(xs) ? xs : [xs]).map((x) => redactText(x).replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')).join('; ') || '—';
 
 /** Builds the PR body. The text that Claude wrote goes through redactText(). */
-export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null }) {
+export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null }) {
   const dec = new Map(decisions.files.map((f) => [f.path, f]));
   const count = (d) => decisions.files.filter((f) => f.decision === d).length;
   const newFiles = files.filter((f) => f.status === 'new' || f.status === 'merge');
@@ -301,11 +339,13 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
     ...orphans.map((f) => `Not deleted: \`${f.path}\` (${f.note || 'its module is off'}). Delete it by hand, or keep it?`),
     ...config.map((c) => `CONFIG in \`${c.path}\` differs from the answers: \`${c.line}\`. Keep your value, or take the answers (\`render.mjs --reset-config --apply ${c.path}\`)?`),
     ...alreadyFailing.map((id) => `The verify check \`${id}\` already failed before the upgrade: fix it in a follow-up?`),
-    // the templates changed while an older upgrade PR was open: both change the same files
-    ...(replaces && replaces.hash !== hash ? [`This PR replaces upgrade PR #${replaces.number} (template hash \`${replaces.hash}\`): close #${replaces.number} without a merge.`] : []),
+    // the templates changed while an older upgrade PR was open: both change the same files.
+    // With the open PR list from GitHub (oldPrs), the run closes them itself; only without it the owner must
+    ...(oldPrs === null && replaces && replaces.hash !== hash ? [`This PR replaces upgrade PR #${replaces.number} (template hash \`${replaces.hash}\`): close #${replaces.number} without a merge.`] : []),
   ];
   const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new.`, ''];
+    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new.`, '',
+    ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
   L.push('## Changed files', '');
   if (changed.length) {
     L.push('| File | Decision | What moved in | Project text kept | Dropped |', '| --- | --- | --- | --- | --- |');
@@ -426,7 +466,7 @@ async function upgradeInWorktree(ctx, opt) {
       console.log('nothing to commit: the upgrade changes no file');
       return 0;
     }
-    writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces }));
+    writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs }));
     installDeps(repo, wt, ctx.params);
     writeStatus(repo, { step: 'commit' });
     must('git', ['-C', wt, 'commit', '-m', `${PR_TITLE} (${hash})`], wt);
@@ -494,7 +534,8 @@ async function upgrade(repo, opt) {
     const hash = status.hash;
     if (!/^[0-9a-f]{16}$/.test(String(hash))) throw new Error('render.mjs --status gave no hash');
     const slug = `bootstrap-upgrade-${hash}`, branch = `auto/${slug}`, wt = path.join(wtDir, slug);
-    const ctx = { repo, params, base, baseSha, hash, slug, branch, wt, saved: status.saved, replaces };
+    // oldPrs: the open upgrade PRs for other hashes (null with --no-push: the run does not ask GitHub)
+    const ctx = { repo, params, base, baseSha, hash, slug, branch, wt, saved: status.saved, replaces, oldPrs: null };
     writeStatus(repo, { hash, branch, worktree: wt });
 
     const remoteSha = remoteBranchSha(repo, branch);
@@ -502,13 +543,8 @@ async function upgrade(repo, opt) {
     if (!opt.noPush) {
       const prs = branchPrs(repo, branch);
       const open = prs.find((p) => p.state === 'OPEN');
-      if (open) {
-        const note = labelRule(ctx, open.number);
-        writeStatus(repo, { state: 'pr', step: 'pr', pr: { number: open.number, url: open.url }, error: note, endedAt: now() });
-        console.log(`upgrade PR #${open.number} is already open: ${open.url}`);
-        if (note) console.error('upgrade-run: ' + note);
-        return 0;
-      }
+      ctx.oldPrs = oldUpgradePrs(repo, hash);
+      if (open) return finishPr(ctx, { number: open.number, url: open.url }, `upgrade PR #${open.number} is already open: ${open.url}`);
       if (prs.length && (remoteSha || hasLocal)) {
         const rmWt = listedWorktrees(repo).includes(wt) ? `git worktree remove --force ${wt}, ` : '';
         throw new Error(`PR #${prs[0].number} for this hash was ${prs[0].state === 'MERGED' ? 'merged (git pull, then the upgrade is done)' : 'closed'}; to start again run: ${rmWt}git branch -D ${branch} and git push origin --delete ${branch}`);
@@ -570,7 +606,7 @@ export function writeReport(repo) {
   L.push('## Continue the Claude session', '');
   const q = s.session && s.session.hash === s.hash ? s.session : null;
   if (q) {
-    L.push('Ask the session why it decided something, or tell it what to change. It made the merge decisions in its run folder: `current/` (the repo files), `stage/` (the template files), `merged/` and `decisions.json`. The real files are in the worktree: to change the PR, ask it to edit them there, then commit and push in the worktree.', '',
+    L.push('Ask the session why it decided something, or tell it what to change. It made the merge decisions in its run folder: `current/` (the repo files), `stage/` (the template files), `merged/` and `decisions.json`. The real files are in the worktree: to change the PR, ask it to edit them there, then commit and push in the worktree. After an edit of `.claude/bootstrap.json`, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs <worktree> --rehash` before that commit, or the dashboard shows "bootstrap update" again after the merge.', '',
       '```', resumeCommand(q.runDir, q.id), '```', '');
   } else L.push('No Claude session ran (no changed file to merge).', '');
   const body = bodyFile(repo, s.hash);

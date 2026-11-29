@@ -1309,8 +1309,13 @@ function chatBind(p) {
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
     '<div class="chead"><b>Chat</b>' + projPill(p.project) + '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
-      '<button id="cfork" title="The next message goes on in a copy of this session. The session so far stays as it is.">Fork</button>' +
-      '<button id="cnew" hidden title="The next message starts again from the run’s latest session">New chat</button></div>' +
+      '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>' +
+      '<button id="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
+    '<div class="ctabs" id="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
     '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
       '<div id="clive"></div></div>' +
     '<div id="cwaits"></div>' +
@@ -1359,7 +1364,12 @@ function chatBind(p) {
   paintSync();
   byId('cstop').addEventListener('click', () => post('/api/chat/stop', { project: c.p.project, slug: c.p.slug }));
   byId('cfork').addEventListener('click', () => post('/api/chat/fork', { project: c.p.project, slug: c.p.slug }));
-  byId('cnew').addEventListener('click', () => post('/api/chat/new', { project: c.p.project, slug: c.p.slug }));
+  // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
+  byId('crefresh').addEventListener('click', () => { if (ch === c) chatBind(find(c.key) || c.p); });
+  byId('ctabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.ctab');
+    if (b && !b.disabled) post('/api/chat/switch', { project: c.p.project, slug: c.p.slug, id: b.dataset.id });
+  });
   byId('cmode').addEventListener('change', (e) => chatSetMode(e.target.value, chatModel));
   byId('cmodel').addEventListener('change', (e) => chatSetMode(chatMode, e.target.value));
   const L = byId('clog');
@@ -1544,6 +1554,22 @@ function sentLanded(s, it) {
   const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
   return it.i >= s.from && flat(it.text) === flat(s.text);
 }
+// Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
+// Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
+function chatTabsHtml(tabs, on, busy) {
+  if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
+  return tabs.map((t) => {
+    const id = String(t.id), open = id === on;
+    const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '');
+    return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
+      ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? 'run ' : 'copy ') + id.slice(0, 8)) + '</button>';
+  }).join('');
+}
+// Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
+function tabsTitlesOnly(was, now) {
+  const noTitles = (h) => String(h || '').replace(/ title="[^"]*"/g, '');
+  return !!was && was !== now && noTitles(was) === noTitles(now);
+}
 const chatTime = (at) => at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 // the hover time of an answer, a tool or a note: seconds, and the day only when it is not today
 const clock = (at) => {
@@ -1595,7 +1621,19 @@ function chatState(st) {
   byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
-  byId('cnew').hidden = !(st.current && st.current.id !== st.latest);
+  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy);
+  // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
+  // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
+  const T = byId('ctabs');
+  if (T.dataset.html !== tabsHtml) {
+    if (tabsTitlesOnly(T.dataset.html, tabsHtml)) {
+      const fresh = document.createElement('div');
+      fresh.innerHTML = tabsHtml;
+      fresh.querySelectorAll('.ctab').forEach((b, i) => { const old = T.children[i]; if (old && old.title !== b.title) old.title = b.title; });
+    } else T.innerHTML = tabsHtml;
+    T.dataset.html = tabsHtml;
+  }
+  T.hidden = !tabsHtml;
   byId('cfork').disabled = !!st.fork;
   byId('cgo').textContent = st.busy ? 'Queue' : 'Send';
   byId('cgo').title = st.busy ? 'The agent reads it when it finishes this step' : '';
