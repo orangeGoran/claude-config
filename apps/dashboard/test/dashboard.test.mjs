@@ -2450,6 +2450,17 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteDistrict(1000, 300, 240, 180, boxes(), 'pane'), { x: 23, y: 329 }, 'a scroll in the side pane: the note leaves the pane, never to a place under it');
   rects['#logpane'] = null;
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['list', 0, 320], ['main', 320, 1440]], 'a closed pane: the districts are as before');
+  // the file view of a PR: the file list, the diff and the chat are three districts
+  rects['#ptree'] = [320, 90, 620, 900];
+  rects['#chat'] = [1040, 50, 1440, 900];
+  rects['#detail'] = [320, 50, 1040, 900];
+  delete rects.aside;
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['tree', 320, 620], ['main', 620, 1040], ['chat', 1040, 1440]], 'the file list cuts the middle page at its right edge');
+  assert.deepEqual(noteDistrict(320, 90, 240, 180, boxes(), 'tree'), { x: 1040, y: 50 }, 'a click in the file list: the note leaves the list');
+  const fb = boxes(); fb.find((x) => x.id === 'chat').at = 5;
+  assert.deepEqual(noteDistrict(320, 90, 240, 180, fb, 'tree'), { x: 620, y: 50 }, 'the chat was clicked last: the note goes to the diff, not under the file list');
+  delete rects['#ptree'];
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['main', 320, 1040], ['chat', 1040, 1440]], 'no file list: the middle page is whole');
   // a new random tilt each time the note lands at a new place: after a move away and after a drag
   const rt = src.match(/^const noteRetilt = \(\) => \{[^\n]*\};$/m);
   assert.ok(rt, 'app.js has noteRetilt');
