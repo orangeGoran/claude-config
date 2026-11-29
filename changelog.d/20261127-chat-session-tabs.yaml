@@ -1,0 +1,12 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The chat panel of a plan now shows a row of session tabs when the chat has a copy: one tab for the run's latest session and one tab for each copy that Fork made. A click on a tab switches the chat to that session, and the next message continues it, so a copy is no longer lost after a second Fork. The tab of the run replaces the New chat button; tabs have no close button. After the pull, restart the dashboard (check pgrep -fl chat-relay.mjs first) and reload the page.
+internal: |
+  New POST /api/chat/switch { project, slug, id } -> { ok: true } or { ok: false, output } (busy, or the id is not a tab); same loopback, cross-site and bad-request guards as the other /api/chat/* routes.
+  GET /api/chat and the chat state event get a new field tabs: [{ id, kind: 'run' | 'copy', at, last }]. A session with no transcript file gets no tab. `last` (your last message, max 120 characters) is cached per transcript on size + mtime (tabLastCache, 100 entries).
+  ask/<slug>.json gets an optional bases map (copy id -> base id), written when a fork lands and when you switch away from a VS Code copy. A switch to the run tab of a root chat pins the root session, so the next message resumes it.
+  The page drops the #cnew button (POST /api/chat/new still works) and paints #ctabs with chatTabsHtml().
+customer:
+  en: When you fork a chat, the chat panel now shows a tab for the run's session and a tab for each copy. Click a tab to go back to that conversation and continue it. The run's tab replaces the New chat button.

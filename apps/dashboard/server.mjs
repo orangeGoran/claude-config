@@ -3516,7 +3516,11 @@ const chatOnLine = (ch, j) => {
     ch.session = j.session_id;
     const a = loadChat(proj, slug);
     if (ch.fork && a.current && j.session_id !== a.current.id) {
-      a.copies = [...new Set([...(a.copies || []), j.session_id])];
+      // a fork of a session that is not its own base and not a recorded copy (a VS Code copy the
+      // chat followed): record it first, so its tab stays when the new copy takes its place
+      const from = a.current.id, keep = from !== a.current.base && !(a.copies || []).includes(from);
+      a.copies = [...new Set([...(a.copies || []), ...(keep ? [from] : []), j.session_id])];
+      a.bases = { ...(a.bases || {}), ...(keep ? { [from]: a.current.base } : {}), [j.session_id]: a.current.base };
       a.current = { id: j.session_id, base: a.current.base, copy: true };
       a.fork = false;
       ch.fork = false;
@@ -3788,6 +3792,80 @@ const chatRestart = (proj, slug, fork) => {
   chatEmit(key, 'history', {});
   return { ok: true };
 };
+// transcript file -> { key: 'size:mtimeMs', last }: the last message you sent in a tab's session.
+// A tab that is not open does not change, so its text comes from here and its transcript is not read again.
+const tabLastCache = new Map();
+const TAB_LAST_KEPT = 100;
+/**
+ * Give the session tabs of a chat: the run's latest session (kind 'run'), then each copy
+ * that Fork made, then the open session when it is in neither (a VS Code copy, kind 'copy').
+ * A session with no transcript file gets no tab.
+ * @param {object} a the chat file (loadChat), after followVscodeCopy
+ * @param {{ wtPath: string, transcriptDir: string, sessions: { id: string }[] }} ps the result of planSessions
+ * @returns {{ id: string, kind: 'run' | 'copy', at: number, last: string }[]}
+ */
+const chatTabs = (a, ps) => {
+  const ids = [], seen = new Set();
+  const add = (id, kind) => { if (id && !seen.has(id)) { seen.add(id); ids.push({ id, kind }); } };
+  add(ps.sessions.at(-1)?.id, 'run');
+  for (const id of a.copies || []) add(id, 'copy');
+  add(a.current?.id, 'copy');
+  const tabs = [];
+  for (const { id, kind } of ids) {
+    const file = path.join(ps.transcriptDir, id + '.jsonl');
+    let st;
+    try { st = statSync(file); } catch { continue; }
+    const key = st.size + ':' + st.mtimeMs, hit = tabLastCache.get(file);
+    let last;
+    if (hit && hit.key === key) last = hit.last;
+    else {
+      const you = readTranscript(file, ps.wtPath).items.findLast((it) => it.k === 'you' && it.text);
+      last = you ? String(you.text).slice(0, 120) : '';
+      tabLastCache.delete(file);
+      tabLastCache.set(file, { key, last });
+      if (tabLastCache.size > TAB_LAST_KEPT) tabLastCache.delete(tabLastCache.keys().next().value);
+    }
+    tabs.push({ id, kind, at: st.mtimeMs, last });
+  }
+  return tabs;
+};
+/**
+ * Switch the chat to one of its session tabs: the next message continues that session.
+ * A click on the open tab only cancels a pending Fork. Closes the open claude, as Fork does.
+ * @param {object} proj the project
+ * @param {string} slug the plan slug
+ * @param {string} id the session id of the tab
+ * @returns {{ ok: boolean, output?: string }}
+ */
+const chatSwitch = (proj, slug, id) => {
+  const key = proj.name + '/' + slug, ch = chats.get(key);
+  if (ch && ch.busy) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  const a = followVscodeCopy(proj, slug, loadChat(proj, slug));
+  const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), run = tabs.find((t) => t.kind === 'run');
+  const tab = tabs.find((t) => t.id === id);
+  if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
+  const open = a.current ? a.current.id : run?.id;
+  if (id === open) {
+    a.fork = false;
+    saveChat(proj, slug, a);
+    chatEmitState(proj, slug);
+    return { ok: true };
+  }
+  if (ch) { chats.delete(key); ch.child.kill(); }
+  const leave = a.current?.id;
+  if (leave && tabs.some((t) => t.id === leave) && !ps.sessions.some((s) => s.id === leave) && !(a.copies || []).includes(leave)) {
+    a.copies = [...(a.copies || []), leave];
+    a.bases = { ...(a.bases || {}), [leave]: a.current.base };
+  }
+  if (tab.kind === 'run') a.current = rootChat(proj, slug, a) ? { id, base: id, copy: false } : null;
+  else a.current = { id, base: (a.bases || {})[id] || run?.id || id, copy: true };
+  a.fork = false;
+  saveChat(proj, slug, a);
+  chatNotes.delete(key);
+  chatEmitState(proj, slug);
+  chatEmit(key, 'history', {});
+  return { ok: true };
+};
 const chatSetMode = (proj, slug, b) => {
   const ch = chats.get(proj.name + '/' + slug);
   if (!ch || ch.closing) return { ok: true };   // the next message starts the session with them
@@ -3814,11 +3892,13 @@ const waitView = (id, r) => {
 };
 const chatState = (proj, slug) => {
   const key = proj.name + '/' + slug, ch = chats.get(key), a = followVscodeCopy(proj, slug, loadChat(proj, slug));
-  const latest = (planSessions(proj, slug).sessions.at(-1) || {}).id || null;
+  const ps = planSessions(proj, slug);
+  const latest = (ps.sessions.at(-1) || {}).id || null;
+  const tabs = chatTabs(a, ps);
   return {
     live: !!ch, busy: !!(ch && ch.busy), bg: ch ? ch.bg.size : 0, mode: ch ? ch.mode : null, model: ch ? ch.model : null,
     session: ch && ch.session ? ch.session : a.current ? a.current.id : latest,
-    current: a.current || null, latest, fork: !!a.fork,
+    current: a.current || null, latest, fork: !!a.fork, tabs,
     waits: ch ? [...ch.waits].map(([id, r]) => waitView(id, r)) : [],
     partial: ch ? ch.partial : '', landing: ch ? ch.landing : [], last: ch ? ch.last : null, error: chatNotes.get(key) || '',
     context: chatContext(proj, slug, ch, a),
@@ -4169,6 +4249,7 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/chat/mode') return json(res, 200, chatSetMode(proj, b.slug, b));
       if (url.pathname === '/api/chat/fork') return json(res, 200, chatRestart(proj, b.slug, true));
       if (url.pathname === '/api/chat/new') return json(res, 200, chatRestart(proj, b.slug, false));
+      if (url.pathname === '/api/chat/switch') return json(res, 200, chatSwitch(proj, b.slug, String(b.id || '')));
       // ⟳ in the PR bar: read the PR list now, not at the next minute (a push changes the head)
       if (url.pathname === '/api/pr-refresh') { await refreshPrList(proj); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/local-push' || url.pathname === '/api/local-discard') {

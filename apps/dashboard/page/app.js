@@ -1226,8 +1226,8 @@ function chatBind(p) {
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
     '<div class="chead"><b>Chat</b>' + projPill(p.project) + '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
-      '<button id="cfork" title="The next message goes on in a copy of this session. The session so far stays as it is.">Fork</button>' +
-      '<button id="cnew" hidden title="The next message starts again from the run’s latest session">New chat</button></div>' +
+      '<button id="cfork" title="The next message goes on in a copy of this session. The session so far stays as it is.">Fork</button></div>' +
+    '<div class="ctabs" id="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
     '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
       '<div id="clive"></div></div>' +
     '<div id="cwaits"></div>' +
@@ -1276,7 +1276,10 @@ function chatBind(p) {
   paintSync();
   byId('cstop').addEventListener('click', () => post('/api/chat/stop', { project: c.p.project, slug: c.p.slug }));
   byId('cfork').addEventListener('click', () => post('/api/chat/fork', { project: c.p.project, slug: c.p.slug }));
-  byId('cnew').addEventListener('click', () => post('/api/chat/new', { project: c.p.project, slug: c.p.slug }));
+  byId('ctabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.ctab');
+    if (b && !b.disabled) post('/api/chat/switch', { project: c.p.project, slug: c.p.slug, id: b.dataset.id });
+  });
   byId('cmode').addEventListener('change', (e) => chatSetMode(e.target.value, chatModel));
   byId('cmodel').addEventListener('change', (e) => chatSetMode(chatMode, e.target.value));
   const L = byId('clog');
@@ -1461,6 +1464,17 @@ function sentLanded(s, it) {
   const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
   return it.i >= s.from && flat(it.text) === flat(s.text);
 }
+// Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
+// Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
+function chatTabsHtml(tabs, on, busy) {
+  if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
+  return tabs.map((t) => {
+    const id = String(t.id), open = id === on;
+    const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '');
+    return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
+      ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? 'run ' : 'copy ') + id.slice(0, 8)) + '</button>';
+  }).join('');
+}
 const chatTime = (at) => at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 // the hover time of an answer, a tool or a note: seconds, and the day only when it is not today
 const clock = (at) => {
@@ -1512,7 +1526,11 @@ function chatState(st) {
   byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
-  byId('cnew').hidden = !(st.current && st.current.id !== st.latest);
+  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy);
+  // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip
+  const T = byId('ctabs');
+  if (T.dataset.html !== tabsHtml) { T.dataset.html = tabsHtml; T.innerHTML = tabsHtml; }
+  T.hidden = !tabsHtml;
   byId('cfork').disabled = !!st.fork;
   byId('cgo').textContent = st.busy ? 'Queue' : 'Send';
   byId('cgo').title = st.busy ? 'The agent reads it when it finishes this step' : '';
