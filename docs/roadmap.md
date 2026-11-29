@@ -38,6 +38,8 @@ This is the roadmap: the goals and the architecture of the repo, and the list of
 
 - **Hands-off pipeline runs** — [.plans/20261127-233245-hands-off-pipeline-parent.md](../.plans/20261127-233245-hands-off-pipeline-parent.md): after a "to PR" run the owner only looks at the screens and merges. A decision policy answers the standing questions, a finish step fixes the deferred findings, posts the PO comments and backend issues and merges the base, and open auto/* PRs stay up to date by themselves. Six plans, all planned (owner decisions Q1 to Q3 of 2026-11-29): 1 the decision policy (`.plans/20261129-085801-hands-off-decision-policy.md`), 2 the PR body leads with the evidence (`.plans/20261129-085802-pr-body-evidence-first.md`), 3 the finish step (`.plans/20261129-085803-pipeline-finish-step.md`), 4 open PRs stay up to date (`.plans/20261129-085804-keep-auto-prs-updated.md`), 5 the permission gaps (`.plans/20261129-085805-pipeline-permission-gaps.md`), 6 the dashboard PR tab (`.plans/20261129-094556-dashboard-pr-tab-evidence-first.md`).
 
+- **Project picker** — [.plans/20261129-154259-project-picker-parent.md](../.plans/20261129-154259-project-picker-parent.md): one header control narrows the dashboard to one project or one group of repos (sidebar, run strip, counters, open-plan tabs, Board), a link or an alert of another project switches to it, and a mute per project silences its alerts (owner decisions 2026-11-29). Two plans: 1 the picker (`.plans/20261129-154300-project-picker.md`) is planned, 2 the mute per project is not written yet.
+
 ## Open decisions
 
 - None at the repo level. Each parent plan lists its own open decisions.
