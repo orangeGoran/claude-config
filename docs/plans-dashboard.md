@@ -178,6 +178,16 @@ With a project pick, **⚡** reads **⚡ <project>** and suggests a batch for th
 The picker has a fixed width: a long name ends in "…" and shows in full in its tooltip. With no plan open, the **Plan · PR** switch shows greyed. So the switch does not move when the pick changes. In a window of 1200 px or less, **Code** shows only its icon.
 The address bar keeps the pick: `?proj=<project>`, `?proj=group:<group>`, or `?proj=*` for all projects. A pick that you make is a history entry, so Back goes to the previous pick. A link with no `proj` opens the pick stored in this browser (`localStorage` key `dash-scope`): a pick you make, or a switch to the project of a plan you open. A `proj` that comes from a link is used, but not stored. A pick of a project or group that is gone falls back to all projects. Two browser windows share the stored pick: the last pick wins at the next reload.
 
+## Parent plans in the sidebar
+
+A child plan names its parent plan in its header: `- **Parent**: .plans/<parent>.md` (backticks and a note after the file name, such as `(phase 3)`, are allowed). The sidebar shows the child under that parent plan.
+The parent row shows **N/M done**, with a small bar: M is the number of child plans that exist as files, N is the number of them in `.plans/done/`. Only direct children count; a parent plan that is itself a child counts as one child.
+The children show under the parent row, indented and in date order. A guide line runs from the parent down to each child, with a fork (├) or an end (└) at each child row, and the child rows have a light tint. Click **▾** on the parent row to fold the children, and **▸** to show them again. The browser keeps which parents are folded (`localStorage` key `dash-folded-parents`). A parent whose children are all done shows the count and no button.
+A folded parent row shows what it hides, also from grandchildren: **● k running**, **🔐 asks you** (a child chat waits for your permission) and **☑ k queued** (children ticked for the launch queue).
+The open plan always shows, also under folded parents, with each parent on its way. A search shows a flat list, as before. A child whose parent is archived or missing shows as a normal row, and so does a plan in a loop of parents (a names b, b names a).
+Example: the orchestrator parent has 7 child plans, and 4 of them are in `.plans/done/`. Its row shows **4/7 done**, with its 3 open children under it. After a click on **▾**, the row shows **● 1 running** while one of the hidden children runs.
+In `/api/state`, each plan row has `parent` (the parent slug, or null), and a parent row has `kids: { done, total }`. The server reads the `Parent` line from the plan text that it reads already, so the list costs no extra file read.
+
 ## Insights
 
 Insights shows what the pipeline runs cost and how far the plans got, for all projects on one page. The page is at `/insights`; the plan list is at `/dashboard`. The header starts with the page switch: the current page (**Ship** is the Dashboard, **Stats** is Insights) is in front, and the other page floats behind it. One click on either goes to the other page, and the two labels swap (⌘-click opens that page in a new tab).
@@ -201,7 +211,7 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 - **The group chips**: one chip per group of projects (Settings → group). Click a group to show only its projects; click it again to show all projects. A group shows as on while exactly its projects are on.
 - **The project chips**: click a chip to hide or show the runs of a project; the last chip that is on stays on. The chips list every registered project, then every project that is only in the run log. The period, its dates and the hidden chips stay in this browser (`localStorage` `dash-insights`).
 - **The date of a run** is its launch time, else its end time. A run with no cost (`cost: null`) counts as $0 spend and is left out of the medians.
-- **A parent plan** is a plan file with the parent rule of `.claude/scripts/plan-lanes.mjs` (a heading with "parent" or "master plan", or "Master plan." before the first `## `). Plans done also counts plans that you moved to `done/` by hand.
+- **A parent plan** is a plan file with the parent rule of `.claude/scripts/plan-lanes.mjs` (a heading with "parent plan" or "master plan" in the first 5 lines, or "Master plan." before the first `## `). Plans done also counts plans that you moved to `done/` by hand.
 - **Fresh data**: the page loads `/api/insights` when Insights opens, then every 60 seconds while it shows. The server keeps the answer for 10 seconds, and builds it again at once when the run log changes or after a request that changes something (a POST).
 - **An empty run log**: the page says so and names the command `node apps/dashboard/insights.mjs --migrate`, which adds the old runs.
 - **Access**: `GET /api/insights`, `/insights` and `/dashboard` have the same checks as every other route (local clients only, no other sites). The answer has no local paths.

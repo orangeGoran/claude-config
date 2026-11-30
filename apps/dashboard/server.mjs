@@ -39,6 +39,7 @@ import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
+import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
@@ -602,7 +603,7 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, content),
-        tickets: parseTickets(content),
+        tickets: parseTickets(content), parent: planParent(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
@@ -629,15 +630,17 @@ const listPlans = async (proj) => {
     .map((slug) => {
       let title = slug;
       let tickets = [];
+      let parent = null;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
+        parent = planParent(content);
         branches[slug] = planBranch(content);
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets,
+        slug, file: slug + '.md', key, title, tickets, parent,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
@@ -650,7 +653,7 @@ const listPlans = async (proj) => {
       };
     });
   planBranches[proj.root] = branches;
-  return [...active, ...archived];
+  return kidCounts([...active, ...archived]);
 };
 
 const fullState = async () => {
@@ -3236,6 +3239,50 @@ const usageCodex = () => {
   }
   return { windows: [] };
 };
+// The chats give a reading only on a chat turn, so work in other Claude Code sessions did not
+// show. The usage API of the Claude login (the one /usage and the claude.ai settings page read)
+// gives all of it; it is a status request, not a model request, so it costs no tokens.
+// DASH_USAGE_URL sets another address (tests), DASH_USAGE_URL=off stops the call;
+// DASH_USAGE_API_MS sets the least time between two calls.
+const USAGE_API = process.env.DASH_USAGE_URL || 'https://api.anthropic.com/api/oauth/usage';
+const USAGE_API_MS = process.env.DASH_USAGE_API_MS != null ? +process.env.DASH_USAGE_API_MS : 50 * 1000;
+let usageApiAt = 0, usageApiRun = null;
+// The login token: ~/.claude/.credentials.json (Linux), else the macOS Keychain. The Keychain
+// belongs to the real user, so a server with another HOME (a test) never reads it.
+const claudeLoginToken = async () => {
+  let raw = '';
+  try { raw = readFileSync(path.join(HOME, '.claude', '.credentials.json'), 'utf8'); } catch {}
+  if (!raw && process.platform === 'darwin' && HOME === os.userInfo().homedir)
+    raw = await new Promise((ok) => execFile('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+      { timeout: 5000 }, (e, out) => ok(e ? '' : out)));
+  try {
+    const o = JSON.parse(raw).claudeAiOauth;
+    // an old token is not renewed here: Claude Code renews it on its next request
+    return o?.accessToken && !(o.expiresAt && o.expiresAt < Date.now()) ? o.accessToken : null;
+  } catch { return null; }
+};
+// Reads the usage API at most once per USAGE_API_MS and saves its windows to USAGE_FILE.
+// A failure keeps the last reading (from the API or from a chat).
+const usageClaudeRefresh = () => {
+  if (USAGE_API === 'off' || Date.now() - usageApiAt < USAGE_API_MS) return usageApiRun || Promise.resolve();
+  usageApiAt = Date.now();
+  usageApiRun = (async () => {
+    const token = await claudeLoginToken();
+    if (!token) return;
+    const r = await fetch(USAGE_API, { headers: { Authorization: 'Bearer ' + token, 'anthropic-beta': 'oauth-2025-04-20' },
+      signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const j = await r.json(), wins = {};
+    for (const name of ['five_hour', 'seven_day']) {
+      const w = j[name];
+      // the API gives utilization in percent (46.0); usageClaudeSave takes a fraction (0.46)
+      if (typeof w?.utilization === 'number')
+        wins[name] = { utilization: w.utilization / 100, resetsAt: w.resets_at ? Date.parse(w.resets_at) / 1000 : 0 };
+    }
+    if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins });
+  })().catch(() => {}).finally(() => { usageApiRun = null; });
+  return usageApiRun;
+};
 const usageState = () => ({ claude: usageClaude(), codex: usageCodex() });
 
 const chats = new Map();         // plan key -> the open claude
@@ -4573,7 +4620,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(PAGE);
     }
     if (url.pathname === '/api/scout' && req.method === 'GET') return json(res, 200, scoutStatus());
-    if (url.pathname === '/api/usage') return json(res, 200, usageState());
+    if (url.pathname === '/api/usage') { await usageClaudeRefresh(); return json(res, 200, usageState()); }
     if (url.pathname === '/api/state') {
       const { n, body } = await buildStateBody();
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });

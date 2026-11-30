@@ -445,9 +445,10 @@ const plans = Object.entries(planText).map(([slug, text]) => {
   const areas = [...new Set(hard.map(areaOf))].sort();
   const opsHits = (text.match(/\baws\s+(?:s3|ec2|ssm|route53|cloudfront|acm|iam)\b/gi) || []).length;
   // roadmap plans announce themselves in the title or the opening callout — scoped to
-  // the header block, so a child plan that mentions its parent is not hidden
+  // the header block, so a child plan that mentions its parent is not hidden; a title word such
+  // as `/merge-parent` is not "parent plan"
   const headerBlock = text.split(/\n## /)[0];
-  const looksRoadmap = /^#.*(master plan|parent)/im.test(text.split('\n').slice(0, 5).join('\n'))
+  const looksRoadmap = /^#.*\b(master plan|parent plan)\b/im.test(text.split('\n').slice(0, 5).join('\n'))
     || /\bMaster plan\.|\bParent plan\.|\bparent roadmap\b/i.test(headerBlock);
   const state = runState(slug);
   return {

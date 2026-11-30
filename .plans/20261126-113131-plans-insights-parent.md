@@ -32,7 +32,8 @@ Show the owner what the background runs cost and give: spend per week and per pr
 - Decisions: decided 2026-11-30 (taken for the owner, recorded in the plan): the quality panels go to plan 4 and need no bootstrap template change; plan 4 parses the lines that the templates already fix (the `Revert checks: <k> killed, <s> survived, <i> invalid.` line of `/test-review`, the `F<n>. … — fixed | deferred | decided` lines and the round lines of `/skill-4-verify`); free text is never parsed, and a report without those lines counts as "no data". The other defaults are in the plan's "Decisions taken for the owner".
 - Open decisions: none.
 
-### 4. Quality panels — not written yet
+### 4. Quality panels — `.plans/20261130-130005-insights-quality-panels.md` (planned)
 
-- Scope: new run-log fields from the fixed report lines (review rounds, findings fixed, deferred and decided, revert checks killed, survived and invalid) in `apps/dashboard/insights.mjs` `reportFields()`, a way to fill them for the old lines (the lines are reused while the run's files do not change), and the panels Review rounds, Findings and Revert checks with an "N of M runs have this data" sub line. Waits for plan 3 merged.
-- Open decisions: how the old lines get the new fields (a run-log version 2 that `--migrate` rewrites, or a re-read of the report when a line has no quality field). Decide in the plan.
+- Scope: new run-log fields from the fixed report lines (review rounds, findings fixed, deferred and decided, revert checks killed, survived and invalid) in `apps/dashboard/insights.mjs` (`qualityFields()` next to `reportFields()`), a way to fill them for the old lines (the lines are reused while the run's files do not change), and the panels Review rounds, Findings and Revert checks with an "N of M runs have this data" sub line. Waits for plan 3 merged.
+- Decisions: decided 2026-11-30 (taken for the owner, recorded in the plan): the old lines get the fields through a run-log version 2 that the normal sync appends: a `v: 1` line counts as changed, so the watcher (20 lines per tick) or `--migrate` re-reads only its report and appends a `v: 2` line; the file is not rewritten, and `GET /api/insights` reads no reports. The other defaults are in the plan's "Decisions taken for the owner".
+- Open decisions: none.

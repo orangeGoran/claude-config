@@ -576,6 +576,19 @@ const WAITS_PR12 = '- **Waits for**: acme-web PR #12 merged';
 const inBatch = (out, slug) => out.recommendedBatch.some((p) => p.slug === slug);
 const planOf = (out, slug) => out.plans.find((p) => p.slug === slug);
 
+test('plan-lanes takes a title with "parent plan" as a parent plan, and a title word such as /merge-parent not', () => {
+  const c = bootstrapRepo();
+  try {
+    writePlans(c.repo, {
+      'ana-plan': '# Plan: /merge-parent gives the version its next step\n\n- **Parent**: .plans/demo-parent.md\n\n## Steps\n\n1. Change `src/ana-plan.ts`.\n',
+      'demo-parent': '# Plan: Demo work — parent plan\n\n## Plans\n\n1. ana-plan.\n',
+    });
+    const out = runLanes(c);
+    assert.ok(inBatch(out, 'ana-plan'), JSON.stringify(out.excluded));
+    assert.match(out.excluded.find((x) => x.slug === 'demo-parent').reason, /roadmap\/parent plan/);
+  } finally { rmSync(c.dir, { recursive: true, force: true }); }
+});
+
 test('plan-lanes keeps a plan with an unmet Waits for line out of the batch', () => {
   const c = bootstrapRepo();
   try {
