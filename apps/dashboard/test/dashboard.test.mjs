@@ -750,6 +750,82 @@ test('the validated count is the number of rounds, with old and new report names
   }
 });
 
+test('/api/state gives each plan its parent and each parent its done/total count', async () => {
+  const doneDir = path.join(plansDir, 'done');
+  mkdirSync(doneDir, { recursive: true });
+  const P = '20260101-000000-demo-parent';
+  const files = [path.join(plansDir, P + '.md'), path.join(plansDir, '20260101-000001-demo-child-a.md'),
+    path.join(doneDir, '20260101-000002-demo-child-b.md')];
+  try {
+    writeFileSync(files[0], '# Plan: Demo parent\n\n> **Master plan.**\n');
+    writeFileSync(files[1], '# Plan: Child a\n\n- **Base**: main\n- **Parent**: `.plans/' + P + '.md`\n\n## Goal\n');
+    writeFileSync(files[2], '# Plan: Child b\n\n- **Parent**: .plans/' + P + '.md (phase 2)\n\n## Goal\n');
+    const rows = (await state())[0].plans;
+    const row = (s) => rows.find((p) => p.slug === s);
+    assert.deepEqual(row(P).kids, { done: 1, total: 2 });
+    assert.equal(row(P).parent, null);
+    assert.equal(row('20260101-000001-demo-child-a').parent, P);
+    assert.equal(row('20260101-000002-demo-child-b').parent, P);
+    assert.equal(row('20260101-000002-demo-child-b').archived, true);
+    assert.equal(row('20260101-000001-demo-child-a').kids, undefined);
+  } finally {
+    for (const f of files) rmSync(f, { force: true });
+  }
+});
+
+test('plan tree: children nest under a folded parent, the open plan and what a fold hides show', async () => {
+  const page = await (await get('/')).text();
+  const { planRows, kidChips } = new Function(
+    'const esc = (x) => String(x || "").replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));\n' +
+    'const escA = (x) => esc(x).replace(/"/g, "&quot;");\n' +
+    pageBlock(page, '// --- plan tree ---', '// --- end plan tree ---') + '\nreturn { planRows, kidChips };')();
+  const it = (slug, parent, more = {}) => ({ slug, key: 'demo/' + slug, parent: parent || null, ...more });
+  const items = [it('top'), it('mid', 'top'), it('c2', 'mid', { live: true }), it('c1', 'mid', { chatWaits: 1 }),
+    it('d', 'top'), it('orphan', 'gone'), it('x', 'y'), it('y', 'x'), it('self', 'self')];
+  const view = (rows) => rows.map((r) => r.p.slug + ':' + r.depth);
+  const none = new Set();
+  // folded: the top rows only; cycle and self rows stay as top rows, nothing disappears
+  const folded = planRows(items, none, null, false, new Set(['demo/d']));
+  assert.deepEqual(view(folded), ['top:0', 'orphan:0', 'x:0', 'y:0', 'self:0']);
+  assert.equal(folded[0].shown, 2);
+  assert.deepEqual(folded[0].hidden, { running: 1, asks: 1, queued: 1 }, 'grandchildren and the queue count');
+  // open top only: its children in slug order, mid stays folded
+  const one = planRows(items, new Set(['demo/top']), null, false, none);
+  assert.deepEqual(view(one), ['top:0', 'd:1', 'mid:1', 'orphan:0', 'x:0', 'y:0', 'self:0']);
+  assert.equal(one[0].hidden, null);
+  assert.deepEqual(one[2].hidden, { running: 1, asks: 1, queued: 0 });
+  // both open: grandchildren at depth 2
+  assert.deepEqual(view(planRows(items, new Set(['demo/top', 'demo/mid']), null, false, none)).slice(0, 5),
+    ['top:0', 'd:1', 'mid:1', 'c1:2', 'c2:2']);
+  // the open plan shows under folded parents, with its parents; it is not counted as hidden
+  const sel = planRows(items, none, 'demo/c1', false, none);
+  assert.deepEqual(view(sel).slice(0, 3), ['top:0', 'mid:1', 'c1:2']);
+  assert.deepEqual(sel[1].hidden, { running: 1, asks: 0, queued: 0 });
+  // a search: flat, in list order
+  assert.deepEqual(view(planRows(items, none, null, true, none)), items.map((p) => p.slug + ':0'));
+  // chips
+  const p = { key: 'demo/top', kids: { done: 3, total: 7 } };
+  const closed = kidChips(p, { shown: 2, hidden: { running: 1, asks: 1, queued: 2 } }, false);
+  assert.match(closed, /data-kidfold="demo\/top" aria-expanded="false" aria-label="Show the child plans">▸/);
+  assert.match(closed, /width:43%/);
+  assert.match(closed, /3\/7 done/);
+  assert.match(closed, /● 1 running/);
+  assert.match(closed, /🔐 asks you/);
+  assert.match(closed, /☑ 2 queued/);
+  const opened = kidChips(p, { shown: 2, hidden: null }, true);
+  assert.match(opened, /aria-label="Hide the child plans">▾/);
+  assert.doesNotMatch(opened, /running|asks you|queued/);
+  // all children done (none drawn): the chip and no button
+  const allDone = kidChips({ key: 'demo/top', kids: { done: 3, total: 3 } }, { shown: 0, hidden: null }, false);
+  assert.match(allDone, /3\/3 done/);
+  assert.doesNotMatch(allDone, /kidfold/);
+  assert.equal(kidChips({ key: 'demo/a' }, { shown: 0, hidden: null }, false), '');
+  // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
+  assert.match(page, /localStorage\.getItem\('dash-open-parents'/);
+  assert.match(page, /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveOpenParents\(\)/);
+  assert.match(page, /planRows\(items, openParents, selected, !!filtering, picked\)/);
+});
+
 test('an archived plan counts its validation rounds from the same index', async () => {
   const vdir = path.join(plansDir, '.validations'), doneDir = path.join(plansDir, 'done');
   const files = [path.join(doneDir, 'arch-plan.md'),

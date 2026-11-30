@@ -39,6 +39,7 @@ import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
+import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
@@ -596,7 +597,7 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, content),
-        tickets: parseTickets(content),
+        tickets: parseTickets(content), parent: planParent(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
@@ -623,15 +624,17 @@ const listPlans = async (proj) => {
     .map((slug) => {
       let title = slug;
       let tickets = [];
+      let parent = null;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
+        parent = planParent(content);
         branches[slug] = planBranch(content);
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets,
+        slug, file: slug + '.md', key, title, tickets, parent,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
@@ -644,7 +647,7 @@ const listPlans = async (proj) => {
       };
     });
   planBranches[proj.root] = branches;
-  return [...active, ...archived];
+  return kidCounts([...active, ...archived]);
 };
 
 const fullState = async () => {

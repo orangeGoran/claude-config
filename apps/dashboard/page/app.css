@@ -153,6 +153,13 @@
   .item .name { font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   .item.arch .name { color:var(--dim); }
   .chiprow { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px; align-items:center; }
+  /* child plans under their parent plan (plan tree in app.js) */
+  .item.kid { padding-left:calc(13px + var(--kd) * 16px); }
+  .kidfold { border:0; background:none; color:var(--fg); cursor:pointer; padding:0 2px;
+             font-size:calc(12px * var(--fs)); line-height:1; }
+  .chip.kidsc { display:inline-flex; align-items:center; gap:5px; color:var(--ok); border-color:var(--ok); }
+  .kbar { display:inline-block; width:28px; height:4px; border-radius:2px; background:var(--line); overflow:hidden; }
+  .kbar i { display:block; height:100%; background:var(--ok); }
   .chip { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line);
           color:var(--dim); white-space:nowrap; }
   .chip.st { border-color:var(--accent); color:var(--stfg); }
