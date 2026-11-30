@@ -408,6 +408,9 @@
   .pcard input[type=text] { width:100%; background:var(--input); border:1px solid var(--line);
              border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard-head input[type=text] { width:auto; }
+  /* the launch queue's "Runs at the same time" field: styled as the text fields, as wide as its number */
+  .pcard input[type=number] { width:6em; background:var(--input); border:1px solid var(--line);
+             border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard input.mono { font:calc(12px * var(--fs))/1.4 ui-monospace,monospace; }
   .pcard .plook { display:flex; align-items:center; gap:8px; }
   .pcard .plook input[type=color] { width:34px; height:30px; padding:2px; border:1px solid var(--line);

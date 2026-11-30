@@ -148,6 +148,28 @@ For a pipeline project without `--describe`, the setup guide shows a tip with a 
 
 Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses and tags are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
 
+## Launch queue
+
+▶ Launch and "▶ Launch queued" do not start the plans of a pipeline project at once. They put them in one line (the launch queue) for the whole computer. The dashboard starts the next plan in line only when the computer has room, so a batch of 20 plans does not fill the memory and the swap.
+
+A plan starts only when all four checks pass (the launch gate):
+
+- fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. A live run of a plan that is in `done/` counts too.
+- the 1-minute CPU load is below the number of CPU cores.
+- more than 20 % of the memory is free (`memory_pressure -Q`). A computer without `memory_pressure` (not macOS) has no memory check.
+- the last start was at least 30 s ago.
+
+Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts at once. The dashboard checks again every 30 s and starts one plan per check while the checks pass. When only the 30 s gap stops a check, the dashboard checks again when the gap ends. When the CPU load is 15.2 on 14 cores, the rest stay in line with the reason `CPU load 15.2/14`.
+
+- The row and the board card show `🚦 in line #n`; hover the chip to see why the plan waits. `#n` counts the plans of all projects, also those the project picker hides: the line is one for the computer. The board shows a plan in line under Running.
+- **✕ Remove from line** in the plan view takes the plan out.
+- The line starts the plans in the order you launched them. A plan that cannot start now (its chat works, has background tasks, or asks you for a permission) keeps its place and the next one starts.
+- A plan that can never start leaves the line at the next check that finds the gate open. A plan that is proposed, has a live run, a running report or a worktree shows "⚠ didn't start" with the reason in its row. A plan with no plan file (archived or deleted) or no project leaves the line with no message.
+- ⟳ Resume and the launchers of generic projects start at once, but their runs count, and the next start from the line waits 30 s after them.
+- A `Waits for:` start and the line use the same gate; the first check that finds the gate open starts its plan. A plan in the line is started only from the line, also when its `Waits for:` lines become true.
+- The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
+- A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit) and `launch-last.json` (the time of the last start).
+
 ## Board
 
 **▦ Board** in the header's **⋯** menu shows every plan of the projects you picked in the [project picker](#project-picker) on one board, one column per stage. The sidebar hides while the board is open: the board has its own search box, filters and **▶ Launch queued**. Click a card to open its plan in a panel on the right; the board stays in view, the next card click switches the panel, and **✕ Close plan** or Esc closes it. **✕ Board** in the header leaves the board. The link is `?view=board` (with `&sel=<plan>` while a plan is open).
@@ -415,7 +437,8 @@ A `Waits for:` line is the owner's "go": when all its conditions are true, the d
 
 The dashboard does not start a plan by itself when:
 
-- 4 plans of the project run already. A plan runs when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. A manual ▶ Launch counts toward the 4, but the dashboard never refuses it.
+- the launch gate is closed (see [Launch queue](#launch-queue)): too many runs on the computer, high CPU load, low memory, or a start in the last 30 s. A plan runs when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. The plan starts at a later check.
+- the plan is in the launch line. The line starts it, not the watcher.
 - the plan's chat is working, or it asks you for a permission. The start comes when the chat stops.
 - its status is `parked` or `proposed`.
 - it has a run, a run report or a worktree already.
@@ -582,6 +605,9 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `QA_HOME` | where those reports live (default `~/.claude/browser-usability-test/projects`). Each project folder has `reports/` (the skill's report pages) and `artifacts/` (single-file pages written by `node scripts/artifact-copies.mjs --save <page.html>`, and Claude artifacts downloaded from claude.ai); `_other/artifacts/` holds pages of no project. Saving a page again keeps its link and moves the old page to `.versions/<page>/v<n>.html` in the same folder; a version menu on the page opens it (`?v=<n>`) |
 | `CLAUDE_TMP` | Claude Code's session temp folders (default `/private/tmp/claude-<uid>`); HTML in their scratchpads is listed as unpublished drafts |
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
+| `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
+| `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
+| `DASH_LOAD_FILE` | test hook: a JSON file `{ "load": 1, "cores": 8, "memFree": 80 }` that the launch gate reads instead of the real CPU load and free memory |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |

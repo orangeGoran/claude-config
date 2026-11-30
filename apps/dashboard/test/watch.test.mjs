@@ -184,6 +184,7 @@ const autoChips = (() => {
   const body = [
     pick(/^const esc = .*$/m), pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^const inLine = .*$/m), pick(/^const lineWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
   return new Function('chatChip', 'prChip', body + '\nreturn autoChips;')(() => '', () => '');
@@ -203,7 +204,15 @@ test('the page: no waits chip without waits, when all are met, or once the plan 
     'a run': chipPlan({ run: { outcome: 'running', status: 'RUNNING' } }),
     live: chipPlan({ live: true }),
     starting: chipPlan({ launch: { state: 'starting' } }),
+    'in the launch line': chipPlan({ launch: { state: 'queued', position: 2, reason: 'runs 6/6' } }),
   })) assert.doesNotMatch(autoChips(p), /⏳ waits/, why);
+});
+
+test('the page: a plan in the launch line shows 🚦 in line #n with the reason in the title', () => {
+  const html = autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 2, reason: 'CPU load <15.2>/14' } }));
+  assert.match(html, /<span class="chip warn" title="CPU load &lt;15\.2&gt;\/14">🚦 in line #2<\/span>/);
+  assert.match(autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 1, reason: null } })), /title="starts at the next check">🚦 in line #1</);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, live: true, launch: { state: 'queued', position: 1 } })), /in line/, 'a live run wins');
 });
 
 test('capLines: keeps the last max lines', () => {
