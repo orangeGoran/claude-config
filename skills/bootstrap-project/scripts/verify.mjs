@@ -145,7 +145,7 @@ check('claudemd', 'dash-tip', 'CLAUDE.md', existsSync(R('CLAUDE.md')));
   const overlay = [`git fetch origin ${base}`, `git merge --no-edit origin/${base}`, 'git push -u origin auto/x', 'git push origin auto/x',
     'gh pr create --draft --base x --title y --body-file z', 'gh pr edit 1 --add-label no-changelog', 'gh pr view 1', 'git add x', 'git commit -m x', 'git mv a b',
     'gh issue create --repo acme/api --title t --label from-pipeline --body-file b', 'gh label create from-pipeline --repo acme/api',
-    'gh api repos/acme/api/issues -X GET -f labels=from-pipeline -f state=all'];
+    'gh api repos/acme/api/issues -X GET -f labels=from-pipeline -f state=all', 'git merge --ff-only origin/auto/x'];
   const blocked = overlay.filter((c) => deny.some((d) => glob(d)?.test(c)));
   check('deny-overlay', 'required', 'No deny rule blocks the run or "to PR" overlay', !blocked.length,
     blocked.length ? 'blocked: ' + blocked.join('; ') : `${deny.length} deny rule(s)`);

@@ -168,8 +168,8 @@ test('the ticket rules are only in the "to PR" overlay', { skip: NO_JQ }, () => 
   const { dir, repo } = bootstrapRepo();
   try {
     const pr = path.join(dir, 'out-pr.json'), v = path.join(dir, 'out-v.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'write_run_settings'],
-      `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`);
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+      `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     const rules = ['Bash(gh issue create*)', 'Bash(gh label create*)', 'Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)'];
     const prAllow = JSON.parse(readFileSync(pr, 'utf8')).permissions.allow;
@@ -1571,6 +1571,8 @@ test('a repo with submodules gets git -C <submodule> rules, and the checkout rul
     assert.ok(matches('git -C contracts checkout 52adfb603fdf948be14b7897cc6799a3df152e3f'));
     assert.ok(matches('git -C contracts checkout --detach 52adfb603fdf948be14b7897cc6799a3df152e3f'));
     assert.ok(!allow.some((a) => a.includes('has space')));
+    // no grep: git grep -O starts a program
+    assert.ok(!allow.includes('Bash(git -C contracts grep*)'));
     rmSync(path.join(dir, '.gitmodules'));
     assert.ok(!allowOf(dir).some((a) => a.startsWith('Bash(git -C ')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1884,7 +1886,7 @@ test('run-skill.sh warns when the repo is not trusted, and runs either way', { s
   try {
     const bin = path.join(c.dir, 'bin');
     mkdirSync(bin);
-    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "fake claude $2"\n', { mode: 0o755 });
+    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "fake claude $2"\necho "args: $*"\n', { mode: 0o755 });
     writeFileSync(path.join(c.repo, '.plans/ana-plan.md'), '# Plan: Ana\n');
     const env = { ...process.env, HOME: c.dir, PATH: `${bin}:${process.env.PATH}` };
     const run = () => spawnSync('bash', ['.claude/scripts/run-skill.sh', 'skill-2-implement', '.plans/ana-plan.md'], { cwd: c.repo, encoding: 'utf8', env });
@@ -1892,6 +1894,10 @@ test('run-skill.sh warns when the repo is not trusted, and runs either way', { s
     const ran = run();
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /fake claude \/skill-2-implement \.plans\/ana-plan\.md/);
+    // the deny rules of settings.json go along as --disallowedTools, before --allowedTools
+    const args = ran.stdout.split('\n').find((l) => l.startsWith('args: ')) || '';
+    const d = args.indexOf('--disallowedTools'), dr = args.indexOf('Bash(git reset --hard*)');
+    assert.ok(d > 0 && d < dr && dr < args.indexOf('--allowedTools'), args);
     assert.match(ran.stderr, /WARNING: .* is not trusted in ~\/\.claude\.json/);
     // the script names the repo by its physical path (macOS: /private/var, not /var)
     writeFileSync(path.join(c.dir, '.claude.json'), JSON.stringify({ projects: { [realpathSync(c.repo)]: { hasTrustDialogAccepted: true } } }));
@@ -1987,4 +1993,197 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
     rmSync(def.dir, { recursive: true, force: true });
     rmSync(own.dir, { recursive: true, force: true });
   }
+});
+
+// ---- permission gaps: shared read rules, option deny rules, exact-path git -C rules, --chat-rules ----
+// exit code of rule_matches (0 = a rule matches) for one command and a list of rules
+const ruleMatch = (repo, cmd, rules) => pipelineBash(repo, ['rule_matches'],
+  'R=(); while IFS= read -r l; do [ -n "$l" ] && R+=("$l"); done <<< "$RULES"; rule_matches "$CMD" ${R[@]+"${R[@]}"}',
+  { CMD: cmd, RULES: rules.join('\n') }).status;
+// a temp folder whose path passes the path filter of local_git_rules (os.tmpdir() may not)
+const plainTmp = () => {
+  const d = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'perm-')));
+  if (/^[\w./-]+$/.test(d)) return d;
+  rmSync(d, { recursive: true, force: true });
+  return mkdtempSync('/tmp/perm-');
+};
+// <dir>/work: acme-web (with a contracts submodule), acme-api, acme-other, "has space", a run worktree
+function permWork() {
+  const dir = plainTmp();
+  const w = path.join(dir, 'work');
+  for (const r of ['acme-web', 'acme-api', 'acme-other', 'has space']) {
+    mkdirSync(path.join(w, r), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: path.join(w, r) });
+  }
+  writeFileSync(path.join(w, 'acme-web/.gitmodules'), '[submodule "contracts"]\n\tpath = contracts\n\turl = https://example.test/contracts.git\n');
+  mkdirSync(path.join(w, 'worktrees/acme-web/x'), { recursive: true });
+  return { dir, w, web: path.join(w, 'acme-web'), api: path.join(w, 'acme-api'), wt: path.join(w, 'worktrees/acme-web/x') };
+}
+
+test('the shared lists: git remote get-url and rev-list allowed, no git grep, and the option deny rules refuse writes and programs', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const { allow, deny } = JSON.parse(readFileSync(path.join(repo, '.claude/settings.json'), 'utf8')).permissions;
+    for (const a of ['Bash(git remote get-url*)', 'Bash(git rev-list*)']) assert.ok(allow.includes(a), a);
+    assert.ok(!allow.some((a) => /git/.test(a) && a.includes('grep*)')), 'no git grep rule');
+    assert.ok(!allow.some((a) => a.startsWith('Bash(git -C /')), 'no absolute git -C rule in the shared list');
+    assert.ok(!allow.some((a) => a.includes('git push')), 'no push rule in the shared list');
+    for (const d of ['Bash(git *log*--ou*)', 'Bash(git *diff*--ou*)', 'Bash(git *show*--ou*)', 'Bash(git *rev-list*--ou*)', 'Bash(git *--ext*)', 'Bash(git *difftool*)', 'Bash(git *--upl*)'])
+      assert.ok(deny.includes(d), d);
+    // git rev-list --output=<file> creates or empties the file, and git rev-list* is allowed
+    for (const c of ['git rev-list --output=/tmp/x HEAD', 'git -C /p rev-list --out=/tmp/x HEAD'])
+      assert.equal(ruleMatch(repo, c, deny), 0, 'denied: ' + c);
+    assert.equal(ruleMatch(repo, 'git rev-list --count HEAD..origin/main', deny), 1, 'a plain rev-list is not denied');
+    for (const c of ['git log --output=/tmp/x', 'git log --out=/tmp/x', 'git -C /p diff --output=/tmp/x', 'git show --ext-diff HEAD',
+      'git -C /p diff --ext HEAD', 'git difftool -x cat HEAD', 'git fetch --upload-pack=cat origin', 'git -C /p fetch --upl=cat'])
+      assert.equal(ruleMatch(repo, c, deny), 0, 'denied: ' + c);
+    // the git samples of the verify.mjs overlay list, and plain reads
+    for (const c of ['git log --oneline -3', 'git diff --stat', 'git commit -m "feat(x): add a filter"', 'git push -u origin auto/x',
+      'git fetch origin develop', 'git merge --no-edit origin/develop', 'git push origin auto/x', 'git add x', 'git commit -m x', 'git mv a b',
+      'git merge --ff-only origin/auto/x'])
+      assert.equal(ruleMatch(repo, c, deny), 1, 'not denied: ' + c);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('local_git_rules gives exact-path rules: ref verbs for the checkouts and siblings, content verbs only for the run worktree', () => {
+  const { dir: bdir, repo } = bootstrapRepo();
+  const { dir, w, web, api, wt } = permWork();
+  try {
+    const run = (env, repoVal = web) => pipelineBash(repo, ['local_git_rules'], `REPO="${repoVal}"; local_git_rules "${wt}"`, env);
+    const r = run({ DASH_LOCAL_REPOS: `${api}/\n${w}/has space\n${w}/missing` });
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.trim().split('\n');
+    for (const want of [`Bash(git -C ${api} merge-base*)`, `Bash(git -C ${api} branch --show-current)`, `Bash(git -C ${web} rev-parse*)`,
+      `Bash(git -C ${web}/contracts rev-list*)`, `Bash(git -C ${wt} log*)`, `Bash(git -C ${wt} diff*)`, `Bash(git -C ${wt} show*)`,
+      `Bash(git -C ${wt} status*)`, `Bash(git -C ${wt}/contracts cat-file*)`]) assert.ok(lines.includes(want), want);
+    for (const root of [web, `${web}/contracts`, api])
+      for (const v of ['log', 'show', 'cat-file', 'status', 'diff', 'ls-files'])
+        assert.ok(!lines.includes(`Bash(git -C ${root} ${v}*)`), `no ${v} for ${root}`);
+    assert.ok(!lines.some((l) => /acme-other|has space|missing/.test(l)), r.stdout);
+    assert.ok(!lines.some((l) => /grep|fetch|checkout|switch|commit|push|merge /.test(l)), r.stdout);
+    // no group: no sibling rules
+    assert.ok(!run({ DASH_LOCAL_REPOS: '' }).stdout.includes(api));
+    // no REPO: nothing, exit 0
+    const e = run({ DASH_LOCAL_REPOS: '' }, '');
+    assert.equal(e.status, 0, e.stderr);
+    assert.equal(e.stdout, '');
+    // the rules match the reads, and not the writes or the owner's files
+    for (const c of [`git -C ${api} merge-base --is-ancestor 1a2b3c4 HEAD`, `git -C ${api} branch --show-current`])
+      assert.equal(ruleMatch(repo, c, lines), 0, 'allowed: ' + c);
+    for (const c of [`git -C ${api} log -p --all`, `git -C ${web} log --reflog -p`, `git -C ${api} diff`, `git -C ${api} show :src/a.ts`,
+      `git -C ${web} cat-file -p :src/a.ts`, `git -C ${api} checkout develop`, `git -C ${api} push origin main`,
+      `git -C ${api} commit -m "fix log"`, `git -C ${api} grep -O vim x`, `git -C ${w}/acme-other log`])
+      assert.equal(ruleMatch(repo, c, lines), 1, 'refused: ' + c);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(bdir, { recursive: true, force: true });
+  }
+});
+
+test('the run overlay: exact push rules of the slug, worktree rules, and lsof only with a browser test', { skip: NO_JQ }, () => {
+  const slug = '20261201-090000-invoice-filter';
+  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'];
+  const web = bootstrapRepo(webUi), plain = bootstrapRepo();
+  const pw = permWork();
+  try {
+    const out = (n) => path.join(pw.dir, n);
+    const allowOf = (n) => JSON.parse(readFileSync(out(n), 'utf8')).permissions.allow;
+    const r = pipelineBash(web.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-pr.json')}" pr "${pw.wt}" ${slug}; `
+      + `write_run_settings "${out('out-v.json')}" verify; write_run_settings "${out('out-pre.json')}" pr`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(r.status, 0, r.stderr);
+    const pr = allowOf('out-pr.json'), v = allowOf('out-v.json'), pre = allowOf('out-pre.json');
+    for (const want of [`Bash(git push -u origin auto/${slug})`, `Bash(git push origin auto/${slug})`, `Bash(git merge --ff-only origin/auto/${slug})`,
+      'Bash(lsof -i*)', 'Bash(lsof -nP -i*)', `Bash(git -C ${pw.wt} diff*)`]) assert.ok(pr.includes(want), want);
+    assert.ok(!pr.some((a) => a.includes('auto/*')), 'no auto/* prefix rule');
+    assert.ok(!v.some((a) => a.includes('git push') || a.includes('git merge --ff-only') || a.includes(pw.wt)), v.join(', '));
+    assert.ok(!pre.some((a) => a.includes('git push') || a.includes(pw.wt)), pre.join(', '));
+    for (const c of [`git push -u origin auto/${slug}`, `git push origin auto/${slug}`]) assert.equal(ruleMatch(web.repo, c, pr), 0, c);
+    for (const c of [`git push origin auto/${slug}:main`, `git push origin auto/${slug} main`, `git push -u origin auto/${slug} --force`,
+      `git push origin +auto/${slug}`, 'git push origin auto/20261201-091000-export-csv']) assert.equal(ruleMatch(web.repo, c, pr), 1, c);
+    // no browser test: no lsof rule
+    const p = pipelineBash(plain.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-plain.json')}" pr "${pw.wt}" ${slug}`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(p.status, 0, p.stderr);
+    assert.ok(!allowOf('out-plain.json').some((a) => a.startsWith('Bash(lsof')));
+    // a kept CONFIG block (an older, empty RUN_EXTRA_ALLOW) still gets the lsof rules: generic code
+    const script = path.join(web.repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(script, 'utf8');
+    assert.match(src, /^RUN_EXTRA_ALLOW=\(.*\)$/m);
+    writeFileSync(script, src.replace(/^RUN_EXTRA_ALLOW=\(.*\)$/m, 'RUN_EXTRA_ALLOW=()'));
+    const k = pipelineBash(web.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-kept.json')}" pr`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(k.status, 0, k.stderr);
+    assert.ok(allowOf('out-kept.json').includes('Bash(lsof -i*)'));
+  } finally {
+    for (const d of [web.dir, plain.dir, pw.dir]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('--chat-rules prints the overlay of a run for its mode, and nothing for a bad slug or a missing report', { skip: NO_JQ }, async () => {
+  const { CHAT_RULES_RE } = await import('../apps/dashboard/run-rules.mjs');
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    assert.match(readFileSync(script, 'utf8'), CHAT_RULES_RE);
+    const slug = '20261201-090000-invoice-filter';
+    const runs = path.join(repo, '.plans/auto-runs');
+    mkdirSync(runs, { recursive: true });
+    const tmp = path.join(dir, 'tmp');
+    mkdirSync(tmp);
+    const call = (s) => spawnSync('bash', [script, '--chat-rules', s], { cwd: repo, encoding: 'utf8', env: { ...process.env, DASH_LOCAL_REPOS: '', TMPDIR: tmp } });
+    writeFileSync(path.join(runs, slug + '.md'), '# run\n\n- **Mode**: pr (to PR)\n');
+    let r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    assert.ok(lines.includes(`Bash(git push -u origin auto/${slug})`), r.stdout);
+    assert.ok(lines.includes('Bash(git commit*)'), r.stdout);
+    assert.deepEqual(readdirSync(tmp), [], 'the temp file is removed');
+    // the run worktree that exists (existing_worktree) gets its content rules
+    const wt = path.join(path.dirname(repo), 'worktrees', path.basename(repo), slug);
+    mkdirSync(wt, { recursive: true });
+    r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.split('\n').includes(`Bash(git -C ${realpathSync(wt)} log*)`) || r.stdout.split('\n').includes(`Bash(git -C ${wt} log*)`), r.stdout);
+    writeFileSync(path.join(runs, slug + '.md'), '# run\n\n- **Mode**: verify (stop at verify)\n');
+    r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.stdout.includes('git push'), r.stdout);
+    // a report that a traversal slug reaches: the slug pattern, not a missing file, refuses it
+    writeFileSync(path.join(repo, '.plans', 'x.md'), '# run\n\n- **Mode**: pr (to PR)\n');
+    for (const bad of ['../x', '..', '20261201-000000-none', 'a b']) {
+      r = call(bad);
+      assert.equal(r.status, 1, bad);
+      assert.equal(r.stdout, '', bad);
+      assert.deepEqual(readdirSync(tmp), [], bad);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('deny_args passes the deny rules as --disallowedTools, and nothing when there are none', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const r = pipelineBash(repo, ['deny_args'], 'DENY_RULES=("Bash(rm -rf*)" "Bash(git *--ext*)"); deny_args; printf "%s\\n" "${DENY_ARGS[@]}"; DENY_RULES=(); deny_args; echo "N=${#DENY_ARGS[@]}"');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split('\n'), ['--disallowedTools', 'Bash(rm -rf*)', 'Bash(git *--ext*)', 'N=0']);
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const start = src.match(/^start_session\(\) \{[\s\S]*?^\}/m)[0];
+    const d = start.indexOf('${DENY_ARGS[@]+"${DENY_ARGS[@]}"}');
+    assert.ok(d > 0 && d < start.indexOf('--allowedTools'), 'DENY_ARGS before --allowedTools');
+    // start_session() fills DENY_ARGS itself, before the claude line (else a run gets no --disallowedTools)
+    const call = start.search(/^\s*deny_args\s*$/m);
+    assert.ok(call > 0 && call < start.indexOf('nohup'), 'start_session() calls deny_args before nohup');
+    // the launch and the resume give the overlay the run worktree and the slug (else a "to PR" run has no push rule)
+    assert.equal(src.split('write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"').length - 1, 2, 'launch and resume');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('verify fails deny-overlay when a deny rule blocks the fast-forward of the run branch', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const verify = () => JSON.parse(node('verify.mjs', ['.', '--registry', path.join(dir, 'none.json'), '--json'], repo).stdout);
+    assert.ok(!verify().failed.includes('deny-overlay'));
+    const f = path.join(repo, '.claude/settings.json');
+    const s = JSON.parse(readFileSync(f, 'utf8'));
+    s.permissions.deny.push('Bash(git merge --ff-only*)');
+    writeFileSync(f, JSON.stringify(s));
+    assert.ok(verify().failed.includes('deny-overlay'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
