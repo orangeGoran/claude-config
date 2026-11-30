@@ -555,20 +555,59 @@ test('the Board filters load drops the old project filter', async () => {
     assert.deepEqual(boardFLoad(bad), { tag: '', archived: false }, bad);
 });
 
-test('the header has the project picker between Code and the switch, the title is Shipyard, a narrow window shows icons', async () => {
+test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
+  const page = await (await get('/')).text();
+  const m = /^function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
+  assert.ok(m, 'the page has upgradeStripOf');
+  const of = new Function(m[0] + '\nreturn upgradeStripOf;')();
+  const h = 'aaaaaaaaaaaaaaaa', pr = { number: 7, url: 'https://github.test/x/pull/7' };
+  assert.equal(of({ bootstrap: 'outdated' }), null);
+  assert.equal(of({ bootstrapRun: { state: 'running', step: 'render' } }).group, 'live', 'running shows also when up to date');
+  assert.equal(of({ bootstrap: 'outdated', bootstrapRun: { state: 'failed', error: 'boom' } }).group, 'bad');
+  assert.equal(of({ bootstrap: null, bootstrapRun: { state: 'failed' } }), null, 'an old failed run of an up-to-date project hides');
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }).group, 'ok');
+  assert.match(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'MERGED' } }).sub, /pull/);
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'CLOSED' } }), null);
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: 'b'.repeat(16), bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }), null, 'a PR of older templates hides');
+  // renderList adds the upgrade rows to the groups of the pick
+  assert.match(page, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(page, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(page, /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
+});
+
+test('the header switch starts at the plan list\'s right edge, and --hdl copies the group width for the Files bar', () => {
+  const dir = path.join(path.dirname(SCRIPT), 'page');
+  const css = readFileSync(path.join(dir, 'app.css'), 'utf8'), js = readFileSync(path.join(dir, 'app.js'), 'utf8');
+  assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
+  // alignHeaderSwitch with made-up boxes: the switch (group right edge + gap) lands on the plan list's right edge
+  const src = pageBlock(js, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
+  const run = (hdlLeft, sideRight, sideW, winW) => {
+    const hdl = { style: { minWidth: '' }, parentElement: {}, getBoundingClientRect: () => ({ left: hdlLeft }) };
+    const side = { offsetWidth: sideW, getBoundingClientRect: () => ({ right: sideRight }) };
+    const document = { querySelector: (q) => (q === 'aside' ? side : hdl) };
+    new Function('document', 'getComputedStyle', 'window', src)(document, () => ({ columnGap: '10px' }), { innerWidth: winW })();
+    return hdl.style.minWidth;
+  };
+  assert.equal(run(14, 406, 400, 1400), '382px', 'browser: 14px header padding');
+  assert.equal(run(80, 406, 400, 1400), '316px', 'Shipyard: 80px room for the window buttons');
+  assert.equal(run(14, 406, 0, 1400), '', 'plan list hidden (Board): the group fits its content');
+  assert.equal(run(14, 406, 400, 500), '', 'narrow window: the header wraps');
+  assert.equal(run(500, 406, 400, 1400), '', 'no room: the group fits its content');
+  assert.match(css, /#dashCodeBtn \{ background:transparent; border-color:transparent; \}/, 'Code has no fill');
+  assert.match(js, /new ResizeObserver\([^]*?setProperty\('--hdl'[^]*?\.observe\(document\.querySelector\('\.mainhd \.hdl'\)\)/, 'the Files bar gets the measured width');
+});
+
+test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<title>Shipyard<\/title>/);
   const hdl = pageBlock(page, '<div class="hdl">', '<div id="hdtabs">');
   assert.ok(hdl.indexOf('id="dashCodeBtn"') >= 0 && hdl.indexOf('id="dashCodeBtn"') < hdl.indexOf('id="scopeBtn"'), 'the picker comes after Code, inside .hdl');
-  assert.match(hdl, /<span class="hdlbl"> Code<\/span><\/button>/, 'the word Code can hide');
+  assert.match(hdl, /<button id="dashCodeBtn" class="hdbtn" title="[^"]+" aria-label="Open this dashboard's code in VS Code"><svg [^]*?<\/svg><\/button>/, 'Code is an icon only');
   assert.match(page, /<div id="scopemenu" class="hdmenu scopemenu" popover/);
   assert.match(page, /<h1 id="onbtitle"[^>]*>Shipyard<\/h1>/);
   assert.doesNotMatch(page, /id="bfProj"/, 'the Board has no Project dropdown');
   assert.match(page, /baseTitle = 'Shipyard'/);
-  // the word Code shows in a wide window and hides in a narrow one
-  const narrow = pageBlock(page, '@media (max-width:1200px) {', '\n  }');
-  assert.match(narrow, /\.mainhd \.hdlbl \{ display:none; \}/);
-  assert.doesNotMatch(page.replace(narrow, ''), /\.hdlbl \{ display:none/, 'no other rule hides the word');
 });
 
 test('the palette finds actions and plans, open tabs first, archived last, at most 50 plans', async () => {
@@ -651,6 +690,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
   assert.match(page, /const searchHook = \(\) => \{ if \(!keysOwned\(\)\) openSearch\(\); \};/);
+  // Ctrl+Tab opens the next tab and Ctrl+Shift+Tab the previous one, in the gated global key listener
+  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return nextSession\(e\.shiftKey \? -1 : 1\); \}/);
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });
@@ -925,7 +966,15 @@ test('the chat follows its session to the VS Code copy once the copy is continue
     const old = new Date(Date.now() - 60000);
     utimesSync(copy, old, old);
     assert.equal((await (await get('/api/chat?' + q)).json()).session, 'ses-mine');
-    // continued in VS Code: the copy is newer, and the panel and the pin move to it
+    // a new copy as vscode-session-copy.mjs writes it, just after the run: newer, but nobody
+    // continued it (its last record is the script's title), so the pin stays
+    const title = JSON.stringify({ type: 'ai-title', aiTitle: 'Auto-pipeline: demo-plan (2026-11-29 22:00)', sessionId: 'ses-copy' }) + '\n';
+    writeFileSync(copy, '{}\n' + title);
+    utimesSync(copy, new Date(), new Date(Date.now() + 60000));
+    assert.equal((await (await get('/api/chat?' + q)).json()).session, 'ses-mine', 'a new copy is not followed');
+    // continued in VS Code: a message after the title, the copy is newer, and the panel and the pin move to it
+    // (a record with no chat text: a later test reads a new ses-copy and must not see a message from here)
+    writeFileSync(copy, '{}\n' + title + '{"type":"system"}\n');
     utimesSync(copy, new Date(), new Date(Date.now() + 60000));
     const st = await (await get('/api/chat?' + q)).json();
     assert.equal(st.session, 'ses-copy');
@@ -1790,16 +1839,7 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   assert.equal((await act({ action: 'merge', method: 'octopus', head })).ok, false);
   assert.equal((await act({ action: 'merge', method: 'merge', head: 'HEAD' })).ok, false);
 
-  // 📥 Pull on the project header pulls the branch the checkout is on, without a merge
   git(repo, 'checkout', '-q', 'main');
-  writeFileSync(path.join(other, 'later.txt'), 'y');
-  git(other, 'add', '-A'); git(other, 'commit', '-qm', 'later'); git(other, 'push', '-q');
-  const pulled = await post('/api/pull', { project: 'demo' });
-  assert.equal(pulled.ok, true, JSON.stringify(pulled));
-  assert.match(pulled.output, /^Pulled main in /);
-  assert.ok(existsSync(path.join(repo, 'later.txt')), 'the main checkout was pulled');
-  assert.match((await post('/api/pull', { project: 'demo' })).output, /already up to date/);
-  assert.equal((await post('/api/pull', { project: 'nope' })).error, 'bad project');
 
   // a local commit that GitHub does not have: the merge still counts, the pull refuses and says what to do
   writeFileSync(path.join(repo, 'local.txt'), 'l');
@@ -1811,9 +1851,6 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   assert.equal(r3.ok, true, JSON.stringify(r3));
   assert.match(r3.notes.join(' '), /^Not pulled: git pull --ff-only failed in .* Pull by hand\.$/);
   assert.doesNotMatch(r3.notes.join(' '), /hint:|origin\/main/, 'only the reason, no hints or fetch progress');
-  const refused = await post('/api/pull', { project: 'demo' });
-  assert.equal(refused.ok, false, JSON.stringify(refused));
-  assert.match(refused.output, /Pull by hand\.$/);
   assert.equal(git(repo, 'rev-parse', 'HEAD'), localHead, 'a refused pull leaves the checkout alone');
 
   // Files changed reads the PR from the local repo when its commits are here: no GitHub call
@@ -3317,7 +3354,11 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // – hides the card without closing the plan; the merged line has a button that shows it again
   assert.match(src, /if \(small\) \{ M\.hidden = true; return; \}/);
   assert.match(src, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
-  assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 2, 'both merged lines (plan and worktree) have the button');
+  assert.equal(shows(merged(1, { kind: 'upgrade' }), none, now), true, 'a merged bootstrap upgrade run shows the card too');
+  // one merged line for every detail view (plan, worktree, upgrade run), with the button
+  assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
+  assert.equal((src.match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
+  assert.equal((src.match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
 });
 
 test('the page: the tab label takes a PR number that is a number', () => {
@@ -3515,7 +3556,7 @@ test('the page: the first paint and Back reveal and scroll to the open plan', ()
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
   assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row\) => list\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\]\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
   assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
   assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);

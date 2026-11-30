@@ -26,7 +26,13 @@ Show the owner what the background runs cost and give: spend per week and per pr
 - Decisions: the Page and First panels decisions above; 13A (2026-11-27): `GET /api/insights` has the same access as every other `/api/*` route (local host names and same-origin requests only); 14A (2026-11-27): a click on the page title opens a small menu with Dashboard and Insights, and the ⋯ menu keeps the tools; naming (2026-11-27): UI and docs call `insights.jsonl` the "run log", because orchestrator plan 2a adds a separate "group ledger" (plan 1's code names stay); a group chip is out of scope (later), so this plan does not depend on orchestrator 2a. The plan lists the defaults it took for the owner under "Decisions taken for the owner".
 - Open decisions: none. Not in this plan: the preview's "Most expensive runs" panel (no plan has it yet).
 
-### 3. More panels — not written yet
+### 3. More panels — `.plans/20261130-100004-insights-more-panels.md` (planned)
 
-- Scope: speed (minutes per phase, launch to PR, PR to merge), quality (review rounds, findings fixed or deferred, revert checks), run outcomes, the quota forecast, the scout results and the "waiting for you" list of open PRs.
-- Open decisions: the run reports give review rounds and findings in free text (36 of 194 reports in the preview had a "review rounds" line, measured by the preview's collector); a fixed results line in the report needs a bootstrap template change. Decide in the plan.
+- Scope: the panels that the existing data supports: Most expensive runs, Run outcomes, Speed (launch to PR, PR to merge, minutes per phase), Waiting for you (open PRs of the plans), Quota and forecast (`GET /api/usage`) and Scout (`GET /api/scout`). The only server change: the PR list gets `createdAt`. No run-log change. The whole Insights page starts to follow the header project picker (`apps/dashboard/AGENTS.md`), and the chips narrow inside the pick. Waits for 20261130-100003-fleet-waves merged.
+- Decisions: decided 2026-11-30 (taken for the owner, recorded in the plan): the quality panels go to plan 4 and need no bootstrap template change; plan 4 parses the lines that the templates already fix (the `Revert checks: <k> killed, <s> survived, <i> invalid.` line of `/test-review`, the `F<n>. … — fixed | deferred | decided` lines and the round lines of `/skill-4-verify`); free text is never parsed, and a report without those lines counts as "no data". The other defaults are in the plan's "Decisions taken for the owner".
+- Open decisions: none.
+
+### 4. Quality panels — not written yet
+
+- Scope: new run-log fields from the fixed report lines (review rounds, findings fixed, deferred and decided, revert checks killed, survived and invalid) in `apps/dashboard/insights.mjs` `reportFields()`, a way to fill them for the old lines (the lines are reused while the run's files do not change), and the panels Review rounds, Findings and Revert checks with an "N of M runs have this data" sub line. Waits for plan 3 merged.
+- Open decisions: how the old lines get the new fields (a run-log version 2 that `--migrate` rewrites, or a re-read of the report when a line has no quality field). Decide in the plan.

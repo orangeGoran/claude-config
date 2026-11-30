@@ -11,26 +11,44 @@
 
 ## Steps
 
-1. Read `task.json` and `refs/lessons.md`. `task.json` has `changed` (one entry per file: `n`, `path`, `current`, `stage`, `merged`, `note`, `diff`) and `orphans`. All its paths are relative to the run folder.
+1. Read `task.json` and `refs/lessons.md`. `task.json` has `changed` (one entry per file: `n`, `path`, `current`, `stage`, `merged`, `note`, `diff`) and `orphans`. Its file paths are relative to the run folder; `repo` and `status` (the run status file) are for a continued session only.
 2. For each `changed` entry, read `current` (the repo file now) and `stage` (what the templates make) in full. Compare them feature by feature, not line by line, and list: (a) features the template has and the repo file lacks, (b) project content the template does not know, (c) template text that is wrong for this repo.
 3. Decide one of:
-   - **merge** (the default): the repo file stays the base, and each feature from (a) moves in, adapted to the project. Content from (b) stays. Text from (c) is left out. Write the result to the entry's `merged` path (`merged/<n>`).
+   - **merge** (the default): the repo file stays the base, and each feature from (a) moves in, adapted to the project. Content from (b) stays (step 4 says what counts). Text from (c) is left out. Write the result to the entry's `merged` path (`merged/<n>`).
    - **keep**: only when (a) is empty, for example only comments or wording differ.
    - **replace**: only when (b) is empty. The script writes the `stage` file.
    "The repo file has project text" is never on its own a reason to keep a file.
-4. A merged file has no template placeholder (`@@NAME@@`). Keep the `CONFIG (<project>)` block of a script as the `current` file has it; `diff` lists the CONFIG lines that differ from the answers, and the owner decides about them.
-5. A feature that every project needs and the template lacks: put it in `templateUpdates` (`path`, `feature`, `why`). Do not write it anywhere else.
-6. Each item that only the owner can decide: put it in `questions`, one plain sentence each. Never stop to ask.
-7. Write `decisions.json` last, in this shape:
+4. **The template decides the workflow.** Every project runs the same pipeline, so (b) is only project facts: commands, paths, folder lists, services, test data, domain rules, the base branch. A different workflow choice of the repo (push and commit rules, the changelog form, issue creation in a headless run, permission rules, review rounds, report names) is not project content: take the template's behaviour and write the change in `impact.changes`. (c) is only template text that names a tool, path, service or step this repo does not have, or that would make a check of this repo fail.
+5. A merged file has no template placeholder (`@@NAME@@`). Keep the `CONFIG (<project>)` block of a script as the `current` file has it. Its values (install, lint and type-check commands, extra run rules, folder lists) are project facts: never ask about them. The PR names those files in one line.
+6. A feature that every project needs and the template lacks: put it in `templateUpdates` (`path`, `feature`, `why`). Do not write it anywhere else.
+7. Write `impact` for an owner who will not read the files. One short plain sentence per item, max 6 per list, most important first:
+   - `changes`: what the upgrade overwrites or changes in how this repo works today (a rule that goes, a step that now runs differently, a narrower permission). These can break something.
+   - `added`: new behaviour that runs from now on (a new check, a new gate, a new file that CI reads).
+   - `leftOut`: template features you left out on purpose, each with the reason.
+   - `fixed`: problems you found in the merge and fixed yourself, with the cause (a file over its size limit, a command that no allow rule matches) and what still works for the owner afterwards. Fix a clear defect; never turn it into a question. A command fix uses the repo's own package manager (`pnpm exec`, `npm exec`), never `npx`, which can download another version.
+8. `questions`: only what step 4 does not decide, for example the template makes a repo check fail, or two merged files disagree. Join related items into one question; max 6 questions. Each has a short `title`, `facts` (1–2 sentences: what happens today and why a decision is needed, with one concrete example from this repo: a real file, plan or command) and 2 `options`; each option says what happens in that example. Option A is your recommendation (`"recommended": true`); it follows the template unless the template breaks a project fact. Never stop to ask.
+9. Write `decisions.json` last, in this shape:
 
 ```json
 {
   "files": [{ "path": "<the changed path>", "decision": "merge", "added": ["<feature that moved in>"], "kept": ["<project text kept>"], "dropped": ["<template text left out>"] }],
+  "impact": { "changes": ["<what changes or can break>"], "added": ["<new behaviour>"], "leftOut": ["<feature left out, and why>"], "fixed": ["<problem fixed, and its cause>"] },
   "templateUpdates": [{ "path": "<template path>", "feature": "<what>", "why": "<why every project needs it>" }],
-  "questions": ["<one question for the owner>"]
+  "questions": [{ "title": "<short title>", "facts": "<today, and why a decision is needed>", "options": [{ "text": "<the template way>", "recommended": true }, { "text": "<the other way>" }] }]
 }
 ```
 
 `files` has exactly one entry for each `changed` path, and nothing else. A `merge` entry must have its `merged/<n>` file; `merged/` holds no other file.
 
-8. End with one line: `DONE <n> files`.
+10. End with one line: `DONE <n> files`.
+
+## When the owner continues this session
+
+The owner can resume this session from the run report and answer the questions. When the owner writes, the run has ended: the script never waits for a continued session. The rules above (write only in the run folder, no shell, never edit the repo) are for the run only.
+
+- First read the run status file (`status` in `task.json`): `state`, `branch`, `worktree`, `pr`. With state `pr`, the upgrade PR is open: work in that worktree on that branch. Never open a side branch or a second PR for an answer.
+- Each answer ships to the upgrade PR: change the files, run the repo's lint and the related checks, commit by path with a Conventional Commits message, and push. Do not hand over `git` commands. A changed `.claude/bootstrap.json` gets `render.mjs <worktree> --rehash` before the commit. When the PR is merged or closed, say so and ask where the change goes.
+- An approved template update: make it in the same turn in the bootstrap-project templates, run their tests, and say what you changed. Do not ask a second time.
+- An answer is a go. Apply it in full in the worktree, now: the merged files and every change it needs to work (for example the repo's own check script that must accept a new field). Never move it to a later plan unless the owner asks for that.
+- When an answer needs more than a text change, say in one line what else you change, then do it. Do not ask again.
+- When the questions are many, join them into fewer (max 6), with A as the recommendation that follows the template.

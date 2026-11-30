@@ -32,12 +32,19 @@ The owner stops running `/bootstrap-project --upgrade` by hand in each project. 
    - 10A — the owner starts the collector with a "Collect template updates" chip on the dashboard; the start is a server function (`startBootstrapCollect(hash)`) that phase 3 calls after the last run of a wave.
    - The collector works in a claude-config worktree on `auto/bootstrap-collect-<hash>` and mirrors `upgrade-run.mjs`. The new endpoint has the same access as every other `/api/*` route.
    - The plan's own defaults are in its section "Decisions taken for the owner". The main one: the wave key is a new templates-only hash (`templatesHash()`), because the `--status` hash differs per project.
-3. **Waves** — plan not written yet. A template change on claude-config `main` (a new template hash) starts a wave: the canary project first, the others when the canary PR is merged. A fleet view on the dashboard: one row per project with its state and PR.
+3. **Waves** — planned: `.plans/20261130-100003-fleet-waves.md`. A template change on claude-config `main` (a new template hash) starts a wave: the canary project first, the others when the canary PR is merged. A fleet view on the dashboard: one row per project with its state and PR. Decided in that plan (the owner said "decide by yourself"): the canary is the member with the fewest changed files (no setting); the trigger is the existing watcher tick, which compares `templatesHash()` of the main checkout's templates (committed on the base branch and pushed) with the newest wave; the first tick only records a baseline.
 4. **Owner values in the PR** — plan not written yet. A new answer that the templates need and `bootstrap.json` lacks no longer stops the render: that part stays off, the PR asks for the value, and `/pr-feedback` adds it after the owner's reply.
 5. **Auto-merge for followers** — plan not written yet, off by default. A follower PR merges by itself only when the canary of the same wave was merged, `verify.mjs` passes, the PR has no open question, and it changes only tooling files.
 
+## Fixes after the first runs (2026-11-30)
+
+Three runs on 2026-11-29 each needed several owner follow-ups. Owner decisions: the template decides the workflow, project commands are never a question, questions are grouped by default, and an answer ships to the upgrade PR at once.
+
+- a. **Impact report and answers at once** — `.plans/done/20261130-120000-bootstrap-upgrade-impact-report.md`.
+- b. **The run ends clean** — `.plans/20261130-120100-bootstrap-upgrade-ends-clean.md`: the run checks the repo's lint and type check before it opens the PR, and saves the kept CONFIG values into `bootstrap.json` itself.
+
 ## Open decisions
 
-- Phase 3: which project is the canary (a fixed setting, or the project with the fewest changed files). Decided in the phase 3 plan.
-- Phase 3: the trigger — the Orchestrator phase 1 watcher, or a timer of its own when that phase is not built yet. Decided in the phase 3 plan.
+- Phase 3: which project is the canary — decided (2026-11-30, phase 3 plan): the project with the fewest changed files, no setting.
+- Phase 3: the trigger — decided (2026-11-30, phase 3 plan): the Orchestrator phase 1 watcher tick (no timer of its own), on a new `templatesHash()` of the main checkout's templates.
 - Phase 5: the exact list of "tooling files" that an auto-merge may touch. Decided in the phase 5 plan.

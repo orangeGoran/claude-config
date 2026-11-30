@@ -187,9 +187,11 @@ function labelRule(ctx, number) {
   // an empty list says "None.": the checkbox takes its place; a body with no list gets one at the end
   const next = text.includes(line) ? text
     : text.includes(head + 'None.\n') ? text.replace(head + 'None.\n', `${head}${line}\n`)
-      : text.includes(head) ? text.replace(head, `${head}${line}\n`)
+      // a list item right under the heading: join it; else (a sentence, a grouped question) keep a blank line
+      : text.includes(head) ? text.replace(head, text.split(head)[1].startsWith('- [') ? `${head}${line}\n` : `${head}${line}\n\n`)
         : `${text.replace(/\n*$/, '\n')}\n${head}${line}\n`;
-  if (next !== text) writeFileSync(file, next);
+  const said = next.replace('No question for you.', '1 question for you below.');
+  if (said !== text) writeFileSync(file, said);
   return run('gh', ['pr', 'edit', String(number), '--body-file', file], ctx.repo).status === 0 ? null : note;
 }
 
@@ -263,11 +265,30 @@ export function checkDecisions(runDir, changed) {
   const extra = entries.filter((e) => !mergeNs.includes(e));
   if (extra.length) throw new Error(`merged/ holds files that no merge entry names: ${extra.join(', ')}`);
   const list = (v) => (Array.isArray(v) ? v : []);
+  const impact = d.impact && typeof d.impact === 'object' ? d.impact : {};
   return {
     files: d.files.map((f) => ({ path: f.path, decision: f.decision, added: list(f.added).map(String), kept: list(f.kept).map(String), dropped: list(f.dropped).map(String) })),
+    impact: { changes: list(impact.changes).map(String), added: list(impact.added).map(String), leftOut: list(impact.leftOut).map(String), fixed: list(impact.fixed).map(String) },
     templateUpdates: list(d.templateUpdates).filter((t) => t && typeof t === 'object'),
-    questions: list(d.questions).map(String),
+    questions: list(d.questions).map(question).filter(Boolean),
   };
+}
+
+/**
+ * Gives one owner question in a fixed shape: a plain string, or { title, facts, options: [{ text, recommended }] }.
+ * A question object with fewer than 2 options becomes its title (or facts) as a plain string. It gives null for an empty question.
+ */
+export function question(q) {
+  if (q && typeof q === 'object') {
+    const title = String(q.title || '').trim(), facts = String(q.facts || '').trim();
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .map((o) => (o && typeof o === 'object' ? { text: String(o.text || '').trim(), recommended: o.recommended === true } : { text: String(o || '').trim(), recommended: false }))
+      .filter((o) => o.text);
+    if (options.length >= 2) return { title: title || 'Decision', facts, options };
+    return [title, facts].filter(Boolean).join(': ') || null;
+  }
+  const s = String(q ?? '').trim();
+  return s || null;
 }
 
 /**
@@ -332,39 +353,73 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   const count = (d) => decisions.files.filter((f) => f.decision === d).length;
   const newFiles = files.filter((f) => f.status === 'new' || f.status === 'merge');
   const orphans = files.filter((f) => f.status === 'orphan');
-  // a CONFIG line can hold a value that must not reach a PR (a token, an email): redact it too
-  const config = files.flatMap((f) => (f.diff || []).map((d) => ({ path: f.path, line: redactText(d).replace(/`/g, "'") })));
-  const questions = [
-    ...decisions.questions.map((q) => redactText(q).replace(/\s*\n\s*/g, ' ')),
+  const flat = (x) => redactText(x).replace(/\s*\n\s*/g, ' ');
+  const impact = decisions.impact || {};
+  const bullets = (xs) => ((xs || []).length ? xs.map((x) => `- ${flat(x)}`) : ['None.']);
+  // a CONFIG line can hold a value that must not reach a PR (a token, an email): redact it too.
+  // CONFIG values are project facts: the repo keeps them, and they are never a question.
+  const configFiles = files.filter((f) => (f.diff || []).length);
+  const config = configFiles.flatMap((f) => f.diff.map((d) => ({ path: f.path, line: redactText(d).replace(/`/g, "'") })));
+  const grouped = decisions.questions.filter((q) => q && typeof q === 'object');
+  const checks = [
+    ...decisions.questions.filter((q) => typeof q === 'string').map(flat),
     ...orphans.map((f) => `Not deleted: \`${f.path}\` (${f.note || 'its module is off'}). Delete it by hand, or keep it?`),
-    ...config.map((c) => `CONFIG in \`${c.path}\` differs from the answers: \`${c.line}\`. Keep your value, or take the answers (\`render.mjs --reset-config --apply ${c.path}\`)?`),
     ...alreadyFailing.map((id) => `The verify check \`${id}\` already failed before the upgrade: fix it in a follow-up?`),
     // the templates changed while an older upgrade PR was open: both change the same files.
     // With the open PR list from GitHub (oldPrs), the run closes them itself; only without it the owner must
     ...(oldPrs === null && replaces && replaces.hash !== hash ? [`This PR replaces upgrade PR #${replaces.number} (template hash \`${replaces.hash}\`): close #${replaces.number} without a merge.`] : []),
   ];
+  const nQ = grouped.length + checks.length;
   const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new.`, '',
+    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}`, '',
     ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
-  L.push('## Changed files', '');
-  if (changed.length) {
-    L.push('| File | Decision | What moved in | Project text kept | Dropped |', '| --- | --- | --- | --- | --- |');
-    for (const c of changed) {
-      const d = dec.get(c.path);
-      L.push(`| \`${c.path}\` | ${d.decision} | ${cell(d.added)} | ${cell(d.kept)} | ${cell(d.dropped)} |`);
-    }
-  } else L.push('None.');
-  L.push('', '## New files', '', ...(newFiles.length ? newFiles.map((f) => `- \`${f.path}\`${f.status === 'merge' ? ' (merged lines)' : ''}`) : ['None.']));
-  L.push('', '## CONFIG lines that differ', '', ...(config.length ? ['The repo keeps its own CONFIG block: `-` is the line the repo keeps, `+` is the value from the answers. Change a line by hand when the answer is the one you want.', ''] : []), ...(config.length ? config.map((c) => `- \`${c.path}\`: \`${c.line}\``) : ['None.']));
-  L.push('', '## Not deleted', '', ...(orphans.length ? orphans.map((f) => `- \`${f.path}\``) : ['None.']));
-  L.push('', '## Template updates', '', ...(decisions.templateUpdates.length
-    ? decisions.templateUpdates.map((t) => `- \`${cell(t.path)}\`: ${cell(t.feature)} (${cell(t.why)})`) : ['None.']));
-  L.push('', '## Questions for the owner', '', ...(questions.length ? questions.map((q) => `- [ ] ${q}`) : ['None.']));
+  L.push('## ⚠️ What changes in your current setup', '', ...bullets(impact.changes));
+  // the setup changes always show ("None." is news too); the other lists only when they have items
+  for (const [head, xs] of [['## ✨ New behaviour', impact.added], ['## ✋ Left out on purpose', impact.leftOut], ['## 🛠️ Fixed without asking', impact.fixed]])
+    if ((xs || []).length) L.push('', head, '', ...bullets(xs));
+  L.push('', '## Questions for the owner', '');
+  if (!nQ) L.push('None.');
+  else {
+    if (grouped.length) L.push('Tick one box per question. The recommended answer is ticked.', '');
+    grouped.forEach((q, i) => {
+      L.push(`**${i + 1}. ${flat(q.title)}**`, ...(q.facts ? [flat(q.facts)] : []));
+      q.options.forEach((o, j) => {
+        const letter = String.fromCharCode(65 + j);
+        L.push(o.recommended ? `- [x] **${letter} (recommended):** ${flat(o.text)}` : `- [ ] ${letter}: ${flat(o.text)}`);
+      });
+      L.push('');
+    });
+    // a blank line alone keeps one list in Markdown: the paragraph ends the options of the last question
+    if (grouped.length && checks.length) L.push('**Other checks**', '');
+    L.push(...checks.map((q) => `- [ ] ${q}`));
+    if (!checks.length) L.pop();
+  }
   L.push('', '## Verify', '', alreadyFailing.length
     ? `\`verify.mjs\`: no check fails because of the upgrade. Already failing before the upgrade: ${alreadyFailing.map((i) => `\`${i}\``).join(', ')}.`
     : '`verify.mjs`: every required check passes.');
   L.push('', '## After the merge', '',
-    `Run \`bash .claude/scripts/auto-pipeline.sh --cleanup ${slug}\`; when it cannot delete the branch after a squash merge, run \`git branch -D auto/${slug}\`.`, '');
+    `Run \`bash .claude/scripts/auto-pipeline.sh --cleanup ${slug}\`; when it cannot delete the branch after a squash merge, run \`git branch -D auto/${slug}\`.`);
+  L.push('', '## Reference', '');
+  L.push(`- **Your project settings**: ${configFiles.length ? `${configFiles.map((f) => `\`${f.path}\``).join(', ')} keep their own CONFIG values (commands, run rules, folder lists).` : 'no CONFIG value differs from the answers.'}`);
+  L.push(`- **New files**: ${newFiles.length ? newFiles.map((f) => `\`${f.path}\`${f.status === 'merge' ? ' (merged lines)' : ''}`).join(', ') : 'none.'}`);
+  L.push(`- **Not deleted**: ${orphans.length ? orphans.map((f) => `\`${f.path}\``).join(', ') : 'none.'}`);
+  L.push(`- **Template updates** (go into the bootstrap templates, not this repo): ${decisions.templateUpdates.length ? '' : 'none.'}`,
+    ...decisions.templateUpdates.map((t) => `  - \`${cell(t.path)}\`: ${cell(t.feature)} (${cell(t.why)})`));
+  if (config.length) {
+    L.push('', '<details><summary>CONFIG lines that differ from the answers</summary>', '',
+      'The repo keeps its own CONFIG block: `-` is the line the repo keeps, `+` is the value from the answers.', '',
+      ...config.map((c) => `- \`${c.path}\`: \`${c.line}\``), '', '</details>');
+  }
+  if (changed.length) {
+    L.push('', '<details><summary>Per-file decisions</summary>', '',
+      '| File | Decision | What moved in | Project text kept | Dropped |', '| --- | --- | --- | --- | --- |');
+    for (const c of changed) {
+      const d = dec.get(c.path);
+      L.push(`| \`${c.path}\` | ${d.decision} | ${cell(d.added)} | ${cell(d.kept)} | ${cell(d.dropped)} |`);
+    }
+    L.push('', '</details>');
+  }
+  L.push('');
   return L.join('\n');
 }
 
@@ -423,6 +478,8 @@ async function upgradeInWorktree(ctx, opt) {
       }
       for (const r of ['unattended.md', 'lessons.md']) copyFileSync(path.join(SKILL_DIR, 'references', r), path.join(runDir, 'refs', r));
       const task = {
+        // for a continued session: the run has ended by then, and the status file names the worktree, branch and PR
+        repo, status: statusFile(repo),
         changed: changed.map((c) => ({ n: c.n, path: c.path, current: `current/${c.n}`, stage: `stage/${c.n}`, merged: `merged/${c.n}`, note: c.note || '', diff: c.diff || [] })),
         orphans: files.filter((f) => f.status === 'orphan').map((f) => f.path),
       };
@@ -606,7 +663,7 @@ export function writeReport(repo) {
   L.push('## Continue the Claude session', '');
   const q = s.session && s.session.hash === s.hash ? s.session : null;
   if (q) {
-    L.push('Ask the session why it decided something, or tell it what to change. It made the merge decisions in its run folder: `current/` (the repo files), `stage/` (the template files), `merged/` and `decisions.json`. The real files are in the worktree: to change the PR, ask it to edit them there, then commit and push in the worktree. After an edit of `.claude/bootstrap.json`, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs <worktree> --rehash` before that commit, or the dashboard shows "bootstrap update" again after the merge.', '',
+    L.push('Ask the session why it decided something, or tell it what to change. It made the merge decisions in its run folder: `current/` (the repo files), `stage/` (the template files), `merged/` and `decisions.json`. The real files are in the worktree: to change the PR, tell it what to change: it edits the files there, commits and pushes to the PR. After an edit of `.claude/bootstrap.json`, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs <worktree> --rehash` before that commit, or the dashboard shows "bootstrap update" again after the merge.', '',
       '```', resumeCommand(q.runDir, q.id), '```', '');
   } else L.push('No Claude session ran (no changed file to merge).', '');
   const body = bodyFile(repo, s.hash);

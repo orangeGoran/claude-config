@@ -569,10 +569,15 @@ function renderList() {
   // the search box narrows the strip too; the header counters above keep the full counts
   const sq = byId('q').value.toLowerCase();
   const strip = (list) => sq ? list.filter((p) => matchesQ(p, sq)) : list;
+  // the bootstrap upgrade runs of the pick, as rows of the same groups (running, failed, waiting on you)
+  const ups = state.filter((s) => scopeHas(projScope, s.name, state)).map((s) => ({ sp: s, u: upgradeStripOf(s) }))
+    .filter((x) => x.u && (!sq || (x.sp.name + ' bootstrap upgrade').toLowerCase().includes(sq)));
+  const upsOf = (g) => ups.filter((x) => x.u.group === g);
+  const uLive = upsOf('live'), uBad = upsOf('bad'), uReady = upsOf('ok');
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
     sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' +
-    (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ? ' on' : '');
+  rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+    ups.length ? ' on' : '');
   let sh = '';
   const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + chatChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
@@ -581,8 +586,25 @@ function renderList() {
     (sub ? '<div class="rst" title="' + escA(sub) + '">' + esc(sub) + '</div>' : '') +
     (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   // each group is one section, so its caption sticks at the top while its rows scroll, as a project name does
-  const stripGroup = (cls, cap, list, row) => list.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap + ' · ' + list.length + '</div>' +
-    '<div class="sgrp ' + cls + '">' + list.map(row).join('') + '</div></div>' : '';
+  // `extra`: the bootstrap upgrade rows of the group (upRow), after its plans
+  const stripGroup = (cls, cap, list, row, extra = []) => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
+    ' · ' + (list.length + extra.length) + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
+  // one upgrade row, built like a plan row (stripRow): PR chip, project pill and name (the slug of its chat),
+  // the run status under it, then its buttons. A click opens the chat of the run (its Claude session), or its report.
+  const upRow = ({ sp, u }) => {
+    const run = sp.bootstrapRun, up = sp.upgradeChat && !sp.upgradeChat.archived && sp.upgradeChat.hash === run.hash ? sp.upgradeChat : null;
+    const hasReport = /^[0-9a-f]{16}$/.test(String(run.hash)) && run.state !== 'running';
+    const key = up ? sp.name + '/' + up.slug : '';
+    // the upgrade opens its PR as a draft; the chat item has the PR as GitHub lists it
+    const pr = up && up.pr || (run.pr && { ...run.pr, state: run.prState || 'OPEN', isDraft: run.prState !== 'MERGED' });
+    const acts = (hasReport ? '<button class="mini" data-bsreport="' + escA(sp.name) + '" data-hash="' + escA(run.hash) + '">📋 report</button>' : '') +
+      (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + escA(sp.name) + '">↻ start again</button>' : '');
+    return '<div class="rp' + (key && key === selected ? ' sel' : '') + '" data-upgo="' + escA(key) + '" data-uprep="' + escA(hasReport ? sp.name : '') +
+      '" data-hash="' + escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
+      '<div class="t"><div class="n">' + (pr && u.group === 'ok' ? prNumChip(pr) : '') + (key && key === selected ? openMark : '') + projPill(sp.name) +
+      'bootstrap-upgrade-' + esc(String(run.hash || '')) + (up ? chatChip({ ...up, key }) : '') + '</div>' +
+      (u.sub ? '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' : '') + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
+  };
   const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
@@ -591,11 +613,23 @@ function renderList() {
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
-  sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'));
+  sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'), uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
-  sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'));
-  sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'));
+  sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
+  sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
   rs.innerHTML = sh;
+  rs.querySelectorAll('[data-upgo]').forEach((el) =>
+    el.addEventListener('click', () => {
+      if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
+      else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+    }));
+  rs.querySelectorAll('[data-bsreport]').forEach((el) =>
+    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
+  rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
+    el.addEventListener('click', async (e) => {
+      e.stopPropagation(); el.textContent = 'starting…';
+      await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
+    }));
   rs.querySelectorAll('[data-go]').forEach((el) => {
     if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
     el.addEventListener('click', () => {
@@ -618,11 +652,14 @@ function renderList() {
       openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
     }));
   const hd = byId('hdrun');
-  hd.style.display = live.length ? '' : 'none';
-  hd.textContent = '● ' + live.length + ' running';
+  // the header counters count the upgrade runs of the pick too (not narrowed by the search box)
+  const upAll = (g) => state.filter((s) => scopeHas(projScope, s.name, state) && (upgradeStripOf(s) || {}).group === g).length;
+  const liveN = live.length + upAll('live'), readyN = ready.length + upAll('ok');
+  hd.style.display = liveN ? '' : 'none';
+  hd.textContent = '● ' + liveN + ' running';
   const ho = byId('hdok');
-  ho.style.display = ready.length ? '' : 'none';
-  ho.textContent = '✓ ' + ready.length + ' to review';
+  ho.style.display = readyN ? '' : 'none';
+  ho.textContent = '✓ ' + readyN + ' to review';
   // grouped list: client → project → plans; project sections collapse on header click
   const vis = visiblePlans();
   // Unfiltered, every registered project shows — an empty one included, so a project
@@ -678,8 +715,6 @@ function renderList() {
         (closed ? '▸' : '▾') + '</span><span class="pname">' + esc(pr) + '</span>' +
         (hasLanes ? '<button class="pbtn" data-suggest="' + escA(pr) +
           '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
-        '<button class="pbtn" data-pull="' + escA(pr) + '" title="Pull: git pull --ff-only in ' + escA(sp.root) +
-          ' (the branch it is on, from its remote)" aria-label="Pull">📥</button>' +
         '<button class="pbtn" data-vscode="' + escA(pr) + '" title="Open ' + escA(sp.root) +
           ' in VS Code" aria-label="Open in VS Code">' + VSCODE_SVG + '</button>' + bootstrapRunButtons(pr, sp) + runBadges +
         (sp.setupLevel === 'red' ? '<span class="chip bad x" data-guide="' + escA(sp.root) +
@@ -739,13 +774,6 @@ function renderList() {
   byId('side').querySelectorAll('[data-grpadd]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openGroupForm(el.dataset.grpadd); }));  byId('side').querySelectorAll('[data-suggest]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); openSuggest(el.dataset.suggest); }));
-  byId('side').querySelectorAll('[data-pull]').forEach((el) =>
-    el.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      el.disabled = true; el.textContent = '⏳';
-      await post('/api/pull', { project: el.dataset.pull }, true);
-      el.disabled = false; el.textContent = '📥';
-    }));
   byId('side').querySelectorAll('[data-vscode]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -917,9 +945,7 @@ async function renderDetail(loadPlan) {
     <div id="sessbox"></div>
     ${withPr ? planFold : ''}
     </div>
-    ${p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
     ${withPr ? '' : lastStep}
@@ -1110,9 +1136,7 @@ function renderWtDetail(p, loadPr0) {
     </div>
     <div id="sessbox"></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
-    ${withPr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${withPr ? '<div id="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.name) + '</code> yet.</div>'}`;
   document.body.classList.remove('review');
@@ -2000,6 +2024,28 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
+/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
+ *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
+ *  or with the plan list hidden, the group fits its content. */
+function alignHeaderSwitch() {
+  const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
+  if (!hdl || !side) return;
+  const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
+  const room = side.offsetWidth && window.innerWidth > 600 ? side.getBoundingClientRect().right - hdl.getBoundingClientRect().left - gap : 0;
+  const min = room > 0 ? Math.round(room) + 'px' : '';
+  if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
+}
+// --hdl gets the left group's real width, so the Files bar's switch starts at the same x. A hidden header (review mode)
+// measures 0 and keeps the last width.
+new ResizeObserver(([e]) => {
+  const w = e.target.offsetWidth;
+  if (w) document.documentElement.style.setProperty('--hdl', w + 'px');
+}).observe(document.querySelector('.mainhd .hdl'));
+// the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
+new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
+new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+window.addEventListener('resize', alignHeaderSwitch);
+alignHeaderSwitch();
 byId('asplit').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   const bar = e.currentTarget;
@@ -3395,8 +3441,7 @@ const MERGED_CARD_DAYS = 7;
 /** True when the merged card shows for p: its PR is merged, you did not close the card, and the
  *  worktree is still on disk or the merge is at most MERGED_CARD_DAYS old (old plans stay quiet). */
 function mergedCardShows(p, closed, now) {
-  // an upgrade run has no plan to close and no worktree of a plan to clean up
-  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key) || p.kind === 'upgrade') return false;
+  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key)) return false;
   const at = Date.parse(p.pr.mergedAt || '');
   return !!p.worktree || (!isNaN(at) && now - at < MERGED_CARD_DAYS * 86400000);
 }
@@ -3405,6 +3450,11 @@ try { for (const k of JSON.parse(localStorage.getItem('dash-merged-ok') || '[]')
 const mergedOut = {};   // the cleanup output per plan key, shown in the card
 let mergedBusy = null;  // the key whose cleanup runs now
 const mergedSmall = new Set();   // plans whose card you hid with –, until the page reloads
+/** Gives the merged line of a plan, worktree or upgrade run whose PR is merged (empty otherwise):
+ *  the base and time of the merge, the "Merged card" button and the GitHub link. All detail views use it. */
+const mergedLine = (p) => p && p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
+  ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
+  '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : '';
 /** Gives the "Merged card" button for the plan's merged line: it shows the card again after – hid it. */
 const mergedCardButton = (p) => mergedCardShows(p, mergedClosed, Date.now())
   ? '<button class="mini" data-mcopen="' + escA(p.key) + '" title="Show the merged card: clean up, or close the plan">Merged card</button>' : '';
@@ -3434,12 +3484,13 @@ function paintMergedCard(p) {
     (canClean ? '<div class="dim" title="' + escA('Removes the worktree and the branch auto/' + p.slug + '. The run report stays. It refuses when the worktree has changes that are not committed.') +
         '">The worktree and its branch are still on this Mac.</div>'
       : p.kind === 'wt' ? '<div class="dim">Remove this worktree by hand when you no longer need it.</div>'
+      : p.kind === 'upgrade' ? '<div class="dim">The chat of this upgrade run moves to the archived list.</div>'
       : '<div class="dim">Nothing left to clean up on this Mac.</div>') +
     (out ? '<pre class="' + (out.ok ? '' : 'bad') + '">' + esc(out.text) + '</pre>' : '') +
     '<div class="crow">' +
       (canClean ? '<button id="mcClean" title="Removes the worktree and its auto/ branch; the run report stays"' +
         (mergedBusy === p.key ? ' disabled>⏳ Cleaning up…' : '>🧹 Clean up') + '</button>' : '') +
-      '<button class="primary" id="mcOk" title="Closes this card and the plan\u2019s tab. The plan stays in done/.">Okay, close</button></div>';
+      '<button class="primary" id="mcOk" title="' + (p.kind === 'upgrade' ? 'Closes this card and the tab of the upgrade run.' : 'Closes this card and the plan\u2019s tab. The plan stays in done/.') + '">Okay, close</button></div>';
   M.hidden = false;
   placeMergedCard();
   byId('mcMin')?.addEventListener('click', () => { mergedSmall.add(p.key); paintMergedCard(p); });
@@ -3722,9 +3773,7 @@ function renderUpgradeDetail(p, loadPr0) {
     </div>
     <div id="sessbox"><details id="upreport"><summary>📄 Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
-    ${withPr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span><a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${withPr ? '<div id="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
   document.body.classList.remove('review');
@@ -3748,6 +3797,24 @@ function renderUpgradeDetail(p, loadPr0) {
     loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
   }
 }
+/**
+ * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:
+ * 'live' (it runs), 'bad' (it failed and the project is still outdated) or 'ok' (its draft PR waits for a review,
+ * or the PR is merged and the main checkout needs a pull). It uses the same rules as bootstrapRunChip.
+ * @returns {{ group: 'live' | 'bad' | 'ok', sub: string } | null}
+ */
+function upgradeStripOf(sp) {
+  const run = sp && sp.bootstrapRun;
+  if (!run) return null;
+  if (run.state === 'running') return { group: 'live', sub: run.step ? 'step ' + run.step : '' };
+  if (sp.bootstrap !== 'outdated') return null;   // the project is up to date: an old run needs nothing
+  if (run.state === 'failed') return { group: 'bad', sub: 'FAILED: ' + (run.error || 'see the report') };
+  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
+    return { group: 'ok', sub: 'PR MERGED — pull the main checkout (git pull)' };
+  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED')
+    return { group: 'ok', sub: 'PR OPEN — ' + run.pr.url };
+  return null;
+}
 function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'running')
     return '<span class="chip warn" title="the upgrade runs in a worktree (step ' + escA(run.step || '') + ')">upgrading…</span>';
@@ -3757,7 +3824,7 @@ function bootstrapRunChip(project, sp, run) {
   // merged on GitHub, not pulled yet: a new run would fail ("push or pull .claude/bootstrap.json first")
   if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
     return '<span class="chip warn" title="upgrade PR #' + escA(String(run.pr.number)) +
-      ' is merged: pull the main checkout (📥 Pull)">upgrade merged — pull</span>';
+      ' is merged: pull the main checkout (git pull)">upgrade merged — pull</span>';
   if (run && run.state === 'failed')
     return '<span class="chip bad x" data-bsupgrade="' + escA(project) + '" title="' + escA(run.error || 'the upgrade failed') +
       ' — click to start again">upgrade failed</span>';
@@ -5184,6 +5251,8 @@ document.addEventListener('keydown', (e) => {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
   if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
+  // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous tab (most browsers keep these keys; Shipyard gives them to the page)
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return nextSession(e.shiftKey ? -1 : 1); }
   if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyT') { e.preventDefault(); return reopenSession(); }
 }, true);
 /** Opens the board, or closes it when it is open. */
