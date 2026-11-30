@@ -9,6 +9,7 @@
 //   node profile.mjs add-account <project> '<json>'
 //        json: {"label","email","password","twoFactor","role","tenant","tenantId","superadmin","notes"}
 //        same email or label → updated. Stored in accounts.json, mode 600.
+//   node profile.mjs set-evidence <project> <auto|ask>  post ticket evidence without asking (auto) or ask first (ask)
 //
 // Env: QA_HOME (store folder), QA_PROJECT (skip repo matching).
 import { execFileSync } from "node:child_process";
@@ -304,6 +305,14 @@ export function missing(project) {
   return gaps;
 }
 
+/** How section 9 posts ticket evidence: "auto" (post without the question) only when the profile says so, else "ask". */
+export function evidenceMode(project) {
+  return project?.evidence === "auto" ? "auto" : "ask";
+}
+
+// The allowed modes come from the schema, the contract of project.json.
+const EVIDENCE_MODES = readJson(PROJECT_SCHEMA).properties.evidence.enum;
+
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
 function cli([cmd, ...args]) {
@@ -325,6 +334,7 @@ function cli([cmd, ...args]) {
       store: projectDir(project.name),
       ...project,
       name: undefined,
+      evidence: evidenceMode(project),
       accounts: readAccounts(project.name).map(masked),
       notes: existsSync(notesFile(project.name)) ? notesFile(project.name) : null,
       missing: missing(project),
@@ -354,7 +364,17 @@ function cli([cmd, ...args]) {
     if (!existsSync(projectFile(name))) throw new Error(`No project ${name}.`);
     return out({ saved: masked(saveAccount(name, JSON.parse(json))) });
   }
-  console.error(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(4, 13).join("\n"));
+  if (cmd === "set-evidence") {
+    const [name, mode] = args;
+    if (!name || !mode) throw new Error("Usage: set-evidence <project> <auto|ask>");
+    if (!EVIDENCE_MODES.includes(mode))
+      throw new Error(`Evidence mode "${mode}" is not known. Use one of: ${EVIDENCE_MODES.join(", ")}.`);
+    if (!existsSync(projectFile(name))) throw new Error(`No project ${name}.`);
+    const project = readProject(name);
+    writeProject({ ...project, evidence: mode });
+    return out({ project: name, evidence: mode, undo: `node ${fileURLToPath(import.meta.url)} set-evidence ${name} ${mode === "auto" ? "ask" : "auto"}` });
+  }
+  console.error(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(4, 14).join("\n"));
   process.exit(1);
 }
 
