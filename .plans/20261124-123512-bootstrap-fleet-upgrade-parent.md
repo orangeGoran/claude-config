@@ -36,6 +36,13 @@ The owner stops running `/bootstrap-project --upgrade` by hand in each project. 
 4. **Owner values in the PR** — plan not written yet. A new answer that the templates need and `bootstrap.json` lacks no longer stops the render: that part stays off, the PR asks for the value, and `/pr-feedback` adds it after the owner's reply.
 5. **Auto-merge for followers** — plan not written yet, off by default. A follower PR merges by itself only when the canary of the same wave was merged, `verify.mjs` passes, the PR has no open question, and it changes only tooling files.
 
+## Fixes after the first runs (2026-11-30)
+
+Three runs on 2026-11-29 each needed several owner follow-ups. Owner decisions: the template decides the workflow, project commands are never a question, questions are grouped by default, and an answer ships to the upgrade PR at once.
+
+- a. **Impact report and answers at once** — `.plans/done/20261130-120000-bootstrap-upgrade-impact-report.md`.
+- b. **The run ends clean** — `.plans/20261130-120100-bootstrap-upgrade-ends-clean.md`: the run checks the repo's lint and type check before it opens the PR, and saves the kept CONFIG values into `bootstrap.json` itself.
+
 ## Open decisions
 
 - Phase 3: which project is the canary — decided (2026-11-30, phase 3 plan): the project with the fewest changed files, no setting.
