@@ -1,0 +1,26 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap templates now have the script and skill updates that one upgraded test repo
+  made by hand. New bootstrap.json fields turn them on per repo. Without the fields, a repo
+  gets the same files as before, plus small script fixes (explicit imports, a type check
+  setting, the trust warning of run-skill.sh and the landed check of --status).
+internal: |
+  Scripts: changelog-validate.mjs reads YAML lists (`[]` and an empty field are an empty
+  list; a nested value in an item is an error) and takes repo list fields (EXTRA_LISTS,
+  from changelog.extraLists). plan-lanes.mjs, run-usage.mjs, its self-test and
+  changelog-validate.mjs import process and console. plan-lanes.mjs counts the older
+  `<base>-codex-<n>.md` report as a Codex round, and layout.lanes.{scopeSections,
+  skipSections, ignorePatterns, labelPatterns} fill SCOPE_SECTIONS, SKIP_SECTIONS,
+  IGNORE_PATTERNS and LABEL_PATTERNS. auto-pipeline.sh has --trust-worktree, and --status
+  without plan-lanes reads landed runs from origin/<base>:.plans/done/. post-edit-lint.sh
+  runs TYPECHECK_CMD (stack.postEditLint.typecheck). run-skill.sh warns when the repo is
+  not trusted.
+  Text: rules.planSections.{reference,wiring,migrations,endpointAccess} = false leaves those
+  plan sections and their validator checks out. AGENTS.md prints the Test data rule once when
+  a hard rule has that title. changelog.noEntry = "body" (it needs changelog.validateCmd) writes the "Changelog: none —
+  <reason>" PR body form into AGENTS.md, changelog.d/AGENTS.md, /changelog-entry and
+  /skill-5-ship. pipeline.reposUnderTest adds a Versions header to /skill-4-verify.
+  /skill-3-test sorts each failure by layer and treats a failure in an untouched file as a
+  regression until shown otherwise.

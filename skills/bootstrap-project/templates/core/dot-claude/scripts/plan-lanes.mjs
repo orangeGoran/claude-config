@@ -24,6 +24,9 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
+import console from 'node:console';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -49,11 +52,12 @@ const SOFT_FILES = new Set(@@LANES_SOFT_FILES@@);
 const SOFT_PATTERNS = [
   /^changelog\.d\//,          // one new entry per plan
 ];
-// Never repo footprint (build output, run state).
-const IGNORE_PATTERNS = [/(^|\/)(dist|build|coverage|node_modules|\.build)\//];
+// Never repo footprint (build output, run state). layout.lanes.ignorePatterns in bootstrap.json.
+const IGNORE_PATTERNS = @@LANES_IGNORE_PATTERNS@@;
 
 // Without a `## Affected files` section, read the files from these sections
 // (heading starts with the text). Without those either, the whole plan minus SKIP.
+// layout.lanes.scopeSections and layout.lanes.skipSections in bootstrap.json.
 const SCOPE_SECTIONS = @@LANES_SCOPE_SECTIONS@@;
 // 'reference implementation': files a plan only reads, never changes
 const SKIP_SECTIONS = @@LANES_SKIP_SECTIONS@@;
@@ -62,12 +66,16 @@ const SKIP_SECTIONS = @@LANES_SKIP_SECTIONS@@;
 // in the plan text mark it as a plan that adds a migration too.
 const MIGRATION_HINTS = @@LANES_MIGRATION_HINTS@@;
 
-// readable lane label for one file: <container>/<name> for app and package folders,
-// else the top folder. EDIT 2: add a deeper rule for big source folders.
+// readable lane label for one file: the first capture group of the first pattern that
+// matches (layout.lanes.labelPatterns in bootstrap.json). The default: <container>/<name>
+// for app and package folders, else the top folder. EDIT 2: add a deeper rule for big source folders.
+const LABEL_PATTERNS = @@LANES_LABEL_PATTERNS@@;
 const areaOf = (f) => {
-  const m = f.match(/^((?:apps|packages|services|libs|native|src\/domains|src\/modules)\/[^/]+)/)
-    || f.match(/^([^/]+)\//);
-  return m ? m[1] : f;
+  for (const re of LABEL_PATTERNS) {
+    const m = f.match(re);
+    if (m) return m[1] ?? m[0];
+  }
+  return f;
 };
 // ============================================================================
 
@@ -387,7 +395,7 @@ for (const line of gitLines(['status', '--porcelain', '--', '.plans'])) {
 }
 
 // --- validation evidence ---------------------------------------------------------------
-// Report forms: new `validation-claude`, `validation-codex`; old `validation`, `codex-raw`.
+// Report forms: new `validation-claude`, `validation-codex`; old `validation`, `codex-raw`, `codex`.
 // A name belongs to one plan only, so no list of plans is needed. Counts are distinct rounds.
 // Objects with no prototype: a file name such as `constructor-validation-1.md` must not hit Object.prototype.
 // An empty report (only blank lines, for example a Codex run that stopped early) does not count.
@@ -396,7 +404,7 @@ if (existsSync(VALID_DIR)) {
   const seen = Object.create(null);
   const hasText = (file) => { try { return readFileSync(file, 'utf8').trim() !== ''; } catch { return false; } };
   for (const f of readdirSync(VALID_DIR)) {
-    const m = f.match(/^(.*?)-(validation-claude|validation-codex|validation|codex-raw)-(\d+)\.md$/);
+    const m = f.match(/^(.*?)-(validation-claude|validation-codex|validation|codex-raw|codex)-(\d+)\.md$/);
     if (!m || !hasText(path.join(VALID_DIR, f))) continue;
     const who = m[2] === 'validation-claude' || m[2] === 'validation' ? 'claude' : 'codex';
     seen[m[1]] ??= { claude: new Set(), codex: new Set(), rounds: new Set() };

@@ -63,6 +63,16 @@ export const MODES = ['verify', 'commit', 'pr'];
 // the plan headings the skills, validators and plan-lanes.mjs read (rules.planSections)
 export const PLAN_SECTION_KEYS = ['goal', 'context', 'steps', 'tests', 'verify'];
 export const PLAN_SECTION_DEFAULTS = { goal: 'Goal', context: 'Context', steps: 'Steps', tests: 'Tests', verify: 'How to verify' };
+// the plan sections a repo can leave out (rules.planSections.<key> = false): the plan template,
+// the validators and their checks then skip them. Unset or true keeps the section.
+export const PLAN_SECTION_SWITCHES = ['reference', 'wiring', 'migrations', 'endpointAccess'];
+// the changelog fields every entry has; changelog.extraLists adds repo list fields next to them
+const CHANGELOG_KEYS = ['kind', 'audience', 'scope', 'pr', 'summary', 'internal', 'customer'];
+// the two ways a PR says that it needs no changelog entry (changelog.noEntry)
+export const CHANGELOG_NO_ENTRY = ['label', 'body'];
+// the lane settings of plan-lanes.mjs (layout.lanes): two heading lists and two pattern lists
+const LANES_DEFAULT_IGNORE = ['(^|/)(dist|build|coverage|node_modules|\\.build)/'];
+const LANES_DEFAULT_LABELS = ['^((?:apps|packages|services|libs|native|src/domains|src/modules)/[^/]+)', '^([^/]+)/'];
 
 const die = (msg) => { console.error('render: ' + msg); process.exit(1); };
 const isSafeName = (s) => typeof s === 'string' && /^[A-Za-z0-9._-]+$/.test(s);
@@ -114,7 +124,8 @@ export function checkParams(p) {
     const ps = r.planSections;
     if (!ps || typeof ps !== 'object' || Array.isArray(ps)) errs.push('rules.planSections must be an object');
     else for (const [k, v] of Object.entries(ps)) {
-      if (!PLAN_SECTION_KEYS.includes(k)) errs.push(`rules.planSections.${k} is unknown (use ${PLAN_SECTION_KEYS.join(', ')})`);
+      if (PLAN_SECTION_SWITCHES.includes(k)) { if (typeof v !== 'boolean') errs.push(`rules.planSections.${k} must be true or false`); }
+      else if (!PLAN_SECTION_KEYS.includes(k)) errs.push(`rules.planSections.${k} is unknown (use ${[...PLAN_SECTION_KEYS, ...PLAN_SECTION_SWITCHES].join(', ')})`);
       else if (typeof v !== 'string' || !v.trim()) errs.push(`rules.planSections.${k} must be a heading text`);
     }
   }
@@ -131,7 +142,7 @@ export function checkParams(p) {
   // one bare command each, no shell operators, quotes or expansions
   const preflight = p.pipeline?.preflight;
   if (preflight !== undefined && !(Array.isArray(preflight) && preflight.every((x) => typeof x === 'string'))) errs.push('pipeline.preflight must be a list of commands');
-  const cmds = [...Object.values(p.stack?.commands || {}), p.stack?.installCmd, p.stack?.postEditLint?.fix, p.stack?.postEditLint?.format,
+  const cmds = [...Object.values(p.stack?.commands || {}), p.stack?.installCmd, p.stack?.postEditLint?.fix, p.stack?.postEditLint?.format, p.stack?.postEditLint?.typecheck,
     p.changelog?.validateCmd, ...arr(preflight)];
   for (const c of cmds) {
     // "<file>" is a placeholder, not a redirection
@@ -155,6 +166,12 @@ export function checkParams(p) {
       if (cl.versionFile !== undefined && cl.versionFile !== '' && !/^[\w./-]+$/.test(cl.versionFile)) errs.push('changelog.versionFile must be a repo path, for example "package.json", or empty');
       if (cl.validateCmd !== undefined && typeof cl.validateCmd !== 'string') errs.push('changelog.validateCmd must be one bare command, for example "pnpm changelog:validate", or empty');
       if (cl.summary !== undefined && typeof cl.summary !== 'boolean') errs.push('changelog.summary must be true or false');
+      if (cl.extraLists !== undefined && !(Array.isArray(cl.extraLists) && cl.extraLists.every((k) => typeof k === 'string' && /^[a-z_]+$/.test(k) && !CHANGELOG_KEYS.includes(k)))) {
+        errs.push(`changelog.extraLists must be a list of field names in lower case (letters and "_"), other than ${CHANGELOG_KEYS.join(', ')}`);
+      }
+      if (cl.noEntry !== undefined && !CHANGELOG_NO_ENTRY.includes(cl.noEntry)) errs.push(`changelog.noEntry must be one of ${CHANGELOG_NO_ENTRY.join(', ')}`);
+      // the rendered gate reads only the no-changelog label: the body line needs the project's own gate
+      else if (cl.noEntry === 'body' && !str(cl.validateCmd)) errs.push('changelog.noEntry "body" needs changelog.validateCmd: the rendered Changelog Gate reads only the no-changelog label');
     }
   }
   const extra = p.stack?.extraCommands;
@@ -163,6 +180,28 @@ export function checkParams(p) {
   }
   if (p.stack?.nodeVersionFile !== undefined && p.stack.nodeVersionFile !== '' && !/^[\w./-]+$/.test(p.stack.nodeVersionFile)) errs.push('stack.nodeVersionFile must be a repo path, for example ".nvmrc", or empty');
   if (p.layout?.migrationHints !== undefined && !strList(p.layout.migrationHints)) errs.push('layout.migrationHints must be a list of texts');
+  const lanes = p.layout?.lanes;
+  if (lanes !== undefined) {
+    if (!lanes || typeof lanes !== 'object' || Array.isArray(lanes)) errs.push('layout.lanes must be an object');
+    else {
+      for (const k of Object.keys(lanes)) if (!['scopeSections', 'skipSections', 'ignorePatterns', 'labelPatterns'].includes(k)) errs.push(`layout.lanes.${k} is unknown (use scopeSections, skipSections, ignorePatterns, labelPatterns)`);
+      for (const k of ['scopeSections', 'skipSections', 'ignorePatterns', 'labelPatterns']) if (!strList(lanes[k])) errs.push(`layout.lanes.${k} must be a list of texts`);
+      for (const k of ['ignorePatterns', 'labelPatterns']) for (const x of arr(lanes[k])) {
+        let re = null;
+        try { re = new RegExp(x); } catch { errs.push(`layout.lanes.${k}: "${x}" is not a valid regular expression`); continue; }
+        // the label is the first capture group of the pattern
+        if (k === 'labelPatterns' && new RegExp(re.source + '|').exec('').length < 2) errs.push(`layout.lanes.labelPatterns: "${x}" needs a capture group, for example "^(src/[^/]+)/"`);
+      }
+    }
+  }
+  const rut = p.pipeline?.reposUnderTest;
+  if (rut !== undefined && !Array.isArray(rut)) errs.push('pipeline.reposUnderTest must be a list');
+  arr(rut).forEach((x, i) => {
+    if (!str(x?.name) || !str(x?.path)) errs.push(`pipeline.reposUnderTest[${i}] needs "name" and "path"`);
+    if (str(x?.path) && !/^[~\w./-]+$/.test(x.path)) errs.push(`pipeline.reposUnderTest[${i}].path must be a folder path (letters, digits, "~", ".", "_", "-", "/")`);
+    if (x?.branch !== undefined && x.branch !== '' && !/^[\w./-]+$/.test(x.branch)) errs.push(`pipeline.reposUnderTest[${i}].branch is not a valid branch name`);
+    if (x?.branchEnv !== undefined && x.branchEnv !== '' && !/^[A-Z][A-Z0-9_]*$/.test(x.branchEnv)) errs.push(`pipeline.reposUnderTest[${i}].branchEnv must be an env variable name, for example "APP_BRANCH"`);
+  });
   const btp = p.registry?.browserTestProject;
   if (btp !== undefined && btp !== '' && !isSafeName(btp)) errs.push('registry.browserTestProject must use only letters, digits, ".", "_" and "-"');
   const kt = p.git?.keepTracked;
@@ -237,8 +276,8 @@ export function unusedParts(p, repo = null) {
     if (!str(cmds[k])) out.push({ group: 'command', key: k, what: `the command to ${what} (the skills say "not available yet")`, turnOn: `stack.commands.${k} = "<command>"` });
   }
   const pel = p.stack?.postEditLint || {};
-  if (moduleOn(p, 'post-edit-lint') && !str(pel.fix) && !str(pel.format)) {
-    out.push({ group: 'setting', key: 'postEditLint', what: 'the lint and format commands for the post-edit hook (the hook does nothing without them)', turnOn: 'stack.postEditLint.fix / .format / .extensions' });
+  if (moduleOn(p, 'post-edit-lint') && !str(pel.fix) && !str(pel.format) && !str(pel.typecheck)) {
+    out.push({ group: 'setting', key: 'postEditLint', what: 'the lint, format and type check commands for the post-edit hook (the hook does nothing without them)', turnOn: 'stack.postEditLint.fix / .format / .typecheck / .extensions' });
   }
   const t = p.git?.tickets || {};
   if (t.evidence !== true) out.push({ group: 'setting', key: 'tickets.evidence', what: 'a comment with the run evidence on the GitHub issue of each PR', turnOn: 'git.tickets.evidence = true' });
@@ -367,8 +406,18 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // plan headings: a repo with its own names keeps them on every upgrade
   const ps = Object.fromEntries(PLAN_SECTION_KEYS.map((k) => [k, str(r.planSections?.[k], PLAN_SECTION_DEFAULTS[k])]));
   const low = (s) => s.toLowerCase();
-  const lanesScope = [...new Set(['implementation steps', 'steps', low(ps.steps)])];
-  const lanesSkip = [...new Set([low(ps.context), 'reference implementation', 'out of scope', 'follow-ups', low(ps.verify), 'open questions'])];
+  // a plan section a repo leaves out (rules.planSections.<key> = false)
+  const section = (k) => r.planSections?.[k] !== false;
+  // layout.lanes: the repo's own lists; an empty list keeps the default
+  const lanes = ly.lanes || {};
+  const lanesList = (k) => arr(lanes[k]).map((x) => str(x)).filter(Boolean);
+  const lanesScope = lanesList('scopeSections').length ? [...new Set(lanesList('scopeSections').map(low))]
+    : [...new Set(['implementation steps', 'steps', low(ps.steps)])];
+  const lanesSkip = lanesList('skipSections').length ? [...new Set(lanesList('skipSections').map(low))]
+    : [...new Set([low(ps.context), 'reference implementation', 'out of scope', 'follow-ups', low(ps.verify), 'open questions'])];
+  const reList = (xs) => '[' + xs.map((x) => String(new RegExp(x))).join(', ') + ']';
+  const lanesIgnore = reList(lanesList('ignorePatterns').length ? lanesList('ignorePatterns') : LANES_DEFAULT_IGNORE);
+  const lanesLabels = reList(lanesList('labelPatterns').length ? lanesList('labelPatterns') : LANES_DEFAULT_LABELS);
   const rulesDocs = [...new Set(['AGENTS.md', parent, ...arr(r.rulesDocs)])];
 
   // changelog: the project's own validator command, when it has one (else the rendered script)
@@ -538,6 +587,16 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     ...(str(st.manifest) ? [str(st.manifest)] : []), ...(parent.includes('/') ? [] : [parent])])];
   const softFiles = [...new Set([...arr(ly.softFiles), '.gitignore', ...(str(st.manifest) ? [str(st.manifest)] : []), ...arr(st.lockfiles)])];
 
+  // the repos a run tests as they are (pipeline.reposUnderTest), for the verify report
+  const reposUnderTest = arr(p.pipeline?.reposUnderTest).map((x) => ({ name: str(x.name), path: str(x.path), branch: str(x.branch), branchEnv: str(x.branchEnv) }));
+  const envFilesMd = (arr(ly.envFiles).length ? arr(ly.envFiles) : ['.env']).map(code).join(' or ');
+
+  // the verify step reads the branch, commit and uncommitted files of each repo under test
+  const rutCmds = reposUnderTest.flatMap((x) => ['branch --show-current', 'rev-parse --short HEAD', 'status --short'].map((c) => `git -C ${x.path} ${c}`));
+  allow.push(...rutCmds.map((c) => `Bash(${c})`));
+  // a "~" path: the session may write the full path, and a rule does not expand "~" (bash expands $HOME)
+  runExtra.push(...rutCmds.filter((c) => c.includes(' ~/')).map((c) => `Bash(${c.replace(' ~/', ' $HOME/')})`));
+
   // changelog: the customer-note languages and the file whose version each PR raises
   const clLocales = arr(p.changelog?.locales).length ? arr(p.changelog.locales) : ['en'];
   const clVersionFile = str(p.changelog?.versionFile);
@@ -618,6 +677,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     PLAN_VERIFY: ps.verify,
     LANES_SCOPE_SECTIONS: jsList(lanesScope),
     LANES_SKIP_SECTIONS: jsList(lanesSkip),
+    LANES_IGNORE_PATTERNS: lanesIgnore,
+    LANES_LABEL_PATTERNS: lanesLabels,
     VALIDATOR_HUNT: huntMd,
     VALIDATOR_RULE_CHECKS: checklistMd,
     PLAN_RULE_CHECKS: planCheckMd,
@@ -632,6 +693,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     AUDIT_NA_RULE: auditNaRule,
     CONTRACTS_RULE: contractsRule,
     CONTRACT_SOURCE: contractSource || 'none yet',
+    // a hard rule titled "Test data" already holds the rule: AGENTS.md prints it once
+    TEST_DATA_IN_RULES: hard.some((h) => /test data/i.test(h.title)),
     TEST_DATA_RULE: str(r.testData, 'Use made-up test data only. Never put real customer data, real names, real addresses or real secrets in a test or a fixture. Example: `"Ana Example"`, `ana@example.test`, a fake key `sk-test-0000`.'),
     QUESTION_ACTOR: str(r.exampleActor, 'Ana (the owner)'),
     LAYOUT_TABLE: layoutMd,
@@ -664,15 +727,24 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     FILE_LINT_HINT: (str(pel.fix) || formatFileCmd)
       ? 'the per-file commands: ' + [str(pel.fix), formatFileCmd].filter(Boolean).map((c) => code(`${c} <file>`)).join(' and ')
       : 'for example the per-file commands of the post-edit lint hook, when the repo has one',
-    MIGRATIONS_GAP: st.migrations === false ? '' : 'Migrations, ',
-    ENDPOINT_GAP: st.httpApi === false ? '' : 'a new endpoint without an Endpoint access row, when the project has an HTTP API; end-to-end tests that do not cover success, validation error, 401/403, 404 (and another tenant, when the project is multi-tenant) for each endpoint; ',
+    MIGRATIONS_GAP: st.migrations === false || !section('migrations') ? '' : 'Migrations, ',
+    REFERENCE_GAP: section('reference') ? 'Reference implementation, ' : '',
+    WIRING_GAP: section('wiring') ? 'Wiring & registration, ' : '',
+    WIRING_RESULT: section('wiring') ? ' Write the result in **Wiring & registration**.' : '',
+    // the plan sections of the plan template and the validator checks (rules.planSections.<key> = false leaves one out)
+    PLAN_HAS_REFERENCE: section('reference'),
+    PLAN_HAS_WIRING: section('wiring'),
+    PLAN_HAS_MIGRATIONS: st.migrations !== false && section('migrations'),
+    PLAN_HAS_ENDPOINT_ACCESS: st.httpApi !== false && section('endpointAccess'),
+    ENDPOINT_GAP: st.httpApi === false || !section('endpointAccess') ? '' : 'a new endpoint without an Endpoint access row, when the project has an HTTP API; end-to-end tests that do not cover success, validation error, 401/403, 404 (and another tenant, when the project is multi-tenant) for each endpoint; ',
     LANES_MIGRATION_HINTS: jsList(migrationHints),
     CHANGELOG_VALIDATE: changelogValidate,
     HAS_CHANGELOG_CMD: Boolean(clValidateCmd),
     CHANGELOG_CI_SETUP: clCiSetup.join('\n'),
     HAS_CHANGELOG_CI_SETUP: clCiSetup.length > 0,
     HAS_MAKEFILE: false, // set by renderAll from the repo files
-    TYPECHECK_CMD: str(cmd.typecheck),
+    // the project type check of the post-edit hook (stack.postEditLint.typecheck); empty: no type check
+    TYPECHECK_CMD: str(pel.typecheck),
     LINT_EXTENSIONS_CASE: exts.length ? exts.map((e) => `*.${e}`).join('|') : '*.__none__',
     // the setup date: from firstPlanTs (saved on the first render), so an upgrade keeps it
     TODAY: p.firstPlanTs
@@ -718,6 +790,21 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     CHANGELOG_LOCALES_JS: jsList(clLocales),
     CHANGELOG_LOCALES_YAML: clLocales.map((l, i) => (i ? `  ${l}: <the ${clLocales[0]} text, translated to ${l}>` : `  ${l}: You can now add a note to an order. The note shows on the order page and in the order email.`)).join('\n'),
     CHANGELOG_VERSION_FILE: clVersionFile,
+    CHANGELOG_EXTRA_LISTS_JS: jsList(arr(p.changelog?.extraLists)),
+    // how a PR says it needs no entry: the no-changelog label (default) or a PR body line
+    CHANGELOG_NO_ENTRY_BODY: p.changelog?.noEntry === 'body',
+    CHANGELOG_NO_ENTRY_RULE: p.changelog?.noEntry === 'body'
+      ? 'says `Changelog: none — <reason>` in the PR body' : 'carries the `no-changelog` label',
+    CHANGELOG_NO_ENTRY_SHORT: p.changelog?.noEntry === 'body' ? 'a "Changelog: none — <reason>" line in its body' : 'the no-changelog label',
+    CHANGELOG_NO_ENTRY_HOW: p.changelog?.noEntry === 'body'
+      ? 'Tell the owner that the PR body needs the line `Changelog: none — <reason>`.'
+      : 'Tell the owner to put the label `no-changelog` on the PR. The check runs again by itself when a label changes.',
+    // the repos a run tests as they are (skill-4-verify "Versions" header)
+    HAS_REPOS_UNDER_TEST: reposUnderTest.length > 0,
+    REPOS_UNDER_TEST_CMDS: reposUnderTest.map((x) => ['branch --show-current', 'rev-parse --short HEAD', 'status --short']
+      .map((c) => `  git -C ${x.path} ${c}`).join('\n')).join('\n'),
+    REPOS_UNDER_TEST_EXPECTED: reposUnderTest.map((x) => `   - ${x.name} (${code(x.path)}): ${x.branch ? `expected branch ${code(x.branch)}` : ''}${x.branch && x.branchEnv ? ', or ' : ''}${x.branchEnv ? `the branch in ${code(x.branchEnv)} of ${envFilesMd}` : ''}${!x.branch && !x.branchEnv ? 'no expected branch; record what it is' : ''}`).join('\n'),
+    REPOS_UNDER_TEST_HEADER: reposUnderTest.map((x) => `${x.name} \`<branch>\` \`<hash>\` + <n> uncommitted files`).join('; '),
     HAS_VERSION_BUMP: Boolean(clVersionFile),
     // the browser-usability-test profile name (default: the project name)
     BROWSER_TEST_PROJECT: hasBrowserTest ? str(reg.browserTestProject, pr.name) : '',

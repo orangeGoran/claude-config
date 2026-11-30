@@ -36,7 +36,8 @@
         "ts",
         "tsx",
         "mts"
-      ]
+      ],
+      "typecheck": ""
     },
     "extraCommands": [
       {
@@ -92,7 +93,13 @@
     "extraAllow": [],
     "validatorLimits": [
       "run a database migration against a shared database"
-    ]
+    ],
+    "planSections": {
+      "reference": true,
+      "wiring": true,
+      "migrations": true,
+      "endpointAccess": true
+    }
   },
   "layout": {
     "folders": [
@@ -115,7 +122,13 @@
     "testHarnessDoc": "test/AGENTS.md",
     "migrationHints": [
       "migration:generate"
-    ]
+    ],
+    "lanes": {
+      "scopeSections": [],
+      "skipSections": [],
+      "ignorePatterns": [],
+      "labelPatterns": []
+    }
   },
   "modules": {
     "codex": true,
@@ -135,7 +148,9 @@
       "de"
     ],
     "versionFile": "package.json",
-    "validateCmd": ""
+    "validateCmd": "",
+    "extraLists": [],
+    "noEntry": "label"
   },
   "pipeline": {
     "defaultMode": "pr",
@@ -150,7 +165,8 @@
         "name": "the database container",
         "container": "acme-postgres"
       }
-    ]
+    ],
+    "reposUnderTest": []
   },
   "registry": {
     "dashboard": true,

@@ -10,7 +10,7 @@
 # CONFIG block below; the rest is the same in every repo.
 #
 # Usage:
-#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] <plan-file>...
+#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--trust-worktree] <plan-file>...
 #   bash .claude/scripts/auto-pipeline.sh --resume <slug> [--stop-at-verify | --full | --to-pr]
 #   bash .claude/scripts/auto-pipeline.sh --status
 #   bash .claude/scripts/auto-pipeline.sh --cleanup <slug>
@@ -21,6 +21,7 @@
 #   --full            also move the plan to .plans/done/ and make one commit; nothing is pushed
 #   --to-pr           also merge the base branch, push auto/<slug> and open a DRAFT PR
 #   (no mode flag)    asks in a terminal [default: stop at verify]
+#   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
@@ -89,7 +90,7 @@ add_dir_args() {
   return 0
 }
 
-usage() { sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -543,10 +544,19 @@ if [ "${1:-}" = "--status" ]; then
              | unique_by(.slug) | .[]
              | [.slug, .state, (.shippedCommit // "-")] | @tsv')" || true
   if [ -z "$states" ]; then
-    echo "Could not get the run states from plan-lanes.mjs. Raw report status lines:"
+    # without plan-lanes, a run whose plan is in .plans/done/ on the last fetched
+    # origin/<base> has landed; any other run shows its report status line
+    echo "Could not get the run states from plan-lanes.mjs. State from the reports and origin/$BASE_BRANCH:"
     for r in "$RUNS_DIR"/*.md; do
-      case "$r" in *-pr-body.md|*-pr-body-live.md|*-ticket-D[0-9]*.md) continue ;; esac
-      printf '%-55s %s\n' "$(basename "$r" .md)" "$(report_status "$r" | cut -c1-70)"
+      case "$r" in *-pr-body.md|*-pr-body-live.md|*-test-review.md|*-ticket-D[0-9]*.md) continue ;; esac
+      slug="$(basename "$r" .md)"
+      if git -C "$REPO" cat-file -e "origin/$BASE_BRANCH:.plans/done/$slug.md" 2>/dev/null; then
+        landed="$(git -C "$REPO" log -1 --format=%h "origin/$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
+        note="landed in ${landed:-origin/$BASE_BRANCH}$([ -d "$(existing_worktree "$slug")" ] && echo ' — needs --cleanup' || true)"
+      else
+        note="$(report_status "$r" | cut -c1-70)"
+      fi
+      printf '%-55s %s\n' "$slug" "$note"
     done
     exit 1
   fi
@@ -671,12 +681,14 @@ fi
 
 # --- launch -------------------------------------------------------------------
 STOP_AFTER=""
+TRUST_WT="ask"
 PLANS=()
 for arg in "$@"; do
   case "$arg" in
     --stop-at-verify) STOP_AFTER="verify" ;;
     --full) STOP_AFTER="commit" ;;
     --to-pr) STOP_AFTER="pr" ;;
+    --trust-worktree) TRUST_WT="yes" ;;
     -h|--help) usage ;;
     *) PLANS+=("$arg") ;;
   esac
@@ -695,14 +707,17 @@ if [ -z "$STOP_AFTER" ]; then
 fi
 echo "Mode: $(mode_label "$STOP_AFTER")"
 
-# each worktree is a new path Claude Code treats as untrusted — ask once per invocation
-TRUST_WT="no"
-if [ -t 0 ]; then
-  printf 'Trust the new worktree(s) in ~/.claude.json so the headless run can use your allowlist? [Y/n] '
-  read -r tans
-  case "$tans" in n|N|no|NO) TRUST_WT="no" ;; *) TRUST_WT="yes" ;; esac
-else
-  echo "Note: no terminal to ask about worktree trust — rules come from --allowedTools only."
+# each worktree is a new path Claude Code treats as untrusted — ask once per invocation,
+# unless --trust-worktree already said yes
+if [ "$TRUST_WT" = "ask" ]; then
+  if [ -t 0 ]; then
+    printf 'Trust the new worktree(s) in ~/.claude.json so the headless run can use your allowlist? [Y/n] '
+    read -r tans
+    case "$tans" in n|N|no|NO) TRUST_WT="no" ;; *) TRUST_WT="yes" ;; esac
+  else
+    echo "Note: no terminal to ask about worktree trust — rules come from --allowedTools only."
+    TRUST_WT="no"
+  fi
 fi
 if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
   cp "$HOME/.claude.json" "$HOME/.claude.json.bak-auto-pipeline"

@@ -44,6 +44,13 @@ command -v jq >/dev/null     || { echo "jq not found on PATH" >&2; exit 1; }
 [ -n "$PLAN" ] || { echo "usage: run-skill.sh <skill> <plan file> [--dry-run]" >&2; exit 2; }
 [ -f "$PLAN" ] || { echo "plan file not found: $PLAN" >&2; exit 1; }
 
+# an untrusted workspace ignores .claude/settings.json; the rules below still arrive
+# through --allowedTools, so this is a warning, not a stop
+if [ "$DRY_RUN" = false ] && [ "$(jq -r --arg p "$REPO" '.projects[$p].hasTrustDialogAccepted // false' "$HOME/.claude.json" 2>/dev/null)" != "true" ]; then
+  echo "WARNING: $REPO is not trusted in ~/.claude.json — the run uses --allowedTools; .claude/settings.json may be ignored." >&2
+  echo "         To trust it: run 'claude' once in $REPO and accept the trust dialog." >&2
+fi
+
 # --- EDIT 2: rules this run needs beyond the repo's own settings -------------
 # Keep it to what the run writes; put everything reusable in .claude/settings.json
 # so interactive sessions get it too. Never add push or PR rules here.

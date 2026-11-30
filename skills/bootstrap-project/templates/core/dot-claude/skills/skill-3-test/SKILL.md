@@ -53,11 +53,25 @@ Run only the tests in scope. Never the full suite inside a loop. Each loop below
 
 **Check that a scoped run ran only the scoped files.** Read the file list or the file count in the output. A wrong pattern can silently run every file, or none: 0 tests ran is a failure of the command, not a pass.
 
+### Sort each failure by layer
+
+Every failure in this skill (a scoped loop or the evidence gate) gets one layer before you fix anything. Write the layer next to the failure in the summary.
+
+| Layer | Sign | Action |
+| --- | --- | --- |
+| Test | A wrong assertion, selector, mock or wait in the test code; the expectation differs from the plan or the contract | Fix the test code, then run that test again. Never change an expected value that the plan, a contract or a hard rule gives |
+| Test data | A missing or wrong fixture, seed, factory or account; data that another test made; a leftover from a failed run | Fix the fixture or the setup, then run again |
+| Frontend | The screen or client code is wrong while the data it gets is right | In the plan's scope: fix the code. Outside it: keep the test failing and record a defect with the expected result, its source and the file:line |
+| Backend | The server, API or data code gives a wrong answer (status, field, scope) | In the plan's scope: fix the code. Outside it: keep the test failing and record a defect with the expected result, its source and the file:line |
+| Environment | A service that is down, a port in use, a missing env value, a rate limit, a crash with a signal | Fix the cause (start the service, set the value), then run again. Never add a pause or a retry to the test code |
+
+- **A failure in a file this change did not touch is a regression from this change until you show otherwise.** First check the shared code, fixtures and helpers that the change touched. Call it "not from this change" only with evidence, for example the same failure on `@@BASE_BRANCH@@` without the change.
+
 ### 2a — Unit tests
 
 1. Run the scoped command (AGENTS.md, **Commands**, "Test (one file)") with the test files in scope. If that row is "not available yet", run "Test (full)" once and treat it as the scoped run; say so in the summary.
 2. All pass → 2b.
-3. A failure → read every failure from the output of that run (do not run it again to find them). Read the test and the code it tests. Decide where the defect is. Fix the code, unless the test expectation is wrong. Run the same command again.
+3. A failure → read every failure from the output of that run (do not run it again to find them). Read the test and the code it tests. Sort it by layer (the table above) and do the action of that layer. Run the same command again.
 
 ### 2b — End-to-end tests
 
@@ -139,7 +153,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 **No claim without a fresh run.**
 
 1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **@@PLAN_TESTS@@** section lists end-to-end tests, the plan's **@@PLAN_VERIFY@@** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such.
-2. Read every failure from that output; do not run the suite again to find them. Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
+2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
    2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
 3. Read the result counts per command: passed, failed, skipped. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0.
 4. Only then report. A skipped test is not a pass. Results from an earlier run do not count.
@@ -165,6 +179,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 - **Lint:** the exit code, errors and warnings per command, or "not available yet".
 - **Tests written:** one line each, with what it proves.
 - **Fixes made:** file and what changed.
+- **Failures by layer:** each failure with its layer (test, test data, frontend, backend, environment) and the action taken, or "None".
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 - **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, other repo, outside the plan), test data made (accounts, tenants, records), and the before/after pairs taken for each ticket ("<k> of <n> tickets have a pair"). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
