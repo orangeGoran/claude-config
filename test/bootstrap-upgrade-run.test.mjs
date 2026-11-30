@@ -14,7 +14,7 @@ const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const SKILL_FILE = '.claude/skills/skill-3-test/SKILL.md';
 const PROJECT_LINE = 'Acme project line: keep the acme fixtures small.';
-const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question } = await import(SCRIPT);
+const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, repoChecks, checkTail, compareChecks } = await import(SCRIPT);
 
 // the fake claude: reads task.json, writes merged/<n> and decisions.json. FAKE_MODE picks a
 // bad output for one test. It logs its argv, its cwd and the files of its folder.
@@ -34,6 +34,7 @@ const files = task.changed.map((c) => {
     if (mode === 'placeholder') text += '@@LINT_CMD@@\\n';
     if (mode === 'hunk') text += '@@ -1,3 +1,4 @@\\n';
     if (mode === 'no-bare') text = text.replace(/bare/gi, 'plain');
+    if (mode === 'merge-same') text = fs.readFileSync(c.current, 'utf8');
     fs.writeFileSync(c.merged, text);
     if (mode === 'symlink-file') { fs.unlinkSync(c.merged); fs.symlinkSync(path.resolve(c.current), c.merged); }
   }
@@ -93,15 +94,38 @@ if (a[0] === 'pr' && a[1] === 'view') {
 process.exit(0);
 `;
 
-// the fake pnpm (the example answers install with pnpm): logs its argv and cwd, and makes
-// .husky/_/h.sh like a husky prepare script. A file fail-install in FAKE_DIR makes it fail.
+// the fake pnpm (the example answers install with pnpm and check with pnpm lint:check and pnpm typecheck):
+// logs its argv and cwd. install makes .husky/_/h.sh like a husky prepare script; a file fail-install
+// in FAKE_DIR makes it fail. lint:check passes, or does what the file lint-mode in FAKE_DIR says:
+// after (fails only after the apply: the merged skill file has the fake merge line), always (fails
+// with the same output each time), more (fails, with more output after the apply), head (fails; after
+// the apply one more error comes before the same last 45 lines), sleep-after
+// (after the apply it starts a child process and waits; the child writes its pid to sleeper.pid).
 const FAKE_PNPM = `#!/usr/bin/env node
-const fs = require('fs'), path = require('path');
-const dir = process.env.FAKE_DIR;
-fs.appendFileSync(path.join(dir, 'pnpm.log'), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
-if (fs.existsSync(path.join(dir, 'fail-install'))) { process.stderr.write('ERR_PNPM_FAKE install failed'); process.exit(1); }
-fs.mkdirSync('.husky/_', { recursive: true });
-fs.writeFileSync('.husky/_/h.sh', 'true\\n');
+const fs = require('fs'), path = require('path'), cp = require('child_process');
+const dir = process.env.FAKE_DIR, a = process.argv.slice(2);
+fs.appendFileSync(path.join(dir, 'pnpm.log'), JSON.stringify({ argv: a, cwd: process.cwd() }) + '\\n');
+if (a[0] === 'install') {
+  if (fs.existsSync(path.join(dir, 'fail-install'))) { process.stderr.write('ERR_PNPM_FAKE install failed'); process.exit(1); }
+  fs.mkdirSync('.husky/_', { recursive: true });
+  fs.writeFileSync('.husky/_/h.sh', 'true\\n');
+  process.exit(0);
+}
+// FAKE_STATUS: the run status file; each check writes the step that the status names while it runs
+if (process.env.FAKE_STATUS) fs.appendFileSync(path.join(dir, 'steps.log'), JSON.parse(fs.readFileSync(process.env.FAKE_STATUS, 'utf8')).step + '\\n');
+if (a[0] !== 'lint:check') process.exit(0);
+const mode = fs.existsSync(path.join(dir, 'lint-mode')) ? fs.readFileSync(path.join(dir, 'lint-mode'), 'utf8').trim() : 'pass';
+const applied = fs.readFileSync(${JSON.stringify(SKILL_FILE)}, 'utf8').includes('Fake merge line.');
+const fail = (lines) => { console.error(lines.join('\\n')); process.exit(1); };
+const err = (n) => process.cwd() + '/src/acme-' + n + '.mjs: 3:1 error  "process" is not defined  no-undef (home ' + require('os').homedir() + ')';
+if (mode === 'after' && applied) fail([err(1), err(2), '2 problems (2 errors)']);
+if (mode === 'always') fail([err(1), '1 problem (1 error)']);
+if (mode === 'head') fail([...(applied ? [err('head')] : []), ...Array.from({ length: 45 }, (_, i) => 'same line ' + i)]);
+if (mode === 'more') fail(applied ? [err(1), err(2), err(3), '3 problems (3 errors)'] : [err(1), '1 problem (1 error)']);
+if (mode === 'sleep-after' && applied) {
+  const c = cp.spawn(process.execPath, ['-e', "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)", path.join(dir, 'sleeper.pid')], { stdio: 'inherit' });
+  setInterval(() => {}, 1000);
+} else process.exit(0);
 `;
 
 /**
@@ -384,6 +408,30 @@ test('the PR body shows the impact lists and the grouped questions with the reco
   assert.ok(body.indexOf('## Questions for the owner') < body.indexOf('Per-file decisions'), 'the file table comes after the questions');
 });
 
+// one repo check result, as repoChecks() gives it
+const chk = (id, over = {}) => ({ id, cmd: `pnpm ${id}`, ran: true, started: true, ok: true, timedOut: false, tail: '', digest: 'd0', note: null, ...over });
+
+test('compareChecks: a check that could not start before, or has no run before, and fails after is a new failure', () => {
+  const failed = chk('lintCheck', { ok: false, tail: 'error', digest: 'd1' });
+  assert.deepEqual(compareChecks([chk('lintCheck', { started: false, ok: false, note: 'pnpm is not on PATH' })], [failed]).newFailing.map((c) => c.id), ['lintCheck']);
+  assert.deepEqual(compareChecks([], [failed]).newFailing.map((c) => c.id), ['lintCheck'], 'no run before the apply');
+  const cmp = compareChecks([chk('lintCheck', { ok: false, tail: 'error', digest: 'd1' })], [failed]);
+  assert.deepEqual([cmp.newFailing.length, cmp.alreadyFailing.length, cmp.alreadyFailing[0].changed], [0, 1, false]);
+});
+
+test('the PR body with two broken checks: the plural TLDR line, both ids in the checkbox, and a fence longer than the backticks in the output', () => {
+  const before = [chk('lintCheck'), chk('typecheck')];
+  const after = [chk('lintCheck', { ok: false, tail: 'a ``` fence in the output' }), chk('typecheck', { ok: false, tail: 'TS2304' })];
+  const body = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], decisions: { files: [], templateUpdates: [], questions: [] }, alreadyFailing: [],
+    checks: { before, after } });
+  assert.match(body, /\*\*2 checks of this repo fail after the upgrade\*\* and did not fail before it: do not merge until they pass\./);
+  assert.match(body, /- \[ \] Fix the failing checks before the merge: `lintCheck`, `typecheck`/);
+  assert.match(body, /1 question for you below\./);
+  assert.match(body, /\n````\na ``` fence in the output\n````\n/, 'the fence is one backtick longer than the longest run in the output');
+  const none = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], decisions: { files: [], templateUpdates: [], questions: [] }, alreadyFailing: [] });
+  assert.ok(!none.includes('The checks of this repo') && !none.includes('## ❌'), 'no checks given: no check lines');
+});
+
 test('question() keeps a string, shapes an object, and turns an object with one option into a string', () => {
   assert.equal(question('  Keep it?  '), 'Keep it?');
   assert.equal(question(''), null);
@@ -435,6 +483,42 @@ test('nothing staged: a keep of the only changed file ends with "same" and no co
     assert.equal(status(t).state, 'same');
     assert.equal(status(t).error, null);
     assert.ok(!existsSync(n.body), 'no commit, so no body');
+    assert.deepEqual(pnpmLog(t), [], 'an apply that writes nothing runs no install and no check');
+    noLeftover(t, n);
+  } finally { done(t); }
+});
+
+test('a keep of every file with bootstrap.json in another layout runs the checks before the apply too', () => {
+  const t = setup({ change: false });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    // render.mjs --apply writes bootstrap.json with 2 spaces: 4 spaces make the apply write it
+    const pf = path.join(t.repo, '.claude', 'bootstrap.json');
+    writeFileSync(pf, JSON.stringify(JSON.parse(read(pf)), null, 4) + '\n');
+    commitPush(t, 'acme: a project line, bootstrap.json with 4 spaces');
+    touch(t, 'lint-mode', 'always');
+    const n = names(t);
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'keep-all' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+    const body = read(n.body);
+    assert.ok(!body.includes('## ❌'), 'a check that failed before is not new');
+    assert.match(body, /- `lintCheck` \(`pnpm lint:check`\): already failing before the upgrade/);
+  } finally { done(t); }
+});
+
+test('nothing staged: a merge whose text equals the repo file runs no install and no check', () => {
+  const t = setup({ change: false });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    commitPush(t, 'acme: a project line');
+    const n = names(t);
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'merge-same' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(claudeLog(t)[0].decided, [[SKILL_FILE, 'merge']]);
+    assert.equal(status(t).state, 'same');
+    assert.deepEqual(pnpmLog(t), [], 'a merge that changes nothing runs no install and no check');
     noLeftover(t, n);
   } finally { done(t); }
 });
@@ -526,6 +610,145 @@ test('a check that already failed before the upgrade goes into the PR body and d
     assert.match(read(n.body), /Already failing before the upgrade: .*`bare-commands`/);
     assert.match(read(n.body), /- \[ \] The verify check `bare-commands` already failed/);
   } finally { done(t); }
+});
+
+test('a lint check that fails only after the apply goes to the top of the PR body, and the PR still opens', () => {
+  const t = setup();
+  try {
+    touch(t, 'lint-mode', 'after');
+    const n = names(t);
+    const r = up(t);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'pr');
+    const body = read(path.join(t.dir, 'created-body.md'));
+    const top = body.indexOf('## ❌ Checks that fail after the upgrade');
+    assert.ok(top > body.indexOf('## TLDR') && top < body.indexOf('## ⚠️ What changes'), 'the section is right after the TLDR');
+    assert.match(body, /\*\*A check of this repo fails after the upgrade\*\*/);
+    assert.match(body, /`lintCheck` \(`pnpm lint:check`\) did not fail before the upgrade and fails after it\. The last lines/);
+    assert.match(body, /<worktree>\/src\/acme-2\.mjs: 3:1 error {2}"process" is not defined {2}no-undef \(home <home>\)/);
+    assert.match(body, /- \[ \] Fix the failing checks before the merge: `lintCheck`/);
+    assert.match(body, /2 questions for you below\./, 'the TLDR counts the checkbox');
+    assert.match(body, /- `lintCheck` \(`pnpm lint:check`\): fails after the upgrade \(see the top/);
+    assert.match(body, /- `typecheck` \(`pnpm typecheck`\): passes after the upgrade\./);
+    assert.ok(!body.includes(t.dir) && !body.includes(n.wt), 'no local path in the body');
+  } finally { done(t); }
+});
+
+test('a lint check that fails before and after the apply is "already failing", with its new output when it differs', () => {
+  for (const [mode, changedOut] of [['always', false], ['more', true], ['head', true]]) {
+    const t = setup();
+    try {
+      touch(t, 'lint-mode', mode);
+      const n = names(t);
+      const r = up(t, ['--no-push']);
+      assert.equal(r.status, 0, r.stderr);
+      const body = read(n.body);
+      assert.ok(!body.includes('## ❌'), `${mode}: no ❌ section`);
+      assert.ok(!body.includes('Fix the failing checks'), `${mode}: no checkbox`);
+      assert.match(body, /- `lintCheck` \(`pnpm lint:check`\): already failing before the upgrade/);
+      if (changedOut) {
+        // head: the tail is the same, the new error is above it; the compare still sees it
+        assert.match(body, /its output after the upgrade differs \(below\)/, `${mode}: the output differs`);
+        if (mode === 'more') assert.match(body, /<summary>Output of `lintCheck` after the upgrade[^]*acme-3\.mjs[^]*3 problems \(3 errors\)[^]*<\/details>/);
+      } else {
+        assert.match(body, /with the same output after it\./);
+        assert.ok(!body.includes('<summary>Output of'), 'the same output is not shown again');
+      }
+    } finally { done(t); }
+  }
+});
+
+test('a check command that is not on PATH "could not start", with no ❌ section', () => {
+  const t = setup({ edit: (p) => { p.git.base = 'main'; p.stack.commands.lintCheck = 'acme-missing-lint check'; return p; } });
+  try {
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    const body = read(n.body);
+    assert.match(body, /- `lintCheck` \(`acme-missing-lint check`\): could not start \(acme-missing-lint is not on PATH\)\. This is not a failure of the upgrade\./);
+    assert.ok(!body.includes('## ❌'));
+  } finally { done(t); }
+});
+
+test('empty lintCheck and typecheck: no check runs, and Verify says so', () => {
+  const t = setup({ edit: (p) => { p.git.base = 'main'; p.stack.commands.lintCheck = ''; p.stack.commands.typecheck = ''; return p; } });
+  try {
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(checkCalls(t), []);
+    assert.equal(installs(t).length, 1);
+    const body = read(n.body);
+    assert.match(body, /- lintCheck: skipped \(no command\)\.\n- typecheck: skipped \(no command\)\./);
+  } finally { done(t); }
+});
+
+test('a check that times out is a failure with "timed out", and its child process stops too', () => {
+  const t = setup();
+  try {
+    touch(t, 'lint-mode', 'sleep-after');
+    const n = names(t);
+    const r = up(t, ['--no-push'], { BOOTSTRAP_UPGRADE_CHECK_TIMEOUT_MS: '2000' });
+    assert.equal(r.status, 0, r.stderr);
+    const body = read(n.body);
+    assert.match(body, /`lintCheck` \(`pnpm lint:check`\) did not fail before the upgrade and fails after it \(timed out\)/);
+    assert.match(body, /- \[ \] Fix the failing checks before the merge: `lintCheck`/);
+    const pid = Number(read(path.join(t.dir, 'sleeper.pid')));
+    assert.ok(pid > 0, 'the child process started');
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the timeout stopped the whole process group');
+  } finally { done(t); }
+});
+
+test('repoChecks skips an empty command and a command with a <file> placeholder, with no process', async () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-checks-')));
+  try {
+    const res = await repoChecks(dir, { stack: { commands: { lintCheck: 'pnpm exec eslint <file>', typecheck: '  ' } } });
+    assert.deepEqual(res.map((c) => [c.id, c.ran, c.note]), [['lintCheck', false, 'the command has a placeholder'], ['typecheck', false, 'no command']]);
+    assert.equal(checkTail(`${dir}/a.mjs: bad\n${os.homedir()}/x token=sk-test-0000`, dir), '<worktree>/a.mjs: bad\n<home>/x token=<redacted>');
+    assert.equal(checkTail(Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join('\n'), dir).split('\n')[0], 'line 11', 'the last 40 lines');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('checkTail redacts env secret names and token forms that redactText misses, and cuts one long line', () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-checks-')));
+  try {
+    const fake = 'ghp_' + 'A'.repeat(36);
+    assert.equal(checkTail(`GITHUB_TOKEN=abc123\nnpm_config_secret: s3cr3t\nauth ${fake} sk-test-${'0'.repeat(16)}`, dir),
+      'GITHUB_TOKEN=<redacted>\nnpm_config_secret: <redacted>\nauth <redacted> <redacted>');
+    // quoted field names, as a JSON or YAML reporter prints them
+    assert.equal(checkTail(`{"password":"example-value","api_key": "k-0000","user":"ana"}\n'clientSecret': 'abc def'`, dir),
+      `{"password":"<redacted>","api_key": "<redacted>","user":"ana"}\n'clientSecret': '<redacted>'`);
+    const t0 = Date.now();
+    const long = checkTail('x'.repeat(1024 * 1024), dir);
+    assert.ok(Date.now() - t0 < 2000, 'one 1 MB line does not stall the redaction');
+    assert.equal(long.length, 4001, 'at most 4000 characters, after a "…"');
+    assert.ok(long.startsWith('…'));
+    // the window cut halves a secret, and a long redacted value makes the rest short: the half secret does not stay
+    const half = checkTail(`x${'y'.repeat(2000)}cret-value-0000\npassword=${'z'.repeat(7000)}\nend`, dir);
+    assert.ok(!half.includes('cret-value'), 'the cut first line is dropped');
+    assert.match(half, /^password=<redacted>\nend$/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('repoChecks does not wait for a process that left the group and holds the output pipe', async () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-checks-')));
+  const pidFile = path.join(dir, 'daemon.pid');
+  try {
+    // the check starts a daemon in a new session (detached) that keeps stdout, then exits 0
+    writeFileSync(path.join(dir, 'check.js'), `const cp = require('child_process');
+cp.spawn(process.execPath, ['-e', "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)", ${JSON.stringify(pidFile)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref();
+console.log('checked');
+`);
+    const t0 = Date.now();
+    const [c] = await repoChecks(dir, { stack: { commands: { lintCheck: `${process.execPath} check.js`, typecheck: '' } } });
+    assert.ok(Date.now() - t0 < 30000, 'the run went on after the grace time');
+    assert.equal(c.ok, true);
+    assert.equal(c.timedOut, false);
+    assert.match(c.tail, /checked/);
+  } finally {
+    try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a session that writes into the worktree fails the run', () => {
@@ -667,19 +890,23 @@ const addHuskyHook = (t) => {
   t.g(t.repo, 'config', 'core.hooksPath', '.husky');
 };
 const pnpmLog = (t) => read(path.join(t.dir, 'pnpm.log')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const installs = (t) => pnpmLog(t).filter((c) => c.argv[0] === 'install');
+const checkCalls = (t) => pnpmLog(t).filter((c) => c.argv[0] !== 'install').map((c) => c.argv.join(' '));
 
-test('the install step runs in the worktree before the commit, so a husky hook finds its files', () => {
+test('the install step runs in the worktree before the checks and the commit, so a husky hook finds its files', () => {
   const t = setup();
   try {
     addHuskyHook(t);
     const n = names(t);
-    const r = up(t, ['--no-push']);
+    const r = up(t, ['--no-push'], { FAKE_STATUS: path.join(runs(t), 'bootstrap-upgrade.json') });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(status(t).state, 'committed');
+    assert.deepEqual(read(path.join(t.dir, 'steps.log')).split('\n').filter(Boolean), ['checks', 'checks', 'checks', 'checks'],
+      'the status names the step checks while each check runs');
     const calls = pnpmLog(t);
-    assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0].argv, ['install', '--prefer-offline']);
-    assert.equal(realpathSync(calls[0].cwd), realpathSync(n.wt));
+    assert.deepEqual(calls.map((c) => c.argv.join(' ')),
+      ['install --prefer-offline', 'lint:check', 'typecheck', 'lint:check', 'typecheck'], 'one install, then the checks before and after the apply');
+    for (const c of calls) assert.equal(realpathSync(c.cwd), realpathSync(n.wt));
     assert.ok(!existsSync(path.join(t.repo, '.husky/_')), 'the main checkout is not installed');
   } finally { done(t); }
 });
@@ -699,6 +926,7 @@ test('a failed install step fails the run at step install with the tool output, 
     assert.match(report, /- \*\*Result\*\*: failed at step `install`: .*ERR_PNPM_FAKE/);
     assert.ok(report.includes(resumeCommand(s.session.runDir, s.session.id)), 'a failed run can be continued too');
     noLeftover(t, n);
+    assert.deepEqual(checkCalls(t), [], 'the install fails before the first check');
     unlinkSync(path.join(t.dir, 'fail-install'));
     const r = up(t, ['--no-push']);
     assert.equal(r.status, 0, r.stderr);
@@ -723,7 +951,8 @@ test('no installCmd or no manifest: the install step is skipped', () => {
       const r = up(t, ['--no-push']);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(status(t).state, 'committed');
-      assert.equal(pnpmLog(t).length, 0);
+      assert.equal(installs(t).length, 0);
+      assert.equal(checkCalls(t).length, 4, 'the checks still run with no install');
     } finally { done(t); }
   }
 });
@@ -752,9 +981,11 @@ test('a retry after a failed PR create does not push again and opens the PR with
     const first = status(t).session;
     assert.ok(!status(t).error.startsWith(status(t).runDir), 'only a failure before the commit names the run folder');
     const before = pushes(t);
+    const pnpmCalls = pnpmLog(t).length;
     const r = up(t);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(pushes(t), before, 'no second push');
+    assert.equal(pnpmLog(t).length, pnpmCalls, 'a retry runs no install and no check again');
     assert.deepEqual(status(t).session, first, 'a retry with no Claude session keeps the earlier session');
     assert.ok(read(path.join(runs(t), `bootstrap-upgrade-${n.hash}.md`)).includes(resumeCommand(first.runDir, first.id)));
     assert.equal(ghLog(t).split('\n').filter((l) => l.startsWith('pr create')).length, 2, 'one failed and one good pr create');

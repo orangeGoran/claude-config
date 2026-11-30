@@ -13,8 +13,11 @@
 //            folder as numbered files, and run a headless Claude session there:
 //            /bootstrap-project --upgrade --unattended <run folder>/task.json
 //   apply    check decisions.json, write the new, replaced and merged files into the worktree
-//   verify   verify.mjs before and after the apply; a check that newly fails fails the run
-//   install  stack.installCmd in the worktree (when set and the manifest exists), so the hooks find their tools
+//   verify   verify.mjs before (after the install) and after the apply; a check that newly fails fails the run
+//   install  stack.installCmd in the worktree (when set and the manifest exists), so the checks and the hooks
+//            find their tools; it runs before the apply, and only when the apply can write a file
+//   checks   the repo's own lint check and type check (stack.commands.lintCheck, .typecheck) before and
+//            after the apply; a check that newly fails goes to the top of the PR body, not into an error
 //   commit   one commit (the project's git hooks run)
 //   push, pr push the branch and open a draft PR (skipped with --no-push)
 //
@@ -34,7 +37,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, openSync, writeSync, closeSync,
   copyFileSync, chmodSync, lstatSync, readdirSync, rmSync, unlinkSync, realpathSync } from 'node:fs';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isExecutable, moduleOn, baseBranch } from './render.mjs';
@@ -347,8 +350,29 @@ function runClaude(repo, runDir, hash) {
 
 const cell = (xs) => (Array.isArray(xs) ? xs : [xs]).map((x) => redactText(x).replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')).join('; ') || '—';
 
-/** Builds the PR body. The text that Claude wrote goes through redactText(). */
-export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null }) {
+/** Puts a check output into a code fence that is longer than any run of backticks in it. */
+const fenced = (text) => {
+  const fence = '`'.repeat(Math.max(3, ...(String(text).match(/`+/g) || []).map((m) => m.length + 1)));
+  return [fence, text || '(no output)', fence];
+};
+
+/** One Verify line for a repo check after the apply (an item of compareChecks()). */
+const checkLine = (c, kind) => {
+  const name = `\`${c.id}\` (\`${redactText(c.cmd).replace(/`/g, "'")}\`)`;
+  if (kind === 'skipped') return `- ${c.id}: skipped (${c.note}).`;
+  if (kind === 'couldNotStart') return `- ${name}: could not start (${c.note}). This is not a failure of the upgrade.`;
+  if (kind === 'passed') return `- ${name}: passes after the upgrade.`;
+  if (kind === 'alreadyFailing') return `- ${name}: already failing before the upgrade${c.changed ? '; its output after the upgrade differs (below)' : ', with the same output after it'}.`;
+  return `- ${name}: fails after the upgrade${c.timedOut ? ' (timed out)' : ''} (see the top of this PR).`;
+};
+
+/**
+ * Builds the PR body. The text that Claude wrote goes through redactText(). `checks` is
+ * `{ before, after }` from repoChecks(), or null when the run did not run the repo checks.
+ */
+export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null, checks: checkRuns = null }) {
+  const cmp = checkRuns ? compareChecks(checkRuns.before, checkRuns.after) : null;
+  const broken = cmp ? cmp.newFailing : [];
   const dec = new Map(decisions.files.map((f) => [f.path, f]));
   const count = (d) => decisions.files.filter((f) => f.decision === d).length;
   const newFiles = files.filter((f) => f.status === 'new' || f.status === 'merge');
@@ -362,6 +386,7 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   const config = configFiles.flatMap((f) => f.diff.map((d) => ({ path: f.path, line: redactText(d).replace(/`/g, "'") })));
   const grouped = decisions.questions.filter((q) => q && typeof q === 'object');
   const checks = [
+    ...(broken.length ? [`Fix the failing checks before the merge: ${broken.map((c) => `\`${c.id}\``).join(', ')} (see the top of this PR).`] : []),
     ...decisions.questions.filter((q) => typeof q === 'string').map(flat),
     ...orphans.map((f) => `Not deleted: \`${f.path}\` (${f.note || 'its module is off'}). Delete it by hand, or keep it?`),
     ...alreadyFailing.map((id) => `The verify check \`${id}\` already failed before the upgrade: fix it in a follow-up?`),
@@ -372,7 +397,15 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   const nQ = grouped.length + checks.length;
   const L = [bodyMark(hash), '', '## TLDR', '',
     `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}`, '',
+    ...(broken.length ? [`**${broken.length === 1 ? 'A check of this repo fails' : `${broken.length} checks of this repo fail`} after the upgrade** and did not fail before it: do not merge until ${broken.length === 1 ? 'it passes' : 'they pass'}.`, ''] : []),
     ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
+  if (broken.length) {
+    L.push('## ❌ Checks that fail after the upgrade', '');
+    for (const c of broken) {
+      L.push(`\`${c.id}\` (\`${redactText(c.cmd).replace(/`/g, "'")}\`) did not fail before the upgrade and fails after it${c.timedOut ? ' (timed out)' : ''}. The last lines of its output:`, '',
+        ...fenced(c.tail), '');
+    }
+  }
   L.push('## ⚠️ What changes in your current setup', '', ...bullets(impact.changes));
   // the setup changes always show ("None." is news too); the other lists only when they have items
   for (const [head, xs] of [['## ✨ New behaviour', impact.added], ['## ✋ Left out on purpose', impact.leftOut], ['## 🛠️ Fixed without asking', impact.fixed]])
@@ -397,6 +430,15 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   L.push('', '## Verify', '', alreadyFailing.length
     ? `\`verify.mjs\`: no check fails because of the upgrade. Already failing before the upgrade: ${alreadyFailing.map((i) => `\`${i}\``).join(', ')}.`
     : '`verify.mjs`: every required check passes.');
+  if (cmp) {
+    L.push('', 'The checks of this repo, before and after the apply:', '');
+    for (const kind of ['newFailing', 'alreadyFailing', 'couldNotStart', 'passed', 'skipped'])
+      for (const c of cmp[kind]) L.push(checkLine(c, kind));
+    for (const c of cmp.alreadyFailing.filter((x) => x.changed)) {
+      L.push('', `<details><summary>Output of \`${c.id}\` after the upgrade (it differs from the output before)</summary>`, '',
+        ...fenced(c.tail), '', '</details>');
+    }
+  }
   L.push('', '## After the merge', '',
     `Run \`bash .claude/scripts/auto-pipeline.sh --cleanup ${slug}\`; when it cannot delete the branch after a squash merge, run \`git branch -D auto/${slug}\`.`);
   L.push('', '## Reference', '');
@@ -441,7 +483,123 @@ export function installDeps(repo, wt, params) {
   if (r.status !== 0) throw new Error(`the install step \`${argv.join(' ')}\` failed: ${(r.stderr || r.stdout || 'timed out').trim().split('\n').slice(-5).join(' ')}`);
 }
 
-/** Steps 4–10: render, Claude, apply, verify, install, commit. Gives the exit code. */
+/** The repo checks that the upgrade run starts, in this order. Only check commands: `stack.commands.lint` fixes files. */
+export const REPO_CHECKS = ['lintCheck', 'typecheck'];
+const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
+const CHECK_TAIL_LINES = 40;
+// one long line (a JSON reporter, a minified stack) must not push the PR body over GitHub's 65536 characters
+const CHECK_TAIL_CHARS = 4000;
+const CHECK_OUTPUT_MAX = 1024 * 1024;
+
+/**
+ * Gives the last 40 lines (at most 4000 characters) of a check output with no local paths and no secrets:
+ * the worktree path (also its realpathSync() form) becomes `<worktree>`, the home folder becomes `<home>`,
+ * then redactText() and the secret names and token forms that it does not catch (`GITHUB_TOKEN=…`, `"password": "…"`, `ghp_…`, `sk-…`).
+ */
+export function checkTail(text, wt) {
+  let s = String(text ?? '');
+  let real = wt;
+  try { real = realpathSync(wt); } catch {}
+  // the longest path first: the worktree usually lies in the home folder
+  const swaps = [[wt, '<worktree>'], [real, '<worktree>'], [os.homedir(), '<home>']]
+    .filter(([p]) => p && p !== '/').sort((a, b) => b[0].length - a[0].length);
+  for (const [p, to] of swaps) s = s.split(p).join(to);
+  // a window of twice the limit before the redaction: the patterns of redactText() take square time on one
+  // long line, and the second cut below drops the start of the window, where a secret may be cut in half
+  const lines = s.replace(/\s+$/, '').split('\n').slice(-CHECK_TAIL_LINES).join('\n');
+  let win = lines.slice(-2 * CHECK_TAIL_CHARS);
+  // a window cut can leave half a secret at its start, which no pattern catches, and the redaction can make the
+  // text short enough that the cut below keeps it: drop the cut first line, or on one long line the first two words
+  if (win.length < lines.length) win = win.includes('\n') ? win.replace(/^[^\n]*\n/, '') : win.replace(/^\S*\s+\S*/, '');
+  const tail = redactText(win)
+    // a quoted field name, as in JSON or YAML output: "password": "…", 'api_key': '…'
+    .replace(/(["'])([\w.-]*(?:token|key|secret|password|passwd)[\w.-]*)\1(\s*[:=]\s*)(["'])(?:(?!\4)[^\n])*\4/gi, '$1$2$1$3$4<redacted>$4')
+    .replace(/\b([A-Za-z0-9]+_)*(TOKEN|KEY|SECRET|PASSWORD|PASSWD)(_[A-Za-z0-9]+)*([=:] *)(?!<redacted>)\S+/gi, (m, _a, _b, _c, sep) => m.slice(0, m.indexOf(sep) + sep.length) + '<redacted>')
+    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16})\b/g, '<redacted>');
+  // cut after the redaction, so that a cut never leaves half a secret that the patterns miss
+  return tail.length > CHECK_TAIL_CHARS ? `…${tail.slice(-CHECK_TAIL_CHARS)}` : tail;
+}
+
+/** The time that a check gets to close its output after its process stopped (a process outside the group can hold the pipe). */
+const CHECK_CLOSE_GRACE_MS = 5000;
+
+/** Runs one check command in its own process group and gives `{ started, ok, timedOut, output, error }`. A timeout kills the whole group. */
+function runCheck(argv, wt, timeoutMs) {
+  return new Promise((resolve) => {
+    let output = '', timedOut = false, done = false, exitCode = null, grace = null;
+    const keep = (b) => { output = (output + b).slice(-CHECK_OUTPUT_MAX); };
+    let child;
+    // spawn() throws (no 'error' event) for some exec errors, such as ENOEXEC or ENOTDIR: that is "could not start" too
+    try { child = spawn(argv[0], argv.slice(1), { cwd: wt, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { resolve({ started: false, ok: false, timedOut: false, output: '', error: e.message }); return; }
+    const killGroup = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+    const end = (r) => {
+      if (done) return;
+      done = true; clearTimeout(timer); clearTimeout(grace);
+      child.stdout?.destroy(); child.stderr?.destroy();
+      resolve(r);
+    };
+    const finish = () => end({ started: true, ok: !timedOut && exitCode === 0, timedOut, output, error: null });
+    // a process that left the group (setsid) can hold the output pipe open: the run does not wait for it
+    const waitClose = () => { clearTimeout(grace); grace = setTimeout(finish, CHECK_CLOSE_GRACE_MS); };
+    const timer = setTimeout(() => { timedOut = true; killGroup(); waitClose(); }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.on('error', (e) => end({ started: false, ok: false, timedOut: false, output: '', error: e.code === 'ENOENT' ? `${argv[0]} is not on PATH` : e.message }));
+    // a child process that the check left (it holds the output pipe open) stops with the group;
+    // after the exit the time limit no longer applies
+    child.on('exit', (code) => { exitCode = code; clearTimeout(timer); killGroup(); waitClose(); });
+    child.on('close', (code) => { if (code !== null || exitCode === null) exitCode = code; finish(); });
+  });
+}
+
+/**
+ * Runs the repo's lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`
+ * of the answers) in the worktree, one after the other, with no shell. An empty command, or one with
+ * a placeholder such as `<file>`, is skipped. Each check has a time limit of 10 minutes
+ * (`BOOTSTRAP_UPGRADE_CHECK_TIMEOUT_MS` changes it).
+ * Gives `[{ id, cmd, ran, started, ok, timedOut, tail, digest, note }]`: `ran` is false for a skipped check,
+ * `started` is false when the command could not start, and `note` says why. `digest` is the SHA-256 of the
+ * whole kept output (at most 1 MB), so a change above the tail is seen too.
+ */
+export async function repoChecks(wt, params) {
+  const timeoutMs = Number(process.env.BOOTSTRAP_UPGRADE_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.BOOTSTRAP_UPGRADE_CHECK_TIMEOUT_MS) : CHECK_TIMEOUT_MS;
+  const out = [];
+  for (const id of REPO_CHECKS) {
+    const cmd = String(params?.stack?.commands?.[id] ?? '').trim();
+    const argv = cmd.split(/\s+/).filter(Boolean);
+    const base = { id, cmd, ran: false, started: false, ok: false, timedOut: false, tail: '', digest: '', note: null };
+    if (!argv.length) { out.push({ ...base, note: 'no command' }); continue; }
+    if (/<[a-z-]+>/.test(cmd)) { out.push({ ...base, note: 'the command has a placeholder' }); continue; }
+    const r = await runCheck(argv, wt, timeoutMs);
+    out.push({ ...base, ran: true, started: r.started, ok: r.ok, timedOut: r.timedOut,
+      tail: r.started ? checkTail(r.output, wt) : '', digest: r.started ? createHash('sha256').update(r.output).digest('hex') : '', note: r.started ? (r.timedOut ? 'timed out' : null) : redactText(r.error) });
+  }
+  return out;
+}
+
+/**
+ * Compares the repo checks before and after the apply. Gives `{ newFailing, alreadyFailing, couldNotStart, passed, skipped }`,
+ * each a list of the after results. A new failure is a check that started after the apply and failed, and that did not
+ * fail before the apply (it passed, or it could not start, so nobody saw it fail). `alreadyFailing` items get `changed`:
+ * the whole output after the apply (its `digest`, else its tail) differs from the output before.
+ */
+export function compareChecks(before, after) {
+  const res = { newFailing: [], alreadyFailing: [], couldNotStart: [], passed: [], skipped: [] };
+  for (const a of after || []) {
+    const b = (before || []).find((x) => x.id === a.id) || null;
+    if (!a.ran) res.skipped.push(a);
+    else if (!a.started) res.couldNotStart.push(a);
+    else if (a.ok) res.passed.push(a);
+    else if (b && b.started && !b.ok) res.alreadyFailing.push({ ...a, changed: a.digest && b.digest ? a.digest !== b.digest : a.tail !== b.tail });
+    else res.newFailing.push(a);
+  }
+  return res;
+}
+
+/** The steps render, Claude, install, checks, verify, apply, verify, checks, commit. Gives the exit code. */
 async function upgradeInWorktree(ctx, opt) {
   const { repo, wt, branch, hash, slug } = ctx;
   let committed = false, ok = false;
@@ -493,15 +651,31 @@ async function upgradeInWorktree(ctx, opt) {
       decisions = checkDecisions(runDir, changed);
     }
 
+    const dec = new Map(decisions.files.map((f) => [f.path, f.decision]));
+    const list = [...files.filter((f) => f.status === 'new' || f.status === 'merge').map((f) => f.path),
+      ...changed.filter((c) => dec.get(c.path) === 'replace').map((c) => c.path)];
+    const merged = changed.filter((c) => dec.get(c.path) === 'merge');
+    // the install and the checks run only when the apply can write a file (a new, replaced or
+    // merged file, or bootstrap.json): a keep of every file ends with no install
+    let checksBefore = null;
+    const runChecks = async () => { installDeps(repo, wt, ctx.params); writeStatus(repo, { step: 'checks' }); return repoChecks(wt, ctx.params); };
+    // a merge whose text equals the repo file writes nothing
+    const mergeWrites = merged.some((c) => !readFileSync(path.join(runDir, 'merged', String(c.n))).equals(readFileSync(path.join(wt, c.path))));
+    // render.mjs --apply writes bootstrap.json as JSON.stringify(params, null, 2): a new hash or another layout is a write
+    let paramsWrites = ctx.saved !== hash;
+    try {
+      const text = readFileSync(path.join(wt, '.claude', 'bootstrap.json'), 'utf8');
+      paramsWrites ||= JSON.stringify(JSON.parse(text), null, 2) + '\n' !== text;
+    } catch { paramsWrites = true; }
+    if (list.length || mergeWrites || paramsWrites) checksBefore = await runChecks();
+
+    // verify.mjs before the apply runs after the install, as the run after the apply does:
+    // a file that the install writes is then in both runs, and cannot show as a new failure
     writeStatus(repo, { step: 'verify' });
     const failedBefore = verifyFailed(wt);
 
     writeStatus(repo, { step: 'apply' });
-    const dec = new Map(decisions.files.map((f) => [f.path, f.decision]));
-    const list = [...files.filter((f) => f.status === 'new' || f.status === 'merge').map((f) => f.path),
-      ...changed.filter((c) => dec.get(c.path) === 'replace').map((c) => c.path)];
     must(process.execPath, [RENDER, wt, '--upgrade', '--stage', path.join(workDir, 'stage-apply'), '--apply', list.length ? list.join(',') : 'new'], wt);
-    const merged = changed.filter((c) => dec.get(c.path) === 'merge');
     for (const c of merged) {
       const dest = path.join(wt, c.path);
       copyFileSync(path.join(runDir, 'merged', String(c.n)), dest);
@@ -523,8 +697,13 @@ async function upgradeInWorktree(ctx, opt) {
       console.log('nothing to commit: the upgrade changes no file');
       return 0;
     }
-    writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs }));
-    installDeps(repo, wt, ctx.params);
+    // not expected: the apply wrote a file although no file was to be written; with no run before
+    // the apply, a failing check counts as new
+    if (!checksBefore) { installDeps(repo, wt, ctx.params); checksBefore = []; }
+    writeStatus(repo, { step: 'checks' });
+    const checksAfter = await repoChecks(wt, ctx.params);
+    writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs,
+      checks: { before: checksBefore, after: checksAfter } }));
     writeStatus(repo, { step: 'commit' });
     must('git', ['-C', wt, 'commit', '-m', `${PR_TITLE} (${hash})`], wt);
     committed = true;

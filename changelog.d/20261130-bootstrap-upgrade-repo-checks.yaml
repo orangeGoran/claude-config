@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  The unattended scaffolding upgrade ("bootstrap update ▶") now runs the project's own lint check and type check before and after it writes the files. A check that the upgrade breaks shows at the top of the PR body with its output and a checkbox, so nobody merges an upgrade that breaks the lint without seeing it. The run still opens the PR.
+internal: |
+  `upgrade-run.mjs` has a new status step `checks`: it runs `stack.commands.lintCheck` and `stack.commands.typecheck` (never `lint`) in the worktree with no shell, in their own process group, with a 10-minute limit each (`BOOTSTRAP_UPGRADE_CHECK_TIMEOUT_MS` in tests). An empty command or one with a `<file>` placeholder is skipped. `installDeps()` now runs before the apply, so the checks find their tools. A check that fails after the apply and did not fail before gets the `## ❌ Checks that fail after the upgrade` section (last 40 lines, at most 4000 characters, `<worktree>`/`<home>` for local paths, redacted, also `*_TOKEN=` values and `ghp_`/`sk-` tokens) and the checkbox "Fix the failing checks before the merge". An apply that can write no file runs no install and no check. A retry that only pushes or opens the PR reuses the saved body and runs no check.
