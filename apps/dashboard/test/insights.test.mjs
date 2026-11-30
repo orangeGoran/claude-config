@@ -737,6 +737,9 @@ test('isParentPlan: the looksRoadmap rule of plan-lanes.mjs', () => {
   // a heading with "parent" counts only in the first 5 lines
   assert.equal(isParentPlan('# Plan: Demo\n\n- **Base**: main\n- **Waits for**: none\n\nText.\n# Notes on the parent\n\n## Goal\n'), false,
     'a "parent" heading on line 7 is no parent plan');
+  // the title must say "parent plan": a word such as /merge-parent in a child plan's title is not enough
+  assert.equal(isParentPlan('# Plan: /merge-parent gives the version its next step\n\n- **Parent**: .plans/x-parent.md\n\n## Goal\n'), false);
+  assert.equal(isParentPlan('# Plan: Demo work — parent plan\n\nText.\n'), true);
 });
 
 test('isParentPlan: the whole header block counts, also after 9 KB', () => {

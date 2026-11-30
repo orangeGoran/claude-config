@@ -165,12 +165,13 @@ export function readLedger(file = LEDGER) {
 /**
  * Tells if a plan text is a parent plan. The rule is a copy of `looksRoadmap` in
  * .claude/scripts/plan-lanes.mjs, so the dashboard and the lane checker agree: true when a
- * heading in the first 5 lines says "master plan" or "parent", or the text before the first
- * `## ` heading says "Master plan.", "Parent plan." or "parent roadmap".
+ * heading in the first 5 lines says "master plan" or "parent plan" (a word such as
+ * `/merge-parent` is not enough), or the text before the first `## ` heading says
+ * "Master plan.", "Parent plan." or "parent roadmap".
  */
 export function isParentPlan(text) {
   const t = String(text ?? '');
-  return /^#.*(master plan|parent)/im.test(t.split('\n').slice(0, 5).join('\n'))
+  return /^#.*\b(master plan|parent plan)\b/im.test(t.split('\n').slice(0, 5).join('\n'))
     || /\bMaster plan\.|\bParent plan\.|\bparent roadmap\b/i.test(t.split(/\n## /)[0]);
 }
 
