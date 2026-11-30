@@ -2001,6 +2001,16 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   const f = await (await get('/api/pr-file?project=demo&sha=' + prHead + '&path=local.txt')).json();
   assert.deepEqual(f, { ok: true, text: 'l', local: true });
   assert.equal(calls().length, before, 'gh was not called for the diff or the file');
+
+  // a PR merged with a merge commit: origin/main now holds its head, and Files changed still lists its files
+  git(repo, 'fetch', '-q'); git(repo, 'merge', '-q', '--no-edit', 'origin/main'); git(repo, 'push', '-q', 'origin', 'HEAD:main');
+  writeFileSync(listFile, JSON.stringify([{ number: 7, headRefName: 'auto/demo-plan', headRefOid: prHead, baseRefName: 'main',
+    baseRefOid: baseSha, isDraft: false, state: 'MERGED', title: 'Demo', url: 'https://github.com/o/r/pull/7' }]));
+  await act({ action: 'ready' });
+  const m = await (await get('/api/pr-diff?project=demo&number=7')).json();
+  assert.equal(m.local, true, JSON.stringify(m));
+  assert.match(m.diff, /^diff --git a\/local\.txt b\/local\.txt$/m, 'a merged PR still shows its files');
+  assert.doesNotMatch(m.diff, /remote\.txt/);
   writeFileSync(listFile, list);
   await act({ action: 'ready' });
 
