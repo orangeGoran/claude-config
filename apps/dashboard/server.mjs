@@ -41,7 +41,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLau
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote,
+  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
@@ -1463,8 +1463,9 @@ const CONDUCTOR_IO = {
   },
   remove: (f) => { try { unlinkSync(f); } catch (e) { if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) throw e; } },
   rename: (from, to) => renameSync(from, to),
+  link: (from, to) => linkSync(from, to),
   append: (f, t) => appendFileSync(f, t),
-  stat: (f) => { try { const s = statSync(f); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return null; } },
+  stat: (f) => { try { const s = statSync(f); return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino }; } catch { return null; } },
 };
 /** The server reads at most this many bytes of a ledger file. */
 const LEDGER_MAX = 256 * 1024;
@@ -1528,6 +1529,7 @@ const ledgerState = async (group) => {
   }
   triage.items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const f = ledgerFile(group);
+  try { noteRecover(CONDUCTOR_IO, f); } catch {}
   const ledger = { path: tilde(f), exists: false, text: '', truncated: false };
   const state = fileState(f);
   if (state === 'error') {
@@ -1596,6 +1598,7 @@ const ledgerOpen = (group) => {
   let created;
   try {
     mkdirSync(path.dirname(f), { recursive: true });
+    noteRecover(CONDUCTOR_IO, f);
     writeFileSync(f, ledgerTemplate(group), { flag: 'wx' });
     created = true;
   } catch (e) {
@@ -1620,6 +1623,7 @@ const ledgerNote = (group, text) => {
   if (!t || t.length > NOTE_MAX) return { code: 400, body: { error: 'bad text' } };
   const f = ledgerFile(group);
   mkdirSync(path.dirname(f), { recursive: true });
+  noteRecover(CONDUCTOR_IO, f);
   try { writeFileSync(f, ledgerTemplate(group), { flag: 'wx' }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
   const d = new Date(), two = (n) => String(n).padStart(2, '0');
   const line = '- ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ' ' + t;

@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, eventLine, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged, addNote,
+  conductorSettings, needsFresh, eventLine, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
 } from '../conductor.mjs';
 
 // ---------- pure helpers ----------
@@ -157,6 +157,8 @@ const memIo = (files = {}, failAt = 0) => {
     remove: (f) => { delete files[f]; },
     rename: (from, to) => { files[to] = files[from]; delete files[from]; },
     append: (f, t) => { files[f] = (files[f] ?? '') + t; },
+    // a hard link fails when the target exists (EEXIST), as link(2) does
+    link: (from, to) => { if (to in files) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' }); files[to] = files[from]; },
     stat: (f) => (f in files ? { size: files[f].length, mtimeMs: 1 } : null),
   };
 };
@@ -195,6 +197,42 @@ test('addNote: appends under a last Notes heading, inserts before the next headi
   assert.deepEqual(addNote(io, 'f', '- three'), { code: 409, error: 'ledger changed, try again' });
   assert.equal(io.files.f, 'saved by the owner');
   assert.deepEqual(Object.keys(io.files), ['f']);
+});
+
+test('writeIfUnchanged: a new file that an editor saves while the old one is moved aside stays', () => {
+  const io = memIo({ f: 'old' });
+  const rename = io.rename;
+  // the editor saves (a new f) right after the old file is moved aside
+  io.rename = (from, to) => { rename(from, to); if (from === 'f') io.files.f = 'saved by the editor'; };
+  assert.equal(writeIfUnchanged(io, 'f', { size: 3, mtimeMs: 1 }, 'with the note'), false);
+  assert.equal(io.files.f, 'saved by the editor');
+  assert.deepEqual(Object.keys(io.files), ['f'], 'no temporary or moved file is left');
+});
+
+test('writeIfUnchanged: a write into the moved file after the first check wins over the note', () => {
+  const io = memIo({ f: 'old' });
+  const link = io.link;
+  // an editor that keeps the file open writes into it while the new file is put in place
+  io.link = (from, to) => { link(from, to); if (from === 'f.note-tmp') io.files['f.note-old'] = 'kept open, saved'; };
+  assert.equal(writeIfUnchanged(io, 'f', { size: 3, mtimeMs: 1 }, 'with the note'), false);
+  assert.equal(io.files.f, 'kept open, saved');
+  assert.deepEqual(Object.keys(io.files), ['f']);
+});
+
+test('writeIfUnchanged: an inode change with the same size and time counts as a change', () => {
+  const io = memIo({ f: 'old' });
+  io.stat = (f) => (f in io.files ? { size: io.files[f].length, mtimeMs: 1, ino: 2 } : null);
+  assert.equal(writeIfUnchanged(io, 'f', { size: 3, mtimeMs: 1, ino: 1 }, 'new'), false);
+  assert.equal(io.files.f, 'old');
+});
+
+test('noteRecover: a ledger moved aside by a write that never ended comes back', () => {
+  const io = memIo({ 'f.note-old': 'the ledger' });
+  noteRecover(io, 'f');
+  assert.deepEqual(io.files, { f: 'the ledger' });
+  const io2 = memIo({ f: 'newer', 'f.note-old': 'older' });
+  noteRecover(io2, 'f');
+  assert.equal(io2.files.f, 'newer', 'an existing ledger is never replaced');
 });
 
 test('readLines and moveLines: moves, front, all, bad lines', () => {

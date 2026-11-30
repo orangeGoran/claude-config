@@ -197,18 +197,39 @@ export function noteEdit(text, line) {
 }
 
 /**
- * Writes `text` to file `f` only when `io.stat(f)` (`{ size, mtimeMs }`) still equals `stamp`. It writes a temporary
- * file first and checks `f` again right before `io.rename()` puts it in place, so an edit made while the temporary
- * file was written is kept. Gives true when it wrote, else false (and `f` is not changed).
+ * Writes `text` to file `f` only when `io.stat(f)` (`{ size, mtimeMs, ino }`) still equals `stamp`. There is no file
+ * lock, so it never replaces a file it has not checked: it writes the new text to a temporary file, moves `f` aside
+ * (`f.note-old`), checks the moved file, and then puts the new file in place with `io.link()`, which fails when a new
+ * `f` came meanwhile. A save of another program at any of these steps is kept: the moved file goes back (or the new
+ * `f` of that program stays), and the function gives false. Gives true when it wrote.
+ * Example: the owner saves ledger.md in an editor while a dash note is added → the editor's file stays, 409.
  */
 export function writeIfUnchanged(io, f, stamp, text) {
-  const same = () => { const s = io.stat(f); return !!(s && stamp && s.size === stamp.size && s.mtimeMs === stamp.mtimeMs); };
-  if (!same()) return false;
-  const tmp = f + '.note-tmp';
+  const same = (file) => {
+    const s = io.stat(file);
+    return !!(s && stamp && s.size === stamp.size && s.mtimeMs === stamp.mtimeMs && (stamp.ino == null || s.ino === stamp.ino));
+  };
+  if (!same(f)) return false;
+  const tmp = f + '.note-tmp', old = f + '.note-old';
   io.write(tmp, text);
-  if (!same()) { io.remove(tmp); return false; }
-  io.rename(tmp, f);
+  // puts the moved file back, unless a new f is there (then that save is newer and stays)
+  const back = () => { try { io.link(old, f); } catch {} io.remove(old); io.remove(tmp); return false; };
+  try { io.rename(f, old); } catch { io.remove(tmp); return false; }
+  if (!same(old)) return back();
+  try { io.link(tmp, f); } catch { io.remove(tmp); io.remove(old); return false; }
+  // a write into the moved file after the first check (an editor that keeps the file open): that text wins
+  if (!same(old)) { io.rename(old, f); io.remove(tmp); return false; }
+  io.remove(tmp);
+  io.remove(old);
   return true;
+}
+
+/**
+ * Puts a ledger back that writeIfUnchanged() moved aside when the process ended between its steps: when `f` is
+ * missing and `f.note-old` exists, `f.note-old` becomes `f` again. Call it before each read of the ledger.
+ */
+export function noteRecover(io, f) {
+  if (!io.stat(f) && io.stat(f + '.note-old')) { try { io.link(f + '.note-old', f); } catch {} io.remove(f + '.note-old'); }
 }
 
 /**
