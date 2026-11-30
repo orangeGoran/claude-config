@@ -130,14 +130,15 @@ Step 2 shows the result of an upgrade or adopt render in the chat as rendered Ma
 
 1. **Title line**: `## 🔧 Upgrade: <n> files to update` and one line under it with the counts: `➕ 1 new · 🔄 12 replace · 🔀 1 merge · ✋ 5 keep · 🗑️ 0 remove · ✔️ 22 unchanged`.
 2. **TLDR**: 1–2 sentences. What the upgrade gives, and what the owner must decide.
-3. **⚠️ Important** (leave out when empty): max 2 findings that affect the owner now, one sentence each, with the cause in plain words.
-4. **✨ What changes for you**: max 5 bullets about behavior (what a run, a review or a ship now does), not files. One short line each. Add "(before: …)" only when a step changes.
-5. **🧭 Your decision**: one table with only the files where the recommendation is not "take the template": merge, keep, remove and settings. Columns: `#`, `File`, `I recommend`, `Why` (max 12 words). Number the rows, so the owner can reply with numbers. For a settings file, the Why cell names the setting: `base branch: yours main, answers develop`.
-6. **✅ Safe to take**: one line each, short names separated by `·`:
+3. **⚠️ What changes in your current setup** (leave out when empty): max 6 bullets: what the upgrade overwrites or changes in how the repo works today, and could break. One sentence each, with the cause in plain words.
+4. **✨ What changes for you**: max 5 bullets about new behavior (what a run, a review or a ship now does), not files. One short line each. Add "(before: …)" only when a step changes.
+5. **✋ Left out on purpose** and **🛠️ Fixed without asking** (leave out when empty): one bullet each, with the reason or the cause.
+6. **🧭 Your decision**: one table with only the files where the recommendation is not "take the template": merge, keep and remove. Columns: `#`, `File`, `I recommend`, `Why` (max 12 words). Number the rows, so the owner can reply with numbers. The recommendation follows the template unless the template breaks a project fact. CONFIG values are never a row; only a changed base branch is: `base branch: yours main, answers develop`. Join related questions into one, max 6.
+7. **✅ Safe to take**: one line each, short names separated by `·`:
    - `🔄 Replace (no project text lost): verify · ship · decision-sheet · …`
    - `➕ New: security-checklist.md · .gitignore (3 lines)`
-7. **📋 Per-file details**: see below.
-8. **Reply line** (the last line of the message, after the details): `Reply **all** to accept the recommendations, or numbers to change, for example "2 replace, 3 skip".`
+8. **📋 Per-file details**: see below.
+9. **Reply line** (the last line of the message, after the details): `Reply **all** to accept the recommendations, or numbers to change, for example "2 replace, 3 skip".`
 
 Example:
 
@@ -147,7 +148,7 @@ Example:
 
 **TLDR:** Verify gets a secrets scan and a security pass, and ship gets safer. 12 files can take the template as they are; 6 files need your decision.
 
-### ⚠️ Important
+### ⚠️ What changes in your current setup
 - The dashboard does not see the Codex results of runs: verify writes `-codex-round-<n>.md`, but plan-lanes reads `-codex.md`. The upgrade fixes this.
 
 ### ✨ What changes for you

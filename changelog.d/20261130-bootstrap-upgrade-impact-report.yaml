@@ -1,0 +1,16 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  An upgrade PR now starts with what changes in your setup, what is new, what was left out and
+  what was fixed without asking. Then it asks at most 6 grouped A/B questions, with the
+  recommended answer ticked. The file table and the CONFIG lines are folded away at the end.
+  Your project's own commands are never a question, and the recommendation follows the template.
+  When you continue the upgrade chat, it applies each answer on the upgrade PR and pushes it.
+internal: |
+  decisions.json gets `impact` (changes, added, leftOut, fixed) and question objects
+  (title, facts, options with one `recommended`); `question()` in upgrade-run.mjs shapes them,
+  and a plain string question still works. `prBody()` drops the per-line CONFIG questions.
+  task.json names `repo` and `status`, so a continued session reads the run status file and
+  works in the upgrade worktree. unattended.md, SKILL.md and checklist.md say that the template
+  decides the workflow and only project facts keep the repo's form. Lesson 31 records the case.

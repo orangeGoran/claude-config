@@ -14,7 +14,7 @@ const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const SKILL_FILE = '.claude/skills/skill-3-test/SKILL.md';
 const PROJECT_LINE = 'Acme project line: keep the acme fixtures small.';
-const { remoteBranchSha, prBody, symlinkedPath, resumeCommand } = await import(SCRIPT);
+const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question } = await import(SCRIPT);
 
 // the fake claude: reads task.json, writes merged/<n> and decisions.json. FAKE_MODE picks a
 // bad output for one test. It logs its argv, its cwd and the files of its folder.
@@ -48,7 +48,8 @@ if (mode === 'bad-decision') files[0].decision = 'rewrite';
 if (process.env.FAKE_TOUCH) fs.writeFileSync(process.env.FAKE_TOUCH, 'touched');
 if (mode === 'not-json') fs.writeFileSync('decisions.json', '{ not json');
 else if (mode !== 'no-decisions') fs.writeFileSync('decisions.json', JSON.stringify({ files, templateUpdates: [{ path: 'templates/x', feature: 'a run lock', why: 'every project needs it' }],
-  questions: [process.env.FAKE_QUESTION || 'Keep the acme lint rule?'] }));
+  // FAKE_QUESTION: a plain question, or a grouped one as JSON
+  questions: [process.env.FAKE_QUESTION ? (process.env.FAKE_QUESTION.startsWith('{') ? JSON.parse(process.env.FAKE_QUESTION) : process.env.FAKE_QUESTION) : 'Keep the acme lint rule?'] }));
 fs.appendFileSync(path.join(dir, 'claude.log'), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), names: walk('.'), task,
   decided: files.map((f) => [f.path, f.decision]) }) + '\\n');
 console.log('DONE ' + files.length + ' files');
@@ -216,6 +217,8 @@ test('the Claude session sees only the run folder, with numbered files and no in
     for (const f of c.names) assert.ok(!['CLAUDE.md', 'AGENTS.md', 'bootstrap.json'].includes(path.basename(f)), f);
     assert.ok(c.names.includes('refs/unattended.md') && c.names.includes('refs/lessons.md'));
     for (const e of c.task.changed) for (const k of ['current', 'stage', 'merged']) assert.ok(!path.isAbsolute(e[k]) && e[k] === `${k}/${e.n}`);
+    assert.equal(c.task.repo, t.repo, "a continued session finds the repo");
+    assert.equal(c.task.status, path.join(t.repo, ".plans", "auto-runs", "bootstrap-upgrade.json"));
   } finally { done(t); }
 });
 
@@ -274,6 +277,32 @@ test('a failed label call with no other question puts the checkbox in place of "
   } finally { done(t); }
 });
 
+test('a failed label call with a grouped question keeps the checkbox apart from the sentence under the heading', () => {
+  const t = setup();
+  try {
+    touch(t, 'fail-label');
+    const q = JSON.stringify({ title: 'Changelog form', facts: 'The repo uses a PR body line.', options: [{ text: 'take the check', recommended: true }, { text: 'keep the line' }] });
+    assert.equal(up(t, [], { FAKE_QUESTION: q }).status, 0);
+    const body = read(path.join(t.dir, 'edited-body.md'));
+    assert.match(body, /## Questions for the owner\n\n- \[ \] add the label `no-changelog`\n\nTick one box per question\./);
+    assert.match(body, /- \[x\] \*\*A \(recommended\):\*\* take the check/);
+  } finally { done(t); }
+});
+
+test('a failed label call on a body with no question says so in the TLDR', () => {
+  const t = setup({ change: false });
+  try {
+    t.g(t.repo, 'rm', '-q', '.claude/agents/plan-validator.md');
+    t.g(t.repo, 'commit', '-q', '-m', 'drop a file');
+    t.g(t.repo, 'push', '-q', 'origin', 'main');
+    touch(t, 'fail-label');
+    assert.equal(up(t).status, 0);
+    const body = read(names(t).body);
+    assert.ok(!body.includes('No question for you.'), body);
+    assert.match(body, /1 question for you below\./);
+  } finally { done(t); }
+});
+
 test('an open PR with no saved body: a failed label call adds the checkbox to the body that GitHub has', () => {
   const t = setup();
   try {
@@ -322,9 +351,45 @@ test('the PR body redacts secrets in the CONFIG lines that differ', () => {
   assert.ok(!body.includes('sk-test-0000'), body);
   assert.match(body, /token: <redacted>/);
   assert.match(body, /BASE_BRANCH="main"/);
-  assert.match(body, /The repo keeps its own CONFIG block: `-` is the line the repo keeps, `\+` is the value from the answers/);
+  assert.match(body, /<details><summary>CONFIG lines that differ from the answers<\/summary>/);
+  assert.match(body, /- \*\*Your project settings\*\*: `\.claude\/scripts\/auto-pipeline\.sh` keep their own CONFIG values/);
   const none = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], decisions: { files: [], templateUpdates: [], questions: [] }, alreadyFailing: [] });
-  assert.match(none, /## CONFIG lines that differ\n\nNone\./, 'no note when no line differs');
+  assert.ok(!none.includes('CONFIG lines that differ'), 'no CONFIG block when no line differs');
+  assert.match(none, /no CONFIG value differs from the answers/);
+});
+
+test('a CONFIG line that differs is never a question for the owner', () => {
+  const files = [{ path: '.claude/scripts/post-edit-lint.sh', status: 'config', diff: ['- LINT_FIX_FILE_CMD="eslint --fix"', '+ LINT_FIX_FILE_CMD="pnpm exec eslint --fix"'] }];
+  const body = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files, changed: [], decisions: { files: [], templateUpdates: [], questions: [] }, alreadyFailing: [] });
+  const questions = body.split('## Questions for the owner\n\n')[1].split('\n## ')[0];
+  assert.equal(questions.trim(), 'None.', body);
+  assert.match(body, /No question for you\./);
+});
+
+test('the PR body shows the impact lists and the grouped questions with the recommended box ticked', () => {
+  const decisions = {
+    files: [{ path: 'AGENTS.md', decision: 'merge', added: ['Git rules'], kept: ['Ana Example test data'], dropped: [] }],
+    impact: { changes: ['Follow-ups on an open PR are now pushed without asking.'], added: ['A changelog check runs on each PR.'], leftOut: [], fixed: ['AGENTS.md was over 30,000 bytes: a duplicate paragraph went.'] },
+    templateUpdates: [],
+    questions: [{ title: 'Changelog form', facts: 'The repo uses a PR body line today.', options: [{ text: 'take the Changelog Gate check', recommended: true }, { text: 'keep the PR body line', recommended: false }] }, 'Keep the acme lint rule?'],
+  };
+  const body = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [{ path: 'AGENTS.md', n: 1 }], decisions, alreadyFailing: [] });
+  assert.match(body, /## ⚠️ What changes in your current setup\n\n- Follow-ups on an open PR are now pushed without asking\./);
+  assert.match(body, /## ✨ New behaviour\n\n- A changelog check runs on each PR\./);
+  assert.match(body, /## 🛠️ Fixed without asking\n\n- AGENTS\.md was over 30,000 bytes/);
+  assert.ok(!body.includes('Left out on purpose'), 'an empty list is left out');
+  assert.match(body, /\*\*1\. Changelog form\*\*\nThe repo uses a PR body line today\.\n- \[x\] \*\*A \(recommended\):\*\* take the Changelog Gate check\n- \[ \] B: keep the PR body line\n\n\*\*Other checks\*\*\n\n- \[ \] Keep the acme lint rule\?\n\n## Verify/);
+  assert.match(body, /2 questions for you below\./);
+  assert.match(body, /<details><summary>Per-file decisions<\/summary>[\s\S]*\| `AGENTS\.md` \| merge \|/);
+  assert.ok(body.indexOf('## Questions for the owner') < body.indexOf('Per-file decisions'), 'the file table comes after the questions');
+});
+
+test('question() keeps a string, shapes an object, and turns an object with one option into a string', () => {
+  assert.equal(question('  Keep it?  '), 'Keep it?');
+  assert.equal(question(''), null);
+  assert.deepEqual(question({ title: 'Rounds', options: [{ text: 'two', recommended: true }, 'three'] }),
+    { title: 'Rounds', facts: '', options: [{ text: 'two', recommended: true }, { text: 'three', recommended: false }] });
+  assert.equal(question({ title: 'Rounds', facts: 'Verify runs 3 today.', options: [{ text: 'two' }] }), 'Rounds: Verify runs 3 today.');
 });
 
 test('a merged PR for this hash says merged, not closed', () => {
