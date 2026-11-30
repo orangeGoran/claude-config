@@ -3348,7 +3348,11 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // – hides the card without closing the plan; the merged line has a button that shows it again
   assert.match(src, /if \(small\) \{ M\.hidden = true; return; \}/);
   assert.match(src, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
-  assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 2, 'both merged lines (plan and worktree) have the button');
+  assert.equal(shows(merged(1, { kind: 'upgrade' }), none, now), true, 'a merged bootstrap upgrade run shows the card too');
+  // one merged line for every detail view (plan, worktree, upgrade run), with the button
+  assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
+  assert.equal((src.match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
+  assert.equal((src.match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
 });
 
 test('the page: the tab label takes a PR number that is a number', () => {

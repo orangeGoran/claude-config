@@ -943,9 +943,7 @@ async function renderDetail(loadPlan) {
     <div id="sessbox"></div>
     ${withPr ? planFold : ''}
     </div>
-    ${p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
     ${withPr ? '' : lastStep}
@@ -1136,9 +1134,7 @@ function renderWtDetail(p, loadPr0) {
     </div>
     <div id="sessbox"></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
-    ${withPr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${withPr ? '<div id="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.name) + '</code> yet.</div>'}`;
   document.body.classList.remove('review');
@@ -3431,8 +3427,7 @@ const MERGED_CARD_DAYS = 7;
 /** True when the merged card shows for p: its PR is merged, you did not close the card, and the
  *  worktree is still on disk or the merge is at most MERGED_CARD_DAYS old (old plans stay quiet). */
 function mergedCardShows(p, closed, now) {
-  // an upgrade run has no plan to close and no worktree of a plan to clean up
-  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key) || p.kind === 'upgrade') return false;
+  if (!p || !p.pr || p.pr.state !== 'MERGED' || closed.has(p.key)) return false;
   const at = Date.parse(p.pr.mergedAt || '');
   return !!p.worktree || (!isNaN(at) && now - at < MERGED_CARD_DAYS * 86400000);
 }
@@ -3441,6 +3436,11 @@ try { for (const k of JSON.parse(localStorage.getItem('dash-merged-ok') || '[]')
 const mergedOut = {};   // the cleanup output per plan key, shown in the card
 let mergedBusy = null;  // the key whose cleanup runs now
 const mergedSmall = new Set();   // plans whose card you hid with –, until the page reloads
+/** Gives the merged line of a plan, worktree or upgrade run whose PR is merged (empty otherwise):
+ *  the base and time of the merge, the "Merged card" button and the GitHub link. All detail views use it. */
+const mergedLine = (p) => p && p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
+  ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
+  '</span>' + mergedCardButton(p) + '<a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : '';
 /** Gives the "Merged card" button for the plan's merged line: it shows the card again after – hid it. */
 const mergedCardButton = (p) => mergedCardShows(p, mergedClosed, Date.now())
   ? '<button class="mini" data-mcopen="' + escA(p.key) + '" title="Show the merged card: clean up, or close the plan">Merged card</button>' : '';
@@ -3470,12 +3470,13 @@ function paintMergedCard(p) {
     (canClean ? '<div class="dim" title="' + escA('Removes the worktree and the branch auto/' + p.slug + '. The run report stays. It refuses when the worktree has changes that are not committed.') +
         '">The worktree and its branch are still on this Mac.</div>'
       : p.kind === 'wt' ? '<div class="dim">Remove this worktree by hand when you no longer need it.</div>'
+      : p.kind === 'upgrade' ? '<div class="dim">The chat of this upgrade run moves to the archived list.</div>'
       : '<div class="dim">Nothing left to clean up on this Mac.</div>') +
     (out ? '<pre class="' + (out.ok ? '' : 'bad') + '">' + esc(out.text) + '</pre>' : '') +
     '<div class="crow">' +
       (canClean ? '<button id="mcClean" title="Removes the worktree and its auto/ branch; the run report stays"' +
         (mergedBusy === p.key ? ' disabled>⏳ Cleaning up…' : '>🧹 Clean up') + '</button>' : '') +
-      '<button class="primary" id="mcOk" title="Closes this card and the plan\u2019s tab. The plan stays in done/.">Okay, close</button></div>';
+      '<button class="primary" id="mcOk" title="' + (p.kind === 'upgrade' ? 'Closes this card and the tab of the upgrade run.' : 'Closes this card and the plan\u2019s tab. The plan stays in done/.') + '">Okay, close</button></div>';
   M.hidden = false;
   placeMergedCard();
   byId('mcMin')?.addEventListener('click', () => { mergedSmall.add(p.key); paintMergedCard(p); });
@@ -3758,9 +3759,7 @@ function renderUpgradeDetail(p, loadPr0) {
     </div>
     <div id="sessbox"><details id="upreport"><summary>📄 Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
-    ${withPr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
-      ' was merged into <code>' + esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
-      '</span><a href="' + escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + GITHUB_SVG + ' GitHub</a></div>' : ''}
+    ${mergedLine(p)}
     ${withPr ? '<div id="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
   document.body.classList.remove('review');
