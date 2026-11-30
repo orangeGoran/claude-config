@@ -383,6 +383,22 @@ echo '{"type":"system","subtype":"compact_boundary","compactMetadata":{"preToken
 
 const render = await import(path.join(SKILL, 'scripts/render.mjs'));
 
+test('templatesHash is 16 hex, the same twice, and changes when one byte of a template changes', () => {
+  const h = render.templatesHash();
+  assert.match(h, /^[0-9a-f]{16}$/);
+  assert.equal(render.templatesHash(), h);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'templates-hash-'));
+  try {
+    const copy = path.join(dir, 'templates');
+    execFileSync('cp', ['-R', path.join(SKILL, 'templates'), copy]);
+    assert.equal(render.templatesHash(copy), h, 'a copy has the same hash');
+    const f = path.join(copy, 'core', 'AGENTS.md.tmpl');
+    const text = readFileSync(f, 'utf8');
+    writeFileSync(f, text.slice(0, -1) + (text.endsWith('x') ? 'y' : 'x'));
+    assert.notEqual(render.templatesHash(copy), h, 'one changed byte changes the hash');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('dedupeRules drops exact duplicates and rules that a broader prefix rule covers', () => {
   assert.deepEqual(render.dedupeRules(['Bash(pnpm format:check*)', 'Bash(pnpm format:check)', 'Bash(pnpm lint*)', 'Bash(pnpm lint:check)',
     'Bash(npx oxlint)', 'Bash(npx oxlint *)', 'Read(./**)', 'Read(./**)', 'Bash(git hash-object*)', 'Bash(git hash-object*)']),

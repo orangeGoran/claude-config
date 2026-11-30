@@ -164,6 +164,8 @@ const start = async () => {
   const child = spawn(process.execPath, [SCRIPT], {
     env: { ...process.env, HOME: home, DASH_PORT: String(port), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1',
            QA_REPORTS_PORT: String(qaPort), QA_HOME: '', CLAUDE_TMP: path.join(tmp, 'claude-tmp'),
+           // the collector repo: a throwaway repo, never the real checkout
+           DASH_COLLECT_REPO: path.join(tmp, 'collect-repo'),
            PATH: path.join(ghDir, 'bin') + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, SCOUT_NO_NOTIFY: '1',
            // the watcher has its own test (watcher.test.mjs): its gh calls would change the counts here
            DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',
@@ -3262,6 +3264,165 @@ test("the dashboard's own repo has no upgrade run: no run fields, and POST refus
     assert.equal(r.ok, false);
     assert.match(r.output, /this dashboard repo has no bootstrap upgrade/);
   } finally { writeFileSync(reg, was); }
+});
+
+// --- the template updates collector: DASH_COLLECT_REPO is <tmp>/collect-repo, the waves are in the test HOME
+
+const WAVE_HASH = 'feedc0de00000001';
+const wavesFolder = () => path.join(home, '.claude', 'pipeline-dashboard', 'bootstrap-waves');
+/** Writes a wave of two made-up projects that found the same feature. */
+const writeTestWave = () => {
+  mkdirSync(wavesFolder(), { recursive: true });
+  const lines = [['nimbus-shop', 's1', '2026-11-27T10:00:00.000Z'], ['nimbus-web', 'w1', '2026-11-27T11:00:00.000Z']].flatMap(([p, run, at]) => {
+    const base = { v: 1, run, runAt: at, at, templatesHash: WAVE_HASH, repo: path.join(tmp, p), project: p, renderHash: '1111222233334444', branch: 'auto/bootstrap-upgrade-1111222233334444' };
+    return [{ ...base, kind: 'run', id: run + '#0', of: 1 },
+      { ...base, kind: 'update', id: run + '#1', names: [p, 'Nimbus Example Co'], path: 'core/x.md', repoPath: '', feature: 'a run lock', why: 'every project needs it', excerpt: '' }];
+  });
+  writeFileSync(path.join(wavesFolder(), WAVE_HASH + '.jsonl'), lines.map((l) => JSON.stringify(l) + '\n').join(''));
+};
+const collectAll = () => appendFileSync(path.join(wavesFolder(), WAVE_HASH + '.jsonl'), JSON.stringify({ v: 1, kind: 'collected', at: new Date().toISOString(),
+  templatesHash: WAVE_HASH, round: 1, branch: 'auto/bootstrap-collect-' + WAVE_HASH, collectId: 'c1', pr: null, ids: ['s1#1', 'w1#1'] }) + '\n');
+/** Makes the throwaway collector repo (no origin: a run fails at the fetch) and registers it as the project "collector". */
+const collectRepo = () => {
+  const root = path.join(tmp, 'collect-repo');
+  mkdirSync(path.join(root, '.claude'), { recursive: true });
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const example = JSON.parse(readFileSync(path.join(path.dirname(SCRIPT), '../../skills/bootstrap-project/references/bootstrap.example.json'), 'utf8'));
+  example.git.base = 'main';
+  writeFileSync(path.join(root, '.claude/bootstrap.json'), JSON.stringify(example, null, 2));
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'collector', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] },
+    { name: 'gone', client: 'Test', root: path.join(tmp, 'gone-repo'), plansDir: path.join(tmp, 'gone-repo', '.plans'), launchers: [] }] }));
+  return { root, runs: path.join(root, '.plans', 'auto-runs'), restore: () => { writeFileSync(reg, was); rmSync(root, { recursive: true, force: true }); rmSync(wavesFolder(), { recursive: true, force: true }); } };
+};
+
+test('GET /api/state: the collector repo card has the newest pending wave; other cards have null', async () => {
+  const c = collectRepo();
+  try {
+    writeTestWave();
+    const all = await state();
+    const p = all.find((x) => x.name === 'collector');
+    assert.deepEqual(p.bootstrapCollect.wave, { hash: WAVE_HASH, updates: 2, projects: 2, at: '2026-11-27T11:00:00.000Z', round: 1 });
+    assert.equal(p.bootstrapCollect.run, null);
+    assert.equal(all.find((x) => x.name === 'demo').bootstrapCollect, null);
+    assert.equal(all.find((x) => x.name === 'gone').bootstrapCollect, null, 'a missing folder does not break the state');
+    collectAll();
+    assert.equal((await state()).find((x) => x.name === 'collector').bootstrapCollect.wave, null);
+    // a committed run whose branch has no collected line needs a resume; one with a line does not
+    mkdirSync(c.runs, { recursive: true });
+    const status = (branch) => writeFileSync(path.join(c.runs, 'bootstrap-collect.json'), JSON.stringify({ state: 'committed', hash: WAVE_HASH, branch }));
+    status(`auto/bootstrap-collect-${WAVE_HASH}-2`);
+    assert.equal((await state()).find((x) => x.name === 'collector').bootstrapCollect.resume, true);
+    status(`auto/bootstrap-collect-${WAVE_HASH}`);
+    assert.equal((await state()).find((x) => x.name === 'collector').bootstrapCollect.resume, false);
+  } finally { c.restore(); }
+});
+
+test('POST /api/bootstrap-collect starts a run, refuses a bad hash, another site, nothing to collect and a live run', async () => {
+  const c = collectRepo();
+  const file = path.join(c.runs, 'bootstrap-collect.json'), lock = path.join(c.runs, 'bootstrap-collect.lock');
+  const ran = async (prev) => {
+    for (const end = Date.now() + 10000; Date.now() < end; await sleep(100)) {
+      let s = null;
+      try { s = JSON.parse(readFileSync(file, 'utf8')); } catch {}
+      if (s && s.pid && s.pid !== prev && !pidAlive(s.pid) && s.state !== 'running') return s;
+    }
+    assert.fail('the collect run did not end in 10 s');
+  };
+  try {
+    const none = await post('/api/bootstrap-collect', {});
+    assert.deepEqual(none, { ok: false, output: 'nothing to collect' });
+    const bad = await fetch(`http://127.0.0.1:${port}/api/bootstrap-collect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hash: 'zz' }) });
+    assert.equal(bad.status, 400);
+    assert.equal(await raw('POST', '/api/bootstrap-collect', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'text/plain' }, '{}'), 403);
+    assert.equal(await raw('POST', '/api/bootstrap-collect', { Host: 'evil.example', 'Content-Type': 'application/json' }, '{}'), 403);
+    writeTestWave();
+    // an unknown hash: nothing to collect
+    assert.deepEqual(await post('/api/bootstrap-collect', { hash: '0000000000000000' }), { ok: false, output: 'nothing to collect' });
+    assert.deepEqual(await post('/api/bootstrap-collect', { hash: WAVE_HASH }), { ok: true });
+    let s = await ran(null);
+    assert.equal(s.state, 'failed');
+    assert.match(s.error, /fetch origin failed/);
+    assert.ok(existsSync(path.join(c.runs, 'bootstrap-collect.log')));
+    // a run that failed before it picked its branch still has its report (the 📄 button opens it)
+    assert.equal(s.hash, WAVE_HASH);
+    assert.match(readFileSync(path.join(c.runs, `bootstrap-collect-${WAVE_HASH}.md`), 'utf8'), /- \*\*Result\*\*: failed at step `prepare`/);
+    const p = (await state()).find((x) => x.name === 'collector');
+    assert.equal(p.bootstrapCollect.run.state, 'failed');
+    // a failed last run can be started again, also with no pending wave; a requested wave stays the run's wave
+    collectAll();
+    assert.deepEqual(await post('/api/bootstrap-collect', { hash: '0000000000000000' }), { ok: true });
+    s = await ran(s.pid);
+    assert.equal(s.hash, '0000000000000000', 'the run gets --hash of the request, not the wave of the last run');
+    // a run that ended well, with no pending wave: nothing to collect
+    writeFileSync(file, JSON.stringify({ state: 'same', pid: s.pid }));
+    assert.deepEqual(await post('/api/bootstrap-collect', {}), { ok: false, output: 'nothing to collect' });
+    writeTestWave();
+    // a lock of a live process is live; a lock with a dead PID is stale: removed, and the run starts
+    writeFileSync(lock, String(process.pid));
+    assert.match((await post('/api/bootstrap-collect', {})).output, /already live/);
+    writeFileSync(lock, String(await deadPid()));
+    assert.deepEqual(await post('/api/bootstrap-collect', {}), { ok: true });
+    s = await ran(s.pid);
+    // two clicks at once: only one starts a run
+    const both = await Promise.all([post('/api/bootstrap-collect', {}), post('/api/bootstrap-collect', {})]);
+    assert.equal(both.filter((x) => x.ok).length, 1, JSON.stringify(both));
+    assert.match(both.find((x) => !x.ok).output, /already live/);
+    await ran(s.pid);
+  } finally { c.restore(); }
+});
+
+test('the page: openUpgradeReport fetches the report of its kind and names it in the pane title', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^async function openUpgradeReport\(project, hash, kind = 'bootstrap-upgrade'\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has openUpgradeReport(project, hash, kind)');
+  const els = {}, urls = [];
+  const byId = (id) => (els[id] ||= { textContent: '', innerHTML: '', classList: { add() {} }, prepend() {} });
+  const fetchStub = async (u) => { urls.push(u); return { text: async () => '# report' }; };
+  const open = new Function('byId', 'fetch', 'md', 'setBack', 'addCopyRow', 'document',
+    'let logKey;\n' + m[0] + '\nreturn openUpgradeReport;')(byId, fetchStub, (t) => t, () => {}, () => {}, { createElement: () => ({ style: {} }) });
+  await open('acme', '0123456789abcdef');
+  assert.equal(els.logtitle.textContent, 'upgrade report: [acme] 0123456789abcdef');
+  await open('cc', '0123456789abcdef-2', 'bootstrap-collect');
+  assert.equal(els.logtitle.textContent, 'collector report: [cc] 0123456789abcdef-2');
+  assert.deepEqual(urls, ['/api/report?project=acme&slug=bootstrap-upgrade-0123456789abcdef',
+    '/api/report?project=cc&slug=bootstrap-collect-0123456789abcdef-2']);
+});
+
+// the page's bootstrapCollectChip() from app.js, with its escape helpers
+const collectChip = (() => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  return new Function([pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^function bootstrapCollectChip\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapCollectChip;')();
+})();
+
+test('the page: the collect chip shows the pending wave, the run, its PR and a failed run; the 📄 button opens the collector report', () => {
+  const H = '0123456789abcdef', wave = { hash: H, updates: 3, projects: 2 };
+  const sp = (run, w = wave) => ({ bootstrapCollect: { wave: w, run } });
+  assert.equal(collectChip('cc', { bootstrapCollect: null }), '');
+  assert.match(collectChip('cc', sp(null)), /data-bscollect="0123456789abcdef"[^>]*>Collect template updates \(3\) ▶</);
+  assert.equal(collectChip('cc', sp(null, null)), '');
+  assert.match(collectChip('cc', sp({ state: 'running', step: 'claude' })), />collecting…</);
+  const pr = { state: 'pr', branch: 'auto/bootstrap-collect-' + H + '-2', pr: { number: 77, url: 'https://github.com/o/r/pull/77' } };
+  const open = collectChip('cc', sp(pr));
+  assert.match(open, /href="https:\/\/github\.com\/o\/r\/pull\/77"[^>]*>collect PR #77</);
+  assert.match(open, /data-bsreport="cc" data-hash="0123456789abcdef-2" data-kind="bootstrap-collect"/);
+  assert.match(collectChip('cc', sp({ ...pr, prState: 'MERGED' })), />Collect template updates \(3\) ▶</);
+  const failed = collectChip('cc', sp({ state: 'failed', branch: 'auto/bootstrap-collect-' + H, error: 'git fetch failed' }, null));
+  assert.match(failed, /data-bscollect=""[^>]*>collect failed</);
+  assert.match(failed, /data-hash="0123456789abcdef" data-kind="bootstrap-collect"/);
+  // failed before it picked its branch: the report of the wave's round-1 slug
+  assert.match(collectChip('cc', sp({ state: 'failed', branch: null, hash: H, error: 'x' })), /data-hash="0123456789abcdef" data-kind="bootstrap-collect"[^>]*>📄</);
+  assert.ok(!/data-bsreport/.test(collectChip('cc', sp({ state: 'running', hash: H }))), 'a live run has no report button');
+  // a retry repeats the wave of the failed run, not the newest pending wave
+  assert.match(collectChip('cc', sp({ state: 'failed', hash: 'aaaaaaaaaaaaaaaa', error: 'x' })), /data-bscollect="aaaaaaaaaaaaaaaa"[^>]*>collect failed</);
+  // a committed run with no pending wave: the start control resumes it
+  const resume = collectChip('cc', { bootstrapCollect: { wave: null, resume: true, run: { state: 'committed', hash: H, branch: 'auto/bootstrap-collect-' + H } } });
+  assert.match(resume, /data-bscollect=""[^>]*>resume collect ▶</);
+  assert.match(resume, /data-kind="bootstrap-collect"[^>]*>📄/);
 });
 
 // the page's bootstrapUpgradeChip() from app.js, with its escape helpers

@@ -20,7 +20,7 @@
    "The repo file has project text" is never on its own a reason to keep a file.
 4. **The template decides the workflow.** Every project runs the same pipeline, so (b) is only project facts: commands, paths, folder lists, services, test data, domain rules, the base branch. A different workflow choice of the repo (push and commit rules, the changelog form, issue creation in a headless run, permission rules, review rounds, report names) is not project content: take the template's behaviour and write the change in `impact.changes`. (c) is only template text that names a tool, path, service or step this repo does not have, or that would make a check of this repo fail.
 5. A merged file has no template placeholder (`@@NAME@@`). Keep the `CONFIG (<project>)` block of a script as the `current` file has it. Its values (install, lint and type-check commands, extra run rules, folder lists) are project facts: never ask about them. The PR names those files in one line.
-6. A feature that every project needs and the template lacks: put it in `templateUpdates` (`path`, `feature`, `why`). Do not write it anywhere else.
+6. A feature that every project needs and the template lacks: put it in `templateUpdates` (`path`, `feature`, `why`, `repoPath`, `excerpt`). `repoPath` is the changed path whose `current` file has the feature. `excerpt` is the lines of that file that make the feature, copied as they are, at most 80 lines. A later collector run writes the feature into the templates from these fields only, so make `feature` and `why` complete. Do not write it anywhere else.
 7. Write `impact` for an owner who will not read the files. One short plain sentence per item, max 6 per list, most important first:
    - `changes`: what the upgrade overwrites or changes in how this repo works today (a rule that goes, a step that now runs differently, a narrower permission). These can break something.
    - `added`: new behaviour that runs from now on (a new check, a new gate, a new file that CI reads).
@@ -33,7 +33,7 @@
 {
   "files": [{ "path": "<the changed path>", "decision": "merge", "added": ["<feature that moved in>"], "kept": ["<project text kept>"], "dropped": ["<template text left out>"] }],
   "impact": { "changes": ["<what changes or can break>"], "added": ["<new behaviour>"], "leftOut": ["<feature left out, and why>"], "fixed": ["<problem fixed, and its cause>"] },
-  "templateUpdates": [{ "path": "<template path>", "feature": "<what>", "why": "<why every project needs it>" }],
+  "templateUpdates": [{ "path": "<template path>", "feature": "<what>", "why": "<why every project needs it>", "repoPath": "<the changed path that has it>", "excerpt": "<its lines, max 80>" }],
   "questions": [{ "title": "<short title>", "facts": "<today, and why a decision is needed>", "options": [{ "text": "<the template way>", "recommended": true }, { "text": "<the other way>" }] }]
 }
 ```
