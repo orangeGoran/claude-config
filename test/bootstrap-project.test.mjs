@@ -850,6 +850,24 @@ test('plan-lanes ranks a lane by validation rounds, not by report files', () => 
   }
 });
 
+test('plan-lanes treats a soft folder entry as soft for every file under it', () => {
+  const c = bootstrapRepo((p) => { p.layout.softFiles = [...(p.layout.softFiles || []), 'src/locales/']; return p; });
+  try {
+    // before the fix, a folder entry matched no file, so every translation file was hard
+    for (const slug of ['ana-texts', 'bea-texts'])
+      writeFileSync(path.join(c.repo, '.plans', slug + '.md'),
+        `# Plan: ${slug}\n\n## Steps\n\n1. Change \`src/locales/en/a.json\`, \`src/locales/de/a.json\` and \`src/locales/sl/a.json\`.\n`);
+    const r = spawnSync(process.execPath, ['.claude/scripts/plan-lanes.mjs', '--json'],
+      { cwd: c.repo, encoding: 'utf8', env: { ...process.env, HOME: c.dir } });
+    assert.equal(r.status, 0, r.stderr);
+    const ana = JSON.parse(r.stdout).plans.find((p) => p.slug === 'ana-texts');
+    assert.equal(ana.hardFileCount, 0, 'files under a soft folder are not hard');
+    assert.deepEqual(ana.softFiles, ['src/locales/de/a.json', 'src/locales/en/a.json', 'src/locales/sl/a.json']);
+  } finally {
+    rmSync(c.dir, { recursive: true, force: true });
+  }
+});
+
 test('the validation skills write the report names of their author', () => {
   const read = (r, f) => readFileSync(path.join(r, f), 'utf8');
   const on = bootstrapRepo();

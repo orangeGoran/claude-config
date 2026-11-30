@@ -161,7 +161,9 @@ function waitsForLines(text) {
 }
 
 // --- file classification ----------------------------------------------------------
-const isSoft = (f) => SOFT_FILES.has(f) || SOFT_PATTERNS.some((r) => r.test(f));
+// A SOFT_FILES entry that ends in / is a folder: every file under it is soft.
+const SOFT_DIRS = [...SOFT_FILES].filter((s) => s.endsWith('/'));
+const isSoft = (f) => SOFT_FILES.has(f) || SOFT_DIRS.some((d) => f.startsWith(d)) || SOFT_PATTERNS.some((r) => r.test(f));
 const isDoc = (f) => f.endsWith('.md') && !HARD_DOCS.has(f);
 const isIgnored = (f) => IGNORE_PATTERNS.some((r) => r.test(f));
 const isFootprint = (f) => !isIgnored(f)
