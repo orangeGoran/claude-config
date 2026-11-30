@@ -306,6 +306,182 @@ test('an upgrade adds a CONFIG setting that the kept block lacks', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ---- run-command allow rules: a repo Commands row with "run": true ----
+const RUN_ROW = { label: 'Run the app', cmd: 'pnpm start:dev --port 3999', run: true };
+const RESTART_ROW = { label: 'Restart the service', cmd: 'pnpm restart:service' };
+const withRows = (...rows) => (p) => { p.stack.extraCommands = rows; return p; };
+const RUN_FNS = ['rule_matches', 'run_commands', 'check_run_permissions'];
+const ALLOW_ALL = 'ALLOW_RULES=("${RUN_EXTRA_ALLOW[@]}"); DENY_RULES=(); check_run_permissions; echo PASSED';
+const answersOf = (repo) => path.join(repo, '.claude/bootstrap.json');
+const editAnswers = (repo, edit) => writeFileSync(answersOf(repo), JSON.stringify(edit(JSON.parse(readFileSync(answersOf(repo), 'utf8'))), null, 2));
+
+test('a run row gets a run rule and a preflight entry; a row without run gets neither', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, RESTART_ROW, { label: 'Off', cmd: 'pnpm off:row', run: false }));
+  try {
+    const r = pipelineBash(repo, ['run_commands'], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"; echo ---; run_commands', { REPO: repo });
+    assert.equal(r.status, 0, r.stderr);
+    const [rules, listed] = r.stdout.split('---\n');
+    assert.ok(rules.split('\n').includes('Bash(pnpm start:dev --port 3999*)'), rules);
+    assert.doesNotMatch(rules, /restart:service/);
+    assert.doesNotMatch(rules, /off:row/, 'run: false is valid and gets no rule');
+    assert.ok(listed.split('\n').includes('pnpm start:dev --port 3999'), listed);
+    assert.doesNotMatch(listed, /restart:service/);
+    assert.doesNotMatch(listed, /off:row/);
+    const allow = JSON.parse(readFileSync(path.join(repo, '.claude/settings.json'), 'utf8')).permissions.allow;
+    assert.ok(!allow.some((a) => a.includes('start:dev')), 'the run rule is only in the run overlay');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launch preflight refuses a run row with no rule, and a deny rule wins over its rule', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, RESTART_ROW));
+  try {
+    const ok = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /PASSED/);
+    const noRule = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=(); for r in "${RUN_EXTRA_ALLOW[@]}"; do [ "$r" = "Bash(pnpm start:dev --port 3999*)" ] || ALLOW_RULES+=("$r"); done; DENY_RULES=(); check_run_permissions', { REPO: repo });
+    assert.equal(noRule.status, 1);
+    assert.match(noRule.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 3999/);
+    const denied = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=("${RUN_EXTRA_ALLOW[@]}"); DENY_RULES=("Bash(pnpm start:dev*)"); check_run_permissions', { REPO: repo });
+    assert.equal(denied.status, 1);
+    assert.match(denied.stdout, /pnpm start:dev --port 3999 .*a deny rule matches/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('worktree_problem runs only PREFLIGHT_CMDS, never a run row', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, { label: 'Make marker', cmd: 'touch run-row-ran', run: true }));
+  try {
+    const r = pipelineBash(repo, ['worktree_problem'], 'PREFLIGHT_CMDS=("touch preflight-ran"); worktree_problem "$T_REPO" "$T_REPO/preflight.log"; echo DONE', { T_REPO: repo, REPO: repo });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /DONE/);
+    assert.ok(existsSync(path.join(repo, 'preflight-ran')), 'positive control: the function runs its own list');
+    assert.ok(!existsSync(path.join(repo, 'run-row-ran')), 'a run row is never run');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('render checks run rows: run must be a boolean, a run command is one bare line with no placeholder', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const renderWith = (rows) => {
+      const p = withRows(...rows)(JSON.parse(readFileSync(EXAMPLE, 'utf8')));
+      writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(p));
+      return node('render.mjs', ['.', '--params', 'answers.json', '--stage', path.join(dir, 'stage')], dir);
+    };
+    const bad = [
+      [{ ...RUN_ROW, run: 'yes' }, /stack\.extraCommands must be a list of \{label, cmd, note\?, run\?\}/],
+      [{ label: 'Both', cmd: 'pnpm build && pnpm start', run: true }, /has a shell operator/],
+      [{ label: 'Port', cmd: 'pnpm start:dev --port <port>', run: true }, /has a placeholder/],
+      [{ label: 'One file', cmd: 'node --test {file}', run: true }, /has a placeholder/],
+      [{ label: 'One file upper', cmd: 'node --test {TEST_FILE}', run: true }, /has a placeholder/],
+      [{ label: 'Two lines', cmd: 'pnpm start:dev\n--port 3999', run: true }, /must be one line/],
+      [{ label: 'Star', cmd: 'pnpm *:dev', run: true }, /has a "\*"/],
+    ];
+    for (const [row, want] of bad) {
+      const r = renderWith([row]);
+      assert.equal(r.status, 1, JSON.stringify(row));
+      assert.match(r.stderr, want);
+    }
+    // a display row (no run) may hold any text, as before
+    const display = renderWith([{ label: 'Both', cmd: 'pnpm build && pnpm start' }, { label: 'Port', cmd: 'pnpm start:dev --port <port>' }]);
+    assert.equal(display.status, 0, display.stderr);
+    // a "*" is fine in a display row
+    assert.equal(renderWith([{ label: 'Star', cmd: 'pnpm *:dev' }]).status, 0);
+    // an env prefix has no shell operator
+    const env = renderWith([{ label: 'Test dashboard', cmd: 'DASH_PORT=4911 node apps/dashboard/server.mjs', run: true }]);
+    assert.equal(env.status, 0, env.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a run rule is a prefix rule: extra arguments match, a different command does not', () => {
+  const { dir, repo } = bootstrapRepo(withRows({ label: 'Test dashboard', cmd: 'DASH_PORT=4911 node apps/dashboard/server.mjs', run: true }, RUN_ROW,
+    { label: 'Filtered', cmd: 'node scripts/serve.mjs --only=[a]?', run: true }));
+  try {
+    const m = (cmd) => pipelineBash(repo, ['rule_matches'], 'rule_matches "$CMD" "${RUN_EXTRA_ALLOW[@]}"', { CMD: cmd }).status;
+    // only "*" is a wildcard: "[", "]" and "?" in a rule are plain text, as in Claude Code
+    assert.equal(m('node scripts/serve.mjs --only=[a]?'), 0);
+    assert.equal(m('node scripts/serve.mjs --only=ab'), 1);
+    assert.equal(m('node scripts/serve.mjs --only=[a]x'), 1, 'a "?" in a rule is not one any character');
+    assert.equal(m('DASH_PORT=4911 node apps/dashboard/server.mjs'), 0);
+    assert.equal(m('DASH_PORT=4911 node apps/dashboard/server.mjs --verbose'), 0);
+    assert.equal(m('DASH_PORT=4912 node apps/dashboard/server.mjs'), 1);
+    assert.equal(m('pnpm start:dev --port 3999'), 0);
+    assert.equal(m('pnpm start:prod'), 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a kept CONFIG block: an added or changed run row fails the preflight, a removed one shows in the diff', { skip: NO_JQ }, () => {
+  const { dir, repo, stage } = bootstrapRepo();
+  try {
+    const upgrade = (...extra) => {
+      const r = node('render.mjs', ['.', '--upgrade', '--stage', stage, ...extra], repo);
+      assert.equal(r.status, 0, r.stderr);
+      return r;
+    };
+    const apFile = () => JSON.parse(upgrade('--json').stdout).files.find((x) => x.path === '.claude/scripts/auto-pipeline.sh');
+    const check = () => pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    // added
+    editAnswers(repo, (p) => { p.stack.extraCommands.push(RUN_ROW); return p; });
+    const added = apFile();
+    assert.equal(added.status, 'config');
+    assert.ok(added.diff.some((l) => l.startsWith('+ RUN_EXTRA_ALLOW=') && l.includes("'Bash(pnpm start:dev --port 3999*)'")), added.diff.join('\n'));
+    const kept = check();
+    assert.equal(kept.status, 1, 'the fresh read finds the new row although the block is old');
+    assert.match(kept.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 3999/);
+    upgrade('--reset-config', '--apply', '.claude/scripts/auto-pipeline.sh');
+    const taken = check();
+    assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+    // changed
+    editAnswers(repo, (p) => { p.stack.extraCommands.find((x) => x.run).cmd = 'pnpm start:dev --port 4000'; return p; });
+    const changed = check();
+    assert.equal(changed.status, 1);
+    assert.match(changed.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 4000/);
+    // removed
+    editAnswers(repo, (p) => { p.stack.extraCommands = p.stack.extraCommands.filter((x) => !x.run); return p; });
+    const listed = pipelineBash(repo, ['run_commands'], 'run_commands', { REPO: repo });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.doesNotMatch(listed.stdout, /start:dev/);
+    const removed = apFile();
+    assert.ok(removed.diff.some((l) => l.startsWith('- RUN_EXTRA_ALLOW=') && l.includes("'Bash(pnpm start:dev --port 3999*)'")), removed.diff.join('\n'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('run_commands: no bootstrap.json or no REPO adds nothing, a broken one fails closed, spaces are trimmed', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows({ ...RUN_ROW, cmd: ' pnpm start:dev --port 3999 ' }));
+  try {
+    const listed = pipelineBash(repo, ['run_commands'], 'run_commands', { REPO: repo });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.ok(listed.stdout.split('\n').includes('pnpm start:dev --port 3999'), JSON.stringify(listed.stdout));
+    const ok = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    writeFileSync(answersOf(repo), '{ not json');
+    const broken = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(broken.status, 1);
+    assert.match(broken.stdout, /FATAL: preflight[\s\S]*\.claude\/bootstrap\.json cannot be read/);
+    // a wide allow rule does not hide the read error
+    const wide = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=("Bash(*)"); DENY_RULES=(); check_run_permissions; echo PASSED', { REPO: repo });
+    assert.equal(wide.status, 1, wide.stdout);
+    assert.match(wide.stdout, /FATAL: preflight[\s\S]*\.claude\/bootstrap\.json cannot be read/);
+    rmSync(answersOf(repo));
+    // REPO: undefined removes a REPO of the caller's shell from the child env
+    for (const env of [{ REPO: repo }, { REPO: undefined }]) {
+      const r = pipelineBash(repo, ['run_commands'], 'run_commands; echo OK', env);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /OK/);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the validators, skill-1-plan and AGENTS.md name the allow rule of a headless run', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const read = (f) => readFileSync(path.join(repo, f), 'utf8');
+    assert.match(read('.claude/agents/plan-validator.md'), /has an allow rule for a headless run/);
+    assert.match(read('.codex/skills/validate-plan/SKILL.md'), /has an allow rule for a headless run/);
+    assert.match(read('.claude/skills/skill-1-plan/SKILL.md'), /"run": true/);
+    assert.match(read('AGENTS.md'), /has `"run": true`/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the reporting rules and the browser-test gate render into the skills that report', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   const plain = bootstrapRepo();

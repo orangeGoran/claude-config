@@ -126,7 +126,7 @@ Each repeated finding of a plan validation comes from a claim written from memor
 - **Read the test harness rules first.** Before you write the **@@PLAN_TESTS@@** section, read the nested `AGENTS.md` of the end-to-end test folder, when the repo has one (see the **Layout** table of the root `AGENTS.md`). It lists what the harness can and cannot do.
 @@END@@
 - **Owner-only files.** A headless run cannot write `.claude/` or `.vscode/` (Claude Code protects them). A step that changes them is marked "(owner, by hand)" and is not part of the run.
-- **Commands must exist.** A "@@PLAN_VERIFY@@" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check.
+- **Commands must exist.** A "@@PLAN_VERIFY@@" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check. Each such command, and each command the Browser test section starts (a dev server, a test server), needs an allow rule for a headless run: in `.claude/settings.json`, in `RUN_EXTRA_ALLOW` of `.claude/scripts/auto-pipeline.sh` or in the fixed run rules of its `write_run_settings()`, and no matching rule in `.claude/settings.json` `permissions.deny`. A repo's own Commands row gets that rule with `"run": true` in `.claude/bootstrap.json` (owner, by hand, then `/bootstrap-project --upgrade`).
 
 ## Step 4 — Write the plan
 

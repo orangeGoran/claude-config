@@ -303,16 +303,26 @@ rule_matches() {
     pat="${rule#Bash(}"
     pat="${pat%)}"
     case "$pat" in *':*') pat="${pat%:\*}*" ;; esac
+    # only "*" is a wildcard in a rule: "[", "]" and "?" are plain text
+    pat="${pat//\[/\\[}"
+    pat="${pat//\]/\\]}"
+    pat="${pat//\?/\\?}"
     # shellcheck disable=SC2053 # the rule is a glob pattern
     [[ "$cmd" == $pat ]] && return 0
   done
   return 1
 }
 
-# the commands a run will need, one per line, written the way the session runs them
+# the commands a run will need, one per line, written the way the session runs them.
+# The repo's own commands with "run": true come from .claude/bootstrap.json at each launch,
+# so a kept CONFIG block cannot hide a new one. They are checked, never run.
 run_commands() {
   local c
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
+  if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
+    jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
+      || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
+  fi
   if [ -n "$BROWSER_TEST_PROJECT" ]; then
     echo "node $HOME/.claude/skills/browser-usability-test/scripts/profile.mjs resolve"
     echo "QA_APP_URL=http://localhost:3999 node $HOME/.claude/skills/browser-usability-test/scripts/smoke.mjs /"
@@ -329,6 +339,8 @@ check_run_permissions() {
   local refused=()
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
+    # the read error of run_commands() is refused before the rules: a wide rule such as Bash(*) must not hide it
+    case "$cmd" in '(.claude/bootstrap.json cannot be read'*) refused+=("$cmd"); continue ;; esac
     if rule_matches "$cmd" ${DENY_RULES[@]+"${DENY_RULES[@]}"}; then
       refused+=("$cmd   (a deny rule matches)")
     elif ! rule_matches "$cmd" ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"}; then
@@ -339,7 +351,9 @@ check_run_permissions() {
   echo "FATAL: preflight — the headless run would be refused these commands:"
   printf '  %s\n' "${refused[@]}"
   echo "Add an allow rule for each (pipeline.runAllow or pipeline.preflight in .claude/bootstrap.json,"
-  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). Nothing was launched."
+  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). A stack.extraCommands row with"
+  echo "\"run\": true gets its rule when the upgrade takes the answers (--reset-config --apply .claude/scripts/auto-pipeline.sh)."
+  echo "When .claude/bootstrap.json cannot be read, make it valid JSON first. Nothing was launched."
   exit 1
 }
 
