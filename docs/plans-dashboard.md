@@ -218,6 +218,7 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 | Ctrl+1 … Ctrl+8 | Open tab 1 … 8 |
 | Ctrl+9 | Open the last tab |
 | Ctrl+W | Close the open tab; the tab to its right opens (else the one to its left) |
+| Ctrl+Tab, Ctrl+Shift+Tab | Open the next tab, the previous tab (the first tab when no tab is open) |
 | Ctrl+Shift+T | Open the last closed tab again |
 | ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan or a worktree (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). A row shows the project, the PR tag (`PR #283 · open`), the title and the status word. |
 | Arrow Up / Arrow Down, Enter | In the palette: pick a row, run it |
@@ -234,6 +235,7 @@ Known limits:
 - Back or Forward to a closed plan opens it as a tab again.
 - macOS can take Ctrl+1 … Ctrl+9 when "Switch to Desktop N" is on (System Settings → Keyboard → Keyboard Shortcuts → Mission Control).
 - On Windows and Linux the browser keeps Ctrl+1 … Ctrl+8, Ctrl+W and Ctrl+Shift+T for itself. There, use Ctrl+K and clicks.
+- Chrome, Safari and Firefox keep Ctrl+Tab and Ctrl+Shift+Tab for their own tabs on every system. These keys work in Shipyard.
 
 ## Mac app
 
