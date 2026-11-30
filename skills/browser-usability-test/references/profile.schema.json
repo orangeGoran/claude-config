@@ -184,6 +184,10 @@
         "cssTokenPrefix": { "type": "string", "pattern": "^--" }
       }
     },
+    "evidence": {
+      "enum": ["auto", "ask"],
+      "description": "\"auto\" posts the section 9 before/after evidence on the ticket without the question, unless the caller answered it; \"ask\" (the default) asks first. Set it with profile.mjs set-evidence."
+    },
     "noise": {
       "type": "array",
       "items": {

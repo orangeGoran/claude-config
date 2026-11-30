@@ -37,6 +37,7 @@ The schema requires only `repos`; a run also needs `app.url` (`profile.mjs resol
 | `ui.theme` | `{ toggle, attribute }` when the theme is a stored preference; omit to emulate `prefers-color-scheme` | `setTheme()` |
 | `ui.localeRewrite` | `{ urlPattern, field }`: rewrite the user's locale in responses (view-only language) | `launch({ locale })` |
 | `ui.cssTokenPrefix` | Design-token CSS variable prefix, e.g. `--brand-` | `fingerprint()` |
+| `evidence` | `"auto"` posts the section 9 before/after evidence on the ticket without the question, unless the caller already answered it. `"ask"` (the default, also when the field is missing) asks first. Set it with `profile.mjs set-evidence <project> <auto\|ask>` | sections 7 and 9 |
 | `noise[]` | `{ kind: "http", status, method, urlIncludes }` or `{ kind: "console", pattern }` | `summarizeLog().ignoredNoise` |
 
 ## `accounts.json`
@@ -78,4 +79,4 @@ The schema requires only `repos`; a run also needs `app.url` (`profile.mjs resol
 }
 ```
 
-The full galileon-solver-web profile is a good example of a bearer-token, multi-tenant app with 2FA: `~/.claude/browser-usability-test/projects/galileon-solver-web/project.json`.
+A bigger profile (a bearer-token, multi-tenant app with 2FA) uses the same keys: `~/.claude/browser-usability-test/projects/<project>/project.json`.

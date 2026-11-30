@@ -1,6 +1,6 @@
 # browser-usability-test
 
-Claude Code skill: usability-test a page of a locally running web app in headless Chromium and report what works, what's broken and what the backend is missing. Ask Claude e.g. "usability test /admin/knowledge as a Leader". Works from any repo of a project (frontend, backend, worktree) and across projects. Local development only: the scripts refuse non-local URLs. At the end of a run, Claude asks whether to post before/after pictures of the biggest changes on the GitHub ticket (needs `gh` with `--attach`).
+Claude Code skill: usability-test a page of a locally running web app in headless Chromium and report what works, what's broken and what the backend is missing. Ask Claude e.g. "usability test /admin/knowledge as a Leader". Works from any repo of a project (frontend, backend, worktree) and across projects. Local development only: the scripts refuse non-local URLs. At the end of a run, Claude posts before/after pictures of the biggest changes on the GitHub ticket after your yes, or without a question when the project profile has `"evidence": "auto"` (needs `gh` with `--attach`).
 
 ## Setup
 
@@ -15,7 +15,7 @@ From any repo of the project:
 ```bash
 S=~/.claude/skills/browser-usability-test/scripts
 node $S/profile.mjs resolve                       # which project, saved accounts, what is missing
-node $S/profile.mjs add-account solver '{"email":"ana@example.test","password":"…","twoFactor":"000000","role":"Member"}'
+node $S/profile.mjs add-account shop '{"email":"ana@example.test","password":"…","twoFactor":"000000","role":"Member"}'
 
 export QA_ACCOUNT=ana                             # a saved account (label or email)
 # or credentials for this call only: QA_EMAIL=… QA_PASSWORD=… QA_2FA=…
@@ -32,7 +32,7 @@ Optional env: `QA_PHASE` (`after` when retaking finding shots after a fix), `QA_
 
 | File | What it does |
 | --- | --- |
-| `scripts/profile.mjs` | Finds the project for the current repo; `init`, `add-repo`, `add-account`. Checks `project.json` and `accounts.json` against `references/*.schema.json` on every read and write |
+| `scripts/profile.mjs` | Finds the project for the current repo; `init`, `add-repo`, `add-account`, `set-evidence <project> <auto\|ask>` (post ticket evidence without asking, or ask first). Checks `project.json` and `accounts.json` against `references/*.schema.json` on every read and write |
 | `scripts/smoke.mjs <path>` | Opens a page signed in; prints headings, buttons, axe violations, console/network problems, light/dark screenshots, sideways-scroll check at 390/1100/1440/2555 px. A page without the theme toggle is tested in the theme it shows (the other one: "not available") |
 | `scripts/cleanup.mjs [<repo>] [--dry-run]` | Removes the temporary `vite.qa.config.*` and `node_modules/.vite-qa-*` of a tree (only untracked ones) and lists the other untracked files |
 | `scripts/api.mjs <METHOD> <path> [body]` | Calls the API as the test account and prints the response; `SQL "<select>"` runs a read-only query |
