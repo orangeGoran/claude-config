@@ -2,9 +2,6 @@
 
 - **Base**: main
 - **Parent**: .plans/20261127-233245-hands-off-pipeline-parent.md
-- **Waits for**: claude-config plan 20261129-085803-pipeline-finish-step merged
-- **Waits for**: claude-config plan 20261127-230104-plans-mac-native-parts merged
-- **Waits for**: claude-config plan 20261129-094556-dashboard-pr-tab-evidence-first merged
 
 ## Goal
 
@@ -26,10 +23,10 @@ Example, end to end (made-up values, project `acme-web`, repo `acme/web`, base `
 - Decisions taken for this plan: Q2 — a plain Node flow in the dashboard server, no LLM (owner, 2026-11-29); Q3 — on by default, registry field `autoUpdatePrs: false` turns it off for one project (owner, 2026-11-29). The rest is under `## Decisions taken for the owner`.
 - The Q2 decision replaces the LLM design of the parent's Part D: there is no `auto-pipeline.sh --update` and no `--update` argument of `skill-auto-pipeline`. No template file changes.
 - Open decisions this plan does not take: None.
-- Sibling plans that change the same files and run before this plan (find each place by its symbol, not by its line):
+- Sibling plans that change the same files (find each place by its symbol, not by its line). 230101 and 230102 are merged. 230104, 085803 and `.plans/20261129-094556-dashboard-pr-tab-evidence-first.md` can run at the same time as this plan (owner decision 1A, 2026-11-30): this plan uses no code of them, and the second one to merge fixes the conflict with `/merge-parent`.
   - `.plans/20261127-230101-contracts-jump-autopilot.md` adds the registry field `watchSubmodules` to `cleanEntry()`/`resolveProject()`, its Settings input, watcher step 5b (`checkWatchedSubs()`) and `subs` in `loadWatch()`.
   - `.plans/20261127-230102-cross-repo-defect-tickets.md` adds the triage step to `watchProject()`, `triage: null` to `loadWatch()` and a `FAKE_GH` issues branch in `watcher.test.mjs`.
-  - `.plans/20261127-230104-plans-mac-native-parts.md` splits `notifyMac()` (a `notifySend()` without the fence) and adds a permission-ask notification.
+  - `.plans/20261127-230104-plans-mac-native-parts.md` splits `notifyMac()` (a `notifySend()` without the fence) and adds a permission-ask notification. This plan calls `notifyMac()` only; it works before and after that split.
   - `.plans/20261129-085803-pipeline-finish-step.md` (the finish step) merges the base inside a live run. This plan never touches a PR whose run is live, so the two do not meet. That plan still names the `--update` argument of the parent's old Part D; Q2 removed it, so no `--update` exists after this plan, and this plan adds none.
   - When a sibling landed with other names, the implementer follows the merged code and writes the difference in the Timeline.
 
