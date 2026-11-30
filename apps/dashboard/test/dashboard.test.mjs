@@ -23,7 +23,7 @@ const freePort = () => new Promise((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-let tmp, home, repo, plansDir, port, qaPort, server, ghDir;
+let tmp, home, repo, plansDir, port, qaPort, server, ghDir, usageApi;
 
 // a stand-in for the gh CLI: answers from files in ghDir and logs every call, so no
 // test ever talks to GitHub
@@ -168,7 +168,9 @@ const start = async () => {
            // the watcher has its own test (watcher.test.mjs): its gh calls would change the counts here
            DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',
            // each test reads the files it just wrote; the result cache has its own test
-           DASH_STATE_CACHE_MS: '0' },
+           DASH_STATE_CACHE_MS: '0',
+           // the Claude usage API is a fake here (usageApi), read on each /api/usage call
+           DASH_USAGE_URL: `http://127.0.0.1:${usageApi.address().port}/api/oauth/usage`, DASH_USAGE_API_MS: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let err = '';
@@ -218,11 +220,19 @@ before(async () => {
   }));
   port = await freePort();
   qaPort = await freePort();
+  usageApi = http.createServer((req, res) => {
+    usageApi.calls.push(req.headers.authorization);
+    res.writeHead(usageApi.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(usageApi.body));
+  });
+  Object.assign(usageApi, { calls: [], status: 200, body: {} });
+  await new Promise((r) => usageApi.listen(0, '127.0.0.1', r));
   server = await start();
 });
 
 after(async () => {
   await stop(server);
+  usageApi?.close();
   // chats outlive the server on purpose (apps/dashboard/chat-relay.mjs): end the ones this run left
   const chatDir = path.join(home, '.claude', 'pipeline-dashboard', 'chats', String(port));
   for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
@@ -1271,6 +1281,44 @@ test('the header usage shows the Claude limit from a chat and the Codex limit fr
     while (Date.now() < deadline && (await (await get('/api/chat?project=demo&slug=demo-plan')).json()).busy) await sleep(100);
     await sleep(1500);
     await post('/api/chat/new', who);
+  }
+});
+
+test('the header usage reads the Claude limits from the usage API with the login token, and keeps the last reading when it fails', async () => {
+  const creds = path.join(home, '.claude', '.credentials.json');
+  const usageFile = path.join(home, '.claude', 'pipeline-dashboard', 'usage-claude.json');
+  const login = (expiresAt) => writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: 'sk-test-0000', expiresAt } }));
+  const resets = new Date(Date.now() + 3600 * 1000).toISOString();
+  rmSync(usageFile, { force: true });
+  usageApi.calls.length = 0;
+  try {
+    // no login: no call, no reading
+    let u = await (await get('/api/usage')).json();
+    assert.deepEqual(usageApi.calls, []);
+    assert.deepEqual(u.claude.windows, []);
+
+    // the API gives utilization in percent
+    login(Date.now() + 3600 * 1000);
+    usageApi.body = { five_hour: { utilization: 46.0, resets_at: resets }, seven_day: { utilization: 61.0, resets_at: resets }, seven_day_opus: null };
+    u = await (await get('/api/usage')).json();
+    assert.deepEqual(usageApi.calls, ['Bearer sk-test-0000']);
+    assert.deepEqual(u.claude.windows.map((w) => [w.name, w.pct]), [['five_hour', 46], ['seven_day', 61]]);
+    assert.equal(u.claude.windows[0].resetsAt, Date.parse(resets));
+
+    // a failure keeps the last reading
+    usageApi.status = 500;
+    u = await (await get('/api/usage')).json();
+    assert.equal(usageApi.calls.length, 2);
+    assert.deepEqual(u.claude.windows.map((w) => [w.name, w.pct]), [['five_hour', 46], ['seven_day', 61]]);
+
+    // an expired token is not sent (Claude Code renews it, not the dashboard)
+    login(Date.now() - 1000);
+    await get('/api/usage');
+    assert.equal(usageApi.calls.length, 2);
+  } finally {
+    Object.assign(usageApi, { status: 200, body: {} });
+    rmSync(creds, { force: true });
+    rmSync(usageFile, { force: true });
   }
 });
 

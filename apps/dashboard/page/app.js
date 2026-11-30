@@ -6675,7 +6675,7 @@ const usagePill = (label, u, none) => {
 const usagePeek = async () => {
   let u;
   try { u = await (await fetch('/api/usage')).json(); } catch { return; }
-  byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: it shows after the next chat turn on this dashboard')
+  byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
 };
 usagePeek();
