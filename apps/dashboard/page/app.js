@@ -4048,7 +4048,11 @@ async function openSettings() {
         '</div>';
       h += '<div class="pcard-foot">' +
         (e._hasPipeline
-          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed'
+          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed' +
+            // on by default: only false is stored (registry autoUpdatePrs)
+            ' · <label title="After a PR merges, the dashboard merges the base into the other open auto/ PRs, sets the next version and pushes">' +
+            '<input type="checkbox" data-upd="' + i + '"' + (e.autoUpdatePrs === false ? '' : ' checked') +
+            '> update open auto/ PRs after a merge</label>'
           : ln + ' launcher' + (ln === 1 ? '' : 's') +
             (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">⚙ Edit launchers</button>'
                      : ' · save the project first, then configure launchers')) + '</div>';
@@ -4066,6 +4070,11 @@ async function openSettings() {
       el.addEventListener('input', () => { rows[+el.dataset.i][el.dataset.f] = el.value; }));
     byId('logbody').querySelectorAll('input[data-col]').forEach((el) =>
       el.addEventListener('change', () => { rows[+el.dataset.col].color = el.value; render(); }));
+    byId('logbody').querySelectorAll('input[data-upd]').forEach((el) =>
+      el.addEventListener('change', () => {
+        if (el.checked) delete rows[+el.dataset.upd].autoUpdatePrs;
+        else rows[+el.dataset.upd].autoUpdatePrs = false;
+      }));
     byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
       el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
     byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
