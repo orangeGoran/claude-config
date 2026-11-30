@@ -11,13 +11,16 @@
 //
 // The "Changelog Gate" workflow and /changelog-entry run it. The format is in
 // changelog.d/README.md. No dependencies: it reads only the small YAML shape of an entry
-// (top-level keys, "|" text blocks, and one nested map for `customer`).
+// (top-level keys, "|" text blocks, one nested map for `customer`, and "- item" lists).
 //
 // Repo-specific settings are in the CONFIG block; the rest is the same in every repo.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
+import console from 'node:console';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -27,12 +30,15 @@ const LOCALES = @@CHANGELOG_LOCALES_JS@@;
 // The file with the release version ("version" in JSON, or `version = "…"` in TOML).
 // Empty: no version check.
 const VERSION_FILE = '@@CHANGELOG_VERSION_FILE@@';
+// Repo fields next to the shared ones. Each is a YAML list ("- item" lines; an item is a
+// text or a map). This script checks only that each one is a list. Empty: none.
+const EXTRA_LISTS = @@CHANGELOG_EXTRA_LISTS_JS@@;
 // ==================================================================================
 
 const DIR = 'changelog.d';
 const KINDS = ['added', 'changed', 'fixed', 'removed', 'security', 'performance'];
 const AUDIENCES = ['internal', 'customer', 'both'];
-const KEYS = ['kind', 'audience', 'scope', 'pr', 'summary', 'internal', 'customer'];
+const KEYS = ['kind', 'audience', 'scope', 'pr', 'summary', 'internal', 'customer', ...EXTRA_LISTS];
 const SCOPE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DOCS = new Set(['README.md', 'AGENTS.md', 'CLAUDE.md']);
 
@@ -47,9 +53,53 @@ function scalar(raw) {
   return /^-?\d+$/.test(bare) ? Number(bare) : bare;
 }
 
+const isItem = (l) => /^\s*-(\s|$)/.test(l);
+
+const isSkip = (l) => !l.trim() || /^\s*#/.test(l);
+
 /**
- * Parses the entry shape: `key: value`, `key: |` with indented lines, and `key:` with
- * indented `sub: value` lines. Returns { value } or { error }.
+ * Reads the `- item` lines of a list from line `i`. An item is a text (`- a.ts`) or a map
+ * (`- repo: api` and more `key: value` lines under it; blank and comment lines in it are
+ * skipped). A value nested under a key of an item is an error. Returns { i, value } or { error }.
+ */
+function readList(lines, i, key, indent) {
+  const list = [];
+  // true when the next line that is not blank or a comment is indented more than `col`
+  const deeper = (from, col) => {
+    const next = lines.slice(from).find((l) => !isSkip(l));
+    return next !== undefined && indent(next) > col;
+  };
+  const nested = (at, name) => ({ error: `line ${at + 1}: "${name}" in an item of "${key}:" has a nested value; give one value on the same line` });
+  while (i < lines.length && (lines[i].trim() === '' || indent(lines[i]) > 0 || isItem(lines[i]))) {
+    const l = lines[i];
+    if (!l.trim() || /^\s*#/.test(l)) { i++; continue; }
+    const im = l.match(/^(\s*)-(?:\s+(.*))?$/);
+    if (!im) return { error: `line ${i + 1}: expected "- item" under "${key}:"` };
+    i++;
+    const first = (im[2] || '').match(/^([A-Za-z0-9_-]+):(?:\s+(.*))?$/);
+    if (!first) { list.push(scalar(im[2] || '')); continue; }
+    // the keys of a map item start in the column of its first key
+    const min = im[1].length + 2;
+    if (!(first[2] || '').replace(/\s+#.*$/, '').trim() && deeper(i, min)) return nested(i - 1, first[1]);
+    const item = { [first[1]]: scalar(first[2] || '') };
+    while (i < lines.length) {
+      const l2 = lines[i];
+      if (isSkip(l2)) { i++; continue; }
+      if (isItem(l2) || indent(l2) < min) break;
+      const sm = l2.match(/^\s+([A-Za-z0-9_-]+):(?:\s+(.*))?$/);
+      if (!sm) return { error: `line ${i + 1}: expected "key: value" in an item of "${key}:"` };
+      i++;
+      if (!(sm[2] || '').replace(/\s+#.*$/, '').trim() && deeper(i, indent(l2))) return nested(i - 1, sm[1]);
+      item[sm[1]] = scalar(sm[2] || '');
+    }
+    list.push(item);
+  }
+  return { i, value: list };
+}
+
+/**
+ * Parses the entry shape: `key: value`, `key: |` with indented lines, `key:` with
+ * indented `sub: value` lines, and `key:` with `- item` lines. Returns { value } or { error }.
  */
 export function parseEntry(src) {
   const lines = src.replace(/\r\n/g, '\n').split('\n');
@@ -76,6 +126,10 @@ export function parseEntry(src) {
     if (/^[|>][-+]?$/.test(v)) {
       const b = block(i, 0, v);
       out[key] = b.value; i = b.i;
+    } else if (v === '' && isItem(lines.slice(i).find((l) => l.trim() && !/^\s*#/.test(l)) ?? '')) {
+      const r = readList(lines, i, key, indent);
+      if (r.error) return { error: r.error };
+      out[key] = r.value; i = r.i;
     } else if (v === '') {
       const map = {};
       while (i < lines.length && (lines[i].trim() === '' || indent(lines[i]) > 0)) {
@@ -92,9 +146,10 @@ export function parseEntry(src) {
           map[sm[2]] = scalar(sm[3] || '');
         }
       }
-      out[key] = map;
+      // a list field with no lines under it is an empty list
+      out[key] = EXTRA_LISTS.includes(key) && !Object.keys(map).length ? [] : map;
     } else {
-      out[key] = scalar(rest);
+      out[key] = EXTRA_LISTS.includes(key) && v === '[]' ? [] : scalar(rest);
     }
   }
   return { value: out };
@@ -113,6 +168,7 @@ export function checkEntry(e, at, { needSummary = true } = {}) {
   if (e.pr !== undefined && !(Number.isInteger(e.pr) && e.pr > 0)) errs.push(`${at}: "pr" must be a positive number, or left out`);
   if (needSummary && !text(e.summary)) errs.push(`${at}: "summary" is missing: one short paragraph in plain words`);
   if (!text(e.internal)) errs.push(`${at}: "internal" is missing: what changed, for developers`);
+  for (const k of EXTRA_LISTS) if (e[k] !== undefined && !Array.isArray(e[k])) errs.push(`${at}: "${k}" must be a list of "- item" lines`);
   if (e.audience === 'customer' || e.audience === 'both') {
     const c = e.customer;
     if (!c || typeof c !== 'object') {

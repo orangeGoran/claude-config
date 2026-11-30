@@ -10,7 +10,9 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 @@IFNOT CONTRACT_IN_RULES@@
 - **Contracts.** @@CONTRACTS_RULE@@
 @@END@@
+@@IFNOT TEST_DATA_IN_RULES@@
 - **Test data.** @@TEST_DATA_RULE@@
+@@END@@
 
 ## Layout
 
@@ -63,7 +65,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 - `/test-review` checks the tests of a change against the plan (the `test-reviewer` agent). The pipeline runs it inside `/skill-4-verify`.
 @@END@@
 @@IF MOD_CHANGELOG@@
-- `/changelog-entry` writes the `changelog.d/` entry of a change. Every PR adds one, or carries the `no-changelog` label.
+- `/changelog-entry` writes the `changelog.d/` entry of a change. Every PR adds one, or @@CHANGELOG_NO_ENTRY_RULE@@.
 @@END@@
 @@IF MOD_DECISION_SHEET@@
 - `/decision-sheet` writes the decisions of a change for the reviewer. In "to PR" mode the pipeline runs it before the commit (its fixes go into the one commit); `/skill-5-ship` adds it to the PR.

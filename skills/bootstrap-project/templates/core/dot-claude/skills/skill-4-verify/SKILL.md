@@ -37,6 +37,15 @@ You run the **Verify** step: `/skill-1-plan` → `/skill-2-implement` → `/skil
 - The changed files, each command in its own call: `git diff --name-only @@BASE_BRANCH@@...HEAD`, `git diff --name-only`, `git diff --cached --name-only`, `git ls-files --others --exclude-standard`.
 - A plan file: also read it. Its **Affected files** list is the expected scope, and its **@@PLAN_TESTS@@** section feeds the **Tests** row.
 - Unclear scope: interactive, ask; unattended, use the plan's **Affected files** plus the changed files, and record the choice under **Open items**.
+@@IF HAS_REPOS_UNDER_TEST@@
+- **Versions.** The run tests these repos as they are in their folders, uncommitted edits included. Never change them. Record the version header of the report, each command in its own call:
+  ```bash
+@@REPOS_UNDER_TEST_CMDS@@
+  ```
+  Then compare each branch with the branch it should be on:
+@@REPOS_UNDER_TEST_EXPECTED@@
+  Read an expected branch from an env file with `grep ^<NAME>= <env file>`, never the whole file. A different branch is a warning in the header, not a stop. A folder that is missing, or that is not a git repo, is a warning too, with the reason.
+@@END@@
 
 @@IF CODEX_IN_VERIFY@@
 ## Step 1 — Bug hunt (max 2 rounds; each round is one Claude review, then one Codex review)
@@ -167,6 +176,10 @@ Start with:
 
 > **TLDR:** 1–3 plain sentences: what changed and the one thing to check first.
 >
+@@IF HAS_REPOS_UNDER_TEST@@
+> **Versions**: @@REPOS_UNDER_TEST_HEADER@@. <a warning for each branch that differs from the expected branch>
+>
+@@END@@
 > **Suggested review order** (most important first):
 > 1. `path/file` — why it matters
 

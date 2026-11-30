@@ -151,7 +151,12 @@ When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-
 @@IFNOT HAS_VERSION_BUMP@@
 - Commit the new file: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
 @@END@@
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
 - If the skill decides that no entry is necessary, remember it: Step 6 adds the `no-changelog` label.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+- If the skill decides that no entry is necessary, remember it and its reason: Step 6 writes the line `Changelog: none — <reason>` into the PR body.
+@@END@@
 @@END@@
 
 @@IF HAS_TICKETS@@
@@ -303,7 +308,12 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 1. `git push -u origin <current branch>`.
 2. `gh pr create --draft --base <base> --title "<title>" --body-file <abs path to body>`. The title is a Conventional Commits subject for the whole change, for example `feat(orders): add the order export endpoint`. When the branch already has an open PR (`gh pr view --json number,url,state`), update its body instead: `gh pr edit <number> --body-file <abs path to body>`.
 @@IF MOD_CHANGELOG@@
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
 3. If Step 3.5 decided that no entry is necessary: `gh pr edit <number> --add-label no-changelog`.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+3. If Step 3.5 decided that no entry is necessary: the body file has the line `Changelog: none — <reason>` before item 2 sends it.
+@@END@@
 @@END@@
 4. Unattended: set the report status `PR OPEN — <url>` and add a line `PR: <url>` below it.
 @@IF HAS_BOARD@@

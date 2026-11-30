@@ -34,14 +34,21 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 2. **Read the rules.** Read @@RULES_DOCS@@ in full, plus every `AGENTS.md` in the folders the plan touches and in their parent folders. List them with `git ls-files --cached --others --exclude-standard AGENTS.md '*/AGENTS.md'` (this also lists a new, uncommitted file). The plan must obey these rules. Read `@@PARENT_PLAN@@` as context. When the plan's header has `- **Parent**: <file>`, read that parent plan too: the plan must not contradict it or take its open decisions.
 3. **Check every claim against the real repository.** Do not trust the plan's description of existing code. Open it.
    - **References:** confirm that each file, function and type exists (read the file, `rg` for the symbol). Flag each path that does not exist and each signature the plan gets wrong.
+@@IF PLAN_HAS_REFERENCE@@
    - **Reference implementation:** open the files of the plan's **Reference implementation** section. Confirm the plan mirrors them. Flag deviations the plan does not explain.
+@@END@@
+@@IF PLAN_HAS_WIRING@@
    - **Signatures and wiring:** each call has the right argument count, order and return type (would it compile?). For each new provider, model, route or module, the plan's **Wiring & registration** section matches the code: declared, exported, imported by the consumer's module, and registered.
+@@END@@
+@@IFNOT PLAN_HAS_WIRING@@
+   - **Signatures:** each call has the right argument count, order and return type (would it compile?).
+@@END@@
    - **Integration shape:** when the plan says "mirror", "same as" or "follow X", compare the control flow of the reference file and the target file. Flag each place where a literal copy would duplicate a side effect, skip a central normalization, bypass a guard, or break an ownership comment.
    - **Affected files:** search for the consumers of each changed symbol (`rg <symbol>`). Flag breaking changes the plan does not list.
 @@IFNOT CONTRACT_IN_RULES@@
    - **Contracts:** @@CONTRACTS_RULE@@ Flag a plan that writes a type or enum value by hand.
 @@END@@
-@@IF HAS_MIGRATIONS@@
+@@IF PLAN_HAS_MIGRATIONS@@
    - **Schema:** when the plan adds tables, columns or enums, confirm it has a migration step and follows the schema rules in `AGENTS.md`.
 @@END@@
 4. **Check the "@@PLAN_VERIFY@@" commands.** Each command must exist when it runs (AGENTS.md, Commands, or the manifest) and must be able to fail.
@@ -55,7 +62,7 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 - **Duplicate side effects:** a new success or failure branch that can write a state change or send an event two times. Name the one owner of each state change.
 - **Owner decisions and open questions:** the plan decides by itself a question that `@@PARENT_PLAN@@`, the plan's own parent plan or a rules document lists as open. That decision belongs to the owner: the plan must ask it, or keep the steps that do not depend on it.
 - **Broken references:** dead paths, wrong function names, types or enum values that do not exist.
-- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, Reference implementation, Affected files, Wiring & registration, Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; vague steps; a verify step that cannot fail.
+- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, @@REFERENCE_GAP@@Affected files, @@WIRING_GAP@@Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; vague steps; a verify step that cannot fail.
 @@IF MOD_CHANGELOG@@
 @@IF HAS_VERSION_BUMP@@
 - **Release note:** no step that adds the `changelog.d/` entry and the version raise, unless the change qualifies for the `no-changelog` label.
@@ -92,9 +99,13 @@ Run these checks whenever the plan touches sign-in, sessions, tokens, secrets, a
 
 ### Checklist
 - [ ] All referenced files, functions and types exist, and each call would compile
+@@IF PLAN_HAS_REFERENCE@@
 - [ ] Reference implementation mirrored, deviations justified
+@@END@@
 - [ ] Breaking changes for changed symbols listed (consumer search done)
+@@IF PLAN_HAS_WIRING@@
 - [ ] Wiring & registration matches the code
+@@END@@
 @@VALIDATOR_RULE_CHECKS@@
 @@IFNOT CONTRACT_IN_RULES@@
 - [ ] Contracts respected

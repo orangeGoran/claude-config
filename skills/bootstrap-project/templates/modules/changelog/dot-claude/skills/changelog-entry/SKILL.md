@@ -1,10 +1,10 @@
 ---
 name: changelog-entry
 @@IF CHANGELOG_SUMMARY@@
-description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to @@BASE_BRANCH@@ — one YAML file with a plain summary for the team, a developer note and, when customers see the change, a customer note in @@CHANGELOG_LOCALES@@ — and check it with the changelog validator, or say that the PR needs the no-changelog label instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
+description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to @@BASE_BRANCH@@ — one YAML file with a plain summary for the team, a developer note and, when customers see the change, a customer note in @@CHANGELOG_LOCALES@@ — and check it with the changelog validator, or say that the PR needs @@CHANGELOG_NO_ENTRY_SHORT@@ instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
 @@END@@
 @@IFNOT CHANGELOG_SUMMARY@@
-description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to @@BASE_BRANCH@@ — one YAML file with a developer note and, when customers see the change, a customer note in @@CHANGELOG_LOCALES@@ — and check it with the changelog validator, or say that the PR needs the no-changelog label instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
+description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to @@BASE_BRANCH@@ — one YAML file with a developer note and, when customers see the change, a customer note in @@CHANGELOG_LOCALES@@ — and check it with the changelog validator, or say that the PR needs @@CHANGELOG_NO_ENTRY_SHORT@@ instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
 @@END@@
 argument-hint: "[short-slug]"
 ---
@@ -28,7 +28,7 @@ If the last command lists a file, the branch has an entry already. Do not add a 
 If the last command lists a file, the branch has an entry already. Do not add a second one. Show it, run the check (Step 4), and stop.
 @@END@@
 
-If the change ships nothing a reader cares about (a dependency update, a CI fix, a typo, a refactor with no visible effect): **stop**. Tell the owner to put the label `no-changelog` on the PR. The check runs again by itself when a label changes. Do not write an empty entry to satisfy the check.
+If the change ships nothing a reader cares about (a dependency update, a CI fix, a typo, a refactor with no visible effect): **stop**. @@CHANGELOG_NO_ENTRY_HOW@@ Do not write an empty entry to satisfy the check.
 
 All other changes need an entry.
 

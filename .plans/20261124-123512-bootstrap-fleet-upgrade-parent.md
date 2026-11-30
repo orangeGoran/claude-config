@@ -41,7 +41,8 @@ The owner stops running `/bootstrap-project --upgrade` by hand in each project. 
 Three runs on 2026-11-29 each needed several owner follow-ups. Owner decisions: the template decides the workflow, project commands are never a question, questions are grouped by default, and an answer ships to the upgrade PR at once.
 
 - a. **Impact report and answers at once** — `.plans/done/20261130-120000-bootstrap-upgrade-impact-report.md`.
-- b. **The run ends clean** — `.plans/20261130-120100-bootstrap-upgrade-ends-clean.md`: the run checks the repo's lint and type check before it opens the PR, and saves the kept CONFIG values into `bootstrap.json` itself.
+- b. **The run checks lint** — `.plans/20261130-120100-bootstrap-upgrade-ends-clean.md`: the run checks the repo's lint and type check before and after the apply, and a new failure shows at the top of the PR. (Saving the kept CONFIG values into `bootstrap.json` was dropped: no exact reverse map; a CONFIG difference is never a question.)
+- c. **Template updates from the end-to-end test repo** — `.plans/done/20261130-120200-bootstrap-e2e-template-updates.md`: the 12 features and the new answer fields.
 
 ## Open decisions
 

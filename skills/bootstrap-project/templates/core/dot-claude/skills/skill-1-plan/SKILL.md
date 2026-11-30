@@ -77,6 +77,7 @@ Steps 1, 1.5 and 2 all raise questions, and so do the open decisions this plan n
 - Accept a plain-text reply. When the owner asks for more explanation, explain again in this format. Do not open a popup.
 - When the owner answers an open decision of the parent plan, the plan records it, and one plan step moves it into the right section of `@@PARENT_PLAN@@`.
 
+@@IF PLAN_HAS_REFERENCE@@
 ## Step 1.25 — Anchor to a reference implementation
 
 - Find the **closest existing implementation** of the same kind of change in this repo (for example an existing endpoint, screen, job or command of the same shape).
@@ -84,6 +85,7 @@ Steps 1, 1.5 and 2 all raise questions, and so do the open decisions this plan n
 - Write the **Reference implementation** section of the plan: the closest pattern, the files read end to end, a mirror mapping (`<reference file, function or type>` → `<new file, function or type>`), and the deviations.
 - Flag each deviation from the reference with a one-line reason. If you cannot justify a deviation, mirror the reference.
 - If nothing close exists, write "No close reference exists" in that section. Do not invent a pattern silently.
+@@END@@
 
 ## Step 1.5 — Propose approaches
 
@@ -99,7 +101,7 @@ For everything the plan adds, answer these and put the answers in the plan (sect
 
 If an answer is not clear from the parent plan or the code, it is a question for the queue.
 
-@@IF HAS_HTTP_API@@
+@@IF PLAN_HAS_ENDPOINT_ACCESS@@
 **Endpoint access** (when the project has an HTTP API and the plan adds or changes endpoints): for each endpoint, ask who can call it (public, signed in, which role) and whether it needs a rate limit. Never assume access. Ask it through the queue: one question per endpoint, or one for a group of endpoints with the same access. Record the answers in the plan's **Endpoint access** section.
 @@END@@
 
@@ -114,7 +116,7 @@ Each repeated finding of a plan validation comes from a claim written from memor
 
 - **Open every symbol you name** (file, function, type, enum member, schema, table, config key, script, section). Never write a name you have not seen in this session. A name that looks right but does not exist costs a full validation round.
 - **Verify every signature you call.** Argument count and order, the return type, and whether the field you read is declared and loaded. Ask for each call in the plan: would it compile? A step that would not compile is a blocking finding.
-- **Check the wiring of anything that crosses a module or process boundary.** For each part that a new consumer needs (a service, provider, handler, route, job or plugin): where is it declared, where is it registered or exported, and can the consumer reach it from there? A part that is declared but not registered can stop the app at start or fail only at run time. Write the result in **Wiring & registration**.
+- **Check the wiring of anything that crosses a module or process boundary.** For each part that a new consumer needs (a service, provider, handler, route, job or plugin): where is it declared, where is it registered or exported, and can the consumer reach it from there? A part that is declared but not registered can stop the app at start or fail only at run time.@@WIRING_RESULT@@
 - **Cite by symbol or section, not by line.** Write `orders.service.ts` → `createOrder()`, not `orders.service.ts:137`. Add `:line` only when the line itself matters, and open it again after each edit to the plan: the tree moves under it.
 - **Never state a count or size you did not measure.** Put the command next to the number.
 @@IF HAS_TEST_HARNESS_DOC@@
@@ -166,7 +168,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 <The Step 2 answers, one line per rule. "Not touched" is a valid answer, with the reason.>
 
-@@IF HAS_HTTP_API@@
+@@IF PLAN_HAS_ENDPOINT_ACCESS@@
 ## Endpoint access
 
 | Endpoint | Method | Access |
@@ -180,6 +182,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 <Contract types, schemas or endpoints added or changed, and their consumers. Or "None".>
 
+@@IF PLAN_HAS_REFERENCE@@
 ## Reference implementation
 
 - Closest existing pattern: <folder or files>
@@ -188,6 +191,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 - Deviations: `<deviation>` — <one-line reason> (or "None")
 
 > Write "No close reference exists" when this is a new pattern.
+@@END@@
 
 ## Affected files
 
@@ -195,6 +199,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 > Every file a step or test edits is listed here: specs, test helpers, lock files, release notes, `AGENTS.md` (Commands section), `@@PARENT_PLAN@@` and every doc the plan promises to update. A step that says "document X" with no file here for that edit does not happen.
 
+@@IF PLAN_HAS_WIRING@@
 ## Wiring & registration
 
 | Thing | Declared in | Exported by | Imported by the consumer | Registration points |
@@ -202,6 +207,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 | `<new provider, model, route, module or handler>` | `<module or file>` | `<export>` | `<consumer module>` | `<list or registry file it is added to>` |
 
 > Write "No new wiring — no model, module, route, queue or cross-module provider" when there is none, so the validator sees that it was checked.
+@@END@@
 
 ## Breaking changes
 
@@ -222,7 +228,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 @@END@@
 @@END@@
 
-@@IF HAS_MIGRATIONS@@
+@@IF PLAN_HAS_MIGRATIONS@@
 ## Migrations
 
 <"None" when the plan does not change a database schema. Otherwise: the command that generates the migration, a review of the generated file line by line (a rename written as drop and add, changes from another branch), and the command that applies it and checks for drift.>
@@ -283,15 +289,19 @@ Before you show the plan, check it. Fix the plan if any item fails.
 - [ ] The last code step adds the release note, or the plan says why `no-changelog` applies
 @@END@@
 @@END@@
-@@IF HAS_HTTP_API@@
+@@IF PLAN_HAS_ENDPOINT_ACCESS@@
 - [ ] Every new or changed endpoint has an Endpoint access row (when the project has an HTTP API)
 @@END@@
 - [ ] The Contracts and Breaking changes sections are filled (even if "None")
+@@IF PLAN_HAS_REFERENCE@@
 - [ ] The Reference implementation section names the closest pattern, the files read end to end, the mirror mapping and the deviations (or "No close reference exists")
+@@END@@
+@@IF PLAN_HAS_WIRING@@
 - [ ] The Wiring & registration section is filled, or says "No new wiring"
+@@END@@
 - [ ] Each step takes 2–5 minutes, names exact paths, and is a concrete action (no "set up the module"); the tree builds after each step
 - [ ] Affected files lists every file the steps and tests touch
-@@IF HAS_MIGRATIONS@@
+@@IF PLAN_HAS_MIGRATIONS@@
 - [ ] The Migrations section is filled (even if "None")
 @@END@@
 @@IF HAS_HTTP_API@@

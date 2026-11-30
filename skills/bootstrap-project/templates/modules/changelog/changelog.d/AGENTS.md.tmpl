@@ -16,5 +16,10 @@ Rules for `changelog.d/`. Read this file before you change files here. The entry
 @@END@@
 - `@@CHANGELOG_VALIDATE@@` must print `PASS`.
 - Never edit or delete an entry of another PR. Add a new file.
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
 - A PR that ships nothing a reader cares about gets the label `no-changelog` instead of an entry. Do not write an empty entry to satisfy the check.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+- A PR that ships nothing a reader cares about says `Changelog: none — <reason>` in its PR body instead of an entry. Do not write an empty entry to satisfy the check.
+@@END@@
 - Use `/changelog-entry` to write an entry.

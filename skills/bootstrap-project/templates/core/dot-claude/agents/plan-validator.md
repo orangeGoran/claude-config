@@ -35,10 +35,14 @@ In your final reply, list each command that touched a service or the database (o
 2. **Read the rules:** @@RULES_DOCS@@, and every nested `AGENTS.md` in the folders the plan touches. `@@PARENT_PLAN@@` is the parent plan; the plan must not contradict it. When the plan's header has `- **Parent**: <file>`, read that parent plan too: the plan must not contradict it either, and must not take its open decisions. A parent plan or roadmap that the caller passes next to the plan is context only: validate the named plan.
 3. **Check every claim against the repository.** Open the files; do not trust the plan's description. Confirm that paths, line numbers, quoted text and symbols exist as stated. For each claim:
    - **References and signatures:** each file, function and type exists, and each call has the right argument count, order and return type. Ask: would it compile?
+@@IF PLAN_HAS_REFERENCE@@
    - **Reference implementation:** open the files of the plan's **Reference implementation** section. Confirm that the plan mirrors them, and that each deviation has a reason. Flag a silent deviation.
+@@END@@
    - **Breaking changes:** search for the consumers of each symbol the plan changes (`grep` for the name, in every module and app). Flag a consumer that the plan's **Breaking changes** section does not list.
+@@IF PLAN_HAS_WIRING@@
    - **Wiring:** for each new provider, model, route or module, check the plan's **Wiring & registration** section against the code: the module that declares it, the export, the import in the consumer's module, and every registration list.
-@@IF HAS_MIGRATIONS@@
+@@END@@
+@@IF PLAN_HAS_MIGRATIONS@@
    - **Schema:** a plan that adds tables, columns or enums has a migration in its **Migrations** section and follows the schema rules in `AGENTS.md`.
 @@END@@
 4. **Run the plan's "@@PLAN_VERIFY@@" commands in your head against the current files.** Confirm each one exists (AGENTS.md, **Commands**, or the manifest), can pass after the steps, and can fail when the work is wrong.
@@ -55,7 +59,7 @@ In your final reply, list each command that touched a service or the database (o
 - **Estimates vs measurements:** the plan states a count or size without the command that measured it.
 - **Edge cases:** empty or null input, duplicates, missing permissions, a service that is down, concurrent runs and races across an async step (for example a job that runs before the row it reads is saved, or a second enqueue while the first job runs), idempotency (the same request or job twice), pagination (the first page, the last page, an empty page), locale fallback (a missing translation or an unknown language).
 - **Owner decisions:** the plan takes a decision that `@@PARENT_PLAN@@` lists as open.
-- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, Reference implementation, Affected files, Wiring & registration, Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; steps that are vague or longer than 2–5 minutes; verify steps that cannot fail.
+- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, @@REFERENCE_GAP@@Affected files, @@WIRING_GAP@@Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; steps that are vague or longer than 2–5 minutes; verify steps that cannot fail.
 @@IF HAS_BROWSER_TEST@@
 - **Template gaps (screens):** a UI change without a Browser test section, or with `None` and no reason.
 @@END@@
@@ -80,11 +84,15 @@ In your final reply, list each command that touched a service or the database (o
 
 ### Checklist
 - [ ] All referenced files, lines, sections and symbols exist as stated
+@@IF PLAN_HAS_REFERENCE@@
 - [ ] Reference implementation mirrored, deviations justified
+@@END@@
 - [ ] Breaking changes for changed symbols listed (consumer search done)
+@@IF PLAN_HAS_WIRING@@
 - [ ] Wiring & registration matches the code (declared, exported, imported, registered)
+@@END@@
 - [ ] Scope stays inside the goal; no open decision is taken silently
-@@IF HAS_MIGRATIONS@@
+@@IF PLAN_HAS_MIGRATIONS@@
 - [ ] Migrations section correct for schema changes
 @@END@@
 @@IF HAS_HTTP_API@@
