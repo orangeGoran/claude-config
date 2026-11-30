@@ -14,7 +14,7 @@ const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const SKILL_FILE = '.claude/skills/skill-3-test/SKILL.md';
 const PROJECT_LINE = 'Acme project line: keep the acme fixtures small.';
-const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question } = await import(SCRIPT);
+const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, projectNames, parsePages } = await import(SCRIPT);
 
 // the fake claude: reads task.json, writes merged/<n> and decisions.json. FAKE_MODE picks a
 // bad output for one test. It logs its argv, its cwd and the files of its folder.
@@ -47,7 +47,9 @@ if (mode === 'symlink-dir') { fs.renameSync('merged', 'merged-real'); fs.symlink
 if (mode === 'bad-decision') files[0].decision = 'rewrite';
 if (process.env.FAKE_TOUCH) fs.writeFileSync(process.env.FAKE_TOUCH, 'touched');
 if (mode === 'not-json') fs.writeFileSync('decisions.json', '{ not json');
-else if (mode !== 'no-decisions') fs.writeFileSync('decisions.json', JSON.stringify({ files, templateUpdates: [{ path: 'templates/x', feature: 'a run lock', why: 'every project needs it' }],
+// FAKE_UPDATE: JSON fields over the one template update ("none": no template update)
+const update = { path: 'templates/x', feature: 'a run lock', why: 'every project needs it', ...(process.env.FAKE_UPDATE && process.env.FAKE_UPDATE !== 'none' ? JSON.parse(process.env.FAKE_UPDATE) : {}) };
+if (mode !== 'not-json' && mode !== 'no-decisions') fs.writeFileSync('decisions.json', JSON.stringify({ files, templateUpdates: process.env.FAKE_UPDATE === 'none' ? [] : [update],
   // FAKE_QUESTION: a plain question, or a grouped one as JSON
   questions: [process.env.FAKE_QUESTION ? (process.env.FAKE_QUESTION.startsWith('{') ? JSON.parse(process.env.FAKE_QUESTION) : process.env.FAKE_QUESTION) : 'Keep the acme lint rule?'] }));
 fs.appendFileSync(path.join(dir, 'claude.log'), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), names: walk('.'), task,
@@ -118,7 +120,7 @@ function setup({ edit = (p) => { p.git.base = 'main'; return p; }, branch = 'mai
   const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH, FAKE_DIR: dir,
     GIT_AUTHOR_NAME: 'Ana Example', GIT_COMMITTER_NAME: 'Ana Example',
     GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_NOSYSTEM: '1' };
-  for (const k of ['FAKE_MODE', 'FAKE_WAIT', 'FAKE_TOUCH', 'FAKE_TARGET', 'FAKE_TARGET_DECISION', 'FAKE_QUESTION', 'FAKE_GH_STDERR']) delete env[k];
+  for (const k of ['FAKE_MODE', 'FAKE_WAIT', 'FAKE_TOUCH', 'FAKE_TARGET', 'FAKE_TARGET_DECISION', 'FAKE_QUESTION', 'FAKE_GH_STDERR', 'FAKE_UPDATE']) delete env[k];
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const origin = path.join(dir, 'origin.git');
   g(dir, 'init', '-q', '--bare', '-b', branch, origin);
@@ -1041,5 +1043,235 @@ test('a git.base that starts with "-" is refused before git runs', () => {
     assert.equal(up(t).status, 1);
     assert.match(status(t).error, /is not a branch name/);
     assert.ok(!existsSync(path.join(t.repo, 'touch-pwned')));
+  } finally { done(t); }
+});
+
+test('parsePages reads one list, or one list per page of gh api --paginate (more than 100 PRs)', () => {
+  assert.deepEqual(parsePages('[{"number":1}]'), [{ number: 1 }]);
+  assert.deepEqual(parsePages('[{"number":1,"title":"a ][ b"}]\n[{"number":2}]'), [{ number: 1, title: 'a ][ b' }, { number: 2 }]);
+  assert.deepEqual(parsePages('[{"number":1}][]'), [{ number: 1 }]);
+  assert.deepEqual(parsePages(''), []);
+  assert.throws(() => parsePages('[{"number":1}'), /not JSON/);
+  assert.throws(() => parsePages('{"message":"Bad credentials"}'), /not a list/);
+});
+
+// --- the wave list: the template updates of each run go to <HOME>/.claude/pipeline-dashboard/bootstrap-waves/
+
+const wavesDir = (t) => path.join(t.dir, 'home', '.claude', 'pipeline-dashboard', 'bootstrap-waves');
+const waveOf = (t, hash) => read(path.join(wavesDir(t), `${hash}.jsonl`)).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const allWaveLines = (t) => (existsSync(wavesDir(t)) ? readdirSync(wavesDir(t)).flatMap((f) => waveOf(t, f.replace(/\.jsonl$/, ''))) : []);
+const savedFile = (t, hash) => { mkdirSync(runs(t), { recursive: true }); return path.join(runs(t), `bootstrap-upgrade-updates-${hash}.json`); };
+// a file in place of the wave folder: the append fails
+const blockWaves = (t) => { mkdirSync(path.dirname(wavesDir(t)), { recursive: true }); writeFileSync(wavesDir(t), 'not a folder'); };
+const unblockWaves = (t) => unlinkSync(wavesDir(t));
+
+test('a committed run writes one run line and one update line per template update to the wave of its templatesHash', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    const r = up(t, ['--no-push'], { FAKE_UPDATE: JSON.stringify({ repoPath: SKILL_FILE, excerpt: 'lock() {}' }) });
+    assert.equal(r.status, 0, r.stderr);
+    const s = status(t);
+    assert.match(s.templatesHash, /^[0-9a-f]{16}$/);
+    assert.match(s.runId, /^[0-9a-f-]{36}$/);
+    const lines = waveOf(t, s.templatesHash);
+    assert.equal(lines.length, 2);
+    const [runLine, u] = lines;
+    assert.deepEqual([runLine.kind, runLine.of, runLine.id], ['run', 1, `${s.runId}#0`]);
+    assert.equal(u.kind, 'update');
+    assert.equal(u.id, `${s.runId}#1`);
+    assert.equal(u.repo, t.repo);
+    assert.equal(u.project, 'acme-api');
+    assert.equal(u.branch, n.branch);
+    assert.equal(u.renderHash, s.hash);
+    assert.equal(u.feature, 'a run lock');
+    assert.equal(u.repoPath, SKILL_FILE, 'a changed path stays');
+    assert.equal(u.excerpt, 'lock() {}');
+    assert.equal(u.runAt, runLine.runAt);
+    assert.deepEqual(u.names, ['acme-api', 'Acme API', 'Acme', 'acme-co']);
+    assert.ok(!existsSync(savedFile(t, n.hash)), 'the saved file goes after a good append');
+    // a second run appends no line twice
+    assert.equal(up(t, ['--no-push']).status, 0);
+    assert.equal(waveOf(t, s.templatesHash).length, 2);
+  } finally { done(t); }
+});
+
+test('projectNames gives the folder name, name, title, client, short tag and remote parts, with no empty value and no repeat', () => {
+  const names = projectNames('/tmp/acme-api', { project: { name: 'acme-api', title: 'Acme API', client: 'Acme', short: 'ACX', remote: 'acme-co/acme-api', visibility: 'private' } });
+  assert.deepEqual(names, ['acme-api', 'Acme API', 'Acme', 'ACX', 'acme-co']);
+  assert.deepEqual(projectNames('/tmp/x-repo', {}), ['x-repo']);
+});
+
+test('a run that fails at verify writes no wave line and leaves no saved file', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    assert.equal(up(t, ['--no-push'], { FAKE_MODE: 'no-bare' }).status, 1);
+    assert.deepEqual(allWaveLines(t), []);
+    assert.ok(!existsSync(savedFile(t, n.hash)));
+  } finally { done(t); }
+});
+
+test('a repoPath that is not a changed path becomes "", an excerpt is cut to 8000 characters, and a token is redacted', () => {
+  const t = setup();
+  try {
+    const r = up(t, ['--no-push'], { FAKE_UPDATE: JSON.stringify({ repoPath: 'not/changed.md', excerpt: 'x'.repeat(9000), feature: 'set token=sk-test-0000 in the env' }) });
+    assert.equal(r.status, 0, r.stderr);
+    const u = waveOf(t, status(t).templatesHash).find((l) => l.kind === 'update');
+    assert.equal(u.repoPath, '');
+    assert.equal(u.excerpt.length, 8000);
+    assert.equal(u.feature, 'set token=<redacted> in the env');
+    // the PR body keeps its "Template updates" line shape
+    assert.match(read(names(t).body), /  - `templates\/x`: set token=<redacted> in the env \(every project needs it\)/);
+  } finally { done(t); }
+});
+
+test('a wave folder that cannot be written leaves the run committed; the next --no-push run appends the saved lines', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    blockWaves(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.match(r.stderr, /the wave list could not be written/);
+    const saved = JSON.parse(read(savedFile(t, n.hash)));
+    assert.equal(saved.lines.length, 2);
+    assert.equal(saved.commit, t.g(t.repo, 'rev-parse', n.branch), 'the saved file names the commit');
+    unblockWaves(t);
+    assert.equal(up(t, ['--no-push']).status, 0);
+    assert.deepEqual(waveOf(t, saved.templatesHash).map((l) => l.id), saved.lines.map((l) => l.id));
+    assert.ok(!existsSync(savedFile(t, n.hash)), 'the saved file goes after a good append');
+  } finally { done(t); }
+});
+
+test('the saved lines are appended also when the retry finds the upgrade PR open', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    blockWaves(t);
+    assert.equal(up(t, ['--no-push']).status, 0);
+    const saved = JSON.parse(read(savedFile(t, n.hash)));
+    unblockWaves(t);
+    touch(t, 'list.json', JSON.stringify([{ number: 41, html_url: 'https://github.com/acme-co/acme-api/pull/41', state: 'open', merged_at: null }]));
+    assert.equal(up(t).status, 0);
+    assert.equal(status(t).state, 'pr');
+    assert.equal(waveOf(t, saved.templatesHash).length, 2);
+  } finally { done(t); }
+});
+
+test('a retry appends into the saved templatesHash, not the one it computes', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    blockWaves(t);
+    assert.equal(up(t, ['--no-push']).status, 0);
+    unblockWaves(t);
+    const saved = JSON.parse(read(savedFile(t, n.hash)));
+    const other = 'abcdefabcdefabcd';
+    writeFileSync(savedFile(t, n.hash), JSON.stringify({ ...saved, templatesHash: other }));
+    assert.equal(up(t, ['--no-push']).status, 0);
+    assert.equal(waveOf(t, other).length, 2);
+    assert.deepEqual(waveOf(t, saved.templatesHash), []);
+  } finally { done(t); }
+});
+
+test('"nothing to upgrade" appends no wave line; a saved file with no commit is deleted and not appended', () => {
+  const t = setup({ change: false });
+  try {
+    const ghost = '0123456789abcdef';
+    writeFileSync(savedFile(t, ghost), JSON.stringify({ runId: 'killed', runAt: new Date().toISOString(), templatesHash: 'abcdefabcdefabcd',
+      branch: `auto/bootstrap-upgrade-${ghost}`, lines: [{ v: 1, kind: 'run', id: 'killed#0', run: 'killed', of: 0 }] }));
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'same');
+    assert.ok(!existsSync(savedFile(t, ghost)), 'the saved file of a killed run is deleted');
+    assert.deepEqual(allWaveLines(t), []);
+  } finally { done(t); }
+});
+
+test('the updates of an earlier run stay when a later run of the same wave has nothing to upgrade', () => {
+  const t = setup({ change: false });
+  try {
+    // the first run of an up-to-date repo gives the wave key
+    assert.equal(up(t, ['--no-push']).status, 0);
+    const tHash = status(t).templatesHash;
+    // an earlier run of this wave found one update (its upgrade PR was merged since)
+    mkdirSync(wavesDir(t), { recursive: true });
+    const at = new Date(Date.now() - 3600e3).toISOString();
+    const base = { v: 1, run: 'earlier', runAt: at, at, templatesHash: tHash, repo: t.repo, project: 'acme-api', renderHash: '1111222233334444', branch: 'auto/bootstrap-upgrade-1111222233334444' };
+    appendFileSync(path.join(wavesDir(t), `${tHash}.jsonl`), [{ ...base, kind: 'run', id: 'earlier#0', of: 1 },
+      { ...base, kind: 'update', id: 'earlier#1', names: ['acme-api'], path: 'templates/x', repoPath: '', feature: 'a run lock', why: 'w', excerpt: '' }]
+      .map((l) => JSON.stringify(l) + '\n').join(''));
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'same');
+    assert.deepEqual(waveOf(t, tHash).map((l) => l.id), ['earlier#0', 'earlier#1'], 'no run line of: 0 hides the update');
+  } finally { done(t); }
+});
+
+test('a "nothing to commit" run appends its run line and its update lines with no commit and no saved file', () => {
+  const t = setup({ change: false });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    commitPush(t, 'acme: a project line');
+    const n = names(t);
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'keep-all' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'same');
+    const lines = waveOf(t, status(t).templatesHash);
+    assert.deepEqual(lines.map((l) => [l.kind, l.of ?? l.feature]), [['run', 1], ['update', 'a run lock']]);
+    assert.ok(!existsSync(savedFile(t, n.hash)));
+  } finally { done(t); }
+});
+
+test('a saved file whose commit is not in the repo appends nothing', () => {
+  const t = setup({ change: false });
+  try {
+    const ghost = '0123456789abcdef';
+    writeFileSync(savedFile(t, ghost), JSON.stringify({ runId: 'lost', runAt: new Date().toISOString(), templatesHash: 'abcdefabcdefabcd',
+      branch: `auto/bootstrap-upgrade-${ghost}`, commit: 'deadbeef'.repeat(5), lines: [{ v: 1, kind: 'run', id: 'lost#0', run: 'lost', of: 0 }] }));
+    assert.equal(up(t, ['--no-push']).status, 0);
+    assert.ok(!allWaveLines(t).some((l) => l.run === 'lost'));
+    assert.ok(!existsSync(savedFile(t, ghost)));
+  } finally { done(t); }
+});
+
+test('a branch deleted after a merge does not fail the next run; a commit merged into the base still counts as proof', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    blockWaves(t);
+    assert.equal(up(t, ['--no-push']).status, 0);
+    const saved = JSON.parse(read(savedFile(t, n.hash)));
+    // the owner merges the upgrade with a merge commit and deletes the branch
+    t.g(t.repo, 'merge', '-q', '--no-ff', '-m', 'merge the upgrade', n.branch);
+    t.g(t.repo, 'push', '-q', 'origin', 'main');
+    t.g(t.repo, 'worktree', 'remove', '--force', n.wt);
+    t.g(t.repo, 'branch', '-D', n.branch);
+    unblockWaves(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(waveOf(t, saved.templatesHash).filter((l) => l.run === saved.runId).map((l) => l.id), saved.lines.map((l) => l.id));
+  } finally { done(t); }
+});
+
+test('a run whose commit hook fails leaves no saved file, and the next run with no template update appends no update line', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    const hooks = path.join(t.dir, 'hooks');
+    mkdirSync(hooks);
+    writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\necho "hook says no" >&2\nexit 1\n', { mode: 0o755 });
+    t.g(t.repo, 'config', 'core.hooksPath', hooks);
+    assert.equal(up(t, ['--no-push']).status, 1);
+    assert.equal(status(t).step, 'commit');
+    assert.ok(!existsSync(savedFile(t, n.hash)));
+    assert.deepEqual(allWaveLines(t), []);
+    t.g(t.repo, 'config', '--unset', 'core.hooksPath');
+    const r = up(t, ['--no-push'], { FAKE_UPDATE: 'none' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!allWaveLines(t).some((l) => l.kind === 'update'));
+    assert.deepEqual(allWaveLines(t).map((l) => [l.kind, l.of]), [['run', 0]]);
   } finally { done(t); }
 });

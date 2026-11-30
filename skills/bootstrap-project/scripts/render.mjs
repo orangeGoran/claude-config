@@ -1092,6 +1092,22 @@ export function renderHash(params, repo) {
   return h.digest('hex').slice(0, 16);
 }
 
+/**
+ * A fingerprint of the template files themselves (path and content of each file under `dir`),
+ * the same for every project. The upgrade waves use it as their key: a new template hash starts
+ * a new wave. Gives 16 hex characters, like renderHash().
+ */
+export function templatesHash(dir = TEMPLATES) {
+  const h = createHash('sha256');
+  const files = walk(dir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  for (const f of files) {
+    h.update(`${f.rel}\0`);
+    h.update(readFileSync(f.abs));
+    h.update('\0');
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
 function writeFile(root, f) {
   const abs = path.join(root, f.path);
   mkdirSync(path.dirname(abs), { recursive: true });

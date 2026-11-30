@@ -47,6 +47,7 @@ import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, j
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
 import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
 
 const VERSION = '1.0.0';
 const HOME = os.homedir();
@@ -63,6 +64,8 @@ const SUMMARY_MODEL = process.env.DASH_SUMMARY_MODEL || 'haiku';
 // the claude-config checkout this script lives in — onboarding points prompts at its
 // docs and launcher template, and scans its parent folder for sibling repos
 const DASH_REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
+// the repo whose templates the "Collect template updates" run changes (a test points it at a throwaway repo)
+const COLLECT_REPO = process.env.DASH_COLLECT_REPO || DASH_REPO;
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   console.log(VERSION);
@@ -101,6 +104,9 @@ Environment
                       (default 4898, http://localhost:<n>/<project>/<file>.html)
   QA_HOME=<dir>       where those reports live (default
                       ~/.claude/browser-usability-test/projects)
+  DASH_COLLECT_REPO=<dir>
+                      the repo whose bootstrap templates the "Collect template
+                      updates" run changes (default: this claude-config checkout)
 
 Files
   ${REG_FILE}
@@ -670,6 +676,12 @@ const fullState = async () => {
       bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
+      // the template updates collector: only on the card of the collector repo
+      bootstrapCollect: isCollectRepo(proj.root) ? (() => {
+        const run = bootstrapCollectRunOf(proj.root);
+        // resume: the last run left a branch with no `collected` line; a start publishes or finishes it
+        return { wave: cachedPendingWaves()[0] || null, run, resume: run?.state !== 'running' && collectNeedsResume(run) };
+      })() : null,
       plans: await listPlans(proj),
       // a worktree on a branch that a plan names shows as that plan, not twice
       worktrees: proj.issuesUrl ? worktreesFor(proj)
@@ -1191,36 +1203,113 @@ const bootstrapUpgrade = (proj) => {
   if (run?.state === 'running') return { ok: false, output: 'an upgrade run is already live' };
   if (run?.state === 'pr' && run.hash === bs.hash && run.prState !== 'CLOSED' && run.prState !== 'MERGED')
     return { ok: false, output: `upgrade PR #${run.pr?.number} is open` };
-  const lock = bootstrapLockFile(proj.root);
+  return startBootstrapScript({ key: proj.root, lock: bootstrapLockFile(proj.root), log: 'bootstrap-upgrade.log',
+    args: [path.join(BOOTSTRAP_SKILL, 'scripts/upgrade-run.mjs'), proj.root], cwd: proj.root, label: 'upgrade', name: proj.name });
+};
+
+/**
+ * Starts a bootstrap script (the upgrade run or the collect run) detached, after the stale-lock
+ * check: a lock is stale when its PID is gone, its PID lock is older than 2 hours, or it is a
+ * file with no PID that is older than 60 s. `key` names the child in bootstrapChildren; the log
+ * file `log` lies next to the lock. Gives { ok } or { ok: false, output }.
+ */
+const startBootstrapScript = ({ key, lock, log, args, cwd, label, name }) => {
   if (existsSync(lock)) {
     let text = '', age = 0;
     try { text = readFileSync(lock, 'utf8').trim(); age = Date.now() - statSync(lock).mtimeMs; } catch {}
     const pid = /^\d+$/.test(text) ? Number(text) : null;
     const stale = pid ? pidGone(pid) || age > BOOTSTRAP_RUN_MAX_MS : age > 60000;
-    if (!stale) return { ok: false, output: 'an upgrade run is already live' };
+    if (!stale) return { ok: false, output: `a${label === 'upgrade' ? 'n' : ''} ${label} run is already live` };
     try { unlinkSync(lock); } catch {}
   }
   let fd = null;
   try {
     mkdirSync(path.dirname(lock), { recursive: true });
-    fd = openSync(path.join(path.dirname(lock), 'bootstrap-upgrade.log'), 'a');
-    const args = [path.join(BOOTSTRAP_SKILL, 'scripts/upgrade-run.mjs'), proj.root];
+    fd = openSync(path.join(path.dirname(lock), log), 'a');
     const argv = process.platform === 'darwin'
       ? ['caffeinate', ['-i', process.execPath, ...args]]   // keep the mac awake while it runs
       : [process.execPath, args];
-    const child = spawn(argv[0], argv[1], { cwd: proj.root, env: ENV, detached: true, stdio: ['ignore', fd, fd] });
-    child.on('error', (e) => { bootstrapChildren.delete(proj.root); console.error(`bootstrap upgrade of ${proj.name}: ${e.message}`); });
+    const child = spawn(argv[0], argv[1], { cwd, env: ENV, detached: true, stdio: ['ignore', fd, fd] });
+    child.on('error', (e) => { bootstrapChildren.delete(key); console.error(`bootstrap ${label} of ${name}: ${e.message}`); });
     child.unref();
-    if (!child.pid) return { ok: false, output: 'the upgrade run could not start' };
-    bootstrapChildren.set(proj.root, child);
-    child.on('exit', () => { if (bootstrapChildren.get(proj.root) === child) bootstrapChildren.delete(proj.root); });
+    if (!child.pid) return { ok: false, output: `the ${label} run could not start` };
+    bootstrapChildren.set(key, child);
+    child.on('exit', () => { if (bootstrapChildren.get(key) === child) bootstrapChildren.delete(key); });
   } catch (e) {
-    return { ok: false, output: 'the upgrade run could not start: ' + e.message };
+    return { ok: false, output: `the ${label} run could not start: ` + e.message };
   } finally {
     // the child holds its own copy; a spawn that throws must not leak it
     if (fd != null) try { closeSync(fd); } catch {}
   }
   return { ok: true };
+};
+
+// The template updates collector (skills/bootstrap-project/scripts/collect-run.mjs): its lock and
+// status file in the collector repo's .plans/auto-runs/ (references/contracts.md, "Collector run status").
+const collectRunsDir = () => path.join(COLLECT_REPO, '.plans', 'auto-runs');
+const COLLECT_KEY = 'collect:';
+const COLLECT_BRANCH = /^auto\/bootstrap-collect-[0-9a-f]{16}(-\d+)?$/;
+
+/**
+ * Reads the collector run status: null when there is none; a running run whose PID is gone, or that
+ * is older than 2 hours, reads as failed. `root` is the registered root of the collector repo's card
+ * (the PR cache is keyed by it).
+ */
+const bootstrapCollectRunOf = (root) => {
+  let s;
+  try { s = JSON.parse(readFileSync(path.join(collectRunsDir(), 'bootstrap-collect.json'), 'utf8')); } catch { return null; }
+  if (!s || typeof s !== 'object') return null;
+  if (s.state === 'running' && Number.isInteger(s.pid) && pidGone(s.pid))
+    return { ...s, state: 'failed', error: `the run stopped (pid ${s.pid} is gone)` };
+  if (s.state === 'running' && Date.now() - Date.parse(s.startedAt) > BOOTSTRAP_RUN_MAX_MS)
+    return { ...s, state: 'failed', error: 'the run stopped (it started more than 2 hours ago)' };
+  if (s.state === 'pr') return { ...s, prState: root ? prLists[root]?.allByBranch?.[s.branch]?.state : undefined };
+  return s;
+};
+
+/** Gives true when the last collector run left a branch that its own wave has no `collected` line for: the next run resumes it. */
+const collectNeedsResume = (s) => {
+  if (!s || typeof s.branch !== 'string' || !COLLECT_BRANCH.test(s.branch) || !/^[0-9a-f]{16}$/.test(String(s.hash))) return false;
+  try { return !readWave(s.hash).collected.some((l) => l.branch === s.branch); } catch { return false; }
+};
+
+// the pending waves, read again only when a file in the wave folder changed (name, size or mtime)
+let waveCache = { key: null, list: [] };
+const cachedPendingWaves = () => {
+  let key = 'none';
+  try {
+    const dir = wavesDir();
+    key = readdirSync(dir).sort().map((n) => { const st = statSync(path.join(dir, n)); return `${n}:${st.size}:${st.mtimeMs}`; }).join('|');
+  } catch {}
+  if (key !== waveCache.key) {
+    let list = [];
+    try { list = pendingWaves(); } catch (e) { console.error('bootstrap waves: ' + e.message); }
+    waveCache = { key, list };
+  }
+  return waveCache.list;
+};
+
+/** Gives true when a registered project root is the collector repo (real paths; a missing folder gives false). */
+const isCollectRepo = (root) => {
+  try { return realpathSync(root) === realpathSync(COLLECT_REPO); } catch { return false; }
+};
+
+/**
+ * Starts one collector run in the background: `hash` (16 hex) picks the wave, else the newest pending
+ * wave. It starts when a wave is pending, when the last run left a branch to resume, or when the last
+ * run failed. Phase 3 (waves) calls it after the last upgrade run of a wave. Gives { ok } or { ok: false, output }.
+ */
+const startBootstrapCollect = (hash = null) => {
+  const pending = cachedPendingWaves();
+  const target = hash ? pending.find((w) => w.hash === hash) : pending[0];
+  const run = bootstrapCollectRunOf(null);
+  if (!target && !collectNeedsResume(run) && run?.state !== 'failed') return { ok: false, output: 'nothing to collect' };
+  if (bootstrapChildren.has(COLLECT_KEY) || run?.state === 'running') return { ok: false, output: 'a collect run is already live' };
+  // a requested wave stays the run's wave also when it has no pending update: never fall back to another wave
+  const pick = hash || target?.hash || null;
+  return startBootstrapScript({ key: COLLECT_KEY, lock: path.join(collectRunsDir(), 'bootstrap-collect.lock'), log: 'bootstrap-collect.log',
+    args: [path.join(BOOTSTRAP_SKILL, 'scripts/collect-run.mjs'), COLLECT_REPO, ...(pick ? ['--hash', pick] : [])],
+    cwd: COLLECT_REPO, label: 'collect', name: path.basename(COLLECT_REPO) });
 };
 
 // What a repo needs before its plans can be launched from here. Every failing check
@@ -4645,6 +4734,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/bootstrap-upgrade') {
         if (!proj) return json(res, 400, { error: 'unknown project' });
         return json(res, 200, bootstrapUpgrade(proj));
+      }
+      if (url.pathname === '/api/bootstrap-collect') {
+        if (b.hash != null && !/^[0-9a-f]{16}$/.test(String(b.hash))) return json(res, 400, { error: 'bad hash' });
+        return json(res, 200, startBootstrapCollect(b.hash || null));
       }
       if (url.pathname === '/api/registry') {
         if (!Array.isArray(b.projects)) return json(res, 400, { error: 'bad registry' });

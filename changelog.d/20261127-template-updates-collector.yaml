@@ -1,0 +1,26 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  The template updates that the unattended upgrade runs find (features every project needs and the
+  templates lack) now go to a local wave list, not only into each upgrade PR body. A new chip on the
+  claude-config card, "Collect template updates (N)", starts one collector run: a headless Claude
+  session writes each feature once, in generic form, into the bootstrap-project templates, and the
+  run opens one draft PR that names the projects by alias only.
+internal: |
+  New skills/bootstrap-project/scripts/waves.mjs (the wave list
+  ~/.claude/pipeline-dashboard/bootstrap-waves/<templatesHash>.jsonl: run, update and collected
+  lines, append-only) and scripts/collect-run.mjs <repo> [--hash <h>] [--no-push] (lock and status
+  bootstrap-collect.json, worktree on auto/bootstrap-collect-<hash>[-<round>], task.json with
+  aliases and cleaned text, checkCollect() with the generic check of every public text, verify with
+  test/bootstrap-project.test.mjs, a script-written changelog entry, the base-aware changelog check
+  before every push, one draft PR, then the collected line). render.mjs exports templatesHash().
+  upgrade-run.mjs writes templatesHash and runId to its status, saves its wave lines right before
+  the commit and appends them only with proof of the commit (flushWave()), writes no line for
+  "nothing to upgrade", keeps repoPath and excerpt of each template update, reads every page of
+  gh api --paginate (parsePages()), and exports branchPrs() and claudeSession(). New
+  references/collect.md and a --collect --unattended line in SKILL.md. Dashboard:
+  bootstrapCollect in /api/state (only on the collector repo's card, DASH_COLLECT_REPO),
+  POST /api/bootstrap-collect, and the chip states collecting…, collect PR #n, collect failed and
+  resume collect ▶.
+  The lock and spawn code of both bootstrap starts is one helper.

@@ -25,6 +25,12 @@
 //   bootstrap-upgrade.log                 the output of this script and of the Claude session
 //   bootstrap-upgrade-<hash>.md           the run report, written when the run ends: the result, the PR body
 //                                         and the command that continues the Claude session
+//   bootstrap-upgrade-updates-<hash>.json the wave lines of the run, saved right before the commit; the run
+//                                         appends them to the wave list only with proof of its commit
+//
+// The template updates that the Claude session found go to the local wave list
+// ~/.claude/pipeline-dashboard/bootstrap-waves/<templatesHash>.jsonl (waves.mjs), which the
+// collector run (collect-run.mjs) reads.
 //
 // The main checkout is never written, except these files. The script never pushes the base
 // branch and never force-pushes.
@@ -37,7 +43,8 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isExecutable, moduleOn, baseBranch } from './render.mjs';
+import { isExecutable, moduleOn, baseBranch, templatesHash } from './render.mjs';
+import { appendUpdates, waveIds } from './waves.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RENDER = path.join(SKILL_DIR, 'scripts', 'render.mjs');
@@ -46,6 +53,7 @@ const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 const DECISIONS = ['merge', 'keep', 'replace'];
 const PLACEHOLDER = /@@[A-Z][A-Z0-9_ ]*@@/;
 const PR_TITLE = 'chore(claude): upgrade the bootstrap-project scaffolding';
+const EXCERPT_MAX = 8000;
 
 /** Runs a program and gives `{ status, stdout, stderr }`. It never throws. */
 export function run(cmd, args, cwd, opts = {}) {
@@ -81,6 +89,8 @@ const statusFile = (repo) => path.join(runsDir(repo), 'bootstrap-upgrade.json');
 const logFile = (repo) => path.join(runsDir(repo), 'bootstrap-upgrade.log');
 const bodyFile = (repo, hash) => path.join(runsDir(repo), `bootstrap-upgrade-pr-body-${hash}.md`);
 const bodyMark = (hash) => `<!-- bootstrap-upgrade ${hash} -->`;
+const updatesFile = (repo, hash) => path.join(runsDir(repo), `bootstrap-upgrade-updates-${hash}.json`);
+const UPDATES_FILE = /^bootstrap-upgrade-updates-([0-9a-f]{16})\.json$/;
 const now = () => new Date().toISOString();
 
 /** Merges `patch` into the status file (or replaces it when `fresh`). `error` always goes through redactError(). */
@@ -121,8 +131,8 @@ function ensureWorktree(repo, wt, branch, fromRemote) {
   else throw new Error(`the branch ${branch} is gone`);
 }
 
-/** Reads the PRs of a branch through the GitHub REST API, as the dashboard reads them. State: OPEN, MERGED or CLOSED. */
-function branchPrs(repo, branch) {
+/** Reads the PRs of a branch through the GitHub REST API, as the dashboard reads them. State: OPEN, MERGED or CLOSED. It throws when gh cannot list them. */
+export function branchPrs(repo, branch) {
   try {
     const owner = must('gh', ['repo', 'view', '--json', 'owner', '--jq', '.owner.login'], repo).trim();
     const list = JSON.parse(must('gh', ['api', `repos/{owner}/{repo}/pulls?state=all&head=${owner}:${branch}`], repo));
@@ -137,15 +147,43 @@ function branchPrs(repo, branch) {
 const UPGRADE_BRANCH = /^auto\/bootstrap-upgrade-([0-9a-f]{16})$/;
 
 /**
+ * Reads the output of `gh api --paginate` for a list: one JSON array, or one array per page printed
+ * one after another (`[…][…]`). Gives one flat list. It throws when a page is not JSON or not a list.
+ */
+export function parsePages(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return [];
+  const pages = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '[' || c === '{') { if (depth++ === 0) start = i; }
+    else if (c === ']' || c === '}') { if (--depth === 0) pages.push(s.slice(start, i + 1)); }
+  }
+  if (depth !== 0 || !pages.length) throw new Error('the PR list is not JSON');
+  return pages.flatMap((p) => {
+    const v = JSON.parse(p);
+    if (!Array.isArray(v)) throw new Error('the PR list is not a list');
+    return v;
+  });
+}
+
+/**
  * Gives the open upgrade PRs of this repo for another template hash, as `[{ number, url, hash }]`,
  * lowest number first. Only PRs whose head branch is `auto/bootstrap-upgrade-<hash>` in this repo
  * count, so a PR that a person opened is never in the list. It throws when gh cannot list the PRs.
  */
 export function oldUpgradePrs(repo, hash) {
   let list;
-  try { list = JSON.parse(must('gh', ['api', '--paginate', 'repos/{owner}/{repo}/pulls?state=open&per_page=100'], repo)); }
+  try { list = parsePages(must('gh', ['api', '--paginate', 'repos/{owner}/{repo}/pulls?state=open&per_page=100'], repo)); }
   catch (e) { throw new Error(`gh cannot see this repo's PRs: run gh auth status (${e.message})`); }
-  if (!Array.isArray(list)) throw new Error('gh cannot see this repo\'s PRs: the PR list is not a list');
   return list.flatMap((p) => {
     const m = UPGRADE_BRANCH.exec(String(p?.head?.ref || ''));
     // a PR from a fork can have the same branch name: it is not ours
@@ -269,7 +307,10 @@ export function checkDecisions(runDir, changed) {
   return {
     files: d.files.map((f) => ({ path: f.path, decision: f.decision, added: list(f.added).map(String), kept: list(f.kept).map(String), dropped: list(f.dropped).map(String) })),
     impact: { changes: list(impact.changes).map(String), added: list(impact.added).map(String), leftOut: list(impact.leftOut).map(String), fixed: list(impact.fixed).map(String) },
-    templateUpdates: list(d.templateUpdates).filter((t) => t && typeof t === 'object'),
+    // repoPath: only a changed path (the collector reads it as the file that has the feature); excerpt: at most EXCERPT_MAX characters
+    templateUpdates: list(d.templateUpdates).filter((t) => t && typeof t === 'object').map((t) => ({
+      path: String(t.path ?? ''), feature: String(t.feature ?? ''), why: String(t.why ?? ''),
+      repoPath: want.includes(t.repoPath) ? t.repoPath : '', excerpt: String(t.excerpt ?? '').slice(0, EXCERPT_MAX) })),
     questions: list(d.questions).map(question).filter(Boolean),
   };
 }
@@ -317,32 +358,130 @@ function verifyFailed(wt) {
   return out.failed;
 }
 
-/** Runs the headless Claude session in the run folder and waits for its exit. */
-function runClaude(repo, runDir, hash) {
+/**
+ * Runs one headless Claude session in `cwd` with the prompt and waits for its exit. Its output
+ * goes to the `log` file (appended). The session has no Bash, no web tools and no MCP servers.
+ * It rejects when claude cannot start, exits with an error, or runs longer than `timeoutMs`.
+ */
+export function claudeSession({ cwd, prompt, sessionId, log, timeoutMs = CLAUDE_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
-    // a known session id: the report gives the command that continues this session
-    const sessionId = randomUUID();
-    writeStatus(repo, { session: { id: sessionId, runDir, hash } });
-    const fd = openSync(logFile(repo), 'a');
-    writeSync(fd, `\n=== bootstrap upgrade, Claude session ${sessionId}, ${now()} ===\n`);
-    const child = spawn('claude', ['-p', `/bootstrap-project --upgrade --unattended ${path.join(runDir, 'task.json')}`,
+    const fd = openSync(log, 'a');
+    const child = spawn('claude', ['-p', prompt,
       '--session-id', sessionId,
       '--permission-mode', 'acceptEdits',
       '--disallowedTools', 'Bash', 'WebFetch', 'WebSearch',
       '--strict-mcp-config',
       '--verbose', '--output-format', 'stream-json'],
-    { cwd: runDir, env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0' }, stdio: ['ignore', fd, fd] });
+    { cwd, env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0' }, stdio: ['ignore', fd, fd] });
     closeSync(fd);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, CLAUDE_TIMEOUT_MS);
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(new Error(`claude could not start: ${e.message}`)); });
     child.on('exit', (code, signal) => {
       clearTimeout(timer);
       if (timedOut) reject(new Error('the Claude session timed out'));
-      else if (code !== 0) reject(new Error(`the Claude session failed (exit ${code ?? signal}); see ${logFile(repo)}`));
+      else if (code !== 0) reject(new Error(`the Claude session failed (exit ${code ?? signal}); see ${log}`));
       else resolve();
     });
   });
+}
+
+/** Runs the headless Claude session of the upgrade in the run folder and waits for its exit. */
+function runClaude(repo, runDir, hash) {
+  // a known session id: the report gives the command that continues this session
+  const sessionId = randomUUID();
+  writeStatus(repo, { session: { id: sessionId, runDir, hash } });
+  const fd = openSync(logFile(repo), 'a');
+  writeSync(fd, `\n=== bootstrap upgrade, Claude session ${sessionId}, ${now()} ===\n`);
+  closeSync(fd);
+  return claudeSession({ cwd: runDir, prompt: `/bootstrap-project --upgrade --unattended ${path.join(runDir, 'task.json')}`,
+    sessionId, log: logFile(repo) });
+}
+
+/** Gives the private names of a project: its folder name and the name, title, client, short tag and remote parts of its answers. Empty values are left out. */
+export function projectNames(repo, params) {
+  const p = params?.project || {};
+  const remote = String(p.remote || '').split('/');
+  return [...new Set([path.basename(repo), p.name, p.title, p.client, p.short, ...remote]
+    .map((v) => String(v ?? '').trim()).filter(Boolean))];
+}
+
+/**
+ * Builds the wave lines of a run: one `run` line (`of` = the number of updates), then one
+ * `update` line per template update. The free-text fields go through redactText().
+ */
+export function waveLines(ctx, updates, runAt) {
+  const base = { v: 1, run: ctx.runId, runAt, at: runAt, templatesHash: ctx.templatesHash, repo: ctx.repo,
+    project: path.basename(ctx.repo), renderHash: ctx.hash, branch: ctx.branch };
+  return [{ ...base, kind: 'run', id: `${ctx.runId}#0`, of: updates.length },
+    ...updates.map((t, i) => ({ ...base, kind: 'update', id: `${ctx.runId}#${i + 1}`, names: ctx.names,
+      path: redactText(t.path), repoPath: redactText(t.repoPath), feature: redactText(t.feature), why: redactText(t.why), excerpt: redactText(t.excerpt) }))];
+}
+
+/** Appends wave lines and never throws: a failed append logs one redacted line, and the next run tries again (from the saved file). */
+function appendSafe(hash, lines) {
+  try {
+    const have = waveIds(hash);
+    appendUpdates(hash, lines.filter((l) => !have.has(l.id)));
+    return true;
+  } catch (e) {
+    console.error('upgrade-run: the wave list could not be written: ' + redactError(e.message));
+    return false;
+  }
+}
+
+/** Gives the branches that have a worktree in this repo. It never throws. */
+function worktreeBranches(repo) {
+  const r = git(repo, 'worktree', 'list', '--porcelain');
+  return r.status === 0 ? r.stdout.split('\n').filter((l) => l.startsWith('branch refs/heads/')).map((l) => l.slice('branch refs/heads/'.length)) : [];
+}
+
+/**
+ * Gives true when this saved run has its commit: the saved `commit` exists locally or is the
+ * tip of the remote branch; with no saved `commit`, the branch tip (local, else remote) has the
+ * upgrade commit message of its hash and a commit time not before `runAt`. Every git call goes
+ * through run(): a missing branch or a failing git gives false.
+ */
+function commitProof(repo, saved, hash) {
+  // the remote tip costs a network call: ask for it only when the local check gives no proof
+  const remoteTip = () => { try { return remoteBranchSha(repo, saved.branch); } catch { return ''; } };
+  if (typeof saved.commit === 'string' && /^[0-9a-f]{40}$/.test(saved.commit)) {
+    if (git(repo, 'cat-file', '-e', `${saved.commit}^{commit}`).status === 0) return true;
+    return remoteTip() === saved.commit;
+  }
+  const tips = [git(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${saved.branch}^{commit}`).stdout.trim(), remoteTip()].filter(Boolean);
+  const since = Math.floor(Date.parse(saved.runAt) / 1000);
+  return tips.some((sha) => {
+    const r = git(repo, 'log', '-1', '--format=%ct%x00%s', sha);
+    if (r.status !== 0) return false;
+    const [ct, subject] = r.stdout.trim().split('\0');
+    return subject === `${PR_TITLE} (${hash})` && Number(ct) >= since;
+  });
+}
+
+/**
+ * Appends the saved wave lines of every earlier run of this repo whose commit exists (see
+ * commitProof()), into the wave of the saved `templatesHash`, and deletes the saved file after a
+ * good append. A saved file with no proof and no worktree of its branch is deleted too. It never
+ * throws: the upgrade run never fails because of it.
+ */
+export function flushWave(repo) {
+  let names = [];
+  try { names = readdirSync(runsDir(repo)); } catch { return; }
+  for (const n of names) {
+    const m = UPDATES_FILE.exec(n);
+    if (!m) continue;
+    const file = path.join(runsDir(repo), n);
+    try {
+      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      if (!saved || !Array.isArray(saved.lines) || typeof saved.branch !== 'string' || typeof saved.runAt !== 'string') continue;
+      // after a good append the wave holds the lines: the saved file has done its job
+      if (commitProof(repo, saved, m[1])) { if (appendSafe(saved.templatesHash, saved.lines)) rmSync(file, { force: true }); }
+      else if (!worktreeBranches(repo).includes(saved.branch)) rmSync(file, { force: true });
+    } catch (e) {
+      console.error(`upgrade-run: the saved wave lines ${n} could not be read: ${redactError(e.message)}`);
+    }
+  }
 }
 
 const cell = (xs) => (Array.isArray(xs) ? xs : [xs]).map((x) => redactText(x).replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')).join('; ') || '—';
@@ -460,6 +599,8 @@ async function upgradeInWorktree(ctx, opt) {
     const todo = files.filter((f) => ['changed', 'new', 'merge'].includes(f.status));
     if (!todo.length && ctx.saved === hash) {
       dropWorktree(repo, wt, branch);
+      // no wave line: no Claude session looked at the repo, so this run knows nothing new about its
+      // features. An `of: 0` line would hide the updates that an earlier run of this wave found.
       writeStatus(repo, { state: 'same', error: null, endedAt: now() });
       ok = true;
       console.log('nothing to upgrade');
@@ -518,6 +659,8 @@ async function upgradeInWorktree(ctx, opt) {
     must('git', ['-C', wt, 'add', '--', ...list, ...merged.map((c) => c.path), '.claude/bootstrap.json'], wt);
     if (git(wt, 'diff', '--cached', '--quiet').status === 0) {
       dropWorktree(repo, wt, branch);
+      // no commit, so nothing to throw away: the lines go to the wave right away
+      appendSafe(ctx.templatesHash, waveLines(ctx, decisions.templateUpdates, now()));
       writeStatus(repo, { state: 'same', error: null, endedAt: now() });
       ok = true;
       console.log('nothing to commit: the upgrade changes no file');
@@ -526,8 +669,17 @@ async function upgradeInWorktree(ctx, opt) {
     writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs }));
     installDeps(repo, wt, ctx.params);
     writeStatus(repo, { step: 'commit' });
+    // the wave lines wait in the saved file until the commit exists (flushWave())
+    const runAt = now();
+    const saved = { runId: ctx.runId, runAt, templatesHash: ctx.templatesHash, branch, lines: waveLines(ctx, decisions.templateUpdates, runAt) };
+    writeFileSync(updatesFile(repo, hash), JSON.stringify(saved, null, 2) + '\n');
     must('git', ['-C', wt, 'commit', '-m', `${PR_TITLE} (${hash})`], wt);
     committed = true;
+    try {
+      const commit = must('git', ['-C', wt, 'rev-parse', 'HEAD'], wt).trim();
+      writeFileSync(updatesFile(repo, hash), JSON.stringify({ ...saved, commit }, null, 2) + '\n');
+    } catch (e) { console.error('upgrade-run: the commit SHA could not be saved: ' + redactError(e.message)); }
+    flushWave(repo);
     if (opt.noPush) {
       writeStatus(repo, { state: 'committed', error: null, endedAt: now() });
       ok = true;
@@ -540,6 +692,8 @@ async function upgradeInWorktree(ctx, opt) {
   } catch (e) {
     // after the commit the worktree stays for a retry, and the run folder is of no more use
     if (committed) throw e;
+    // the lines of thrown-away work never reach the wave
+    rmSync(updatesFile(repo, hash), { force: true });
     // a failed cleanup must not hide the real error
     try { dropWorktree(repo, wt, branch); } catch {}
     throw new Error(`${runDir ? runDir + ': ' : ''}${e.message}`);
@@ -565,6 +719,9 @@ async function upgrade(repo, opt) {
   writeStatus(repo, { state: 'running', step: 'prepare', hash: null, base: null, branch: null, worktree: null, runDir: null,
     pid: process.pid, pr: null, error: null, startedAt, endedAt: null, replaces, session }, true);
   try {
+    // the wave key (the same for every project on these templates) and the id of this run's wave lines
+    const tHash = templatesHash(), runId = randomUUID();
+    writeStatus(repo, { templatesHash: tHash, runId });
     const paramsFile = path.join(repo, '.claude', 'bootstrap.json');
     let paramsText, params;
     try { paramsText = readFileSync(paramsFile, 'utf8'); params = JSON.parse(paramsText); }
@@ -575,6 +732,8 @@ async function upgrade(repo, opt) {
     writeStatus(repo, { base });
     must('git', ['-C', repo, 'fetch', 'origin', base], repo);
     const baseSha = must('git', ['-C', repo, 'rev-parse', '--verify', `origin/${base}^{commit}`], repo).trim();
+    // before every resume branch: the lines of an earlier committed run reach the wave
+    flushWave(repo);
     const remoteParams = git(repo, 'show', `${baseSha}:.claude/bootstrap.json`);
     if (remoteParams.status !== 0 || remoteParams.stdout !== paramsText)
       throw new Error(`.claude/bootstrap.json differs from origin/${base}: push or pull .claude/bootstrap.json first`);
@@ -592,7 +751,8 @@ async function upgrade(repo, opt) {
     if (!/^[0-9a-f]{16}$/.test(String(hash))) throw new Error('render.mjs --status gave no hash');
     const slug = `bootstrap-upgrade-${hash}`, branch = `auto/${slug}`, wt = path.join(wtDir, slug);
     // oldPrs: the open upgrade PRs for other hashes (null with --no-push: the run does not ask GitHub)
-    const ctx = { repo, params, base, baseSha, hash, slug, branch, wt, saved: status.saved, replaces, oldPrs: null };
+    const ctx = { repo, params, base, baseSha, hash, slug, branch, wt, saved: status.saved, replaces, oldPrs: null,
+      templatesHash: tHash, runId, names: projectNames(repo, params) };
     writeStatus(repo, { hash, branch, worktree: wt });
 
     const remoteSha = remoteBranchSha(repo, branch);
@@ -635,6 +795,8 @@ async function upgrade(repo, opt) {
       }
       if (localBranchExists(repo, branch)) must('git', ['-C', repo, 'branch', '-D', branch], repo);
     }
+    // a fresh worktree: the saved lines of earlier, thrown-away work of this hash go
+    rmSync(updatesFile(repo, hash), { force: true });
     must('git', ['-C', repo, 'worktree', 'add', '--no-track', '-b', branch, wt, baseSha], repo);
     return await upgradeInWorktree(ctx, opt);
   } catch (e) {

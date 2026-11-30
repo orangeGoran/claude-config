@@ -320,6 +320,16 @@ When a run fails, the chip says **upgrade failed** (hover it for the reason). A 
 
 After the merge, run `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup bootstrap-upgrade-<hash>`. When it cannot delete the branch after a squash merge, run `git branch -D auto/bootstrap-upgrade-<hash>`. The log is `.plans/auto-runs/bootstrap-upgrade.log` in the repo, and the status is `.plans/auto-runs/bootstrap-upgrade.json`.
 
+### Collect template updates
+
+Each upgrade run also writes the template updates it found (features that every project needs and the templates lack) to a local wave list, `~/.claude/pipeline-dashboard/bootstrap-waves/<template hash>.jsonl`. The list is never committed.
+
+When a wave has updates that no collector run took yet, the project header of the claude-config card shows **Collect template updates (N) ▶** (N updates; hover it for the number of projects). The chip shows only on the card of the collector repo: the claude-config checkout of the dashboard, or the repo that `DASH_COLLECT_REPO` names. With no such card, no chip shows. The chip shows the newest pending wave only.
+
+A click starts `skills/bootstrap-project/scripts/collect-run.mjs <repo>` in the background, with no chat. The chip then says **collecting…**. The run makes the worktree `../worktrees/<repo>/bootstrap-collect-<hash>` on the branch `auto/bootstrap-collect-<hash>` (`-<round>` from the second round of a wave on). A headless Claude session merges the updates that describe the same feature and writes each feature once, in generic form, in a temp run folder only. The script refuses output that names a project, a person, an email, a home path or a secret, runs `node --test test/bootstrap-project.test.mjs`, writes a `changelog.d/` entry, makes one commit, pushes the branch and opens one draft PR. The chip then says **collect PR #n** and opens the PR. While a collector PR is open, a new run stops and names it.
+
+The PR body names the projects by alias (`P1`, `P2`, …), because claude-config is public. The **📄** button on the header opens the run report `.plans/auto-runs/bootstrap-collect-<hash>.md`: the result, the alias table (alias, project folder, upgrade PR), the updates that were left out and why, and the command that continues the Claude session. When the run fails, the chip says **collect failed**; a click starts again. When the last run left its branch unfinished (for example committed and not pushed), the chip says **resume collect ▶**; a click publishes the branch or records its PR first. After the merge, run `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup bootstrap-collect-<hash>`. The log is `.plans/auto-runs/bootstrap-collect.log`, and the status is `.plans/auto-runs/bootstrap-collect.json`.
+
 ## Chat with the agent
 
 A plan with a Claude session always has a chat panel on the right of Files changed and the plan; there is no button to open or close it (drag its left edge to resize it). It works like the Claude Code panel in VS Code. The panel talks to the Claude session that ran the plan, in the plan's own folder (its worktree, or the repo root for a generic project), so the agent has its whole history: the plan, the files it read and what it decided. Ask why it did something, or tell it to do something, for example "merge develop into this branch". The panel stays open when you change files or tabs. Drag its left edge to resize it (double-click puts it back). This browser remembers whether it is open and how wide it is.
@@ -562,6 +572,7 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
+| `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
 | `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
 | `DASH_NOTIFIER` | the notifier program the watcher calls with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`) |
 

@@ -624,7 +624,7 @@ function renderList() {
       else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
     }));
   rs.querySelectorAll('[data-bsreport]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
+    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
   rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
     el.addEventListener('click', async (e) => {
       e.stopPropagation(); el.textContent = 'starting…';
@@ -727,6 +727,7 @@ function renderList() {
               : 'the bootstrap-project templates changed since the last apply — run /bootstrap-project --upgrade') +
             ' — click to copy the prompt">' + (sp.bootstrap === 'missing' ? 'needs bootstrap'
               : sp.bootstrap === 'error' ? 'bootstrap error' : 'bootstrap update') + '</span>' : '') +
+        bootstrapCollectChip(pr, sp) +
         '<span class="cnt">' + items.length + ' plan' + (items.length === 1 ? '' : 's') +
         '</span></div>' + (closed ? '' : (items.length ? items.map((p) => itemHtml(p)).join('')
           : filtering ? '' : '<div class="emptyproj">' + (projPlans.length ? 'All plans are archived.'
@@ -755,10 +756,17 @@ function renderList() {
       el.textContent = 'starting…';
       await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
     }));
+  // the "Collect template updates" chip of the collector repo's card (and its "collect failed" retry)
+  byId('side').querySelectorAll('[data-bscollect]').forEach((el) =>
+    el.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      el.textContent = 'starting…';
+      await post('/api/bootstrap-collect', el.dataset.bscollect ? { hash: el.dataset.bscollect } : {}, true);
+    }));
   byId('side').querySelectorAll('[data-upchat]').forEach((el) =>
     el.addEventListener('click', (e) => { e.stopPropagation(); keepTab(el.dataset.upchat); openSession(el.dataset.upchat); }));
   byId('side').querySelectorAll('[data-bsreport]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash); }));
+    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
   // the PR link opens in a new tab; the click must not fold the project card
   byId('side').querySelectorAll('[data-bspr]').forEach((el) =>
     el.addEventListener('click', (e) => e.stopPropagation()));
@@ -3830,17 +3838,51 @@ function bootstrapRunChip(project, sp, run) {
       ' — click to start again">upgrade failed</span>';
   return '<span class="chip warn x" data-bsupgrade="' + escA(project) + '" title="upgrade in a worktree and open a draft PR">bootstrap update ▶</span>';
 }
-/** Opens the report of an upgrade run in the side pane, with a copy row for the command that continues its Claude session. */
-async function openUpgradeReport(project, hash) {
+/**
+ * The "Collect template updates" chip of the collector repo's card (sp.bootstrapCollect, only on that card):
+ * 📄 opens the report of the last run once it ended; the chip shows the run, its PR, a failure to retry,
+ * a run to resume (bc.resume), or the newest pending wave to collect (POST /api/bootstrap-collect).
+ */
+function bootstrapCollectChip(project, sp) {
+  const bc = sp.bootstrapCollect;
+  if (!bc) return '';
+  const run = bc.run || null, wave = bc.wave || null;
+  // the report slug: from the branch, or (a run that failed before it picked its branch) the round-1 slug of its wave
+  const m = run && (/^auto\/bootstrap-collect-([0-9a-f]{16}(?:-\d+)?)$/.exec(String(run.branch || '')) || /^([0-9a-f]{16})$/.exec(String(run.hash || '')));
+  const report = m && ['pr', 'committed', 'failed', 'same'].includes(run.state)
+    ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(m[1]) + '" data-kind="bootstrap-collect"' +
+      ' title="the collector report: the projects behind each alias and the updates left out" aria-label="Collector report">📄</button>' : '';
+  let chip = '';
+  if (run && run.state === 'running')
+    chip = '<span class="chip warn" title="the collector runs in a worktree (step ' + escA(run.step || '') + ')">collecting…</span>';
+  else if (run && run.state === 'pr' && run.pr && run.prState !== 'MERGED' && run.prState !== 'CLOSED')
+    chip = '<a class="chip warn x" data-bspr="1" href="' + escA(run.pr.url) + '" target="_blank" rel="noopener" title="open the draft PR of the collector">collect PR #' +
+      esc(String(run.pr.number)) + '</a>';
+  // a retry repeats the wave of the failed run (its own hash), else the newest pending wave
+  else if (run && run.state === 'failed')
+    chip = '<span class="chip bad x" data-bscollect="' + escA(/^[0-9a-f]{16}$/.test(String(run.hash || '')) ? run.hash : wave ? wave.hash : '') + '" title="' + escA(run.error || 'the collector failed') +
+      ' — click to start again">collect failed</span>';
+  // the last run left its branch unfinished (for example committed, not pushed): a start resumes it first
+  else if (bc.resume)
+    chip = '<span class="chip warn x" data-bscollect="' + escA(wave ? wave.hash : '') + '" title="the last collector run left ' +
+      escA(String(run && run.branch || 'its branch')) + ' unfinished: a click publishes it or records its PR">resume collect ▶</span>';
+  else if (wave)
+    chip = '<span class="chip warn x" data-bscollect="' + escA(wave.hash) + '" title="write the template updates of ' + escA(String(wave.projects)) +
+      ' project' + (wave.projects === 1 ? '' : 's') + ' into the templates and open one draft PR">Collect template updates (' + esc(String(wave.updates)) + ') ▶</span>';
+  return report + chip;
+}
+/** Opens the report of an upgrade run (or, with kind 'bootstrap-collect', a collector run) in the side pane, with a copy row for the command that continues its Claude session. */
+async function openUpgradeReport(project, hash, kind = 'bootstrap-upgrade') {
   logKey = null;   // no 5 s reload: the report does not change after the run ended
   setBack(null);
-  byId('logtitle').textContent = 'upgrade report: [' + project + '] ' + hash;
+  const title = (kind === 'bootstrap-collect' ? 'collector report: [' : 'upgrade report: [') + project + '] ' + hash;
+  byId('logtitle').textContent = title;
   byId('logpane').classList.add('open');
   const el = byId('logbody');
   el._raw = null;
   el.innerHTML = '<div class="setup">loading report…</div>';
-  const t = await (await fetch('/api/report?project=' + encodeURIComponent(project) + '&slug=bootstrap-upgrade-' + encodeURIComponent(hash))).text();
-  if (byId('logtitle').textContent !== 'upgrade report: [' + project + '] ' + hash) return;   // another pane opened meanwhile
+  const t = await (await fetch('/api/report?project=' + encodeURIComponent(project) + '&slug=' + encodeURIComponent(kind + '-' + hash))).text();
+  if (byId('logtitle').textContent !== title) return;   // another pane opened meanwhile
   el.innerHTML = '<div class="mdc logmd">' + md(t) + '</div>';
   const cmd = (t.match(/^mkdir -p .* && claude --resume [0-9a-f-]+$/m) || [])[0];
   if (cmd) {
