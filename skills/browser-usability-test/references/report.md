@@ -61,3 +61,14 @@ Upload evidence to <repo>#<number>? I would post these pairs, old code against n
 1. <view>: <what before shows> → <what after shows>
 2. ...
 ````
+
+With `evidence: auto` in the profile (SKILL.md section 9), and only after the post (or the found earlier comment) passed the read-back check of section 9 item 7, the "Upload evidence to GitHub" block says what was posted in place of the question. When section 9 did not post (the caller or the user said no, it asks for the ticket, a finding is still open, a picture failed its check, or the lookup failed), use the question block above, or say in one line why nothing was posted.
+
+````markdown
+### Evidence on GitHub
+
+Posted on <repo>#<number>: <comment link>. Old code against new code:
+
+1. <view>: <what before shows> → <what after shows>
+2. ...
+````

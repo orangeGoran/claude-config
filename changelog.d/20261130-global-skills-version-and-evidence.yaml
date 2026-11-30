@@ -1,0 +1,24 @@
+kind: changed
+audience: both
+scope: global-skills
+summary: |
+  `/merge-parent` now gives the version its next step by itself: when the parent branch moved
+  the version, the merge commit gets the parent's version plus this branch's own step (for
+  example 1.5.0 on develop and a minor step on the branch give 1.6.0). It runs the changelog
+  check before each push and never asks about the version. The browser test can post its
+  before/after pictures on the ticket without the question, when the project's profile says
+  `"evidence": "auto"`; a profile without the field asks first, as before.
+internal: |
+  merge-parent: `git merge --no-ff --no-commit`; new Step 2a reads `VERSION_FILE` from the
+  parent's `.claude/scripts/changelog-validate.mjs` (no script or no line → root `package.json`;
+  only `package.json` files are edited); Step 3 runs in four passes (other files, lockfiles,
+  Step 3a version, marker check); Step 3a uses the cases and examples of `targetVersion()`
+  (hands-off plan 4), except that a keep case with a conflict takes the side that moved.
+  Step 5 checks the PR state (`MERGED`/`CLOSED` → no push) and runs
+  `changelog-validate.mjs --base origin/<parent>` (`--skip-required` with the `no-changelog`
+  label) before every push. browser-usability-test: profile field `evidence` (`auto` | `ask`),
+  `evidenceMode()` and `profile.mjs set-evidence <project> <auto|ask>`; `resolve` prints the
+  mode; the posted comment ends with a hidden `<!-- browser-usability-test evidence <key> -->`
+  marker that stops a second post of the same evidence.
+customer:
+  en: Merging the parent branch into a pull request now sets the next version by itself, and a project can choose to post browser-test pictures on its ticket without being asked each time.
