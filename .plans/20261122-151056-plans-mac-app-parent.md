@@ -16,6 +16,7 @@ A native Mac app around the dashboard, so the owner can switch between working s
 - Release 1 covers all three phases below.
 - The app is named **Shipyard** (`~/Applications/Shipyard.app`; owner decision 2026-11-26). The folder stays `apps/plans-mac/`, and the dashboard page keeps its "Plans" title. The default dashboard domain is `shipyard.test` (was `plans.test`; owner decision 2026-11-26).
 - The web dashboard (https://shipyard.test in any browser) stays complete on its own: every feature works there, with Ctrl keys where the browser keeps the ⌘ keys. The Mac app is optional: `scripts/setup.sh` asks before it builds and installs it, and the page sends messages to the app only when `window.webkit` exists.
+- Phase 3, where a chat without a plan lives: a new chat kind on the server; its access is the one of every route. Conductor 3a (`.plans/done/20261129-172837-conductor-chat-and-events.md`) built the group chat, which runs in the group folder; phase 3 (`.plans/20261130-130002-new-session-sheet.md`, D1) adds the project chat for ⌘N: a root chat in the repo root of one project, slug `chat-<YYYYMMDD-HHMMSS>`, because the group chat cannot read or edit a repo.
 
 ## Phases
 
@@ -26,7 +27,7 @@ A native Mac app around the dashboard, so the owner can switch between working s
      - **12A — one notification path.** The server stays the only place that decides what rings: one new event "permission ask" (with Allow / Deny) next to the 5 watcher events, which stay. Shipyard only shows the notifications and sends the button back. Nothing rings twice. Later orchestrator events go into the same place.
      - **11A — update check by hash, with a call to action.** `npm run build-app` bakes a hash of the shell source into the app; the server reports the hash of the source on disk; when they differ, the app shows the bar. The click runs the build through a new server endpoint, shows the progress, then restarts Shipyard into the new build (relaunch by PID, never a stop by name). A failed build shows the error, and the old app keeps running.
      - The new endpoints have the same access as every other `/api/*` route.
-3. **The ⌘N new-session sheet** — plan not written yet. The sheet and its server work: "ask about the project" and "new plan" need a chat that has no plan file yet (today every chat belongs to a plan, and only a confirmed scout proposal starts `/skill-1-plan` in a repo-root chat, `scoutConfirm()`). "Launch a ready plan" lists the Ready plans.
+3. **The ⌘N new-session sheet** — planned: `.plans/20261130-130002-new-session-sheet.md` (waits for plan 20261130-100001-watcher-lane-followups merged). The sheet and its server work: "ask about the project" and "new plan" need a chat that has no plan file yet (today every chat belongs to a plan, and only a confirmed scout proposal starts `/skill-1-plan` in a repo-root chat, `scoutConfirm()`). "Launch a ready plan" lists the Ready plans.
 
 ## Later (not in Release 1)
 
@@ -34,5 +35,5 @@ Menu bar icon with live status, a global quick-capture hotkey, `plans://` deep l
 
 ## Open decisions
 
+- Phase 3: decided (see "Decisions taken by the owner", the phase 3 line).
 - Phase 2b: decided 2026-11-27 (11A file hash with a Build and install bar; 12A the server rings the 5 watcher events plus permission asks). See Phases → 2b.
-- Phase 3: where a chat without a plan lives (a placeholder plan file, or a new chat kind on the server), and its endpoint access. Decided in the phase 3 plan.

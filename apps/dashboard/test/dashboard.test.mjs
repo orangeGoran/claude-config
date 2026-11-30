@@ -23,7 +23,7 @@ const freePort = () => new Promise((resolve, reject) => {
   s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-let tmp, home, repo, plansDir, port, qaPort, server, ghDir;
+let tmp, home, repo, plansDir, port, qaPort, server, ghDir, usageApi;
 
 // a stand-in for the gh CLI: answers from files in ghDir and logs every call, so no
 // test ever talks to GitHub
@@ -168,7 +168,9 @@ const start = async () => {
            // the watcher has its own test (watcher.test.mjs): its gh calls would change the counts here
            DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',
            // each test reads the files it just wrote; the result cache has its own test
-           DASH_STATE_CACHE_MS: '0' },
+           DASH_STATE_CACHE_MS: '0',
+           // the Claude usage API is a fake here (usageApi), read on each /api/usage call
+           DASH_USAGE_URL: `http://127.0.0.1:${usageApi.address().port}/api/oauth/usage`, DASH_USAGE_API_MS: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let err = '';
@@ -218,11 +220,19 @@ before(async () => {
   }));
   port = await freePort();
   qaPort = await freePort();
+  usageApi = http.createServer((req, res) => {
+    usageApi.calls.push(req.headers.authorization);
+    res.writeHead(usageApi.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(usageApi.body));
+  });
+  Object.assign(usageApi, { calls: [], status: 200, body: {} });
+  await new Promise((r) => usageApi.listen(0, '127.0.0.1', r));
   server = await start();
 });
 
 after(async () => {
   await stop(server);
+  usageApi?.close();
   // chats outlive the server on purpose (apps/dashboard/chat-relay.mjs): end the ones this run left
   const chatDir = path.join(home, '.claude', 'pipeline-dashboard', 'chats', String(port));
   for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
@@ -532,7 +542,8 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(ck, /if \(g && projScope && projScope !== 'group:' \+ g\) scopeSet\('group:' \+ g\);/);
   // empty area: a single-project pick shows no checklist, a group pick shows its own
   const empty = fn('renderEmptyDetail');
-  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*if \(!boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\)\) \{/);
+  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
+  assert.match(empty, /\n\s*if \(checklist\) \{/);
   assert.match(fn('drawHdTabs'), /: '<div class="prtabs off" title="No plan open"><button disabled>Plan<\/button><button disabled>Files<\/button><\/div>';/, 'no plan: the switch shows greyed');
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);
@@ -737,6 +748,90 @@ test('the validated count is the number of rounds, with old and new report names
     for (const f of [...reports, ...empties]) rmSync(path.join(vdir, f), { force: true });
     rmSync(secondPlan, { force: true });
   }
+});
+
+test('/api/state gives each plan its parent and each parent its done/total count', async () => {
+  const doneDir = path.join(plansDir, 'done');
+  mkdirSync(doneDir, { recursive: true });
+  const P = '20260101-000000-demo-parent';
+  const files = [path.join(plansDir, P + '.md'), path.join(plansDir, '20260101-000001-demo-child-a.md'),
+    path.join(doneDir, '20260101-000002-demo-child-b.md')];
+  try {
+    writeFileSync(files[0], '# Plan: Demo parent\n\n> **Master plan.**\n');
+    writeFileSync(files[1], '# Plan: Child a\n\n- **Base**: main\n- **Parent**: `.plans/' + P + '.md`\n\n## Goal\n');
+    writeFileSync(files[2], '# Plan: Child b\n\n- **Parent**: .plans/' + P + '.md (phase 2)\n\n## Goal\n');
+    const rows = (await state())[0].plans;
+    const row = (s) => rows.find((p) => p.slug === s);
+    assert.deepEqual(row(P).kids, { done: 1, total: 2 });
+    assert.equal(row(P).parent, null);
+    assert.equal(row('20260101-000001-demo-child-a').parent, P);
+    assert.equal(row('20260101-000002-demo-child-b').parent, P);
+    assert.equal(row('20260101-000002-demo-child-b').archived, true);
+    assert.equal(row('20260101-000001-demo-child-a').kids, undefined);
+  } finally {
+    for (const f of files) rmSync(f, { force: true });
+  }
+});
+
+test('plan tree: children nest under a folded parent, the open plan and what a fold hides show', async () => {
+  const page = await (await get('/')).text();
+  const { planRows, kidChips, treeGuides } = new Function(
+    'const esc = (x) => String(x || "").replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));\n' +
+    'const escA = (x) => esc(x).replace(/"/g, "&quot;");\n' +
+    pageBlock(page, '// --- plan tree ---', '// --- end plan tree ---') + '\nreturn { planRows, kidChips, treeGuides };')();
+  const it = (slug, parent, more = {}) => ({ slug, key: 'demo/' + slug, parent: parent || null, ...more });
+  const items = [it('top'), it('mid', 'top'), it('c2', 'mid', { live: true }), it('c1', 'mid', { chatWaits: 1 }),
+    it('d', 'top'), it('orphan', 'gone'), it('x', 'y'), it('y', 'x'), it('self', 'self')];
+  const view = (rows) => rows.map((r) => r.p.slug + ':' + r.depth);
+  const none = new Set();
+  const all = new Set(['demo/top', 'demo/mid']);
+  // folded: the top rows only; cycle and self rows stay as top rows, nothing disappears
+  const folded = planRows(items, all, null, false, new Set(['demo/d']));
+  assert.deepEqual(view(folded), ['top:0', 'orphan:0', 'x:0', 'y:0', 'self:0']);
+  assert.equal(folded[0].shown, 2);
+  assert.deepEqual(folded[0].hidden, { running: 1, asks: 1, queued: 1 }, 'grandchildren and the queue count');
+  // open top only: its children in slug order, mid stays folded
+  const one = planRows(items, new Set(['demo/mid']), null, false, none);
+  assert.deepEqual(view(one), ['top:0', 'd:1', 'mid:1', 'orphan:0', 'x:0', 'y:0', 'self:0']);
+  assert.equal(one[0].hidden, null);
+  assert.deepEqual(one[2].hidden, { running: 1, asks: 1, queued: 0 });
+  // both open: grandchildren at depth 2, with the guide lines of each level (├ = true, └ = false)
+  // open is the default: nothing folded shows every row
+  const both = planRows(items, none, null, false, none);
+  assert.deepEqual(view(both).slice(0, 5), ['top:0', 'd:1', 'mid:1', 'c1:2', 'c2:2']);
+  assert.deepEqual(both.slice(0, 5).map((r) => r.rails), [[], [true], [false], [false, true], [false, false]]);
+  assert.deepEqual(both.slice(0, 5).map((r) => r.drawn), [2, 0, 2, 0, 0]);
+  assert.equal(treeGuides(both[0]), '');
+  assert.match(treeGuides(both[1]), /^<span class="tree" aria-hidden="true"><i class="tg-t" style="--lv:0"><\/i><\/span>$/);
+  assert.match(treeGuides(both[3]), /class="tg-n" style="--lv:0".*class="tg-t" style="--lv:1"/);
+  assert.match(treeGuides(both[4]), /class="tg-l" style="--lv:1"/);
+  // the open plan shows under folded parents, with its parents; it is not counted as hidden
+  const sel = planRows(items, all, 'demo/c1', false, none);
+  assert.deepEqual(view(sel).slice(0, 3), ['top:0', 'mid:1', 'c1:2']);
+  assert.deepEqual(sel[1].hidden, { running: 1, asks: 0, queued: 0 });
+  // a search: flat, in list order
+  assert.deepEqual(view(planRows(items, none, null, true, none)), items.map((p) => p.slug + ':0'));
+  // chips
+  const p = { key: 'demo/top', kids: { done: 3, total: 7 } };
+  const closed = kidChips(p, { shown: 2, hidden: { running: 1, asks: 1, queued: 2 } }, false);
+  assert.match(closed, /data-kidfold="demo\/top" aria-expanded="false" aria-label="Show the child plans">▸/);
+  assert.match(closed, /width:43%/);
+  assert.match(closed, /3\/7 done/);
+  assert.match(closed, /● 1 running/);
+  assert.match(closed, /🔐 asks you/);
+  assert.match(closed, /☑ 2 queued/);
+  const opened = kidChips(p, { shown: 2, hidden: null }, true);
+  assert.match(opened, /aria-label="Hide the child plans">▾/);
+  assert.doesNotMatch(opened, /running|asks you|queued/);
+  // all children done (none drawn): the chip and no button
+  const allDone = kidChips({ key: 'demo/top', kids: { done: 3, total: 3 } }, { shown: 0, hidden: null }, false);
+  assert.match(allDone, /3\/3 done/);
+  assert.doesNotMatch(allDone, /kidfold/);
+  assert.equal(kidChips({ key: 'demo/a' }, { shown: 0, hidden: null }, false), '');
+  // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
+  assert.match(page, /localStorage\.getItem\('dash-folded-parents'/);
+  assert.match(page, /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
+  assert.match(page, /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
 });
 
 test('an archived plan counts its validation rounds from the same index', async () => {
@@ -1270,6 +1365,44 @@ test('the header usage shows the Claude limit from a chat and the Codex limit fr
     while (Date.now() < deadline && (await (await get('/api/chat?project=demo&slug=demo-plan')).json()).busy) await sleep(100);
     await sleep(1500);
     await post('/api/chat/new', who);
+  }
+});
+
+test('the header usage reads the Claude limits from the usage API with the login token, and keeps the last reading when it fails', async () => {
+  const creds = path.join(home, '.claude', '.credentials.json');
+  const usageFile = path.join(home, '.claude', 'pipeline-dashboard', 'usage-claude.json');
+  const login = (expiresAt) => writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: 'sk-test-0000', expiresAt } }));
+  const resets = new Date(Date.now() + 3600 * 1000).toISOString();
+  rmSync(usageFile, { force: true });
+  usageApi.calls.length = 0;
+  try {
+    // no login: no call, no reading
+    let u = await (await get('/api/usage')).json();
+    assert.deepEqual(usageApi.calls, []);
+    assert.deepEqual(u.claude.windows, []);
+
+    // the API gives utilization in percent
+    login(Date.now() + 3600 * 1000);
+    usageApi.body = { five_hour: { utilization: 46.0, resets_at: resets }, seven_day: { utilization: 61.0, resets_at: resets }, seven_day_opus: null };
+    u = await (await get('/api/usage')).json();
+    assert.deepEqual(usageApi.calls, ['Bearer sk-test-0000']);
+    assert.deepEqual(u.claude.windows.map((w) => [w.name, w.pct]), [['five_hour', 46], ['seven_day', 61]]);
+    assert.equal(u.claude.windows[0].resetsAt, Date.parse(resets));
+
+    // a failure keeps the last reading
+    usageApi.status = 500;
+    u = await (await get('/api/usage')).json();
+    assert.equal(usageApi.calls.length, 2);
+    assert.deepEqual(u.claude.windows.map((w) => [w.name, w.pct]), [['five_hour', 46], ['seven_day', 61]]);
+
+    // an expired token is not sent (Claude Code renews it, not the dashboard)
+    login(Date.now() - 1000);
+    await get('/api/usage');
+    assert.equal(usageApi.calls.length, 2);
+  } finally {
+    Object.assign(usageApi, { status: 200, body: {} });
+    rmSync(creds, { force: true });
+    rmSync(usageFile, { force: true });
   }
 });
 
@@ -3211,7 +3344,7 @@ test('the page: a sent slash command with args on new lines leaves the live area
 
 test("the page: the chat's session tabs", () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const m = src.match(/^function chatTabsHtml\(tabs, on, busy\) \{[\s\S]*?\n\}$/m);
+  const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const e = src.match(/^const esc = .*$/m), ea = src.match(/^const escA = .*$/m);
   assert.ok(m && e && ea, 'app.js has chatTabsHtml, esc and escA');
   const chatTabsHtml = new Function(e[0] + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
@@ -3219,6 +3352,11 @@ test("the page: the chat's session tabs", () => {
   assert.equal(chatTabsHtml([run], 'ses-mine', false), '', 'one open tab: the row stays hidden');
   assert.equal((chatTabsHtml([run], 'ses-gone', false).match(/class="ctab/g) || []).length, 1, 'the way back to the run');
   const html = chatTabsHtml([run, copy], 'ses-copy', false);
+  // a conductor has no runs: its main tab says "session"
+  const cond = chatTabsHtml([run, copy], 'ses-copy', false, 'session');
+  assert.match(cond, />session ses-mine<\/button>/);
+  assert.doesNotMatch(cond, />run /);
+  assert.match(html, />run ses-mine<\/button>/, 'a plan chat keeps "run"');
   const btns = html.match(/<button[^>]*>[^<]*<\/button>/g);
   assert.equal(btns.length, 2);
   assert.match(btns[0], />run ses-mine<\/button>$/);
@@ -3597,14 +3735,22 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     ${pick(/^const ckPick = .*$/m)}
     const checklistHtml = (d) => 'G:' + d.group + '/' + d.n;
     const bindJumpCard = () => {};
+    // the conductor chat beside the checklist (a wide screen: matchMedia says no)
+    const synced = [];
+    const syncChat = (p) => synced.push(p);
+    let narrow = false;
+    const window = { matchMedia: () => ({ matches: narrow }) };
+    const matchMedia = window.matchMedia;
+    let pageNow = 'dashboard';
+    const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }) }));
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, els,
+    return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
-        if ('drawer' in o) drawerOpen = o.drawer; } };`;
+        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page; } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
@@ -3642,6 +3788,19 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.equal(shown(), 'G:b/2', 'the answer for the removed group b does not paint');
   t.calls[t.calls.length - 1].answer(4); await Promise.all([p4, p5]);
   assert.equal(shown(), 'G:a/4');
+  // the right area shows the conductor chat of the picked group beside the checklist
+  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' });
+  // a screen of 600 px or less, and the Insights page: no conductor chat (null closes the panel)
+  for (const o of [{ narrow: true }, { page: 'insights' }]) {
+    t.set(o);
+    const pn = t.renderChecklist(true);
+    t.calls[t.calls.length - 1].answer(4); await pn;
+    assert.equal(t.synced.at(-1), null, JSON.stringify(o));
+    t.set({ narrow: false, page: 'dashboard' });
+  }
+  const pw = t.renderChecklist(true);
+  t.calls[t.calls.length - 1].answer(4); await pw;
+  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' }, 'a wide screen shows it again');
 
   // a refresh tick never paints over a text selection; a call by the owner does
   t.set({ sel: true });
@@ -3665,10 +3824,90 @@ test('the page: renderChecklist paints only the newest answer and never a remove
 
   // a narrow screen: the drawer shows the checklist and gets the paint, the right area stays as it is
   t.set({ drawer: true });
+  const syncs = t.synced.length;
   const p7 = t.renderChecklist(true);
   t.calls[t.calls.length - 1].answer(8); await p7;
   assert.equal(shown(t.els.logbody), 'G:a/8');
   assert.equal(shown(), 'G:a/6');
+  assert.equal(t.synced.length, syncs, 'the drawer shows no conductor chat');
+});
+
+test('the page: a value in an attribute is escaped with escA(), so a quote in a project name or a tag cannot end it', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  // esc() keeps the quote: name="' + esc(x) + '" breaks when x has a "
+  const bad = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\s[\w-]+="' \+ esc\(|="\$\{esc\(/.test(l));
+  assert.deepEqual(bad.map(([n]) => 'app.js:' + n), []);
+});
+
+test('the page: a link in Markdown cannot leave its href (a PR title that the conductor repeats)', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
+  const inline = new Function([pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "const CUR_ISSUES = '';", inlineFn].join('\n') + '\nreturn inline;')();
+  // the text of a merge event line, as a conductor answer or a ledger note can repeat it
+  for (const s of ['- 14:00 acme-api PR #7 merged: https://x"onmouseover=alert(1)//', '[open](https://x"onmouseover=alert(1))']) {
+    const h = inline(s);
+    assert.doesNotMatch(h, /href="[^"]*"onmouseover/, s);
+    assert.match(h, /href="https:\/\/x&quot;onmouseover=alert\(1/, s);
+  }
+  // a plain link stays a link
+  assert.equal(inline('see https://example.test/pull/7'), 'see <a href="https://example.test/pull/7" target="_blank">https://example.test/pull/7</a>');
+  assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
+});
+
+test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function([pick(/^const chatWho = .*$/m), pick(/^const chatQs = .*$/m), pick(/^const chatMetaKey = .*$/m), pick(/^const hasChat = .*$/m)].join('\n') +
+    '\nreturn { chatWho, chatQs, chatMetaKey, hasChat };')();
+  const plan = { project: 'demo', slug: 'a-b' }, cond = { group: 'acme', slug: 'conductor' };
+  assert.deepEqual(t.chatWho(plan), { project: 'demo', slug: 'a-b' });
+  assert.equal(t.chatQs(plan), 'project=demo&slug=a-b');
+  assert.equal(t.chatMetaKey(plan), 'demo');
+  assert.deepEqual(t.chatWho(cond), { group: 'acme', slug: 'conductor' });
+  assert.equal(t.chatQs(cond), 'group=acme&slug=conductor');
+  assert.equal(t.chatMetaKey(cond), 'group:acme');
+  assert.equal(t.chatQs({ project: 'a&b c', slug: 'x y' }), 'project=a%26b%20c&slug=x%20y');
+  assert.equal(t.chatQs({ group: 'g&h', slug: 'conductor' }), 'group=g%26h&slug=conductor');
+  assert.equal(t.hasChat(cond), true, 'a conductor always has a chat: its first message starts it');
+  assert.equal(t.hasChat({ project: 'demo', slug: 'x' }), false);
+});
+
+test('the page: every chat request names its chat through chatWho, chatQs or chatMetaKey', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  // the three helpers themselves are the only place that builds the project form
+  const rest = src.replace(/^const (chatWho|chatQs|chatMetaKey) = .*$/gm, '');
+  assert.doesNotMatch(rest, /\/api\/chat[\w/]*\?project=/, 'a /api/chat URL builds project= by hand');
+  assert.doesNotMatch(rest, /project: c\.p\.project|project: ch\.p\.project/, 'a chat body names the project by hand');
+  assert.doesNotMatch(rest, /chatMetas\[[\w.]*\.project\]/, 'chatMetas is keyed by the project by hand');
+});
+
+test('the page: checklistHtml shows the conductor box with its switch, its counts and its state', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  const body = [
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
+    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d\) \{[\s\S]*?\n\}$/m),
+  ].join('\n');
+  const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...(conductor ? { conductor } : {}) });
+  const on = { on: true, freshAtTokens: 200000, queued: 2, sending: 0, paused: false, live: false, busy: false, asks: false, context: { used: 41000, max: 1000000 } };
+  const h = t.checklistHtml(base(on));
+  assert.match(h, /<div class="ck-box ck-cond"><h3>Conductor<\/h3>/);
+  assert.match(h, /<input type="checkbox" id="ckCond" checked>/);
+  assert.ok(h.includes('2 events wait'));
+  assert.ok(h.includes('41000/200000'));
+  assert.ok(h.includes('Open the conductor on a wider screen'));
+  assert.ok(!h.includes('paused —') && !h.includes('asks you'));
+  assert.ok(t.checklistHtml(base({ ...on, paused: true })).includes('paused — send the conductor a message to go on'));
+  assert.ok(t.checklistHtml(base({ ...on, asks: true })).includes('asks you'));
+  assert.match(t.checklistHtml(base({ ...on, on: false })), /<input type="checkbox" id="ckCond">/);
+  assert.ok(!t.checklistHtml(base(null)).includes('ckCond'), 'no conductor field, no box');
+  const x = t.checklistHtml(base(on, '<b>x</b>'));
+  assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
 });
 
 test('the page: checklistHtml shows what needs you first, escapes every value, links tickets and PRs, and keeps CUR_ISSUES', () => {
@@ -3935,7 +4174,7 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(css, /\.grpfold \{[^}]*display:inline-flex; align-items:center; justify-content:center;[^}]*padding:0;/);
 
   // the project header is the handle; the form and the drop save the same way
-  assert.match(src, /data-toggle="' \+ esc\(pr\) \+ '" draggable="true" data-drag-proj="'/);
+  assert.match(src, /data-toggle="' \+ escA\(pr\) \+ '" draggable="true" data-drag-proj="'/);
   assert.match(src, /const r = await saveGroups\(picked, name\);/);
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
   assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);

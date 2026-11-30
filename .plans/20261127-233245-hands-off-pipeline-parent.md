@@ -188,6 +188,25 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Open decisions:** none.
 - **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (the body format). Plan 4 waits for this plan (both change `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes"); no Shipyard rebuild.
 
+### 7. Global skills: version step and evidence without a question: `.plans/20261130-140001-global-skills-version-and-evidence.md`
+
+- **Scope:** fixes from the follow-up report of 22 to 30 Nov (causes P4 and P6). `/merge-parent` in a chat gives the version the base version plus this branch's own step (the Q2 rule of plan 4), with no question. The browser-usability-test profile gets `evidence: "auto" | "ask"` (default `ask`); `auto` posts the before/after pictures without the question.
+- **Files:** `skills/merge-parent/SKILL.md`, `skills/browser-usability-test/` (SKILL.md section 9, the profile script and its docs), their tests, a `changelog.d/` entry.
+- **Owner decisions:** "go" (2026-11-30) on the follow-up report.
+- **Open decisions:** none.
+- **Waits for:** nothing (global skills only; no waiting plan changes these files).
+
+### 8. Follow-up turns end clean, and three plan checks: `.plans/20261130-140002-follow-up-turns-end-clean.md`
+
+- **Scope:** causes P3, P5, P9 and P10 of the same report. Every follow-up turn on an open PR that changes code ends with the scoped tests and lint, a browser test of the changed screens, the evidence on the ticket, the answered boxes ticked (never the owner's), the run report and the PR body updated, and one short block "done, open, who acts". Before each follow-up push, the PR state is checked (merged or closed: stop). `skill-1-plan` checks sibling reuse, live events of the shown data, and whether old data for a fix-up can exist in production.
+- **Files:** `templates/core/AGENTS.md.tmpl` (the follow-up rule), `templates/core/dot-claude/scripts/auto-pipeline.sh` (`compact_instructions()`), `templates/core/dot-claude/skills/skill-1-plan/SKILL.md`, `skill-5-ship` ("After the ship"), the after-PR partial, `templates/modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md` (a state check before its push), `test/bootstrap-project.test.mjs`, a `changelog.d/` entry.
+- **Owner decisions:** "go" (2026-11-30).
+- **Open decisions:** none.
+- **Waits for:** `claude-config plan 20261125-125414-run-command-allow-rules merged` (it can run at the same time as plan 1).
+- **Open item:** a browser test and ticket evidence inside `/pr-feedback` itself. Four plans of this parent edit that skill, so plan 8 leaves it out; add it after plan 3.
+
+Cause P1 of the same report (clear fixes left open by `skill-3-test` and `skill-4-verify`) went into plan 1 as Steps 18a and 18b. Causes P2, P7 and P8 are already the scope of plans 1, 3 and 5. Two asks of the report are left out on purpose: no `git grep` allow rule (plan 5: `git grep -O` starts a program), and no `git add`, `git commit` or `gh pr edit` in the shared allow list (lesson 1; plan 5 gives follow-up chats their rules).
+
 ### Place in the chain
 
 - Proposed order: 2a → 230101 → 230102 (diet 2) → 230103 (fleet 2) → `20261125-125414-run-command-allow-rules` → plan 1 → plan 2 → plan 3 → plan 4 (also after 230104) → plan 5.
