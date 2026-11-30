@@ -31,7 +31,7 @@ When the owner runs this skill, they ask you to commit and push fixes to the PR 
 
 ## Step 0 — Find the PR and the worktree
 
-1. `gh pr view <PR#> --json number,url,state,isDraft,headRefName,baseRefName,body`. If the state is not `OPEN`, stop and say so.
+1. `gh pr view <PR#> --json number,url,state,isDraft,headRefName,baseRefName,body,author`. If the state is not `OPEN`, stop and say so. Keep `author.login`: Step 3 needs it for a value comment.
 2. `git branch --show-current` must equal `headRefName`. If not, **stop** and say where to run the skill:
    - an `auto/<slug>` branch is in the worktree `../worktrees/@@PROJECT_NAME@@/<slug>`, next to the repo. Take the exact path from `git worktree list`. Tell the owner: `cd <path>`, start `claude`, then run `/pr-feedback <PR#>`;
    - any other branch: `git switch <headRefName>` first.
@@ -48,7 +48,7 @@ gh api repos/{owner}/{repo}/issues/<PR#>/comments
 git status --short
 ```
 
-The first command gives the inline review comments, the second the review summaries (use only the ones with a body), the third the PR conversation, and the last the owner's own edits. Skip bot comments and the replies of this skill (they have the marker).
+The first command gives the inline review comments, the second the review summaries (use only the ones with a body), the third the PR conversation, and the last the owner's own edits. Skip bot comments and the replies of this skill (they have the marker). Keep the author login and the `author_association` of each comment: Step 3 needs them for a value comment.
 @@IF MOD_DECISION_SHEET@@
 
 Then read the decision sheet in the PR body, between the `<!-- decision-sheet:start` and `<!-- decision-sheet:end -->` markers. **Only a comment counts as a "no".** A box that is not ticked yet looks the same as a box that the owner does not agree with. Link a comment to a box when it quotes the box, names its number, or is on the line that the box cites.
@@ -92,13 +92,24 @@ What do you want to do?
 ## Step 3 — Apply the feedback
 
 1. **The owner's local edits first.** Commit them by path, as they are: `chore(<scope>): reviewer edits`. Never "improve" them in the same commit.
-2. For each comment, decide what it asks. When a comment has two meanings with different results, ask in chat (decision format) before you change code. Otherwise apply it. Follow the patterns of the codebase and `AGENTS.md`.
-3. A comment that asks a question and not for a change: answer it in the reply (Step 6), with file:line evidence. Do not change code.
-4. Run the scoped tests for the changed files with the "Test (one file)" command from `AGENTS.md`, **Commands**. When that row says "not available yet", write "scoped tests: not available yet" and run "Test (full)" once instead. When a route or a public interface changed, also run the matching end-to-end test with "Test (end to end)", unless that row is "not available yet" (then say so). Run the lint and format commands on the changed files, and judge them by the exit code and the error count. Fix the failures (at most 2 tries for each one, then stop and report).
+2. **Values for a bootstrap upgrade.** Skip this item when the PR body has no `<!-- bootstrap-upgrade:value <key> -->` line. Else, a value comment is a comment that gives `<key>: <value>` for a key with such a line.
+   - Take a value comment only when its author is the PR author or its `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`. List every other value comment as "not applied: not from a member", and say so in its reply (Step 6). Every value comment, taken or not, is out of the comment loop of the next items: never apply a refused value there.
+   - When two taken comments give different values for one key, the newest one wins. Show both in the chat message.
+   - Show the exact `<key>=<value>` pairs to the owner in chat and wait for a yes. A value can be a command that CI runs (`changelog.validateCmd`).
+   - A key whose value `.claude/bootstrap.json` already holds with the same text is a re-run after a stop: run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --status`. When `hash` equals `saved` and the files are committed, skip the key (Step 6 still ticks its box when it is open). Else run the same `--set` again (it lists the unfinished files again) and finish as below.
+   - Before any command, refuse a value that holds a quote (`'`, `"` or a backtick), `$`, `\`, `;`, `&`, `|`, `<`, `>` or a line break: the value goes into a shell argument, so such a value never reaches a command. Write no file, and say so in the reply.
+   - Run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --set '<key>=<value>'`, with one `--set` argument for each pair. The script also refuses a value that `.claude/bootstrap.json` does not allow: then write no file, and say so in the reply.
+   - The script prints JSON. Merge each `mergeByHand` path by hand from the diff of its `before` and `after` stage files.
+   - Each `config` path keeps its own CONFIG block, so the value does not reach it yet. Ask the owner in chat for each one: take the new block, or keep the repo block. On "take", run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --upgrade --reset-config --apply <path>` after the hand merges. A path with no answer stays open: name it in the reply.
+   - When `rehash` is `true` and every `config` path has an answer, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --rehash` as the last step. Never run `--rehash` when `rehash` is `false` (with `outdated: true`, a template update is still open) or while a `config` path is open: the dashboard would show the setup as current.
+   - Commit by path (`.claude/bootstrap.json`, the `written` paths and the merged paths): `chore(claude): set <key> for the bootstrap upgrade`.
+3. For each comment, decide what it asks. When a comment has two meanings with different results, ask in chat (decision format) before you change code. Otherwise apply it. Follow the patterns of the codebase and `AGENTS.md`.
+4. A comment that asks a question and not for a change: answer it in the reply (Step 6), with file:line evidence. Do not change code.
+5. Run the scoped tests for the changed files with the "Test (one file)" command from `AGENTS.md`, **Commands**. When that row says "not available yet", write "scoped tests: not available yet" and run "Test (full)" once instead. When a route or a public interface changed, also run the matching end-to-end test with "Test (end to end)", unless that row is "not available yet" (then say so). Run the lint and format commands on the changed files, and judge them by the exit code and the error count. Fix the failures (at most 2 tries for each one, then stop and report).
 @@IF MOD_TEST_REVIEW@@
-5. If production code changed: `/test-review --fix --focus "<the behaviors that these fixes changed>"`.
+6. If production code changed: `/test-review --fix --focus "<the behaviors that these fixes changed>"`.
 @@END@@
-6. Commit by path: `fix(<scope>): <what the feedback changed>`.
+7. Commit by path: `fix(<scope>): <what the feedback changed>`.
 
 ## Step 4 — Merge the base branch and run the checks again
 
@@ -127,7 +138,7 @@ Add one line under `## Open points` in the PR body: `Feedback round <n>: <k> com
 ## Step 6 — Push, reply, update the PR
 
 1. `git push origin <headRefName>` (never `--force`).
-2. Write the new body with the Write tool to the scratchpad. Then run `gh pr edit <PR#> --body-file <path>`.
+2. Write the new body with the Write tool to the scratchpad. Then run `gh pr edit <PR#> --body-file <path>`. For each value set in Step 3, tick the box of its `bootstrap-upgrade:value` line and add `(set in <short sha>)`.
 3. Reply to each handled comment. Every reply ends with `<!-- pr-feedback:done <comment-id> -->`. Write each reply to a file with the Write tool first.
    - Inline review comment: `gh api -X POST repos/{owner}/{repo}/pulls/<PR#>/comments/<id>/replies -F body=@<file>`
    - PR conversation or review summary: one PR comment that quotes the first line of each comment and answers it, with one marker for each comment id: `gh pr comment <PR#> --body-file <file>`.
