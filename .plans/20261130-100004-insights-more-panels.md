@@ -2,7 +2,6 @@
 
 - **Base**: main
 - **Parent**: .plans/20261126-113131-plans-insights-parent.md
-- **Waits for**: claude-config plan 20261130-100003-fleet-waves merged
 
 ## Goal
 
@@ -121,7 +120,7 @@ No new route, module, job or server-side provider.
 - The `pr` object in `GET /api/state` has one more field. The PR test's `deepEqual` (`dashboard.test.mjs`, "shows the PR on the plan's auto/<slug> branch…") changes with it. `app.js` readers of `p.pr` read named fields only (`grep -n "\.pr\." apps/dashboard/page/app.js`).
 - Other users of `PR_JQ`: `WATCH_PR_JQ` (the watcher; it drops its own `createdAt`, so the field is there once, with the same value) and `openPrsOf()` (its rows get one more field; its callers read named fields). `apps/dashboard/test/watcher.test.mjs` already gives `createdAt` in its fake rows (`prRow()`).
 - The Insights page now follows the header project picker: with a single project or a group picked, the old panels count fewer projects than before. This is the rule of `apps/dashboard/AGENTS.md`.
-- Other plans written now (20261127-230104 … 20261130-100003) also edit `server.mjs`, `app.js` and `app.css`; this plan waits for 20261130-100003 merged (the `Waits for` line), and `/skill-5-ship` merges `main` first.
+- Other plans written now (20261127-230104 … 20261130-100003) also edit `server.mjs`, `app.js` and `app.css`; this plan uses no code of them, so it has no `Waits for` line (owner decision 1A, 2026-11-30). `/skill-5-ship` merges `main` first, and the second plan to merge on a shared file fixes the conflict with `/merge-parent`.
 
 ## Steps
 

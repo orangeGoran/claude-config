@@ -3004,8 +3004,10 @@ const gitRaw = (wt, args, timeout = 60000) =>
       err: String(stderr || (err && err.message) || '').trim() })));
 // Files changed from the local repo: the PR's commits are usually here already (the pipeline
 // made them), and git answers in milliseconds where the GitHub diff took seconds. null when a
-// commit is missing here: the caller asks GitHub. The base is the newer of GitHub's base commit
-// and origin/<base> (merge-base of all three), so a base merged into the branch since adds nothing.
+// commit is missing here: the caller asks GitHub. For an open PR the base is the newer of GitHub's
+// base commit and origin/<base> (merge-base of all three), so a base merged into the branch since
+// adds nothing. A merged or closed PR uses only GitHub's base commit: after a merge commit
+// origin/<base> holds the PR's head, and the diff came out empty.
 const SHA = /^[0-9a-f]{40}$/;
 const hasCommit = async (root, sha) => SHA.test(sha || '') && (await gitRaw(root, ['cat-file', '-e', sha + '^{commit}'])).ok;
 // a PR made elsewhere is not here yet: fetch it in the background (GitHub answers this time,
@@ -3022,7 +3024,7 @@ const localPrDiff = async (proj, n) => {
   const pr = Object.values((prLists[proj.root] || {}).allByBranch || {}).find((x) => String(x.number) === n);
   if (!pr) return null;
   if (!(await hasCommit(proj.root, pr.head)) || !(await hasCommit(proj.root, pr.baseSha))) { fetchPr(proj, pr); return null; }
-  const tip = await gitRaw(proj.root, ['rev-parse', '--verify', '--quiet', 'origin/' + pr.base + '^{commit}']);
+  const tip = pr.state === 'OPEN' ? await gitRaw(proj.root, ['rev-parse', '--verify', '--quiet', 'origin/' + pr.base + '^{commit}']) : { ok: false };
   const mb = await gitRaw(proj.root, ['merge-base', pr.head, pr.baseSha, ...(tip.ok ? [tip.out.trim()] : [])]);
   if (!mb.ok) return null;
   const d = await gitRaw(proj.root, ['diff', '--no-color', '--no-ext-diff', '-M', mb.out.trim(), pr.head]);

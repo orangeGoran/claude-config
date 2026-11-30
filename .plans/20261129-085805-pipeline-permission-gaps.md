@@ -2,7 +2,6 @@
 
 - **Base**: main
 - **Parent**: .plans/20261127-233245-hands-off-pipeline-parent.md
-- **Waits for**: claude-config plan 20261129-085804-keep-auto-prs-updated merged
 
 ## Goal
 
@@ -27,7 +26,7 @@ Example, end to end (made-up values: projects `acme-web` and `acme-api` in the d
 - Parent plan sections: "Findings" ("Permission stops: 3 times, in headless runs and in follow-up sessions"), "Proposed design" Part F, "Plans in order" entry 5, "Done when" ("No permission prompt in a headless run or a follow-up session for the commands of the pipeline skills").
 - Decisions taken for this plan: the parent's owner decision for entry 5 ("the transcripts stay in the client project; only generic command shapes come into this repo"). The rest is under `## Decisions taken for the owner`.
 - Open decisions this plan does not take: None.
-- Sibling plans that land before this plan and change the same places (find each place by its symbol, not by its line; when a sibling landed with other names, follow the merged code and write the difference in the Timeline):
+- Sibling plans that change the same places (find each place by its symbol, not by its line; when a sibling landed with other names, follow the merged code and write the difference in the Timeline). Diet 2 is merged. The others can merge before or after this plan (owner decision 1A, 2026-11-30: no `Waits for` line for a shared file only); this plan uses no code of them, and the second one to merge fixes the conflict with `/merge-parent`:
   - `.plans/20261125-125414-run-command-allow-rules.md`: `checkParams()` and `runExtra` in `render.mjs` (the `run: true` rows), `run_commands()` in `auto-pipeline.sh`, lesson 31.
   - `.plans/20261127-230102-cross-repo-defect-tickets.md` (diet 2): `Bash(gh issue list*)` in the shared `allow` of `render.mjs`; `Bash(gh issue create*)`, `Bash(gh label create*)` and a recovery `gh api` read in `pr_rules` of `write_run_settings()`; the `issue-allow` check and new `overlay` samples in `verify.mjs`; `write_related()` after `write_run_settings()`; the header usage line `DASH_RELATED_REPOS`; `runLauncher()` env `DASH_RELATED_REPOS: relatedEnv(proj)`; the watcher case "A launch gets the related repos" in `apps/dashboard/test/watcher.test.mjs`.
   - `.plans/20261129-085803-pipeline-finish-step.md` (hands-off 3): `Bash(gh issue edit*)` and `Bash(gh project item-add*)` in `pr_rules`; more `overlay` samples in `verify.mjs`. Its Decision "Interactive use asks nothing new … The push and the GitHub writes can show a permission prompt there" becomes false for a chat of an open "to PR" run after this plan: the chat gets the run overlay.

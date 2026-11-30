@@ -2,7 +2,6 @@
 
 - **Base**: main
 - **Parent**: .plans/20261122-151056-plans-mac-app-parent.md
-- **Waits for**: claude-config plan 20261127-230103-template-updates-collector merged
 
 ## Goal
 

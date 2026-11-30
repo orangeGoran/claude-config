@@ -2,7 +2,6 @@
 
 - **Base**: main
 - **Parent**: .plans/20261127-233245-hands-off-pipeline-parent.md
-- **Waits for**: claude-config plan 20261125-125414-run-command-allow-rules merged
 
 ## Goal
 
@@ -21,11 +20,11 @@ Example, end to end (made-up values):
 - Parent plan sections: Goal; "Decisions taken by the owner (2026-11-27)"; "Owner decisions on Q1 to Q3 (2026-11-29)" (Q1); "Proposed design" A and B; "Fit with orchestrator phase 4"; "Plans in order" → 1.
 - Decisions taken for this plan (owner): the policy table of Part A (2026-11-27); Q1 (2026-11-29): a choice that the plan names is a ticked note `Decided in the plan: <choice>`, with no owner confirmation; "Needs you" is only for a risky change that the plan did not name (an access or security change; data loss, a deletion or a migration in production that the run added), a ticket text that contradicts the plan, and a review loop that oscillates. Those items stay unticked, the PR status is red, and the pipeline never picks an option for them. Project values come from `.claude/bootstrap.json` and the interview, never hardcoded. No em dash in new skill text, ASD-STE100.
 - Q1 replaces the "do you agree?" boxes of Part B and of orchestrator phase 4 ("Questions" entry): the plan's `## Decisions taken for the owner` lines become ticked notes. Unticking one is still a "no" (Part B).
-- Sibling plans that land before this one (the `Waits for` chain: diet 2 `20261127-230102-cross-repo-defect-tickets` → fleet 2 `20261127-230103-template-updates-collector` → `20261125-125414-run-command-allow-rules` → this plan):
+- Sibling plans that change the same files (diet 2 `20261127-230102-cross-repo-defect-tickets` and fleet 2 `20261127-230103-template-updates-collector` are merged; `20261125-125414-run-command-allow-rules` can run at the same time as this plan, owner decision 1A of 2026-11-30):
   - Diet 2 changes the decision-sheet template (Step 2 item 4: `--fix` skips other-repo findings; Step 3 kind 6: "A defect of another repo is not a question."; Step 5: the `ℹ️ Defects in other repos` line), `skill-auto-pipeline` (Step 0 `--related`, section "Defects in other repos", item 7.5 "Tickets"), `render.mjs` (`Bash(gh issue list*)`) and `contracts.md`. This plan keeps all of it. Its item 7.5 stays the one ticket path (its decision "One ticket path"); this plan opens no ticket.
   - Fleet 2 adds `templatesHash()` to `render.mjs`, sections to `contracts.md` and a case to the test file.
-  - The allow-rules plan changes `checkParams()` (`stack.extraCommands` `run`), `runExtra`, the `stack.extraCommands[]` rows of `contracts.md` and `checklist.md`, and adds tests.
-  - The run starts from `origin/main` after all three merged. The steps cite symbols and quoted text, not lines. When a quoted text moved or changed, the implementer maps the step to the merged text and writes the mapping in the Timeline.
+  - The allow-rules plan changes `checkParams()` (`stack.extraCommands` `run`), `runExtra`, the `stack.extraCommands[]` rows of `contracts.md` and `checklist.md`, and adds tests. This plan uses nothing that it adds. When both are open, the second one to merge fixes the conflict with `/merge-parent` (both texts stay).
+  - The run starts from `origin/main`. The steps cite symbols and quoted text, not lines. When a quoted text moved or changed, the implementer maps the step to the merged text and writes the mapping in the Timeline.
 - Added 2026-11-30 (owner "go" on the follow-up report of 22 to 30 Nov, cause P1): the policy rows `deferred finding` and `older defect` act only on the sheet, but `skill-3-test` Step 2.5 item 4 ("**Outside the plan:** do not fix it. List it as a known limit.") and `skill-4-verify` Step 1 ("A VALID finding without one clear fix is deferred", and the findings that `/code-review --fix` leaves open) still make the run leave clear fixes open, also older defects and phone-width browser findings. Steps 18a and 18b move the same rule to the source, so the run fixes them in the loop and the sheet gets fewer items. 18a also covers a finding on a changed screen (the report's phone-width findings): the browser test tests only the changed screens, and the fix must still be one clear small fix. A defect of another repo keeps its own path (`## Rules` of skill-4-verify, plan 3) and is never a deferral reason.
 - Open decisions this plan does not take: None.
 
