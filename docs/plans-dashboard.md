@@ -182,10 +182,10 @@ The address bar keeps the pick: `?proj=<project>`, `?proj=group:<group>`, or `?p
 
 A child plan names its parent plan in its header: `- **Parent**: .plans/<parent>.md` (backticks and a note after the file name, such as `(phase 3)`, are allowed). The sidebar shows the child under that parent plan.
 The parent row shows **N/M done**, with a small bar: M is the number of child plans that exist as files, N is the number of them in `.plans/done/`. Only direct children count; a parent plan that is itself a child counts as one child.
-The children are folded by default. Click **▸** on the parent row to show them, indented and in date order; **▾** folds them again. The browser keeps which parents are open (`localStorage` key `dash-open-parents`). A parent whose children are all done shows the count and no button.
+The children show under the parent row, indented and in date order. A guide line runs from the parent down to each child, with a fork (├) or an end (└) at each child row, and the child rows have a light tint. Click **▾** on the parent row to fold the children, and **▸** to show them again. The browser keeps which parents are folded (`localStorage` key `dash-folded-parents`). A parent whose children are all done shows the count and no button.
 A folded parent row shows what it hides, also from grandchildren: **● k running**, **🔐 asks you** (a child chat waits for your permission) and **☑ k queued** (children ticked for the launch queue).
 The open plan always shows, also under folded parents, with each parent on its way. A search shows a flat list, as before. A child whose parent is archived or missing shows as a normal row, and so does a plan in a loop of parents (a names b, b names a).
-Example: the orchestrator parent has 7 child plans, and 4 of them are in `.plans/done/`. Its row shows **4/7 done** and **● 1 running** while one child runs. A click on **▸** shows the 3 open children under it.
+Example: the orchestrator parent has 7 child plans, and 4 of them are in `.plans/done/`. Its row shows **4/7 done**, with its 3 open children under it. After a click on **▾**, the row shows **● 1 running** while one of the hidden children runs.
 In `/api/state`, each plan row has `parent` (the parent slug, or null), and a parent row has `kids: { done, total }`. The server reads the `Parent` line from the plan text that it reads already, so the list costs no extra file read.
 
 ## Insights

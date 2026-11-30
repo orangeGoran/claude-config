@@ -3,16 +3,16 @@ audience: both
 scope: dashboard
 summary: |
   The dashboard sidebar now shows each child plan under its parent plan. The parent row
-  shows how many of its children are done, for example "4/7 done" with a small bar, and
-  the children stay folded until you click ▸. A folded parent still shows when a child
-  runs, asks you something or is queued. After the pull, restart the dashboard (check
+  shows how many of its children are done, for example "4/7 done" with a small bar. Guide
+  lines connect the parent to each child. Click ▾ to fold the children; a folded parent
+  still shows when a child runs, asks you something or is queued. After the pull, restart the dashboard (check
   `pgrep -fl chat-relay.mjs` first).
 internal: |
   New pure module `apps/dashboard/plan-tree.mjs`: `planParent()` reads the `- **Parent**:`
   header line, `kidCounts()` sets `kids: { done, total }` on parent rows (done = archived,
   in .plans/done/). `listPlans()` adds `parent` to active and archived rows from the text it
   already reads (about 1.4 ms for 52 plans). The page block `// --- plan tree ---` in app.js
-  (`planRows()`, `kidChips()`) nests the rows; open parents are kept in localStorage
-  `dash-open-parents`. A self-parent or a parent cycle shows as top rows; a search stays flat.
+  (`planRows()`, `kidChips()`) nests the rows and draws the guide lines (`treeGuides()`); folded parents are kept in
+  localStorage `dash-folded-parents` (open is the default). A self-parent or a parent cycle shows as top rows; a search stays flat.
 customer:
   en: The plans list now groups child plans under their parent plan and shows how many are done, for example "4/7 done".

@@ -37,12 +37,12 @@ catch { collapsedProjects = new Set(); }
 const saveCollapsed = () => {
   try { localStorage.setItem('dash-collapsed', JSON.stringify([...collapsedProjects])); } catch {}
 };
-// parent plans whose child plans show (folded is the default), remembered per browser
-let openParents;
-try { openParents = new Set(JSON.parse(localStorage.getItem('dash-open-parents') || '[]')); }
-catch { openParents = new Set(); }
-const saveOpenParents = () => {
-  try { localStorage.setItem('dash-open-parents', JSON.stringify([...openParents])); } catch {}
+// parent plans whose child plans are folded (open is the default), remembered per browser
+let foldedParents;
+try { foldedParents = new Set(JSON.parse(localStorage.getItem('dash-folded-parents') || '[]')); }
+catch { foldedParents = new Set(); }
+const saveFoldedParents = () => {
+  try { localStorage.setItem('dash-folded-parents', JSON.stringify([...foldedParents])); } catch {}
 };const modes = {};         // per key: a mode id from the project's modes (pipeline) or launcher index (generic)
 // per project: the last mode picked in this browser, so a new plan starts on it
 let lastModes = {};
@@ -467,15 +467,18 @@ function hueHex(hue) {
 // --- plan tree ---
 // Child plans sit under their parent plan (`- **Parent**:` line, `p.parent` from the server).
 // Guide: docs/plans-dashboard.md, "Parent plans in the sidebar".
-const ROW0 = { depth: 0, shown: 0, hidden: null };
+const ROW0 = { depth: 0, shown: 0, drawn: 0, hidden: null, rails: [] };
 /**
- * Gives the rows of one project card in the order to draw: [{ p, depth, shown, hidden }].
- * `shown` is the number of child rows the row has; `hidden` ({ running, asks, queued }) counts the rows
- * below a folded row that are not drawn. With `flat` (a search) every item is a top row.
+ * Gives the rows of one project card in the order to draw: [{ p, depth, shown, drawn, hidden, rails }].
+ * `shown` is the number of child rows the row has, `drawn` the number of them drawn under it; `hidden`
+ * ({ running, asks, queued }) counts the rows below a folded row that are not drawn. `rails` has one
+ * entry per level above the row: true when the guide line of that level goes on below the row (the
+ * last entry: true = ├, false = └). With `flat` (a search) every item is a top row.
  * A child shows under its parent only when its parent chain ends at a top row: a plan that names itself
- * or sits in a cycle is a top row. Under a folded parent only the `selected` row and its parents show.
+ * or sits in a cycle is a top row. A parent is open unless `folded` has its key; under a folded parent only
+ * the `selected` row and its parents show.
  */
-function planRows(items, open, selected, flat, picked) {
+function planRows(items, folded, selected, flat, picked) {
   if (flat) return items.map((p) => ({ p, ...ROW0 }));
   const bySlug = new Map(items.map((p) => [p.slug, p]));
   const up = (p) => (p.parent && p.parent !== p.slug && bySlug.get(p.parent)) || null;
@@ -500,11 +503,12 @@ function planRows(items, open, selected, flat, picked) {
   }
   const out = [], drawn = new Set();
   const below = (p, f) => (kids.get(p.slug) || []).forEach((k) => { f(k); below(k, f); });
-  const walk = (p, depth) => {
-    const row = { p, depth, shown: (kids.get(p.slug) || []).length, hidden: null };
+  const walk = (p, depth, rails) => {
+    const isOpen = !folded.has(p.key);
+    const show = (kids.get(p.slug) || []).filter((k) => isOpen || onPath.has(k.key));
+    const row = { p, depth, shown: (kids.get(p.slug) || []).length, drawn: show.length, hidden: null, rails };
     out.push(row); drawn.add(p.key);
-    const isOpen = open.has(p.key);
-    for (const k of kids.get(p.slug) || []) if (isOpen || onPath.has(k.key)) walk(k, depth + 1);
+    show.forEach((k, i) => walk(k, depth + 1, [...rails, i < show.length - 1]));
     if (!isOpen && row.shown) {
       const h = { running: 0, asks: 0, queued: 0 };
       below(p, (k) => {
@@ -516,7 +520,7 @@ function planRows(items, open, selected, flat, picked) {
       row.hidden = h;
     }
   };
-  tops.forEach((p) => walk(p, 0));
+  tops.forEach((p) => walk(p, 0, []));
   return out;
 }
 /** Gives the fold button and the "N/M done" chip of a parent row, plus what a folded row hides. */
@@ -535,16 +539,24 @@ function kidChips(p, row, open) {
   }
   return c;
 }
+/** Gives the guide lines of a child row: per level a straight line (│), a fork (├) or an end (└). */
+function treeGuides(row) {
+  if (!row.depth) return '';
+  return '<span class="tree" aria-hidden="true">' + row.rails.map((on, i) => {
+    const last = i === row.rails.length - 1;
+    return '<i class="' + (last ? (on ? 'tg-t' : 'tg-l') : (on ? 'tg-v' : 'tg-n')) + '" style="--lv:' + i + '"></i>';
+  }).join('') + '</span>';
+}
 // --- end plan tree ---
 let lastItemClick = {};
 const itemHtml = (p, withProject, row = ROW0) => `
-    <div class="item ${selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${dotClass(p)}" data-key="${p.key}"${row.depth ? ' style="--kd:' + row.depth + '"' : ''}${selected === p.key ? ' aria-current="true"' : ''}>
+    <div class="item ${selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${selected === p.key ? ' aria-current="true"' : ''}>${treeGuides(row)}
       <input type="checkbox" aria-label="queue this plan" data-check="${p.key}" ${picked.has(p.key) ? 'checked' : ''}
              ${p.live || starting(p) || p.worktree || p.archived ? 'disabled' : ''}>
       <div class="t">
         <div class="name">${p.pr ? prNumChip(p.pr) : ''}${selected === p.key ? openMark : ''}${withProject ? projPill(p.project) : ''}${p.file}</div>
         <div class="chiprow">
-          ${kidChips(p, row, openParents.has(p.key))}
+          ${kidChips(p, row, !foldedParents.has(p.key))}
           ${STATUSES.includes(p.status) ? '<span class="chip st">' + esc(p.status) + '</span>' : ''}
           ${p.tags.map((t) => '<span class="chip">' + esc(t) + '</span>').join('')}
           ${autoChips({ ...p, pr: null }) /* the PR number starts the name line */}
@@ -808,7 +820,7 @@ function renderList() {
             ' — click to copy the prompt">' + (sp.bootstrap === 'missing' ? 'needs bootstrap'
               : sp.bootstrap === 'error' ? 'bootstrap error' : 'bootstrap update') + '</span>' : '') +
         '<span class="cnt">' + items.length + ' plan' + (items.length === 1 ? '' : 's') +
-        '</span></div>' + (closed ? '' : (items.length ? planRows(items, openParents, selected, !!filtering, picked).map((r) => itemHtml(r.p, false, r)).join('')
+        '</span></div>' + (closed ? '' : (items.length ? planRows(items, foldedParents, selected, !!filtering, picked).map((r) => itemHtml(r.p, false, r)).join('')
           : filtering ? '' : '<div class="emptyproj">' + (projPlans.length ? 'All plans are archived.'
             : 'No plans yet — add a <code>.md</code> file to <code>' + esc(sp.plansDir) + '</code>.') + '</div>') +
           wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
@@ -874,8 +886,8 @@ function renderList() {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       const k = el.dataset.kidfold;
-      openParents.has(k) ? openParents.delete(k) : openParents.add(k);
-      saveOpenParents(); renderList();
+      foldedParents.has(k) ? foldedParents.delete(k) : foldedParents.add(k);
+      saveFoldedParents(); renderList();
     }));
   byId('side').querySelectorAll('.wthead[data-wtfold]').forEach((el) =>
     el.addEventListener('click', () => {

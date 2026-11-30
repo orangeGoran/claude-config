@@ -775,30 +775,38 @@ test('/api/state gives each plan its parent and each parent its done/total count
 
 test('plan tree: children nest under a folded parent, the open plan and what a fold hides show', async () => {
   const page = await (await get('/')).text();
-  const { planRows, kidChips } = new Function(
+  const { planRows, kidChips, treeGuides } = new Function(
     'const esc = (x) => String(x || "").replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));\n' +
     'const escA = (x) => esc(x).replace(/"/g, "&quot;");\n' +
-    pageBlock(page, '// --- plan tree ---', '// --- end plan tree ---') + '\nreturn { planRows, kidChips };')();
+    pageBlock(page, '// --- plan tree ---', '// --- end plan tree ---') + '\nreturn { planRows, kidChips, treeGuides };')();
   const it = (slug, parent, more = {}) => ({ slug, key: 'demo/' + slug, parent: parent || null, ...more });
   const items = [it('top'), it('mid', 'top'), it('c2', 'mid', { live: true }), it('c1', 'mid', { chatWaits: 1 }),
     it('d', 'top'), it('orphan', 'gone'), it('x', 'y'), it('y', 'x'), it('self', 'self')];
   const view = (rows) => rows.map((r) => r.p.slug + ':' + r.depth);
   const none = new Set();
+  const all = new Set(['demo/top', 'demo/mid']);
   // folded: the top rows only; cycle and self rows stay as top rows, nothing disappears
-  const folded = planRows(items, none, null, false, new Set(['demo/d']));
+  const folded = planRows(items, all, null, false, new Set(['demo/d']));
   assert.deepEqual(view(folded), ['top:0', 'orphan:0', 'x:0', 'y:0', 'self:0']);
   assert.equal(folded[0].shown, 2);
   assert.deepEqual(folded[0].hidden, { running: 1, asks: 1, queued: 1 }, 'grandchildren and the queue count');
   // open top only: its children in slug order, mid stays folded
-  const one = planRows(items, new Set(['demo/top']), null, false, none);
+  const one = planRows(items, new Set(['demo/mid']), null, false, none);
   assert.deepEqual(view(one), ['top:0', 'd:1', 'mid:1', 'orphan:0', 'x:0', 'y:0', 'self:0']);
   assert.equal(one[0].hidden, null);
   assert.deepEqual(one[2].hidden, { running: 1, asks: 1, queued: 0 });
-  // both open: grandchildren at depth 2
-  assert.deepEqual(view(planRows(items, new Set(['demo/top', 'demo/mid']), null, false, none)).slice(0, 5),
-    ['top:0', 'd:1', 'mid:1', 'c1:2', 'c2:2']);
+  // both open: grandchildren at depth 2, with the guide lines of each level (├ = true, └ = false)
+  // open is the default: nothing folded shows every row
+  const both = planRows(items, none, null, false, none);
+  assert.deepEqual(view(both).slice(0, 5), ['top:0', 'd:1', 'mid:1', 'c1:2', 'c2:2']);
+  assert.deepEqual(both.slice(0, 5).map((r) => r.rails), [[], [true], [false], [false, true], [false, false]]);
+  assert.deepEqual(both.slice(0, 5).map((r) => r.drawn), [2, 0, 2, 0, 0]);
+  assert.equal(treeGuides(both[0]), '');
+  assert.match(treeGuides(both[1]), /^<span class="tree" aria-hidden="true"><i class="tg-t" style="--lv:0"><\/i><\/span>$/);
+  assert.match(treeGuides(both[3]), /class="tg-n" style="--lv:0".*class="tg-t" style="--lv:1"/);
+  assert.match(treeGuides(both[4]), /class="tg-l" style="--lv:1"/);
   // the open plan shows under folded parents, with its parents; it is not counted as hidden
-  const sel = planRows(items, none, 'demo/c1', false, none);
+  const sel = planRows(items, all, 'demo/c1', false, none);
   assert.deepEqual(view(sel).slice(0, 3), ['top:0', 'mid:1', 'c1:2']);
   assert.deepEqual(sel[1].hidden, { running: 1, asks: 0, queued: 0 });
   // a search: flat, in list order
@@ -821,9 +829,9 @@ test('plan tree: children nest under a folded parent, the open plan and what a f
   assert.doesNotMatch(allDone, /kidfold/);
   assert.equal(kidChips({ key: 'demo/a' }, { shown: 0, hidden: null }, false), '');
   // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
-  assert.match(page, /localStorage\.getItem\('dash-open-parents'/);
-  assert.match(page, /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveOpenParents\(\)/);
-  assert.match(page, /planRows\(items, openParents, selected, !!filtering, picked\)/);
+  assert.match(page, /localStorage\.getItem\('dash-folded-parents'/);
+  assert.match(page, /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
+  assert.match(page, /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
 });
 
 test('an archived plan counts its validation rounds from the same index', async () => {
