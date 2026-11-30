@@ -18,6 +18,9 @@ import { jumpSlug, planStamp } from '../contracts-jump.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the most a test waits for a server or a state: a busy machine (several runs of npm test at once) can take
+// more than 15 s; a wait ends as soon as its condition is true, so a passing test does not wait longer
+const WAIT_MS = 60000;
 const TICK = 300;
 const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer();
@@ -102,7 +105,7 @@ const startServer = async (env, script = SCRIPT) => {
   child.stdout.on('data', (c) => (text += c));
   child.stderr.on('data', (c) => (text += c));
   child.out = () => text;
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     if (child.exitCode != null) throw new Error('server exited: ' + text);
     try { if ((await fetch(`http://127.0.0.1:${env.DASH_PORT}/api/state`)).ok) return child; } catch {}
@@ -118,7 +121,7 @@ const stop = async (child) => {
 };
 const mainEnv = () => envFor(home, port, qaPort, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog });
 
-const until = async (fn, what, ms = 15000) => {
+const until = async (fn, what, ms = WAIT_MS) => {
   const deadline = Date.now() + ms;
   let last;
   while (Date.now() < deadline) {
