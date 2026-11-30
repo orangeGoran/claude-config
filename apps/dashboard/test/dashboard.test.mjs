@@ -575,6 +575,28 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 
+test('the header switch starts at the plan list\'s right edge, and --hdl copies the group width for the Files bar', () => {
+  const dir = path.join(path.dirname(SCRIPT), 'page');
+  const css = readFileSync(path.join(dir, 'app.css'), 'utf8'), js = readFileSync(path.join(dir, 'app.js'), 'utf8');
+  assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
+  // alignHeaderSwitch with made-up boxes: the switch (group right edge + gap) lands on the plan list's right edge
+  const src = pageBlock(js, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
+  const run = (hdlLeft, sideRight, sideW, winW) => {
+    const hdl = { style: { minWidth: '' }, parentElement: {}, getBoundingClientRect: () => ({ left: hdlLeft }) };
+    const side = { offsetWidth: sideW, getBoundingClientRect: () => ({ right: sideRight }) };
+    const document = { querySelector: (q) => (q === 'aside' ? side : hdl) };
+    new Function('document', 'getComputedStyle', 'window', src)(document, () => ({ columnGap: '10px' }), { innerWidth: winW })();
+    return hdl.style.minWidth;
+  };
+  assert.equal(run(14, 406, 400, 1400), '382px', 'browser: 14px header padding');
+  assert.equal(run(80, 406, 400, 1400), '316px', 'Shipyard: 80px room for the window buttons');
+  assert.equal(run(14, 406, 0, 1400), '', 'plan list hidden (Board): the group fits its content');
+  assert.equal(run(14, 406, 400, 500), '', 'narrow window: the header wraps');
+  assert.equal(run(500, 406, 400, 1400), '', 'no room: the group fits its content');
+  assert.match(css, /#dashCodeBtn \{ background:transparent; border-color:transparent; \}/, 'Code has no fill');
+  assert.match(js, /new ResizeObserver\([^]*?setProperty\('--hdl'[^]*?\.observe\(document\.querySelector\('\.mainhd \.hdl'\)\)/, 'the Files bar gets the measured width');
+});
+
 test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<title>Shipyard<\/title>/);
@@ -667,6 +689,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
   assert.match(page, /const searchHook = \(\) => \{ if \(!keysOwned\(\)\) openSearch\(\); \};/);
+  // Ctrl+Tab opens the next tab and Ctrl+Shift+Tab the previous one, in the gated global key listener
+  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return nextSession\(e\.shiftKey \? -1 : 1\); \}/);
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });

@@ -2014,6 +2014,28 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
+/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
+ *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
+ *  or with the plan list hidden, the group fits its content. */
+function alignHeaderSwitch() {
+  const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
+  if (!hdl || !side) return;
+  const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
+  const room = side.offsetWidth && window.innerWidth > 600 ? side.getBoundingClientRect().right - hdl.getBoundingClientRect().left - gap : 0;
+  const min = room > 0 ? Math.round(room) + 'px' : '';
+  if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
+}
+// --hdl gets the left group's real width, so the Files bar's switch starts at the same x. A hidden header (review mode)
+// measures 0 and keeps the last width.
+new ResizeObserver(([e]) => {
+  const w = e.target.offsetWidth;
+  if (w) document.documentElement.style.setProperty('--hdl', w + 'px');
+}).observe(document.querySelector('.mainhd .hdl'));
+// the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
+new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
+new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+window.addEventListener('resize', alignHeaderSwitch);
+alignHeaderSwitch();
 byId('asplit').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   const bar = e.currentTarget;
@@ -5213,6 +5235,8 @@ document.addEventListener('keydown', (e) => {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
   if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
+  // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous tab (most browsers keep these keys; Shipyard gives them to the page)
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return nextSession(e.shiftKey ? -1 : 1); }
   if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyT') { e.preventDefault(); return reopenSession(); }
 }, true);
 /** Opens the board, or closes it when it is open. */
