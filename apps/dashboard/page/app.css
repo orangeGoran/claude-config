@@ -148,11 +148,32 @@
   .item { padding:10px 13px; border-bottom:1px solid var(--line); cursor:pointer;
           display:flex; gap:10px; }
   .item:hover { background:var(--hover); }
-  .item input { transform:scale(1.15); flex-shrink:0; margin-top:3px; }
+  /* a fixed box at the top of the row in every engine (Chromium centers a stretched checkbox, WebKit does not):
+     the guide lines of the plan tree meet its middle (x = row padding + 7.5px, y = 19.5px) */
+  .item input { width:15px; height:15px; margin:2px 0 0; align-self:flex-start; flex-shrink:0; }
   .item .t { flex:1; min-width:0; }
   .item .name { font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   .item.arch .name { color:var(--dim); }
   .chiprow { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px; align-items:center; }
+  /* child plans under their parent plan (plan tree in app.js) */
+  /* each level indents 20px; the guide line of a level runs under the middle of the parent's checkbox
+     (x = 20px + level * 20px), and an elbow (├ or └) reaches the middle of each child's checkbox (y = 19.5px). --bl undoes the 3px state border of a row. */
+  .item.kid, .item.popen { position:relative; --guide:color-mix(in srgb, var(--dim) 75%, transparent); }
+  .item.kid { padding-left:calc(13px + var(--kd) * 20px); background:color-mix(in srgb, var(--fg) 3.5%, transparent); }
+  .item.popen { background:color-mix(in srgb, var(--fg) 2%, transparent); }
+  .item.live, .item.bad, .item.ok { --bl:3px; }
+  .item.popen::after { content:''; position:absolute; left:calc(20px + var(--kd, 0) * 20px - var(--bl, 0px)); top:29px; bottom:-1px;
+                       border-left:1.5px solid var(--guide); }
+  .tree { display:contents; }   /* not a flex item: the row gap must not move the checkbox */
+  .tree i { position:absolute; left:calc(20px + var(--lv) * 20px - var(--bl, 0px)); top:-1px; bottom:-1px; border-left:1.5px solid var(--guide); }
+  .tree i.tg-n { display:none; }
+  .tree i.tg-t::after { content:''; position:absolute; left:0; top:19px; width:10px; border-top:1.5px solid var(--guide); }
+  .tree i.tg-l { bottom:auto; height:20px; width:10px; border-bottom:1.5px solid var(--guide); border-bottom-left-radius:7px; }
+  .kidfold { border:0; background:none; color:var(--fg); cursor:pointer; padding:0 2px;
+             font-size:calc(12px * var(--fs)); line-height:1; }
+  .chip.kidsc { display:inline-flex; align-items:center; gap:5px; color:var(--ok); border-color:var(--ok); }
+  .kbar { display:inline-block; width:28px; height:4px; border-radius:2px; background:var(--line); overflow:hidden; }
+  .kbar i { display:block; height:100%; background:var(--ok); }
   .chip { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line);
           color:var(--dim); white-space:nowrap; }
   .chip.st { border-color:var(--accent); color:var(--stfg); }
