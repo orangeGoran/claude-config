@@ -1,6 +1,7 @@
 # Plan: Template updates from the end-to-end test repo upgrade
 
 - **Base**: main
+- **Branch**: feat/bootstrap-e2e-template-updates
 - **Parent**: .plans/20261124-123512-bootstrap-fleet-upgrade-parent.md
 
 ## Goal
