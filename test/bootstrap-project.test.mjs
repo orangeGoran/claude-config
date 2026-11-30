@@ -1988,3 +1988,22 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
     rmSync(own.dir, { recursive: true, force: true });
   }
 });
+
+test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent, reads the flow library and has the fallback', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const t3 = skillOf(repo, 'skill-3-test');
+    const step = between(t3, '## Step 2.5', '## Step 3');
+    for (const want of [
+      '**Run the test in a Sonnet subagent.**',
+      '`model: "sonnet"`',
+      'one per round',
+      'browser-usability-test/projects/acme-api/flows/',
+      'the `flows` list that `profile.mjs resolve` prints',
+      'When the subagent reports a refused command, run that round yourself',
+      'In a pipeline run it saves nothing into `flows/`',
+      "the next round's subagent retests that screen",
+    ]) assert.ok(step.includes(want), want);
+    assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

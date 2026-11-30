@@ -14,6 +14,7 @@ import {
   saveJson,
   screenshot,
   setTheme,
+  settleLog,
   summarizeLog,
 } from "./lib.mjs";
 
@@ -63,6 +64,7 @@ try {
   if ((await currentTheme(page)) !== startTheme) await setTheme(page, startTheme);
 
   result.responsive = await checkResponsive(page, name);
+  await settleLog(log);
   result.log = summarizeLog(log);
   result.saved = saveJson(`${name}-smoke`, result);
   console.log(JSON.stringify(result, null, 2));

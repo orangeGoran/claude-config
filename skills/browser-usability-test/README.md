@@ -32,7 +32,7 @@ Optional env: `QA_PHASE` (`after` when retaking finding shots after a fix), `QA_
 
 | File | What it does |
 | --- | --- |
-| `scripts/profile.mjs` | Finds the project for the current repo; `init`, `add-repo`, `add-account`, `set-evidence <project> <auto\|ask>` (post ticket evidence without asking, or ask first). Checks `project.json` and `accounts.json` against `references/*.schema.json` on every read and write |
+| `scripts/profile.mjs` | Finds the project for the current repo; `init`, `add-repo`, `add-account`, `set-evidence <project> <auto\|ask>` (post ticket evidence without asking, or ask first). Checks `project.json` and `accounts.json` against `references/*.schema.json` on every read and write. `resolve` also lists the flow library (`flows`) |
 | `scripts/smoke.mjs <path>` | Opens a page signed in; prints headings, buttons, axe violations, console/network problems, light/dark screenshots, sideways-scroll check at 390/1100/1440/2555 px. A page without the theme toggle is tested in the theme it shows (the other one: "not available") |
 | `scripts/cleanup.mjs [<repo>] [--dry-run]` | Removes the temporary `vite.qa.config.*` and `node_modules/.vite-qa-*` of a tree (only untracked ones) and lists the other untracked files |
 | `scripts/api.mjs <METHOD> <path> [body]` | Calls the API as the test account and prints the response; `SQL "<select>"` runs a read-only query |
@@ -40,6 +40,7 @@ Optional env: `QA_PHASE` (`after` when retaking finding shots after a fix), `QA_
 | `scripts/publish.mjs <report.html>` | The report's link for the chat: `http://localhost:4898/<project>/<file>.html`, served read-only by the plans dashboard (the VS Code chat opens only http(s) links). `compare.mjs` calls it. All reports, newest first: `http://localhost:4898/`. Another port: set `QA_REPORTS_PORT` for both the dashboard and Claude. Without the dashboard there is no link; Claude opens the file with `open` (macOS) or `xdg-open` (Linux) |
 | `scripts/qa-icon.mjs` | The tab icon of the reports: reads `qa-icon.svg` (a clipboard with a check mark, in the colours of the Shipyard icon) and cuts it to its square. `compare.mjs` puts it in each report; the plans dashboard uses it for its QA reports list and `/favicon.ico` |
 | `scripts/lib.mjs` | Helpers below — import it from your own run scripts |
+| `scripts/log-summary.mjs` | The log of a run: collector, summary, redaction, the count line and the saved file |
 
 ## `lib.mjs` helpers
 
@@ -48,7 +49,7 @@ Optional env: `QA_PHASE` (`after` when retaking finding shots after a fix), `QA_
 | `launch({ path, locale, viewport, colorScheme })` | Chromium + one login (or restored session); returns `{ page, context, log, token(), close() }` |
 | `uiLogin(page)` | Email → password → 2FA through the login form |
 | `forceLocale(context, 'en')` | Show the UI in a language without saving it to the user (profile `ui.localeRewrite`) |
-| `collectLog` / `summarizeLog(log)` | Console errors/warnings, page errors, failed requests, HTTP ≥ 400, duplicate API calls; known noise counted separately |
+| `collectLog` / `summarizeLog(log)` | Console errors/warnings, page errors, failed requests, HTTP ≥ 400, duplicate API calls; known noise counted separately. Each entry has its step; `close()` saves the redacted summary as `log-*.json` and prints the count line. Before your own `summarizeLog(log)`, `await settleLog(log)` so each HTTP entry has its body |
 | `screenshot(page, name, { fullPage, locator })` | PNG into `OUT_DIR` |
 | `beforeAfterShot(page, name, { fullPage, locator })` | Finding screenshot that can be retaken: side from `QA_PHASE` (`before` / `after`), route, width, theme and account recorded in `OUT_DIR/before-after.json` for `compare.mjs` |
 | `saveJson(name, data)` | JSON evidence into `OUT_DIR` |

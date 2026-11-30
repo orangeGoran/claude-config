@@ -110,7 +110,7 @@ Run it when the plan has a **Browser test** section that is not `None`. Unit tes
 
 Call the skill's scripts with the home folder written out, for example `node /Users/ana/.claude/skills/browser-usability-test/scripts/<file>.mjs` (not `~` and not `$HOME`; `QA_*=` variables in front when needed), as bare commands: the run's allow rules match that form. Click flows (a script you write in the scratchpad) run through the skill's runner, `node /Users/ana/.claude/skills/browser-usability-test/scripts/run.mjs <absolute path>/flow.mjs`, never as `node flow.mjs`. A headless run can click: "cannot click" is not a reason for `BLOCKED`. A refused command is, with the exact command quoted. Run scripts write only into `QA_DIR`, never into this tree.
 
-1. Read `~/.claude/browser-usability-test/projects/@@BROWSER_TEST_PROJECT@@/notes.md` (the profile is `@@BROWSER_TEST_PROJECT@@`). It says how to start the new code next to the app on @@APP_URL@@ (the old code), which accounts to use, and which test data writes are allowed.
+1. Read `~/.claude/browser-usability-test/projects/@@BROWSER_TEST_PROJECT@@/notes.md` (the profile is `@@BROWSER_TEST_PROJECT@@`). It says how to start the new code next to the app on @@APP_URL@@ (the old code), which accounts to use, and which test data writes are allowed. Also read the flow library (`~/.claude/browser-usability-test/projects/@@BROWSER_TEST_PROJECT@@/flows/`, reusable sign-in, test-data and compare scripts): the `flows` list that `profile.mjs resolve` prints, and its `INDEX.md`.
 2. Start the new code from this tree as the notes say, in the background. Name the helper before you wait for it. A temporary config file the notes add is deleted in step 6 and is never committed.
 3. Run the `browser-usability-test` skill on the routes and siblings of the plan's **Browser test** section: the old code on @@APP_URL@@ and the new code, with the same account, width and data. Answer its questions from here, so it never stops:
 
@@ -134,12 +134,14 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    - **Two widths.** Each changed screen at 1440 px and at 390 px with touch (phone). A text, a box or a button cut off or wider than the screen at 390 px is a finding.
    - **Same in every place.** When the plan's **Browser test** section has a "Same in every place" table, make a new item in every place and in every way the table names, and fill each cell with what the screen and the API show. A cell that differs from the others is a finding.
 
+   **Run the test in a Sonnet subagent.** You do items 1, 2, 4 and 6. Item 3 runs in a new subagent (Agent tool, `model: "sonnet"`, in the foreground), one per round. Its brief has: the path of the skill to follow (`/Users/ana/.claude/skills/browser-usability-test/SKILL.md`, with the home folder written out as in the command rules above), the `notes.md` and `flows/` paths of item 1, the URL of the old code (@@APP_URL@@) and of the new code from item 2, the plan's Browser test section, the command rules above (full home path, `run.mjs`, files only in `QA_DIR`), the answer table, the Rules for every run, and from round 2 on the report, `items.json` and `QA_DIR` of the round before. It tests and reports; it changes no file of this tree. In a pipeline run it saves nothing into `flows/` (a headless run cannot write `~/.claude/`): it names each reusable script and its path in its report, and the summary lists them under open points. For the answer-table row "Should I fix a finding", it fixes nothing and reports each finding with its item-4 class (inside the plan, sibling place, another repo, outside the plan). You fix the findings (item 4), then start the next round (item 5) with a new subagent. You count the rounds. When the subagent reports a refused command, run that round yourself and say so in the summary.
+
 4. For each finding:
 @@IF HAS_TICKETS@@
-   - **Inside the plan** (or a "Done when" line of its ticket): fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and retest that screen.
+   - **Inside the plan** (or a "Done when" line of its ticket): fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and the next round's subagent retests that screen.
 @@END@@
 @@IFNOT HAS_TICKETS@@
-   - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and retest that screen.
+   - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and the next round's subagent retests that screen.
 @@END@@
    - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise list it with `file:line`.
    - **A defect of another repo** (wrong data, a missing field, a wrong error from an API or a shared part this repo does not own): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it with its evidence (the request and the answer) as `other repo (<owner/repo or unclear>)`. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.

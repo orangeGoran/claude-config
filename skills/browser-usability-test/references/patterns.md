@@ -18,6 +18,7 @@ import {
   setTheme,
   tabSequence,
   activeElement,
+  settleLog,
   summarizeLog,
   saveJson,
   APP_URL,
@@ -49,6 +50,7 @@ try {
     "flows",
   );
 } finally {
+  await settleLog(log); // wait for the open response bodies
   results.log = summarizeLog(log);
   saveJson("flows", results);
   await close();
