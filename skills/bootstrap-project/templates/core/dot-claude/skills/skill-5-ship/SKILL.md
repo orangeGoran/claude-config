@@ -351,4 +351,4 @@ For every ticket of the PR body (both the `To be closed after staging QA: #<n>` 
 
 ## After the ship
 
-The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. Never answer with `git add` or `git commit` commands for the owner to run.
+The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. End each such turn with the closing steps of that rule. Never answer with `git add` or `git commit` commands for the owner to run.
