@@ -114,7 +114,8 @@ const startServer = async (env, script = SCRIPT) => {
   throw new Error('server never came up: ' + text);
 };
 const stop = async (child) => {
-  if (!child || child.exitCode != null) return;
+  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
