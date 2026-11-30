@@ -1,0 +1,10 @@
+kind: added
+audience: internal
+scope: dashboard-new-session
+summary: |
+  One key now starts new work: ⌃N in a browser on macOS, Alt+N on Windows and Linux, ⌘N in Shipyard, or the ＋ button in the header. A sheet offers three choices: ask a question about a project, start a new plan with /skill-1-plan, or launch a ready plan. A question or a new plan runs in a project chat: a Claude chat in the repo root with no plan file, which starts in "Ask before edits" and shows as a tab, a row in the new Chats section of the sidebar, and a palette row. A chat can be archived when the agent does not work; a search finds it again.
+internal: |
+  New routes `POST /api/project-chat` (`{ project, type: 'ask' | 'plan', text, model }` → `{ ok, slug }`; 400 `bad project` / `bad type`; a `mode` in the body is ignored, the first message runs in `default`) and `POST /api/project-chat/archive` (`{ project, slug, archived }`; 400 `bad request`, 404 `not a project chat`, refused while `ch.busy` or `ch.bg.size`).
+  A project chat is a root chat with the slug `chat-<YYYYMMDD-HHMMSS>` in `state/<project>/ask/`, with the new fields `chat`, `title`, `createdAt` and `archived`; every `/api/chat*` route works for it unchanged.
+  `GET /api/state` has two new fields per project: `chats` (all project chats, archived ones too, newest first) and `hasPlanSkill` (`.claude/skills/skill-1-plan/SKILL.md` exists).
+  Page: `<dialog id="newdlg">`, the `newSession()` hook in `window.dashboard`, the palette action `new`, and `kind: 'chat'` items (`pcs`). Shipyard: Tabs → New Session… (⌘N). After the merge: restart the dashboard (check `pgrep -fl chat-relay.mjs` first) and run `npm run build-app`.

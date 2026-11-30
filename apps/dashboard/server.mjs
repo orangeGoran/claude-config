@@ -25,7 +25,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import {
-  readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync,
+  readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync, rmSync,
   writeFileSync, renameSync, statSync, fstatSync, closeSync, readSync, realpathSync, appendFileSync, linkSync,
 } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -679,6 +679,9 @@ const fullState = async () => {
       bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
+      // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
+      chats: projectChatsOf(proj),
+      hasPlanSkill: hasPlanSkill(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -1910,6 +1913,80 @@ const scoutDismiss = async (proj, slug) => {
   const m = loadMeta(proj);
   m[slug] = { ...m[slug], status: 'dismissed' };
   saveMeta(proj, m);
+  return { ok: true };
+};
+// --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
+/** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
+const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
+const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootstrap-project first.';
+/** Gives true when the project has the project skill /skill-1-plan, which a "New plan" chat sends. */
+const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
+/**
+ * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
+ * that the page needs: `{ slug, type, title, createdAt, archived, chatting, chatWaits }`.
+ */
+const projectChatsOf = (proj) => {
+  let names = [];
+  try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const slug = n.endsWith('.json') ? n.slice(0, -5) : '';
+    if (!PROJECT_CHAT.test(slug)) continue;
+    const a = loadChat(proj, slug);
+    if (a.chat !== 'ask' && a.chat !== 'plan') continue;
+    const ch = chats.get(proj.name + '/' + slug);
+    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, archived: !!a.archived,
+      chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 });
+  }
+  return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
+};
+/**
+ * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, model }`.
+ * The first message always runs in the mode "Ask before edits" (`default`); a `plan` chat sends
+ * `/skill-1-plan <text>`. Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
+ */
+const projectChatStart = async (proj, b) => {
+  const type = b.type;
+  let text = String(b.text || '').trim();
+  if (!text) return { ok: false, output: 'Type a message first.' };
+  if (type === 'plan') {
+    if (!hasPlanSkill(proj)) return { ok: false, output: NO_PLAN_SKILL };
+    // the owner may type the command out of habit: it is sent once (only the whole command, so /skill-1-planner stays)
+    text = text.replace(/^\/skill-1-plan(?:\s+|$)/, '');
+    if (!text) return { ok: false, output: 'Type a message first.' };
+  }
+  const slug = 'chat-' + planStamp(new Date());
+  const title = text.split('\n').find((l) => l.trim()).trim().slice(0, 80);
+  const file = chatFile(proj, slug);
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ root: true, current: null, fork: false, chat: type, title, createdAt: new Date().toISOString() }, null, 2), { flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return { ok: false, output: 'A chat with this name exists. Try again in one second.' };
+    return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };
+  }
+  let r;
+  try {
+    // the chat runs in the main checkout: it starts in "Ask before edits", whatever mode the page last used
+    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, mode: 'default', model: b.model });
+  } catch (e) {
+    try { rmSync(file, { force: true }); } catch (e2) { console.log('project chat ' + proj.name + ': cannot remove ' + redact(String(e2.code || e2))); }
+    console.log('project chat ' + proj.name + ': ' + redact(String(e.message || e)));
+    return { ok: false, output: 'The chat could not start (' + ((e && e.code) || 'error') + '). The server log has the details.' };
+  }
+  if (!r.ok) { rmSync(file, { force: true }); return r; }
+  return { ok: true, slug };
+};
+/**
+ * Sets `archived` of a project chat. Gives null when the chat file is missing or is not a project
+ * chat, `{ ok: false, output }` while the agent works (a turn or a background task), else `{ ok: true }`.
+ */
+const projectChatArchive = (proj, slug, archived) => {
+  const a = loadChat(proj, slug);
+  if (!a.chat) return null;
+  const ch = chats.get(proj.name + '/' + slug);
+  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  saveChat(proj, slug, { ...a, archived });
   return { ok: true };
 };
 // --- the 🔭 Scout drawer: what is set up on this Mac, each project's last run, the log, Run now ---
@@ -4840,6 +4917,17 @@ const server = http.createServer(async (req, res) => {
         if (f !== undefined) s.freshAtTokens = f;
         saveConductor(group, s);
         return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens } });
+      }
+      // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
+      if (url.pathname === '/api/project-chat') {
+        if (!proj) return json(res, 400, { error: 'bad project' });
+        if (b.type !== 'ask' && b.type !== 'plan') return json(res, 400, { error: 'bad type' });
+        return json(res, 200, await projectChatStart(proj, b));
+      }
+      if (url.pathname === '/api/project-chat/archive') {
+        if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
+        const r = projectChatArchive(proj, b.slug, b.archived);
+        return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
