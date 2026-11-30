@@ -16,6 +16,7 @@ A native Mac app around the dashboard, so the owner can switch between working s
 - Release 1 covers all three phases below.
 - The app is named **Shipyard** (`~/Applications/Shipyard.app`; owner decision 2026-11-26). The folder stays `apps/plans-mac/`, and the dashboard page keeps its "Plans" title. The default dashboard domain is `shipyard.test` (was `plans.test`; owner decision 2026-11-26).
 - The web dashboard (https://shipyard.test in any browser) stays complete on its own: every feature works there, with Ctrl keys where the browser keeps the ⌘ keys. The Mac app is optional: `scripts/setup.sh` asks before it builds and installs it, and the page sends messages to the app only when `window.webkit` exists.
+- Phase 3, where a chat without a plan lives: taken in `.plans/done/20261129-172837-conductor-chat-and-events.md`: a new chat kind on the server (the group chat); its access is the one of every route.
 
 ## Phases
 
@@ -35,4 +36,3 @@ Menu bar icon with live status, a global quick-capture hotkey, `plans://` deep l
 ## Open decisions
 
 - Phase 2b: decided 2026-11-27 (11A file hash with a Build and install bar; 12A the server rings the 5 watcher events plus permission asks). See Phases → 2b.
-- Phase 3: where a chat without a plan lives (a placeholder plan file, or a new chat kind on the server), and its endpoint access. Decided in the phase 3 plan.
