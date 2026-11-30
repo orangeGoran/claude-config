@@ -62,6 +62,8 @@ test('eventLine: one line per event type', () => {
     [{ type: 'pr-merged', number: 7, title: 'Invoice export', pull: 'pulled main' }, '14:00 acme-api PR #7 merged: Invoice export (pull: pulled main)'],
     [{ type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }, '14:00 acme-api plan a-b: needs-you (was running)'],
     [{ type: 'wait-met', slug: 'a-b' }, '14:00 acme-api plan a-b: Waits for met'],
+    [{ type: 'wait-reset', slug: 'alpha', was: ['x'], conditions: ['y'] }, '14:00 acme-api plan alpha: Waits for changed, checked again'],
+    [{ type: 'auto-launch-held', slug: 'alpha', reason: 'shares files with beta', by: [] }, '14:00 acme-api plan alpha held: shares files with beta'],
     [{ type: 'wait-error', slug: 'a-b', reason: 'unknown plan' }, '14:00 acme-api plan a-b: Waits for error: unknown plan'],
     [{ type: 'auto-launch', slug: 'a-b', mode: 'pr' }, '14:00 acme-api plan a-b started by itself (pr)'],
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],

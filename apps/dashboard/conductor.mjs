@@ -71,6 +71,8 @@ export function eventLine(e) {
     case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')'; break;
     case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met'; break;
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
+    case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
+    case 'auto-launch-held': t = p + ' plan ' + val(x.slug) + ' held: ' + val(x.reason); break;
     case 'auto-launch': t = p + ' plan ' + val(x.slug) + ' started by itself (' + val(x.mode) + ')'; break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;

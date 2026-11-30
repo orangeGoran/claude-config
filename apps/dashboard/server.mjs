@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, laneHold, LANE_FAILED } from './watch.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
@@ -295,6 +295,7 @@ const lanesFixPrompt = (missing, model) => [
   '- recommendedBatch: [{ slug, file, areas: [string], validation: { claude, codex, rounds } }], the plans to start now, at most one per lane',
   '- lanes: [{ lane, label, members: [slug] }]',
   '- inFlight: [{ slug, autoRunStatus }], plans already running or waiting for review',
+  '- plans: [{ slug, branch, hardFiles: [path], blockedByActiveRun: [{ slug, state, files: [path] }] }], every plan with the code files it changes and the files it shares with a running run (the plans watcher holds a met plan on them)',
   '',
   'Run it in each repo and check the lanes against the real plans. Do not commit.',
 ].join('\n');
@@ -588,6 +589,9 @@ const listPlans = async (proj) => {
   const allPrs = (prLists[proj.root] || {}).allByBranch || {};
   const branches = {};
   const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
+  // the watcher's saved state, read once: the saved waits and holds (a dashboard without the watcher lock shows them too)
+  const w = loadJson(watchFile(proj), null);
+  const savedWaits = w && typeof w === 'object' ? w.waits : null, savedHeld = w && typeof w === 'object' && w.held && typeof w.held === 'object' ? w.held : null;
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
@@ -602,7 +606,8 @@ const listPlans = async (proj) => {
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
-        reportAt, waits: planWaits(key, content),
+        reportAt, waits: planWaits(key, slug, content, savedWaits),
+        waitHold: (savedHeld && !launchedNow.has(key) && savedHeld[slug]) || null,
         tickets: parseTickets(content), parent: planParent(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
@@ -643,7 +648,7 @@ const listPlans = async (proj) => {
         slug, file: slug + '.md', key, title, tickets, parent,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
-        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
+        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null, waitHold: null,
         status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
         ...planSessions(proj, slug),
         asked: existsSync(chatFile(proj, slug)),
@@ -2424,7 +2429,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, errors: {}, subs: {}, triage: null, since: new Date().toISOString(), checkedAt: null };
+  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, held: {}, errors: {}, subs: {}, triage: null, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
 
@@ -2756,7 +2761,8 @@ const isRunning = (p, now) => runningCount([p], now, STALE_RUN_MS) === 1;
 const watchProject = async (proj, projects, cache) => {
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
-  const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, errors: { ...saved.errors } };
+  const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, held: { ...saved.held },
+    errors: { ...saved.errors } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
@@ -2824,6 +2830,8 @@ const watchProject = async (proj, projects, cache) => {
     }
   }
   for (const slug of Object.keys(next.met)) if (!bySlug.has(slug)) delete next.met[slug];
+  for (const slug of Object.keys(next.waits)) if (!bySlug.has(slug)) delete next.waits[slug];
+  for (const slug of Object.keys(next.held)) if (!bySlug.has(slug)) delete next.held[slug];
   // 5. waits
   const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
   for (const p of plans) {
@@ -2831,8 +2839,15 @@ const watchProject = async (proj, projects, cache) => {
     let text = '';
     try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { continue; }
     const conds = parseWaitsFor(text);
-    if (!conds) { waitStatus.delete(key); continue; }
+    // no Waits for line any more: the plan waits no more (no event)
+    if (!conds) { waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug]; delete next.held[p.slug]; continue; }
     if (next.launched[p.slug] || p.run) continue;   // started: not checked again
+    // the owner changed the lines of a met plan: met goes, and the new lines are checked now
+    if (next.met[p.slug] && Array.isArray(saved.waits?.[p.slug]) && !sameConditions(saved.waits[p.slug], conds)) {
+      delete next.met[p.slug];
+      delete next.held[p.slug];
+      events.push({ type: 'wait-reset', slug: p.slug, was: saved.waits[p.slug].map((w) => (w && typeof w === 'object' ? w.text : null)), conditions: conds.map((c) => c.text) });
+    }
     const waits = [];
     for (const c of conds) {
       const r = proj.hasPipeline ? await checkCondition(proj, text, c, cache, projects)
@@ -2847,6 +2862,7 @@ const watchProject = async (proj, projects, cache) => {
       if (r.fix) newErrors.push({ slug: p.slug, reason: r.error });
     }
     waitStatus.set(key, waits);
+    next.waits[p.slug] = waits;
     waitsOf.set(p.slug, waits);
     if (waits.every((w) => w.met) && !next.met[p.slug]) {
       next.met[p.slug] = true;
@@ -2859,8 +2875,24 @@ const watchProject = async (proj, projects, cache) => {
   // 6. auto-starts, at most WATCH_LIMIT runs at the same time
   if (proj.hasPipeline) {
     const now = Date.now(), running = runningCount(plans, now, STALE_RUN_MS), startedNow = new Set();
+    // the lane data: read at most once per tick, only for a candidate (a flag: a checker can print null)
+    const NO_LANES = Symbol('no lanes');
+    let lanesNow, lanesRead = false;
+    const holdKey = (h) => (!h ? null : String(h.reason).startsWith(LANE_FAILED) ? 'failed' : (Array.isArray(h.by) ? h.by : []).map((b) => b && b.slug).join(','));
     for (const p of plans) {
+      // a plan that started, waits no more or is parked keeps no hold (D7)
+      const pw = waitsOf.get(p.slug);
+      if (p.run || p.live || p.launch || ['parked', 'proposed'].includes(p.status) || !pw || !pw.every((w) => w.met === true))
+        delete next.held[p.slug];
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, running + startedNow.size, WATCH_LIMIT)) continue;
+      if (!lanesRead) {
+        lanesRead = true;
+        // resolved paths: a registry plansDir with a trailing slash is the same folder
+        lanesNow = proj.hasLanes && path.resolve(proj.plansDir) === path.resolve(proj.root, '.plans') ? await runLanes(proj) : NO_LANES;
+      }
+      // a plain object with no error and no plans list is an older checker: no lane check (D5)
+      const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+      const laneData = lanesNow !== NO_LANES && !(isObj(lanesNow) && !lanesNow.error && !Array.isArray(lanesNow.plans));
       if (await pipelineLive(proj, p.slug)) continue;
       // from here to the launch no await: no request handler can start the plan in between
       fence();
@@ -2870,7 +2902,7 @@ const watchProject = async (proj, projects, cache) => {
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { continue; }
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
-      if (!nowConds || nowConds.length !== checked.length || nowConds.some((c, i) => c.text !== checked[i].text)) continue;
+      if (!nowConds || !sameConditions(nowConds, checked)) continue;
       if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) continue;
       if (!existsSync(path.join(proj.plansDir, p.file))) continue;
       if (existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))) continue;
@@ -2879,8 +2911,41 @@ const watchProject = async (proj, projects, cache) => {
         if (l.state !== 'starting' || !k.startsWith(proj.name + '/')) return false;
         const s = k.slice(proj.name.length + 1), snap = bySlug.get(s);
         return !startedNow.has(s) && !(snap && ((snap.launch && snap.launch.state === 'starting') || isRunning(snap, now)));
-      }).length;
-      if (running + startedNow.size + manualNew >= WATCH_LIMIT) continue;
+      }).map(([k]) => k.slice(proj.name.length + 1));
+      if (running + startedNow.size + manualNew.length >= WATCH_LIMIT) continue;
+      // the lane check (D1, D4, D18): memory only, no await from here to the launch
+      const lanePlans = laneData && isObj(lanesNow) && Array.isArray(lanesNow.plans) ? lanesNow.plans : [];
+      const laneEntry = (s) => lanePlans.find((x) => x && x.slug === s);
+      const branchOf = (s) => laneEntry(s)?.branch || 'auto/' + s;
+      const hasPr = (s) => prLists[proj.root]?.allByBranch?.[branchOf(s)]?.state === 'OPEN';
+      const holders = [...new Set([
+        ...startedNow,
+        ...Object.entries(next.launched).filter(([, r]) => r && r.state === 'pending').map(([s]) => s),
+        ...plans.filter((x) => x.launch?.state === 'starting').map((x) => x.slug),
+        ...plans.filter((x) => x.live === true && !hasPr(x.slug)).map((x) => x.slug),
+        ...manualNew,
+        // a launch that started and whose launcher ended during the awaits: no `launches` entry any more,
+        // but its worktree or run report is new since the snapshot of this tick
+        ...plans.filter((x) => x.slug !== p.slug && !x.worktree && !x.run
+          && (existsSync(worktreeOf(proj, x.slug)) || existsSync(path.join(proj.autoRunsDir, x.slug + '.md')))).map((x) => x.slug),
+      ])];
+      const released = new Set();
+      const blockers = laneEntry(p.slug)?.blockedByActiveRun;
+      if (laneData && Array.isArray(blockers)) for (const b of blockers) {
+        const s = b && b.slug;
+        if (typeof s !== 'string' || holders.includes(s)) continue;
+        const row = bySlug.get(s);
+        if (!row || !isRunning(row, now) || hasPr(s)) released.add(s);
+      }
+      const hold = laneData ? laneHold(lanesNow, p.slug, holders, released) : null;
+      if (hold) {
+        if (holdKey(hold) !== holdKey(next.held[p.slug])) {
+          next.held[p.slug] = { at: new Date().toISOString(), ...hold };
+          events.push({ type: 'auto-launch-held', slug: p.slug, reason: hold.reason, by: hold.by });
+        } else next.held[p.slug] = { ...next.held[p.slug], reason: hold.reason, by: hold.by };
+        continue;
+      }
+      delete next.held[p.slug];
       const mode = autoMode(proj);
       next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
       saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
@@ -2898,6 +2963,7 @@ const watchProject = async (proj, projects, cache) => {
   for (const e of events) {
     if (e.type === 'auto-launch') note(e.slug, 'started', 'Started by the plans watcher');
     else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.output);
+    else if (e.type === 'auto-launch-held') note(e.slug, 'held', e.reason);
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));
@@ -2982,12 +3048,17 @@ const startWatcher = () => {
   process.on('exit', () => { if (holdsLock()) try { unlinkSync(WATCH_LOCK); } catch {} });
   setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_MS).unref(); }, 2000).unref();
 };
-// what /api/state shows for a plan's `Waits for:` lines: the last tick's result, or "not met yet"
-const planWaits = (key, content) => {
+/**
+ * Gives what /api/state shows for the `Waits for:` lines of a plan: the result of the last tick in memory,
+ * else the saved result of watch.json (`saved` = its `waits`) when its texts are the same, else "not met yet".
+ * Returns null when the plan has no such line, or when the watcher started it.
+ */
+const planWaits = (key, slug, content, saved) => {
   const conds = parseWaitsFor(content);
   if (!conds || launchedNow.has(key)) return null;
   const last = waitStatus.get(key);
-  if (last && last.length === conds.length && last.every((w, i) => w.text === conds[i].text)) return last;
+  if (last && sameConditions(last, conds)) return last;
+  if (Array.isArray(saved?.[slug]) && sameConditions(saved[slug], conds)) return saved[slug];
   return conds.map((c) => ({ text: c.text, met: false, error: null }));
 };
 
@@ -4642,6 +4713,8 @@ const server = http.createServer(async (req, res) => {
       const proj = getProj();
       if (!proj || !proj.hasLanes) return json(res, 400, { error: 'no lane analyzer for this project' });
       const r = await runLanes(proj);
+      // a checker can print valid JSON that is not an object (null, a number)
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return json(res, 500, { error: 'analyzer returned invalid JSON' });
       return json(res, r.error ? 500 : 200, r);
     }
     // one batch across every project; refused until each project has its own lane checker

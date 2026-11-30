@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from '../watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, laneHold } from '../watch.mjs';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -177,6 +177,103 @@ test('canAutoLaunch: true only when all conditions hold', () => {
   for (const [why, [p, w, l, r]] of Object.entries(no)) assert.equal(canAutoLaunch(p, w, l, r, 4), false, why);
 });
 
+test('sameConditions: the same texts in the same order only', () => {
+  assert.equal(sameConditions(['a', 'b'], ['a', 'b']), true);
+  assert.equal(sameConditions([{ text: 'a', met: true }, 'b'], ['a', { text: 'b' }]), true);
+  assert.equal(sameConditions([], []), true);
+  assert.equal(sameConditions(['a', 'b'], ['b', 'a']), false, 'another order');
+  assert.equal(sameConditions(['a'], ['a', 'b']), false, 'another count');
+  assert.equal(sameConditions(['a', 'b'], ['a', 'c']), false, 'one other text');
+  assert.equal(sameConditions(null, ['a']), false, 'not an array');
+  assert.equal(sameConditions(['a'], { text: 'a' }), false, 'not an array');
+});
+
+const lane = (slug, hardFiles, blockedByActiveRun = []) => ({ slug, branch: 'auto/' + slug, hardFiles, blockedByActiveRun });
+
+test('laneHold: a free plan gives null', () => {
+  const lanes = { plans: [lane('alpha', ['apps/x.mjs']), lane('beta', ['apps/y.mjs'])] };
+  assert.equal(laneHold(lanes, 'alpha', [], new Set()), null);
+  assert.equal(laneHold(lanes, 'alpha', ['beta'], new Set()), null, 'a holder with no shared file');
+  assert.equal(laneHold(lanes, 'alpha', ['alpha'], new Set()), null, 'the plan itself as a holder');
+});
+
+test('laneHold: a running blocker holds the plan on its files', () => {
+  const lanes = { plans: [lane('alpha', ['apps/x.mjs'], [{ slug: 'run-a', state: 'in-flight', files: ['apps/x.mjs'] }])] };
+  assert.deepEqual(laneHold(lanes, 'alpha', [], new Set()),
+    { reason: 'shares files with run-a', by: [{ slug: 'run-a', files: ['apps/x.mjs'] }] });
+});
+
+test('laneHold: a holder holds only on the shared files', () => {
+  const lanes = { plans: [lane('alpha', ['apps/x.mjs', 'apps/z.mjs']), lane('beta', ['apps/x.mjs', 'apps/y.mjs'])] };
+  assert.deepEqual(laneHold(lanes, 'alpha', ['beta', 'alpha'], new Set()),
+    { reason: 'shares files with beta', by: [{ slug: 'beta', files: ['apps/x.mjs'] }] });
+});
+
+test('laneHold: each failure gives its exact reason and no by', () => {
+  const ok = { plans: [lane('alpha', ['apps/x.mjs'])] };
+  const cases = [
+    [{ error: 'boom' }, 'lane check failed: boom'],
+    [null, 'lane check failed: bad JSON'],
+    [false, 'lane check failed: bad JSON'],
+    [0, 'lane check failed: bad JSON'],
+    [[], 'lane check failed: bad JSON'],
+    [{ error: 1 }, 'lane check failed: bad JSON'],
+    [{ plans: [lane('beta', [])] }, 'lane check failed: no entry for the plan'],
+    [{ plans: [{ slug: 'alpha', blockedByActiveRun: [] }] }, 'lane check failed: no lane data'],
+    [{ plans: [{ slug: 'alpha', hardFiles: [] }] }, 'lane check failed: no lane data'],
+    [{ error: 'Error: Command failed: node /x/plan-lanes.mjs --json' }, 'lane check failed: the checker stopped with no message'],
+    [{ error: 'Command failed: node /x/plan-lanes.mjs --json' }, 'lane check failed: the checker stopped with no message'],
+  ];
+  for (const [lanes, reason] of cases) assert.deepEqual(laneHold(lanes, 'alpha', [], new Set()), { reason, by: [] }, JSON.stringify(lanes));
+  assert.equal(laneHold(ok, 'alpha', [], new Set()), null);
+});
+
+test('laneHold: an error keeps only its last line, redacted, at most 120 characters', () => {
+  const h = laneHold({ error: 'Error: Command failed: node /x/plan-lanes.mjs --json\nhttps://ana:sk-test-0000@example.test/x?token=abc' }, 'alpha', [], new Set());
+  assert.deepEqual(h.by, []);
+  assert.ok(h.reason.startsWith('lane check failed: '));
+  assert.doesNotMatch(h.reason, /sk-test-0000|token=abc|Command failed/);
+  assert.ok(h.reason.length - 'lane check failed: '.length <= 120);
+  const long = laneHold({ error: 'x'.repeat(300) }, 'alpha', [], new Set());
+  assert.equal(long.reason, 'lane check failed: ' + 'x'.repeat(120));
+});
+
+test('laneHold: a blocker with no files, or a released blocker, does not hold; a released holder does', () => {
+  const lanes = { plans: [
+    lane('alpha', ['apps/x.mjs'], [{ slug: 'empty', state: 'in-flight', files: [] }, { slug: 'run-a', state: 'in-flight', files: ['apps/x.mjs'] }]),
+    lane('beta', ['apps/x.mjs']),
+  ] };
+  assert.equal(laneHold(lanes, 'alpha', [], new Set(['run-a'])), null);
+  assert.deepEqual(laneHold(lanes, 'alpha', ['beta'], new Set(['run-a', 'beta'])),
+    { reason: 'shares files with beta', by: [{ slug: 'beta', files: ['apps/x.mjs'] }] });
+});
+
+test('laneHold: a holder with unknown files holds, sorted with the real blockers', () => {
+  const lanes = { plans: [
+    lane('alpha', ['apps/x.mjs'], [{ slug: 'run-a', state: 'in-flight', files: ['apps/x.mjs'] }]),
+    { slug: 'delta', branch: 'auto/delta', blockedByActiveRun: [] },
+  ] };
+  const h = laneHold(lanes, 'alpha', ['gamma', 'delta'], new Set());
+  assert.equal(h.reason, 'shares files with delta (files unknown), gamma (files unknown), run-a');
+  assert.deepEqual(h.by, [
+    { slug: 'delta', files: [], unknown: true },
+    { slug: 'gamma', files: [], unknown: true },
+    { slug: 'run-a', files: ['apps/x.mjs'] },
+  ]);
+  assert.equal(laneHold(lanes, 'alpha', ['gamma'], new Set()).reason, 'shares files with gamma (files unknown), run-a');
+});
+
+test('laneHold: the order of the checker does not change by or the reason; one slug merges', () => {
+  const a = { slug: 'run-b', state: 'in-flight', files: ['apps/x.mjs'] }, b = { slug: 'run-a', state: 'in-flight', files: ['apps/y.mjs'] };
+  const one = laneHold({ plans: [lane('alpha', ['apps/x.mjs', 'apps/y.mjs'], [a, b])] }, 'alpha', [], new Set());
+  const two = laneHold({ plans: [lane('alpha', ['apps/x.mjs', 'apps/y.mjs'], [b, a])] }, 'alpha', [], new Set());
+  assert.deepEqual(one, two);
+  assert.equal(one.reason, 'shares files with run-a, run-b');
+  const merged = laneHold({ plans: [lane('alpha', ['apps/x.mjs', 'apps/y.mjs'], [{ slug: 'beta', files: ['apps/y.mjs'] }]), lane('beta', ['apps/x.mjs'])] },
+    'alpha', ['beta'], new Set());
+  assert.deepEqual(merged.by, [{ slug: 'beta', files: ['apps/y.mjs', 'apps/x.mjs'] }]);
+});
+
 // the page's autoChips() from app.js, with its helpers: the sidebar rows and the board cards use it
 const autoChips = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
@@ -204,6 +301,71 @@ test('the page: no waits chip without waits, when all are met, or once the plan 
     live: chipPlan({ live: true }),
     starting: chipPlan({ launch: { state: 'starting' } }),
   })) assert.doesNotMatch(autoChips(p), /⏳ waits/, why);
+});
+
+test('the page: a met plan that the watcher holds shows ⏳ held with the reason and the files in the title', () => {
+  const met = [{ text: 'api PR #7 merged', met: true, error: null }];
+  const waitHold = { at: '2026-11-30T10:00:00Z', reason: 'shares files with beta', by: [{ slug: 'beta', files: ['apps/x.mjs'] }] };
+  const html = autoChips(chipPlan({ waits: met, waitHold }));
+  assert.match(html, /⏳ held/);
+  assert.match(html, /title="All conditions met\. Held: shares files with beta \(apps\/x\.mjs\)"/);
+  assert.doesNotMatch(html, /⏳ waits/);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: met })), /⏳ held/, 'no waitHold');
+  assert.doesNotMatch(autoChips(chipPlan({ waits: met, waitHold, run: { outcome: 'running', status: 'RUNNING' } })), /⏳ held/, 'a run');
+  assert.doesNotMatch(autoChips(chipPlan({ waitHold })), /⏳ held/, 'not all met');
+});
+
+// the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers
+const drawer = (() => {
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = [
+    pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^function laneRowHtml\([\s\S]*?\n\}$/m), pick(/^function laneCardHtml\([\s\S]*?\n\}$/m),
+  ].join('\n');
+  return new Function('find', 'inline', 'noLinks', 'projLook', body + '\nreturn { laneRowHtml, laneCardHtml };')(
+    () => ({ key: 'acme-web/x', title: '', summary: '' }), (s) => s, (s) => s, () => ({ style: '' }));
+})();
+
+test('the drawer: a batch plan that shares files with a waiting plan shows one !! chip per entry', () => {
+  const b = { slug: 'bea-plan', validation: {}, areas: [],
+    sharesWithWaiting: [{ slug: 'ana-plan', conditions: ['acme-api PR #12 merged'], files: ['src/a"b.ts'] }] };
+  const html = drawer.laneRowHtml('acme-web', b, { on: [] });
+  assert.match(html, /!! shares 1 file\(s\) with waiting ana-plan/);
+  assert.match(html, /title="src\/a&quot;b\.ts; starts by itself when: acme-api PR #12 merged"/);
+  assert.doesNotMatch(drawer.laneRowHtml('acme-web', { ...b, sharesWithWaiting: [] }, { on: [] }), /!!/);
+  assert.doesNotMatch(drawer.laneRowHtml('acme-web', { slug: 'bea-plan', validation: {}, areas: [] }, { on: [] }), /!!/, 'no field');
+});
+
+test('the drawer: the card counts the waiting plans and lists them with the conditions and the note, escaped', () => {
+  const p = { name: 'acme-web', schedulableCount: 1, laneCount: 1, maxParallel: 1, recommendedBatch: [], lanes: [], inFlight: [],
+    waitingCount: 1, waiting: [{ slug: 'ana-plan', conditions: ['<b>x</b>', 'acme-api PR #12 merged'], note: 'cannot check: "a" <i>' }] };
+  const html = drawer.laneCardHtml(p, { on: [] });
+  assert.match(html, /1 ready · 1 lanes · up to 1 in parallel · 1 waiting/);
+  assert.match(html, /<summary>Waiting for a condition \(1\)<\/summary>/);
+  assert.match(html, /data-open="acme-web\/ana-plan">ana-plan</);
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;; acme-api PR #12 merged/);
+  assert.match(html, /<div class="dim">cannot check: "a" &lt;i&gt;<\/div>/);
+  assert.doesNotMatch(html, /<b>x<\/b>|<i>/);
+  const none = drawer.laneCardHtml({ ...p, waitingCount: 0, waiting: [] }, { on: [] });
+  assert.doesNotMatch(none, /waiting|Waiting for a condition/);
+});
+
+test('the drawer: a project with only waiting plans is not idle in the all-projects view', () => {
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const m = src.match(/^function renderLanes\(scope\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has renderLanes');
+  const box = { innerHTML: '' };
+  const renderLanes = new Function('lanesRuns', 'laneCardHtml', 'byId', 'wireLanes', 'ago', 'esc', m[0] + '\nreturn renderLanes;')(
+    { '*': { at: 0, projects: [
+      { name: 'acme-api', recommendedBatch: [], inFlight: [], lanes: [], waiting: [] },
+      { name: 'acme-web', recommendedBatch: [], inFlight: [], lanes: [], waiting: [{ slug: 'ana-plan', conditions: ['acme-api PR #12 merged'] }] },
+    ] } },
+    (p) => '<div class="lcard">' + p.name + '</div>', () => box, () => {}, () => 'now', (x) => x);
+  renderLanes('*');
+  assert.match(box.innerHTML, /<div class="lcard">acme-web<\/div>/, 'the project with a waiting plan gets its card');
+  assert.match(box.innerHTML, /Nothing to start in acme-api\./);
+  assert.doesNotMatch(box.innerHTML, /Nothing to start in [^<]*acme-web/);
 });
 
 test('capLines: keeps the last max lines', () => {

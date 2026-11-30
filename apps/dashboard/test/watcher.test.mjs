@@ -434,6 +434,295 @@ test('a busy chat delays the start until the chat ends', async () => {
   unregister(['api12', 'web12']);
 });
 
+// ---- the lane hold: a stand-in plan-lanes.mjs that prints lanes.json from its own folder ----
+// data undefined: no lanes.json, so the checker exits 1 with "lanes broke"
+const lanesFake = (root, data) => {
+  const dir = path.join(root, '.claude', 'scripts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'plan-lanes.mjs'), "import { readFileSync, existsSync } from 'node:fs';\n" +
+    "const f = new URL('./lanes.json', import.meta.url);\n" +
+    "if (!existsSync(f)) { process.stderr.write('lanes broke\\n'); process.exit(1); }\n" +
+    "process.stdout.write(readFileSync(f, 'utf8'));\n");
+  if (data !== undefined) writeFileSync(path.join(dir, 'lanes.json'), JSON.stringify(data));
+};
+const laneE = (slug, hardFiles, blockedByActiveRun = []) => ({ slug, branch: 'auto/' + slug, hardFiles, blockedByActiveRun });
+const heldOf = async (name, slug) => ofType(await events(name), 'auto-launch-held').filter((e) => e.slug === slug);
+const heldNotes = (name, slug) => notes().filter((l) => l.includes('-title ' + name + ' · held -subtitle ') && l.includes('?sel=' + name + '%2F' + slug));
+
+test('a met plan waits while a running run holds its files, then starts', async () => {
+  const api = makeRepo('api31', { pipeline: false });
+  setPrs('api31', [prRow(1, 'OPEN')]);
+  setPrs('web31', []);
+  const w = ['api31 PR #1 merged'];
+  const web = makeRepo('web31', { plans: { alpha: planText(w), beta: planText(w), gamma: planText(w), 'run-z': '# Plan: run-z\n' } });
+  report(web, 'run-z', 'RUNNING');
+  const lanes = (alphaFiles, betaFiles) => ({ plans: [laneE('alpha', alphaFiles), laneE('beta', betaFiles),
+    laneE('gamma', ['apps/y.mjs'], [{ slug: 'run-z', state: 'in-flight', files: ['apps/y.mjs'] }]), laneE('run-z', ['apps/y.mjs'])] });
+  lanesFake(web, lanes(['apps/x.mjs'], ['apps/x.mjs']));
+  register([{ name: 'api31', root: api }, { name: 'web31', root: web }]);
+  await seen('api31');
+  await seen('web31');
+  setPrs('api31', [prRow(1, 'MERGED')]);
+  await until(async () => (await heldOf('web31', 'beta')).length && (await heldOf('web31', 'gamma')).length, 'the two holds');
+  await ticks(3);
+  assert.deepEqual(argsOf(web), ['--to-pr alpha.md'], 'only alpha starts');
+  const [hb] = await heldOf('web31', 'beta'), [hg] = await heldOf('web31', 'gamma');
+  assert.equal((await heldOf('web31', 'beta')).length, 1, 'one event for beta');
+  assert.equal((await heldOf('web31', 'gamma')).length, 1, 'one event for gamma');
+  assert.deepEqual(hb.by, [{ slug: 'alpha', files: ['apps/x.mjs'] }]);
+  assert.equal(hb.reason, 'shares files with alpha');
+  assert.deepEqual(hg.by, [{ slug: 'run-z', files: ['apps/y.mjs'] }]);
+  assert.equal(heldNotes('web31', 'beta').length, 1, 'one held notification for beta');
+  assert.equal(heldNotes('web31', 'gamma').length, 1, 'one held notification for gamma');
+  assert.deepEqual(watchJson('web31').held.beta.by, [{ slug: 'alpha', files: ['apps/x.mjs'] }]);
+  assert.deepEqual(watchJson('web31').held.gamma.by, [{ slug: 'run-z', files: ['apps/y.mjs'] }]);
+  assert.equal(watchJson('web31').held.gamma.reason, 'shares files with run-z');
+  assert.equal((await plan('web31', 'gamma')).waitHold.reason, 'shares files with run-z');
+
+  // run-z opens its PR: plan-lanes still lists it, but a run awaiting review does not hold
+  report(web, 'run-z', 'PR OPEN — https://example.test/pr/7');
+  setPrs('web31', [prRow(7, 'OPEN', { headRefName: 'auto/run-z' })]);
+  await until(() => argsOf(web).includes('--to-pr gamma.md'), 'gamma to start');
+  await until(() => !watchJson('web31').held.gamma, 'held.gamma to go');
+  assert.ok(watchJson('web31').held.beta, 'beta stays held: alpha is pending');
+
+  // beta shares one more file with alpha: the hold is updated, with no second event
+  lanesFake(web, lanes(['apps/x.mjs', 'apps/z.mjs'], ['apps/x.mjs', 'apps/z.mjs']));
+  await until(() => watchJson('web31').held.beta?.by?.[0]?.files?.length === 2, 'the new files of the hold');
+  assert.deepEqual(watchJson('web31').held.beta.by[0].files, ['apps/x.mjs', 'apps/z.mjs']);
+  await ticks(2);
+  assert.equal((await heldOf('web31', 'beta')).length, 1, 'the same holder gives no second event');
+  assert.equal(heldNotes('web31', 'beta').length, 1);
+
+  // a parked plan keeps no hold
+  writeFileSync(path.join(stateDir('web31'), 'plan-meta.json'), JSON.stringify({ beta: { status: 'parked', tags: [] } }));
+  await until(() => !watchJson('web31').held.beta, 'held.beta to go');
+  assert.equal((await plan('web31', 'beta')).waitHold, null);
+  assert.deepEqual(argsOf(web), ['--to-pr alpha.md', '--to-pr gamma.md']);
+  unregister(['api31', 'web31']);
+});
+
+test('only a running blocker with no PR holds', async () => {
+  const api = makeRepo('api34', { pipeline: false });
+  setPrs('api34', [prRow(1, 'OPEN')]);
+  const cases = [
+    ['web34', 'delta', 'old-run', 'PR OPEN — https://example.test/pr/9', [prRow(9, 'MERGED', { headRefName: 'auto/old-run' })]],
+    ['web35', 'epsilon', 'pr-run', 'RUNNING', [prRow(10, 'OPEN', { headRefName: 'auto/pr-run' })]],
+    ['web36', 'zeta', 'done-run', 'BLOCKED — verify', []],
+    ['web37', 'eta', 'busy-run', 'RUNNING', [prRow(11, 'MERGED', { headRefName: 'auto/busy-run' })]],
+  ];
+  const roots = {};
+  for (const [name, cand, blocker, status, prs] of cases) {
+    setPrs(name, prs);
+    const root = roots[name] = makeRepo(name, { plans: { [cand]: planText(['api34 PR #1 merged']), [blocker]: '# Plan: ' + blocker + '\n' } });
+    report(root, blocker, status);
+    lanesFake(root, { plans: [
+      laneE(cand, ['apps/x.mjs'], [{ slug: blocker, state: 'in-flight', files: ['apps/x.mjs'] }]),
+      laneE(blocker, ['apps/x.mjs']),
+    ] });
+  }
+  register([{ name: 'api34', root: api }, ...cases.map(([name]) => ({ name, root: roots[name] }))]);
+  await seen('api34');
+  for (const [name] of cases) await seen(name);
+  setPrs('api34', [prRow(1, 'MERGED')]);
+  for (const [name, cand] of cases.slice(0, 3))
+    assert.deepEqual(await until(() => argsOf(roots[name]).length && argsOf(roots[name]), cand + ' to start'), ['--to-pr ' + cand + '.md']);
+  await until(async () => (await heldOf('web37', 'eta')).length, 'the hold of eta');
+  await ticks(3);
+  assert.deepEqual(argsOf(roots.web37), [], 'a running run with only an old merged PR holds');
+  const held = await heldOf('web37', 'eta');
+  assert.equal(held.length, 1);
+  assert.deepEqual(held[0].by, [{ slug: 'busy-run', files: ['apps/x.mjs'] }]);
+  for (const [name] of cases.slice(0, 3)) assert.deepEqual(await heldOf(name, cases.find((c) => c[0] === name)[1]), [], name + ' never held');
+  report(roots.web37, 'busy-run', 'PR OPEN — https://example.test/pr/8');
+  assert.deepEqual(await until(() => argsOf(roots.web37).length && argsOf(roots.web37), 'eta to start'), ['--to-pr eta.md']);
+  unregister(['api34', ...cases.map(([name]) => name)]);
+});
+
+test('a launch that started and ended during the awaits of a tick holds a plan that shares its files', async () => {
+  const api = makeRepo('api39', { pipeline: false });
+  setPrs('api39', [prRow(1, 'MERGED')]);
+  // the check of PR #1 takes 1.5 s: the other plan starts while the watcher waits for it
+  writeFileSync(path.join(ghData('api39'), 'delay-pr-1'), '1500');
+  const web = makeRepo('web39', { plans: { cand: planText(['api39 PR #1 merged']), other: '# Plan: other\n' } });
+  lanesFake(web, { plans: [laneE('cand', ['apps/x.mjs']), laneE('other', ['apps/x.mjs'])] });
+  register([{ name: 'api39', root: api }, { name: 'web39', root: web }]);
+  const calls = () => { try { return readFileSync(path.join(ghData('api39'), 'calls.log'), 'utf8'); } catch { return ''; } };
+  await until(() => /pulls\/1 /.test(calls()), 'the check of PR #1 to start');
+  // what a launch leaves when its launcher ended with 0 (no `launches` entry any more): the worktree
+  mkdirSync(path.join(tmp, 'worktrees', 'web39', 'other'), { recursive: true });
+  const [h] = await until(() => heldOf('web39', 'cand').then((x) => x.length && x), 'the hold of cand');
+  assert.deepEqual(h.by, [{ slug: 'other', files: ['apps/x.mjs'] }]);
+  const ev = await events('web39');
+  const launchAt = ev.findIndex((e) => e.type === 'auto-launch' && e.slug === 'cand');
+  assert.ok(launchAt === -1 || launchAt > ev.indexOf(ev.find((e) => e.type === 'auto-launch-held')), 'no start in the tick of the new launch');
+  unregister(['api39', 'web39']);
+});
+
+test('a lane checker that fails holds the plan; a project without lane data starts as today', async () => {
+  const api = makeRepo('api32', { pipeline: false });
+  setPrs('api32', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web32', { plans: { 'lane-a': planText(['api32 PR #1 merged']) } });
+  lanesFake(web);
+  const old = makeRepo('web32b', { plans: { 'lane-b': planText(['api32 PR #1 merged']) } });
+  lanesFake(old, { schedulableCount: 0, lanes: [] });
+  // plansDir with a trailing slash: the same <root>/.plans folder, so the lane check runs
+  register([{ name: 'api32', root: api }, { name: 'web32', root: web, plansDir: path.join(web, '.plans') + '/' }, { name: 'web32b', root: old }]);
+  assert.deepEqual(await until(() => argsOf(old).length && argsOf(old), 'the start of lane-b'), ['--to-pr lane-b.md'], 'no plans list: no lane check');
+  const [h] = await until(() => heldOf('web32', 'lane-a').then((x) => x.length && x), 'the hold of lane-a');
+  assert.equal(h.reason, 'lane check failed: lanes broke');
+  assert.deepEqual(h.by, []);
+  await until(() => heldNotes('web32', 'lane-a').length === 1, 'the held notification');
+  assert.deepEqual(argsOf(web), []);
+
+  writeFileSync(path.join(web, '.claude', 'scripts', 'lanes.json'), 'null');
+  await until(() => watchJson('web32').held?.['lane-a']?.reason === 'lane check failed: bad JSON', 'the bad JSON reason');
+  await ticks(2);
+  assert.equal((await heldOf('web32', 'lane-a')).length, 1, 'the same key: no second event');
+  assert.equal(heldNotes('web32', 'lane-a').length, 1, 'no second notification');
+  assert.deepEqual(argsOf(web), []);
+
+  lanesFake(web, { plans: [laneE('lane-a', ['apps/x.mjs'])] });
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start of lane-a'), ['--to-pr lane-a.md']);
+  await until(() => !watchJson('web32').held?.['lane-a'], 'the hold to go');
+  unregister(['api32', 'web32', 'web32b']);
+});
+
+test('an edited Waits for line on a met plan resets met, and the new line is checked', async () => {
+  const api = makeRepo('api33', { pipeline: false });
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'OPEN')]);
+  const web = makeRepo('web33', { plans: { edit: planText(['api33 PR #1 merged']) } });
+  mkdirSync(stateDir('web33'), { recursive: true });
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({ edit: { status: 'parked', tags: [] } }));
+  register([{ name: 'api33', root: api }, { name: 'web33', root: web }]);
+  await until(async () => ofType(await events('web33'), 'wait-met').length, 'wait-met');
+  await until(() => watchJson('web33')?.met?.edit === true, 'met.edit');
+  assert.deepEqual(watchJson('web33').waits.edit, [{ text: 'api33 PR #1 merged', met: true, error: null }]);
+
+  writeFileSync(path.join(web, '.plans', 'edit.md'), planText(['api33 PR #2 merged']));
+  const [reset] = await until(async () => { const r = ofType(await events('web33'), 'wait-reset'); return r.length && r; }, 'wait-reset');
+  assert.equal(reset.slug, 'edit');
+  assert.deepEqual(reset.was, ['api33 PR #1 merged']);
+  assert.deepEqual(reset.conditions, ['api33 PR #2 merged']);
+  const wj = watchJson('web33');
+  assert.equal(wj.met.edit, undefined);
+  assert.deepEqual(wj.waits.edit, [{ text: 'api33 PR #2 merged', met: false, error: null }]);
+
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({}));
+  await ticks(3);
+  assert.deepEqual(argsOf(web), [], 'the new condition is not met');
+  assert.equal(ofType(await events('web33'), 'wait-reset').length, 1, 'one reset');
+
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr edit.md']);
+  assert.equal(ofType(await events('web33'), 'wait-met').length, 2, 'a second wait-met for the new line');
+  unregister(['api33', 'web33']);
+});
+
+test('the saved waits show on a server without the watcher lock', async () => {
+  const api = makeRepo('api38', { pipeline: false });
+  setPrs('api38', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web38', { plans: { 'parked-met': planText(['api38 PR #1 merged']) } });
+  mkdirSync(stateDir('web38'), { recursive: true });
+  writeFileSync(path.join(stateDir('web38'), 'plan-meta.json'), JSON.stringify({ 'parked-met': { status: 'parked', tags: [] } }));
+  register([{ name: 'api38', root: api }, { name: 'web38', root: web }]);
+  await until(() => watchJson('web38')?.met?.['parked-met'] === true, 'met');
+  const main = (await plan('web38', 'parked-met')).waits;
+  assert.deepEqual(main, [{ text: 'api38 PR #1 merged', met: true, error: null }]);
+  const p = await freePort(), q = await freePort();
+  const s = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    assert.deepEqual((await plan('web38', 'parked-met', p)).waits, main, 'the saved result, not "not met"');
+  } finally { await stop(s); }
+  unregister(['api38', 'web38']);
+});
+
+test('an old watch.json keeps met with no reset; a plan with no Waits for line loses met, waits and held, with no event', async () => {
+  const api = makeRepo('api40', { pipeline: false });
+  setPrs('api40', [prRow(1, 'OPEN')]);
+  const web = makeRepo('web40', { plans: { kept: planText(['api40 PR #1 merged']), unwaited: '# Plan: unwaited\n' } });
+  mkdirSync(stateDir('web40'), { recursive: true });
+  writeFileSync(path.join(stateDir('web40'), 'plan-meta.json'), JSON.stringify({ kept: { status: 'parked', tags: [] } }));
+  const at = new Date().toISOString();
+  // kept: met in a watch.json from before (no waits entry); unwaited: met, waits and held, but its plan has no Waits for line
+  writeFileSync(path.join(stateDir('web40'), 'watch.json'), JSON.stringify({ prs: null, outcomes: null, launched: {}, errors: {}, since: at, checkedAt: null,
+    met: { kept: true, unwaited: true },
+    waits: { unwaited: [{ text: 'api40 PR #1 merged', met: true, error: null }] },
+    held: { unwaited: { at, reason: 'shares files with x', by: [{ slug: 'x', files: ['apps/x.mjs'] }] } } }));
+  register([{ name: 'api40', root: api }, { name: 'web40', root: web }]);
+  await until(() => watchJson('web40')?.waits?.kept, 'the first check of kept');
+  await ticks(2);
+  const w = watchJson('web40');
+  assert.equal(w.met.kept, true, 'met counts at any age: no waits entry means no reset');
+  assert.deepEqual(w.waits.kept, [{ text: 'api40 PR #1 merged', met: false, error: null }]);
+  assert.equal(w.met.unwaited, undefined);
+  assert.equal(w.waits.unwaited, undefined);
+  assert.equal(w.held.unwaited, undefined);
+  assert.deepEqual((await events('web40')).filter((e) => ['wait-reset', 'wait-met', 'auto-launch-held'].includes(e.type)), []);
+  assert.deepEqual(argsOf(web), []);
+  unregister(['api40', 'web40']);
+});
+
+test('a project whose plans folder is not <root>/.plans has no lane check: a failing checker does not hold', async () => {
+  const api = makeRepo('api41', { pipeline: false });
+  setPrs('api41', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web41');
+  lanesFake(web);   // no lanes.json: this checker fails when it runs
+  const plansDir = path.join(tmp, 'web41-plans');
+  mkdirSync(path.join(plansDir, 'auto-runs'), { recursive: true });
+  writeFileSync(path.join(plansDir, 'elsewhere.md'), planText(['api41 PR #1 merged']));
+  register([{ name: 'api41', root: api }, { name: 'web41', root: web, plansDir }]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr elsewhere.md']);
+  assert.deepEqual(await heldOf('web41', 'elsewhere'), []);
+  unregister(['api41', 'web41']);
+});
+
+test('a live run without an open PR holds a plan that shares its files; with an open PR it does not', async () => {
+  const api = makeRepo('api42', { pipeline: false });
+  setPrs('api42', [prRow(1, 'OPEN')]);
+  setPrs('web42', []);
+  const web = makeRepo('web42', { plans: { cand42: planText(['api42 PR #1 merged']), live42x: '# Plan: live42x\n' } });
+  lanesFake(web, { plans: [laneE('cand42', ['apps/x.mjs']), laneE('live42x', ['apps/x.mjs'])] });
+  // a stand-in for a live run: pipelineLive() finds a process whose command line names skill-auto-pipeline live42x.md
+  const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '/skill-auto-pipeline', 'live42x.md'], { stdio: 'ignore' });
+  try {
+    register([{ name: 'api42', root: api }, { name: 'web42', root: web }]);
+    await until(async () => (await plan('web42', 'live42x')).live === true, 'the live run');
+    setPrs('api42', [prRow(1, 'MERGED')]);
+    const [h] = await until(() => heldOf('web42', 'cand42').then((x) => x.length && x), 'the hold of cand42');
+    assert.deepEqual(h.by, [{ slug: 'live42x', files: ['apps/x.mjs'] }]);
+    await ticks(2);
+    assert.deepEqual(argsOf(web), [], 'a live run with no open PR holds');
+    setPrs('web42', [prRow(5, 'OPEN', { headRefName: 'auto/live42x' })]);
+    assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start of cand42'), ['--to-pr cand42.md']);
+  } finally {
+    await stop(live);
+    unregister(['api42', 'web42']);
+  }
+});
+
+test('/api/state gives waitHold only for a plan the watcher did not start', async () => {
+  const h = path.join(tmp, 'home-hold');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const web = makeRepo('web43', { plans: { started: planText(['api43 PR #1 merged']), waiting: planText(['api43 PR #1 merged']) } });
+  register([{ name: 'web43', root: web }], h);
+  const at = new Date().toISOString();
+  const hold = { at, reason: 'shares files with x', by: [{ slug: 'x', files: ['apps/x.mjs'] }] };
+  const met = [{ text: 'api43 PR #1 merged', met: true, error: null }];
+  mkdirSync(stateDir('web43', h), { recursive: true });
+  writeFileSync(path.join(stateDir('web43', h), 'watch.json'), JSON.stringify({
+    launched: { started: { at, mode: 'pr', state: 'pending' } }, met: { started: true, waiting: true },
+    waits: { started: met, waiting: met }, held: { started: hold, waiting: hold } }));
+  const p = await freePort(), q = await freePort();
+  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    assert.equal((await plan('web43', 'started', p)).waitHold, null, 'a plan the watcher started shows no hold');
+    assert.deepEqual((await plan('web43', 'waiting', p)).waitHold, hold);
+  } finally { await stop(s); }
+});
+
 test('submodule condition: starts when the pointer on origin/<base> contains the commit; bad ones are errors', async () => {
   const contracts = path.join(tmp, 'contracts.git'), work = path.join(tmp, 'contracts-work');
   git(tmp, 'init', '-q', '--bare', '-b', 'main', contracts);

@@ -311,6 +311,11 @@ test('the all-projects batch is refused with a fix prompt until every project ha
     assert.equal(all.projects.length, 1);
     assert.equal(all.projects[0].name, 'demo');
     assert.deepEqual(all.projects[0].recommendedBatch.map((p) => p.slug), ['demo-plan']);
+    // a checker that prints valid JSON that is not an object: an error, not a crash
+    writeFileSync(lanes, 'console.log("null");\n');
+    const bad = await get('/api/lanes?project=demo');
+    assert.equal(bad.status, 500);
+    assert.deepEqual(await bad.json(), { error: 'analyzer returned invalid JSON' });
   } finally { rmSync(path.join(repo, '.claude', 'scripts'), { recursive: true, force: true }); }
 });
 
