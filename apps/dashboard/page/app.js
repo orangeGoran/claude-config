@@ -177,15 +177,24 @@ document.addEventListener('click', (e) => {
   byId('seldlgbody').textContent = chip.dataset.seltext;
   D.showModal();
 });
-// A click on the file name in the detail head copies it. A drag-select keeps the
-// normal browser selection and copies nothing.
+// A click on the file name in the detail head copies it. The name stays; a small
+// tooltip above it says the result for 2 s, and a live region tells screen readers.
+// A drag-select keeps the normal browser selection and copies nothing.
+let fnameTipT = 0;
 document.addEventListener('click', async (e) => {
   const h = e.target.closest && e.target.closest('#detail h2.fname');
-  if (!h || h.dataset.copied || selectionIn(h)) return;
-  const name = h.textContent, ok = await copyText(name);
-  h.dataset.copied = '1';
-  h.textContent = ok ? '✓ copied' : 'copy failed';
-  setTimeout(() => { h.textContent = name; delete h.dataset.copied; }, 1000);
+  if (!h || selectionIn(h)) return;
+  const ok = await copyText(h.textContent);
+  h.dataset.tip = ok ? 'Copied!' : 'Copy failed';
+  let live = byId('copylive');
+  if (!live) {
+    live = document.createElement('span');
+    live.id = 'copylive'; live.className = 'srOnly'; live.setAttribute('aria-live', 'polite');
+    document.body.appendChild(live);
+  }
+  live.textContent = h.dataset.tip;
+  clearTimeout(fnameTipT);
+  fnameTipT = setTimeout(() => { delete h.dataset.tip; live.textContent = ''; }, 2000);
 });
 byId('seldlgx').addEventListener('click', () => byId('seldlg').close());
 byId('seldlg').addEventListener('click', (e) => { if (e.target.id === 'seldlg') e.currentTarget.close(); });
