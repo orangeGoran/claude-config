@@ -1,0 +1,11 @@
+kind: fixed
+audience: internal
+scope: browser-usability-test
+summary: |
+  A browser test of a signed-out page (login, sign-up) now saves its console and network log too.
+  Open the page with `launch({ path: "/login", signIn: false })`; `close()` saves `log-*.json` in QA_DIR and prints the count line, as for a signed-in page.
+  The docs also say: put only `QA_*` variables in front of a `run.mjs` command (other variables are refused in a headless run), and `cleanup.mjs` now also removes a temporary `vite.qa.config.build.mts`.
+internal: |
+  `lib.mjs` `launch()` gets `signIn` (default true). With false it reads no saved session, skips `waitForSession()` and `uiLogin()`, and `close()` does not write `session-state.json`, so the signed-in scripts of the same QA_DIR keep their session.
+  Found in a pipeline run on a login page: the browser-test subagent started Chromium itself, because `launch()` always signed in, so the run had no log.
+  `cleanup.mjs` matches `vite.qa.config(.<part>)*.<ext>`. Tests in `test/browser-usability-profile.test.mjs`: a real Chromium run against a made-up local page (skipped without the skill's packages or Chromium) and a cleanup run in a temp git repo.

@@ -160,6 +160,8 @@ const getPath = (obj, path) =>
  * Starts Chromium, signs in once and opens `path`.
  * Reuses the saved session from an earlier script when it is still valid, so a
  * run of several scripts costs one login. Falls back to one UI login, never loops.
+ * With `signIn: false` it opens `path` signed out (a login or sign-up page): no saved
+ * session is read or written, and close() still saves the console and network log.
  *
  * @returns {{ browser, context, page, log, token: () => string|null, close: () => Promise<void> }}
  */
@@ -170,6 +172,7 @@ export async function launch({
   colorScheme = "light",
   reuseSession = true,
   headless = true,
+  signIn = true,
 } = {}) {
   await assertServersUp();
   const browser = await chromium.launch({ headless });
@@ -178,7 +181,7 @@ export async function launch({
     colorScheme,
     locale: locale ?? undefined,
     storageState:
-      reuseSession && existsSync(STATE_FILE) ? STATE_FILE : undefined,
+      signIn && reuseSession && existsSync(STATE_FILE) ? STATE_FILE : undefined,
   });
   if (locale) await forceLocale(context, locale);
 
@@ -207,18 +210,20 @@ export async function launch({
   // leaves no Chromium behind.
   try {
     await page.goto(APP_URL + path);
-    const restored = await waitForSession(page, () => token, log);
-    if (log.throttled.length) {
-      throw new Error(
-        `${log.throttled[0].method} ${log.throttled[0].url} returned 429 (rate limit). Wait 60 s and run again; do not fall back to a UI login.`,
-      );
+    if (signIn) {
+      const restored = await waitForSession(page, () => token, log);
+      if (log.throttled.length) {
+        throw new Error(
+          `${log.throttled[0].method} ${log.throttled[0].url} returned 429 (rate limit). Wait 60 s and run again; do not fall back to a UI login.`,
+        );
+      }
+      if (!restored) {
+        await uiLogin(page);
+        if (!new URL(page.url()).pathname.startsWith(path.split("?")[0]))
+          await page.goto(APP_URL + path);
+      }
+      await context.storageState({ path: STATE_FILE });
     }
-    if (!restored) {
-      await uiLogin(page);
-      if (!new URL(page.url()).pathname.startsWith(path.split("?")[0]))
-        await page.goto(APP_URL + path);
-    }
-    await context.storageState({ path: STATE_FILE });
   } catch (err) {
     await browser.close().catch(() => {});
     throw err;
@@ -227,7 +232,8 @@ export async function launch({
   // close() runs once: a second call gets the promise of the first.
   let closing = null;
   const close = async () => {
-    await context.storageState({ path: STATE_FILE }).catch(() => {});
+    // a signed-out run must not replace the saved session of the signed-in scripts
+    if (signIn) await context.storageState({ path: STATE_FILE }).catch(() => {});
     try {
       const unreadBodies = await settleLog(log);
       const s = summarizeLog(log, { warn: false, unreadBodies });

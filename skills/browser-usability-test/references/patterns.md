@@ -1,6 +1,6 @@
 # Working patterns
 
-Copy into a run script in the scratchpad. Import helpers by absolute path, and run it from a repo of the project with the account set, through the skill's runner: `QA_ACCOUNT=ana node /Users/<you>/.claude/skills/browser-usability-test/scripts/run.mjs /<scratchpad>/flow.mjs` (a headless run refuses `node flow.mjs` itself). Examples use the routes and tables of one sample app; take yours from the profile (`tenancy`) and the code.
+Copy into a run script in the scratchpad. Import helpers by absolute path, and run it from a repo of the project with the account set, through the skill's runner: `QA_ACCOUNT=ana node /Users/<you>/.claude/skills/browser-usability-test/scripts/run.mjs /<scratchpad>/flow.mjs` (a headless run refuses `node flow.mjs` itself). Only `QA_*` variables go in front of the command; pass the script's own values as arguments after its path. A signed-out page (login, sign-up) opens with `launch({ path: "/login", signIn: false })`, so `close()` still saves its console and network log. Examples use the routes and tables of one sample app; take yours from the profile (`tenancy`) and the code.
 
 ```js
 import {

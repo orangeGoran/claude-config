@@ -1,5 +1,5 @@
 // Removes what a browser test leaves in a repo tree, and lists what else is left.
-//   - vite.qa.config.* at the repo root: the temporary config that starts the new code
+//   - vite.qa.config.* at the repo root (also vite.qa.config.build.mts): the temporary config that starts the new code
 //     beside the owner's dev server (see the project's notes.md)
 //   - node_modules/.vite-qa-*: the separate Vite caches of those servers
 // It removes only those, and only when git does not track them. Then it lists the other
@@ -33,7 +33,7 @@ const tracked = (rel) => {
 };
 
 const targets = [
-  ...readdirSync(root).filter((f) => /^vite\.qa\.config\.[a-z]+$/.test(f)),
+  ...readdirSync(root).filter((f) => /^vite\.qa\.config(\.[a-z0-9-]+)*\.[a-z]+$/.test(f)),
   ...(existsSync(join(root, "node_modules"))
     ? readdirSync(join(root, "node_modules"))
         .filter((f) => f.startsWith(".vite-qa-"))
