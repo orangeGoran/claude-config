@@ -260,13 +260,17 @@ test('a browser-test project gets the full-path, QA_* and curl run rules, with $
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a browser-test run adds the /tmp/claude-<uid> folder, so the session can write its click script', () => {
+test('a browser-test run adds the /tmp/claude-<uid> folder and the project flow library, so the session can write its click script and save a reusable one', () => {
   const { dir, repo } = bootstrapRepo(webUi);
+  // a temp HOME: add_dir_args makes the flows folder, and a test never writes into the real store
+  const home = path.join(dir, 'home');
   try {
-    const r = pipelineBash(repo, ['add_dir_args'], 'add_dir_args; printf "%s\\n" "${ADD_DIR_ARGS[@]}"; BROWSER_TEST_PROJECT=; add_dir_args; echo "N=${#ADD_DIR_ARGS[@]}"');
+    const r = pipelineBash(repo, ['add_dir_args'], 'add_dir_args; printf "%s\\n" "${ADD_DIR_ARGS[@]}"; BROWSER_TEST_PROJECT=; add_dir_args; echo "N=${#ADD_DIR_ARGS[@]}"', { HOME: home });
     assert.equal(r.status, 0, r.stderr);
     const tmp = realpathSync('/tmp');
-    assert.ok(r.stdout.startsWith(`--add-dir\n${tmp}/claude-${process.getuid()}\n`), r.stdout);
+    const flows = path.join(home, '.claude/browser-usability-test/projects/acme-api/flows');
+    assert.ok(r.stdout.startsWith(`--add-dir\n${tmp}/claude-${process.getuid()}\n--add-dir\n${flows}\n`), r.stdout);
+    assert.ok(existsSync(flows), 'the flows folder exists, so --add-dir points at a real folder');
     assert.match(r.stdout, /N=0/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -2001,7 +2005,7 @@ test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent,
       'browser-usability-test/projects/acme-api/flows/',
       'the `flows` list that `profile.mjs resolve` prints',
       'When the subagent reports a refused command, run that round yourself',
-      'In a pipeline run it saves nothing into `flows/`',
+      'It saves a script that another run can use into `flows/` and updates `flows/INDEX.md`',
       "the next round's subagent retests that screen",
     ]) assert.ok(step.includes(want), want);
     assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
