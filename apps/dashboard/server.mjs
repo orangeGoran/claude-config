@@ -47,7 +47,7 @@ import {
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
 
@@ -748,11 +748,14 @@ const buildStateBody = () => {
 
 // One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
 const INSIGHTS_CACHE_MS = 10000;
+/** Gives the PR flow rows of a project from its PR list, and loads the list when it is older than PR_TTL. */
+const prFlowFor = (proj) => { prsFor(proj); return prLists[proj.root]?.flow || []; };
 let insightsBuilds = 0, insightsCache = null;
 /**
  * Gives the JSON text of GET /api/insights: `{ build, runs, projects }`. `runs` comes from the
- * run log (insightsRuns(readLedger())), `projects` holds the name and the plan counts of each
- * registry entry, with no local paths. The body is kept while the run log has the same size and
+ * run log (insightsRuns(readLedger())), `projects` holds per registry entry the name, the plan counts,
+ * `created` (the time stamps of the plan file names, planStamps()) and `prs` (the state, open and close
+ * times of the newest 200 PRs that the PR list holds; [] until the list loads), with no local paths. The body is kept while the run log has the same size and
  * change time and the body is less than INSIGHTS_CACHE_MS old. A request that is not a GET clears it.
  * The function is synchronous, so two requests cannot build at the same time.
  */
@@ -763,7 +766,7 @@ const insightsBody = () => {
   const body = JSON.stringify({
     build: ++insightsBuilds,
     runs: insightsRuns(readLedger(LEDGER)),
-    projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p) })),
+    projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
   });
   insightsCache = { key, at: performance.now(), body };
   return body;
@@ -2069,7 +2072,8 @@ const ghProblem = (out) => /ENOENT/.test(out) ? 'gh is not installed'
 // GraphQL for the account (other tools and agents share it) the PR tabs went blank.
 // The newest 200 PRs, newest first, in the shape `gh pr list --json` gave.
 const PR_JQ = '[.[] | {number, title, url: .html_url, isDraft: .draft, headRefName: .head.ref, headRefOid: .head.sha,' +
-  ' baseRefName: .base.ref, baseRefOid: .base.sha, mergedAt: .merged_at, state: (if .merged_at then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end)}]';
+  ' baseRefName: .base.ref, baseRefOid: .base.sha, mergedAt: .merged_at, createdAt: .created_at, closedAt: .closed_at,' +
+  ' state: (if .merged_at then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end)}]';
 const listPrs = async (proj) => {
   const all = [];
   for (const page of [1, 2]) {
@@ -2093,7 +2097,9 @@ const refreshPrList = (proj) => {
         url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null };
       if (p.headRefName.startsWith('auto/')) byBranch[p.headRefName] = pr;
     }
-    Object.assign(c, { at: Date.now(), byBranch: r.ok ? byBranch : c.byBranch,
+    // flow: every listed PR, for the PR flow of Insights (the times only, no titles or branches)
+    const flow = r.ok ? r.prs.map((p) => ({ state: p.state, createdAt: p.createdAt || null, closedAt: p.closedAt || null })) : c.flow || [];
+    Object.assign(c, { at: Date.now(), flow, byBranch: r.ok ? byBranch : c.byBranch,
       allByBranch: r.ok ? allByBranch : c.allByBranch || {}, loading: null,
       error: r.ok ? '' : ghProblem(r.output) });
   });
@@ -2445,8 +2451,8 @@ const EVENTS_KEPT = 5000;
 const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
 const PENDING_MS = 10 * 60 * 1000;        // an auto-start that shows no run after this has failed
 const BUTTON_MARK_MS = 60 * 60 * 1000;
-// PR_JQ plus the times the watcher compares
-const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', createdAt: .created_at, closedAt: .closed_at, updatedAt: .updated_at}]');
+// PR_JQ plus the change time the watcher compares
+const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', updatedAt: .updated_at}]');
 const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const waitStatus = new Map();     // plan key -> [{ text, met, error }] of the last tick
 const launchedNow = new Map();    // plan key -> its `launched` record in watch.json

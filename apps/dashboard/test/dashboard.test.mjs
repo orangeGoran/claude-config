@@ -2514,7 +2514,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     mkdirSync(path.join(insPlans, 'done'), { recursive: true });
     writeFileSync(path.join(insPlans, 'a.md'), '# Plan: A\n\n- **Parent**: .plans/b-parent.md\n\n## Goal\n');
     writeFileSync(path.join(insPlans, 'b-parent.md'), '# Demo work\n\n> **Master plan.** No steps.\n\n## Plans\n');
-    writeFileSync(path.join(insPlans, 'done', 'c.md'), '# Plan: C\n');
+    writeFileSync(path.join(insPlans, 'done', '20261120-101500-c.md'), '# Plan: C\n');
     writeFileSync(path.join(insHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
       projects: [{ name: 'insights-demo', client: 'Test', root: insRepo, plansDir: insPlans, launchers: [] }],
     }));
@@ -2545,7 +2545,8 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     // an empty run log: no runs, the plan counts of the registry entry, no local paths
     const empty = await read();
     assert.deepEqual(empty.runs, []);
-    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 } }]);
+    // created: the stamps of the plan file names; prs: [] (the demo repo has no GitHub remote)
+    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
     assert.ok(Number.isInteger(empty.build));
     assert.doesNotMatch(empty.text, /plansDir|"src"/);
     assert.ok(!empty.text.includes(insHome) && !empty.text.includes(box), 'the body has no local path');
@@ -2564,7 +2565,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     assert.equal(full.runs.find((r) => r.slug === 'run-one').cost, 2, 'the last line of the pair');
     assert.ok(full.runs.some((r) => r.project === 'gone-demo'));
     assert.ok(full.build > empty.build, 'a new build');
-    assert.doesNotMatch(full.text, /"src"|"tokens"|"costSource"|"status"/);
+    assert.doesNotMatch(full.text, /"src"|"costSource"|"status"/);
 
     // the cache: a new plan file does not show; a new run-log line clears it
     writeFileSync(path.join(insPlans, 'd.md'), '# Plan: D\n');
@@ -2625,7 +2626,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
+    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -2689,6 +2690,31 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
   assert.deepEqual(m.insPeriodText(c('2025-12-20', '2026-01-04'), INS_NOW), { label: '20 Dec 2025 – 4 Jan', sub: '' }, 'another year shows its year');
   assert.deepEqual(m.insPeriodText(c('2026-11-03', 'bad'), INS_NOW), { label: 'All time', sub: '' });
   assert.equal(m.insDayStart('2026-03-31', 1), new Date(2026, 3, 1).getTime(), 'the next day crosses the month');
+  // the week presets: a week starts on Monday (INS_NOW is Thursday 26 Nov)
+  assert.deepEqual(span({ days: 'week' }), { from: new Date(2026, 10, 23).getTime(), to: INS_NOW });
+  assert.deepEqual(span({ days: 'lastweek' }), { from: new Date(2026, 10, 16).getTime(), to: new Date(2026, 10, 23).getTime() });
+  assert.deepEqual(m.insPeriodText({ days: 'lastweek' }, INS_NOW), { label: 'Last week', sub: '16 Nov – 22 Nov' });
+  // the ‹ › steps: a week, a month, a year or the own length; a preset period gives its preset; no step past today
+  const sh = (f, dir) => m.insShift({ off: [], ...f }, dir, INS_NOW);
+  assert.deepEqual(sh({ days: 'week' }, -1), { days: 'lastweek' });
+  assert.deepEqual(sh({ days: 'lastweek' }, -1), c('2026-11-09', '2026-11-15'));
+  assert.deepEqual(sh({ days: 'lastweek' }, 1), { days: 'week' });
+  assert.equal(sh({ days: 'week' }, 1), null, 'next week starts after today');
+  assert.deepEqual(sh({ days: 'month' }, -1), { days: 'lastmonth' });
+  assert.deepEqual(sh({ days: 'lastmonth' }, -1), c('2026-09-01', '2026-09-30'));
+  assert.deepEqual(sh(c('2026-09-01', '2026-09-30'), 1), { days: 'lastmonth' }, 'a custom whole month steps by a month');
+  assert.deepEqual(sh({ days: 'year' }, -1), c('2025-01-01', '2025-12-31'));
+  assert.deepEqual(sh(c('2025-01-01', '2025-12-31'), 1), { days: 'year' });
+  assert.deepEqual(sh({ days: 7 }, -1), c('2026-11-13', '2026-11-19'));
+  assert.deepEqual(sh(c('2026-11-13', '2026-11-19'), 1), { days: 7 }, 'the next 7 days are the Last 7 days preset');
+  assert.equal(sh({ days: 7 }, 1), null);
+  assert.deepEqual(sh(c('2026-11-03', '2026-11-14'), 1), c('2026-11-15', '2026-11-26'), 'own length; the last day stops at today');
+  assert.equal(sh({ days: 0 }, -1), null, 'all time has no step');
+  // Today: from 00:00 today to now; ‹ gives yesterday, and › from yesterday gives Today again
+  assert.deepEqual(span({ days: 1 }), { from: new Date(2026, 10, 26).getTime(), to: INS_NOW });
+  assert.deepEqual(sh({ days: 1 }, -1), c('2026-11-25', '2026-11-25'));
+  assert.deepEqual(sh(c('2026-11-25', '2026-11-25'), 1), { days: 1 });
+  assert.equal(sh({ days: 1 }, 1), null);
 
   const rs = [
     insRun({ cost: 3.75, minutes: 30, pr: { number: 7, url: 'https://github.test/o/r/pull/7' } }),
@@ -2710,6 +2736,69 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
   const none = k(m.insKpis([], null, 0));
   assert.equal(none['Median cost per run'].v, '–');
   assert.equal(none.Spend.v, '$0.00');
+});
+
+test('the page: the Tokens metric sums input, cache and output tokens in the KPIs, the buckets and the projects', async () => {
+  const m = await insMath();
+  const tk = (n) => ({ input: n, cacheWrite: n, cacheRead: 8 * n, output: n });   // 11 × n tokens
+  const rs = [
+    insRun({ slug: 'a', launched: new Date(2026, 10, 24, 9).toISOString(), cost: 2, tokens: tk(100000) }),
+    insRun({ slug: 'b', project: 'demo-web', launched: new Date(2026, 10, 25, 9).toISOString(), cost: 4, tokens: tk(1000000) }),
+    insRun({ slug: 'c', launched: new Date(2026, 10, 25, 10).toISOString(), cost: 1, tokens: null }),
+  ];
+  const k = (tiles) => Object.fromEntries(tiles.map((t) => [t.k, t]));
+  const tok = k(m.insKpis(rs, [insRun({ tokens: tk(1000000) })], 7, 'tokens'));
+  assert.equal(tok.Tokens.v, '12.1M', '1.1M + 11M; a run with no token data counts 0');
+  assert.equal(tok.Tokens.s, '+10% vs the 7 days before');
+  assert.equal(tok['Median tokens per run'].v, '6M', 'the median of 1.1M and 11M');
+  assert.equal(tok['Median tokens per run'].s, '2 with token data');
+  assert.equal(k(m.insKpis(rs, null, 0)).Spend.v, '$7.00', 'the default metric stays dollars');
+  const days = m.insBuckets(rs, 'day', new Date(2026, 10, 24).getTime(), INS_NOW, 'tokens');
+  assert.deepEqual(days.map((d) => d.total), [1100000, 11000000, 0]);
+  assert.deepEqual(days[1].by, { 'demo-web': 11000000, 'demo-api': 0 });
+  const pj = m.insProjects(rs, ['demo-api', 'demo-web'], 'tokens');
+  assert.deepEqual(pj.map((p) => [p.name, p.spend, p.median]), [['demo-web', 11000000, 11000000], ['demo-api', 1100000, 1100000]]);
+  assert.deepEqual([950, 12345, 106300000, 1.2e9, 1000, null].map(m.insTok), ['950', '12.3K', '106.3M', '1.2B', '1K', '–']);
+});
+
+test('the page: the Plans view counts the plans created and the PR flow of the period', async () => {
+  const m = await insMath();
+  const at = (d, h = 10) => new Date(2026, 10, d, h).toISOString();
+  const projects = [
+    { name: 'demo-api', created: ['20261124-090000', '20261125-120000', '20261102-080000', 'bad'], prs: [
+      { state: 'MERGED', createdAt: at(24, 9), closedAt: at(24, 15) },    // opened and merged in the period, 6 h
+      { state: 'OPEN', createdAt: at(25), closedAt: null },
+      { state: 'CLOSED', createdAt: at(10), closedAt: at(25) },           // opened before, closed without merge in the period
+    ] },
+    { name: 'demo-web', created: ['20261126-080000'], prs: [{ state: 'MERGED', createdAt: at(23, 0), closedAt: at(26, 0) }] },   // 72 h
+  ];
+  assert.equal(m.insStampTime('20261124-090000'), new Date(2026, 10, 24, 9).getTime());
+  assert.ok(Number.isNaN(m.insStampTime('bad')));
+  const span = m.insSpan({ days: 7 }, INS_NOW);   // 20–26 Nov
+  const items = m.insPlanItems(projects, { span, off: [] });
+  assert.deepEqual(items.map((i) => i.project), ['demo-api', 'demo-api', 'demo-web'], 'the plan of 2 Nov and the bad stamp are out');
+  assert.equal(m.insPlanItems(projects, { span, off: ['demo-web'] }).length, 2, 'a hidden project is left out');
+  assert.equal(m.insPlanItems(projects, { span: null, off: [] }).length, 4, 'all time');
+  const rows = m.insPrRows(projects, []);
+  const f = m.insPrFlow(rows, span);
+  assert.deepEqual({ ...f, mergeHours: undefined }, { opened: 3, openedMerged: 2, stillOpen: 1, openedClosed: 0, merged: 2, closed: 1, mergeHours: undefined });
+  assert.equal(f.mergeHours, 39, 'the median of 6 h and 72 h');
+  const days = m.insPrBuckets(rows, 'day', new Date(2026, 10, 23).getTime(), INS_NOW);
+  assert.deepEqual(days.map((d) => [d.opened, d.merged, d.closed]), [[1, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 0]]);
+  assert.deepEqual(m.insBuckets(items, 'day', new Date(2026, 10, 24).getTime(), INS_NOW, 'plans').map((d) => d.total), [1, 1, 1]);
+  const k = Object.fromEntries(m.insPlanKpis(items, [{ project: 'demo-api' }], f, 1, 7).map((t) => [t.k, t]));
+  assert.equal(k['Plans created'].v, '3');
+  assert.equal(k['Plans created'].s, '+200% vs the 7 days before');
+  assert.equal(k['PRs opened'].s, '1 of them still open');
+  assert.equal(k['PRs merged'].s, '67% of the closed PRs');
+  assert.equal(k['Closed without merge'].v, '1');
+  assert.equal(k['Median time to merge'].v, '39 h');
+  assert.equal(k['PRs open now'].v, '1');
+  assert.equal(Object.fromEntries(m.insPlanKpis(items, null, f, 1, 0).map((t) => [t.k, t]))['Plans created'].s, 'all time');
+  assert.deepEqual(m.insPlanProjects(['demo-api', 'demo-web'], items, rows, span),
+    [{ name: 'demo-api', plans: 2, opened: 2, merged: 1, closed: 1 }, { name: 'demo-web', plans: 1, opened: 1, merged: 1, closed: 0 }]);
+  assert.deepEqual([null, 0.5, 5, 47.6, 60].map(m.insHours), ['–', '<1 h', '5 h', '48 h', '2.5 d']);
+  assert.equal(m.insCount(2.4), '2');
 });
 
 test('the page: insWeekStart and insBuckets give local days, Monday weeks and months, empty ones too', async () => {
@@ -2792,7 +2881,7 @@ test('the page: the saved filter and the project chips (insFilter, insOff, insTo
   assert.deepEqual(m.insFilter('{"days":"custom","from":"2026-11-01"}'), { days: 30, off: [] }, 'a custom period needs both dates');
   assert.deepEqual(m.insFilter('{"days":"custom","from":"1 Nov","to":"2026-11-20"}'), { days: 30, off: [] });
   for (const v of ['month', 'lastmonth', 'year']) assert.deepEqual(m.insFilter(JSON.stringify({ days: v })), { days: v, off: [] }, v);
-  assert.deepEqual(m.INS_PRESETS.map(([, n]) => n), ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'This year', 'All time']);
+  assert.deepEqual(m.INS_PRESETS.map(([, n]) => n), ['Today', 'Last 7 days', 'Last 30 days', 'This week', 'Last week', 'This month', 'Last month', 'This year', 'All time']);
   const names = ['demo-api', 'demo-web', 'gone-demo'];
   assert.deepEqual(m.insOff(['demo-web', 'removed-demo'], names), ['demo-web'], 'a name that is not a chip is ignored');
   assert.deepEqual(m.insOff(names, names), [], 'every chip off: all turn on');

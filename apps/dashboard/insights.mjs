@@ -210,13 +210,26 @@ export function planCounts({ plansDir, doneDir }, cache = parentCache) {
   return { open: open.length, parent, done: doneDir ? mdFiles(doneDir).length : 0 };
 }
 
-const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'results', 'cost', 'phases', 'minutes'];
+/**
+ * Gives the time stamps 'YYYYMMDD-HHMMSS' of the plan files of one project (open in `plansDir` and finished in `doneDir`),
+ * taken from the file names `YYYYMMDD-HHMMSS-<slug>.md`, oldest first. A name with no stamp is left out; a missing folder gives none.
+ */
+export function planStamps({ plansDir, doneDir }) {
+  const out = [];
+  for (const dir of [plansDir, doneDir]) for (const n of dir ? mdFiles(dir) : []) {
+    const m = /^(\d{8}-\d{6})-/.exec(n);
+    if (m) out.push(m[1]);
+  }
+  return out.sort();
+}
+
+const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'results', 'cost', 'tokens', 'phases', 'minutes'];
 const runTime = (r) => { const t = Date.parse(r.launched || r.ended); return Number.isNaN(t) ? 0 : t; };
 
 /**
  * Makes the run list of GET /api/insights from the Map of readLedger(). Keeps the lines with
  * `v === 1`, copies only the fields project, slug, launched, ended, mode, outcome, pr, results,
- * cost, phases and minutes (a missing field gives null, a missing `phases` gives {}), and sorts
+ * cost, tokens, phases and minutes (a missing field gives null, a missing `phases` gives {}), and sorts
  * the runs newest first by `launched`, else `ended`.
  */
 export function insightsRuns(ledger) {
