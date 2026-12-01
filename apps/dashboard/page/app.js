@@ -177,6 +177,16 @@ document.addEventListener('click', (e) => {
   byId('seldlgbody').textContent = chip.dataset.seltext;
   D.showModal();
 });
+// A click on the file name in the detail head copies it. A drag-select keeps the
+// normal browser selection and copies nothing.
+document.addEventListener('click', async (e) => {
+  const h = e.target.closest && e.target.closest('#detail h2.fname');
+  if (!h || h.dataset.copied || selectionIn(h)) return;
+  const name = h.textContent, ok = await copyText(name);
+  h.dataset.copied = '1';
+  h.textContent = ok ? '✓ copied' : 'copy failed';
+  setTimeout(() => { h.textContent = name; delete h.dataset.copied; }, 1000);
+});
 byId('seldlgx').addEventListener('click', () => byId('seldlg').close());
 byId('seldlg').addEventListener('click', (e) => { if (e.target.id === 'seldlg') e.currentTarget.close(); });
 byId('seldlgcopy').addEventListener('click', async (e) => {
