@@ -177,13 +177,16 @@ const codeReplacer = (q) => (all, sep, num, str, close) => {
 };
 // key=value: a quoted value ("…" or '…') runs to its closing quote or the end of the text.
 const KEY_VALUE = new RegExp(String.raw`\b(${NAME})=(?:"[^"]*"?|'[^']*'?|[^&,}\s"']*)`, "gi");
-const ERROR_CODE = /^(?:[A-Z]+(?:_[A-Z0-9]+)*|[a-z_]+(?:\.[a-z_]+)+)$/;
+// An error code: upper case (ORDER_NOT_FOUND, LIMIT_2), lower-case snake case with no digit
+// (resource_missing), or dotted lower case (errors.order.missing). A one-time code has digits
+// or mixed case, so it never matches.
+const ERROR_CODE = /^(?:[A-Z]+(?:_[A-Z0-9]+)*|[a-z]+(?:_[a-z]+)+|[a-z_]+(?:\.[a-z_]+)+)$/;
 
 /**
  * Replaces secrets in one text with "<redacted>": bearer tokens, JWT-like strings,
  * API keys (sk-, ghp_, github_pat_), the value of a secret-named query parameter,
  * JSON field or key=value pair, and one-time codes (`code`). Error codes such as
- * "ORDER_NOT_FOUND" or "errors.order.missing" stay.
+ * "ORDER_NOT_FOUND", "resource_missing" or "errors.order.missing" stay.
  */
 export function redactLogText(text) {
   if (typeof text !== "string" || !text) return text;
