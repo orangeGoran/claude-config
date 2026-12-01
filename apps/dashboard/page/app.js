@@ -354,8 +354,11 @@ function mdLive(src) {
 // --- rendering ---
 const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
+// in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
+const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
+const lineWhy = (p) => (p.launch && p.launch.reason) || 'starts at the next check';
 const dotClass = (p) => p.live ? 'live'
-  : starting(p) ? 'warn' : notStarted(p) ? 'bad'
+  : starting(p) || inLine(p) ? 'warn' : notStarted(p) ? 'bad'
   : !p.run ? '' : OUT_CLASS[outOf(p)];
 
 // chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
@@ -375,6 +378,7 @@ const autoChips = (p) => {
   let c = chatChip(p);
   if (p.live) c += '<span class="chip live">● running</span>';
   else if (starting(p)) c += '<span class="chip warn">⏳ starting…</span>';
+  else if (inLine(p)) c += '<span class="chip warn" title="' + escA(lineWhy(p)) + '">🚦 in line #' + esc(String(p.launch.position || '?')) + '</span>';
   else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
   else if (p.run) c += '<span class="chip ' + OUT_CLASS[outOf(p)] +
     '">' + esc(String(p.run.status || outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
@@ -552,7 +556,7 @@ let lastItemClick = {};
 const itemHtml = (p, withProject, row = ROW0) => `
     <div class="item ${selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${selected === p.key ? ' aria-current="true"' : ''}>${treeGuides(row)}
       <input type="checkbox" aria-label="queue this plan" data-check="${p.key}" ${picked.has(p.key) ? 'checked' : ''}
-             ${p.live || starting(p) || p.worktree || p.archived ? 'disabled' : ''}>
+             ${p.live || starting(p) || inLine(p) || p.worktree || p.archived ? 'disabled' : ''}>
       <div class="t">
         <div class="name">${p.pr ? prNumChip(p.pr) : ''}${selected === p.key ? openMark : ''}${withProject ? projPill(p.project) : ''}${p.file}</div>
         <div class="chiprow">
@@ -654,7 +658,9 @@ function renderList() {
   const live = inPick.filter((p) => p.live);
   const inflight = inPick.filter(isInflight);
   const ready = inPick.filter(isReady);
-  const launching = inPick.filter(starting);
+  // starting plans first, then the plans in the launch line by their place in it
+  const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
+  const launching = inPick.filter((p) => starting(p) || inLine(p)).sort((a, b) => linePos(a) - linePos(b));
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -704,7 +710,7 @@ function renderList() {
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p) : 'setting up…', ''));
   sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'), uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
@@ -1089,6 +1095,7 @@ async function renderDetail(loadPlan) {
   };
   const stt = p.live ? 'live'
     : starting(p) ? 'starting'
+    : inLine(p) ? 'inline'
     : p.run ? (outOf(p) === 'needs-you' ? 'review' : 'stuck')
     : 'fresh';
   const rep = () => openLog(p.key, 'report');
@@ -1109,6 +1116,9 @@ async function renderDetail(loadPlan) {
     btn(VSC_OPEN, vsc, null, moreWrap);
   } else if (stt === 'starting') {
     btn('⏳ Starting… setting up the worktree', () => {}).disabled = true;
+  } else if (stt === 'inline') {
+    btn('🚦 In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p), () => {}).disabled = true;
+    btn('✕ Remove from line', () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
   } else if (p.archived) {
     btn('↩ Unarchive plan', () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
     btn(VSC_OPEN, vsc, null, moreWrap);
@@ -1125,10 +1135,10 @@ async function renderDetail(loadPlan) {
       btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
       btn(VSC_OPEN, vsc, null, moreWrap);
       btn('🗑 Clean up run', clean, 'danger', moreWrap);
-    } else { // fresh: launch this one now, or queue it with others via the checkbox
+    } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
       if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
       else {
-        btn('▶ Launch now', () => {
+        btn('▶ Launch', () => {
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
@@ -4013,15 +4023,29 @@ async function openSettings() {
   byId('logtitle').textContent = '⚙ settings — projects';
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const reg = await (await fetch('/api/registry')).json();
+  const [reg, gi] = await Promise.all([
+    fetch('/api/registry').then((r) => r.json()),
+    // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
+    fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
   const savedRows = JSON.stringify(rows);
-  settingsDirty = () => JSON.stringify(rows) !== savedRows;
+  // kept outside render(), which runs again on edits
+  let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
+  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved;
+  const gateHint = () => !gi ? 'The launch gate cannot be read now.'
+    : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
+    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
+      ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
   const render = () => {
     let h = '<div class="setup">';
     h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
       'changes appear in the list within seconds.</p>';
+    if (gi) h += '<div class="pcard"><div class="pcard-body">' +
+      '<span class="flabel">Runs at the same time (all projects)</span>' +
+      '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
+      '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
       'that project\u2019s plans through it (⚡ the script\u2019s own modes, worktrees, reports) — nothing to ' +
@@ -4095,7 +4119,14 @@ async function openSettings() {
     });
     byId('logbody').querySelectorAll('[data-lset]').forEach((el) =>
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
+    const gm = byId('gateMax');
+    if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
     byId('saveReg').addEventListener('click', async () => {
+      if (gi && gateMax !== gateSaved) {
+        const g = await post('/api/launch-gate', { maxRuns: gateMax });
+        if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
+        gateSaved = gateMax;
+      }
       const r = await post('/api/registry', { projects: rows });
       if (r.ok) { closeLog(); refresh(); }
     });
@@ -5111,7 +5142,7 @@ function tabStatus(p) {
   if (p.chatWaits) return ['bad', 'asks you'];
   if (p.kind === 'wt') return p.agent === 'working' ? ['live', 'working'] : ['', 'idle'];
   if (p.kind === 'upgrade') return p.chatting ? ['live', 'working'] : ['', 'idle'];
-  if (p.chatting || p.live || starting(p) || outOf(p) === 'running') return ['live', 'working'];
+  if (p.chatting || p.live || starting(p) || inLine(p) || outOf(p) === 'running') return ['live', 'working'];
   if (notStarted(p) || outOf(p) === 'failed') return ['bad', 'failed'];
   if (outOf(p) === 'needs-you') return ['ok', 'your turn'];
   if (chatAnswered.has(p.key)) return ['ok', 'answered'];
@@ -5678,8 +5709,8 @@ const slugDate = (slug) => { const m = /^(\d{4})(\d{2})(\d{2})-/.exec(slug); ret
 const doneAt = (p) => (p.pr && p.pr.mergedAt && Date.parse(p.pr.mergedAt)) || (slugDate(p.slug) || 0).valueOf();
 // first match wins: a merged plan is done even if its old run report still says "waiting on you"
 const boardCol = (p) => p.archived || (p.pr && p.pr.state === 'MERGED') ? 'done'
-  : p.status === 'proposed' && !p.live && !starting(p) && !p.run ? 'proposed'
-  : p.live || starting(p) || outOf(p) === 'running' ? 'running'
+  : p.status === 'proposed' && !p.live && !starting(p) && !inLine(p) && !p.run ? 'proposed'
+  : p.live || starting(p) || inLine(p) || outOf(p) === 'running' ? 'running'
   : notStarted(p) || outOf(p) === 'failed' ? 'failed'
   : outOf(p) === 'needs-you' || p.chatWaits ? 'needs'
   : !NOT_READY.has(p.status) && (p.status === 'ready' || p.validations) ? 'ready' : 'backlog';
@@ -5742,7 +5773,7 @@ function openFromBoard(key) {
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
 }
 const boardCard = (p, col) => {
-  const noQueue = p.live || starting(p) || p.worktree;
+  const noQueue = p.live || starting(p) || inLine(p) || p.worktree;
   const own = STATUSES.includes(p.status) && p.status !== 'ready' ? '<span class="chip st">' + esc(p.status) + '</span>' : '';
   const unval = (col === 'backlog' || col === 'ready') && !p.validations ? '<span class="chip" title="No validation round in .validations yet">not validated</span>' : '';
   const d = slugDate(p.slug);

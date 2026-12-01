@@ -29,7 +29,7 @@ import {
   writeFileSync, renameSync, statSync, fstatSync, closeSync, readSync, realpathSync, appendFileSync, linkSync,
 } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import os from 'node:os';
@@ -38,6 +38,7 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
+import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
@@ -94,6 +95,13 @@ Environment
                       e.g. sonnet or claude-opus-5-5
   DASH_WATCH_MS=<n>   how often the event watcher runs, in ms (default 60000;
                       0 turns it off — set it for a test dashboard with the real HOME)
+  DASH_QUEUE_MS=<n>   how often the launch queue starts the next plan in line, in ms
+                      (default 30000; 0 turns the queue off: plans start at once).
+                      The queue is off when the watcher is off
+  DASH_LAUNCH_GAP_MS=<n>
+                      the least time between two starts, in ms (default 30000)
+  DASH_LOAD_FILE=<f>  test hook: a JSON file { load, cores, memFree } that the
+                      launch gate reads instead of the real CPU load and memory
   DASH_CHAT_CHECK_MS=<n>
                       how often an open chat checks its transcript for changes made
                       outside this dashboard, in ms (default 2000; 0 turns it off)
@@ -591,6 +599,9 @@ const listPlans = async (proj) => {
   const allPrs = (prLists[proj.root] || {}).allByBranch || {};
   const branches = {};
   const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
+  // the launch line of the whole computer: a plan in line shows as launch { state: 'queued' }
+  let queue = [];
+  if (queueOn()) try { queue = readQueue(); } catch {}
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
@@ -611,7 +622,10 @@ const listPlans = async (proj) => {
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
         summarizing: summarizing === key || summaryQueue.some((q) => q.key === key),
-        launch: live ? null : launches.get(key) || null,
+        // a launch starting now wins; a plan in line wins over an old "didn't start" of this server,
+        // so a re-launch through another dashboard on the same HOME shows in line here too
+        launch: live ? null : launches.get(key)?.state === 'starting' ? launches.get(key)
+          : queuedLaunch(queue, key) || launches.get(key) || null,
         validations: validationRounds(proj, slug),
         run, live,
         worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
@@ -900,6 +914,7 @@ const launchGeneric = (proj, slug, launcherIdx) => {
   const argv = process.platform === 'darwin'
     ? ['caffeinate', ['-i', 'bash', '-lc', script]]   // keep the mac awake overnight
     : ['bash', ['-lc', script]];
+  noteStart();   // starts at once, but the next start from the launch line waits the gap (D3)
   const child = spawn(argv[0], argv[1], {
     cwd: proj.root, env, detached: true, stdio: ['ignore', fd, fd],
   });
@@ -2408,11 +2423,27 @@ const STATE_CACHE_MS = (() => {
   const v = raw === '' ? NaN : Number(raw);
   return Number.isFinite(v) && v >= 0 ? v : 1000;
 })();
-const WATCH_LIMIT = 4;                     // runs at the same time per project (orchestrator parent plan, Q6)
+// the launch queue (docs/plans-dashboard.md, "Launch queue"): one file per plan in line, the cap, the last start
+const QUEUE_DIR = path.join(CENTRAL, 'launch-queue');
+const GATE_FILE = path.join(CENTRAL, 'launch-gate.json');
+const LAST_FILE = path.join(CENTRAL, 'launch-last.json');
+// an env value that is not a finite number >= 0 gives the default
+const envMs = (name, def) => {
+  const raw = String(process.env[name] ?? '').trim();
+  const v = raw === '' ? NaN : Number(raw);
+  return Number.isFinite(v) && v >= 0 ? v : def;
+};
+const QUEUE_MS = envMs('DASH_QUEUE_MS', 30000);      // how often the lock holder starts a plan from the line
+const GAP_MS = envMs('DASH_LAUNCH_GAP_MS', 30000);   // the least time between two starts
+const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
+const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
+/** True when the launch queue runs: only together with the watcher (D2). */
+const queueOn = () => WATCH_MS > 0 && QUEUE_MS > 0;
 const STALE_RUN_MS = 30 * 60 * 1000;       // a "running" report older than this and no process: a dead run
 const WATCH_LOCK = path.join(CENTRAL, 'watcher.lock');
 const EVENTS_KEPT = 5000;
-const PENDING_MS = 10 * 60 * 1000;         // an auto-start that shows no run after this has failed
+const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
+const PENDING_MS = 10 * 60 * 1000;        // an auto-start that shows no run after this has failed
 const BUTTON_MARK_MS = 60 * 60 * 1000;
 // PR_JQ plus the times the watcher compares
 const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', createdAt: .created_at, closedAt: .closed_at, updatedAt: .updated_at}]');
@@ -2859,37 +2890,57 @@ const watchProject = async (proj, projects, cache) => {
   for (const ek of Object.keys(next.errors)) if (!errorsNow.has(ek)) delete next.errors[ek];
   // 5b. watched submodules (registry watchSubmodules): one fetch per path, one event per new upstream tip
   await checkWatchedSubs(proj, saved, next, events, cache, projects, tickAt);
-  // 6. auto-starts, at most WATCH_LIMIT runs at the same time
+  // 6. auto-starts, when the launch gate is open (one per tick)
   if (proj.hasPipeline) {
-    const now = Date.now(), running = runningCount(plans, now, STALE_RUN_MS), startedNow = new Set();
-    for (const p of plans) {
-      if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, running + startedNow.size, WATCH_LIMIT)) continue;
-      if (await pipelineLive(proj, p.slug)) continue;
-      // from here to the launch no await: no request handler can start the plan in between
-      fence();
+    const now = Date.now(), startedNow = new Set();
+    // the synchronous checks of a start: true when the plan must not start now
+    const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chats.get(key);
-      if (launches.get(key) || (ch && (ch.busy || ch.waits.size))) continue;
+      if (launches.get(key) || (ch && (ch.busy || ch.waits.size))) return true;
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
-      try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { continue; }
+      try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
-      if (!nowConds || nowConds.length !== checked.length || nowConds.some((c, i) => c.text !== checked[i].text)) continue;
-      if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) continue;
-      if (!existsSync(path.join(proj.plansDir, p.file))) continue;
-      if (existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))) continue;
-      // manual launches that started during the awaits of this tick
-      const manualNew = [...launches].filter(([k, l]) => {
-        if (l.state !== 'starting' || !k.startsWith(proj.name + '/')) return false;
-        const s = k.slice(proj.name.length + 1), snap = bySlug.get(s);
-        return !startedNow.has(s) && !(snap && ((snap.launch && snap.launch.state === 'starting') || isRunning(snap, now)));
-      }).length;
-      if (running + startedNow.size + manualNew >= WATCH_LIMIT) continue;
-      const mode = autoMode(proj);
-      next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
-      saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
-      launchPipeline(proj, [{ slug: p.slug, mode }]);
-      events.push({ type: 'auto-launch', slug: p.slug, mode });
-      startedNow.add(p.slug);
+      if (!nowConds || nowConds.length !== checked.length || nowConds.some((c, i) => c.text !== checked[i].text)) return true;
+      if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
+      if (!existsSync(path.join(proj.plansDir, p.file))) return true;
+      return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
+        || existsSync(itemFile(proj.name, p.slug));   // in the launch line: the line owns it (D10)
+    };
+    for (const p of plans) {
+      // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
+      if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
+      // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
+      // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
+      if (cache.get('launch-gate-closed') || notNow(p) || await pipelineLive(proj, p.slug)) continue;
+      // the gate check and the start run in the start lock that the launch queue uses too (D8);
+      // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
+      const r = await withStartLock(async () => {
+        const gate = await gateNow(projects);
+        if (!gate.open) { cache.set('launch-gate-closed', true); return 'stop'; }
+        if (await pipelineLive(proj, p.slug)) return 'skip';
+        // from here to the launch no await: no request handler can start the plan in between
+        fence();
+        if (notNow(p)) return 'skip';
+        if (loadLast() !== gate.lastStartAt) return 'stop';           // a start in any server during the awaits
+        // manual launches that started during the awaits of this tick (plan 20261130-100001 uses them as lane holders)
+        const manualNew = [...launches].filter(([k, l]) => {
+          if (l.state !== 'starting' || !k.startsWith(proj.name + '/')) return false;
+          const s = k.slice(proj.name.length + 1), snap = bySlug.get(s);
+          return !startedNow.has(s) && !(snap && ((snap.launch && snap.launch.state === 'starting') || isRunning(snap, now)));
+        }).length;
+        void manualNew;
+        const mode = autoMode(proj);
+        next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
+        saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
+        noteStart();
+        launchPipeline(proj, [{ slug: p.slug, mode }]);
+        events.push({ type: 'auto-launch', slug: p.slug, mode });
+        startedNow.add(p.slug);
+        return 'started';
+      });
+      if (r === 'skip') continue;
+      break;
     }
   }
   // 7. state, then events, then notifications: a crash can lose an event, never repeat one
@@ -2982,8 +3033,283 @@ const startWatcher = () => {
     for (const [slug, rec] of Object.entries((w && w.launched) || {})) launchedNow.set(p.name + '/' + slug, rec);
   }
   if (!(WATCH_MS > 0)) return;
+  if (QUEUE_MS > 0) setInterval(queueTick, QUEUE_MS).unref();
   process.on('exit', () => { if (holdsLock()) try { unlinkSync(WATCH_LOCK); } catch {} });
   setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_MS).unref(); }, 2000).unref();
+};
+
+// ---------- launch queue ----------
+// ▶ Launch puts plans in one line for the whole computer; the server that holds watcher.lock starts the
+// next one only when the gate is open (launch-gate.mjs). Guide: docs/plans-dashboard.md, "Launch queue".
+// Files (each server writes them without the lock, so none is read-modify-write):
+//   launch-queue/<project>/<slug>.json  { id, project, slug, mode, at, startedAt? }, one per plan in line
+//   launch-gate.json                    { maxRuns }, written only by POST /api/launch-gate
+//   launch-last.json                    { at }, the time of the last start in any server
+
+/** Writes `o` as JSON to `f` through a temporary file, so a reader never sees a half-written file. */
+const writeJsonFile = (f, o) => {
+  mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = f + '.' + process.pid + '.tmp';
+  writeFileSync(tmp, JSON.stringify(o, null, 2) + '\n');
+  renameSync(tmp, f);
+};
+const itemFile = (project, slug) => path.join(QUEUE_DIR, project, slug + '.json');
+const badQueueFiles = new Set();
+const noteBadItem = (f) => {
+  if (badQueueFiles.has(f)) return;
+  badQueueFiles.add(f);
+  console.log('launch queue: skipped a bad file: ' + redact(f));
+};
+// a parsed item with a valid shape whose project and slug equal its folder and file name, else null
+const checkItem = (o, project, slug) =>
+  queueOrder([o]).length === 1 && o.project === project && o.slug === slug ? o : null;
+/** Reads the item of one plan in line. Returns null when there is no file or the file is bad. */
+const readItem = (project, slug) => {
+  let raw;
+  try { raw = readFileSync(itemFile(project, slug), 'utf8'); } catch { return null; }
+  try { return checkItem(JSON.parse(raw), project, slug); } catch { return null; }
+};
+const QUEUE_MODE = /^[A-Za-z0-9._-]+$/;
+/**
+ * Puts one plan in line. A plan already in line keeps its id, place (`at`) and mark (`startedAt`) and takes the new mode.
+ * A mode that is not a string of at most 40 letters, digits, `.`, `_` or `-` is stored as null (the default mode).
+ */
+const writeItem = ({ project, slug, mode }, at) => {
+  const m = typeof mode === 'string' && mode.length <= 40 && QUEUE_MODE.test(mode) ? mode : null;
+  const cur = readItem(project, slug);
+  const o = cur ? { ...cur, mode: m } : { id: randomBytes(8).toString('hex'), project, slug, mode: m, at };
+  writeJsonFile(itemFile(project, slug), o);
+  return o;
+};
+/** Removes a plan from the line. With `id`, only when the file still has that id. True when a file was deleted. */
+const removeItem = (project, slug, id) => {
+  if (id != null) {
+    const cur = readItem(project, slug);
+    if (!cur || cur.id !== id) return false;
+  }
+  try { unlinkSync(itemFile(project, slug)); return true; } catch { return false; }
+};
+/** Reads every plan in line, of all projects, in start order. A bad file is logged once and left on disk. */
+const readQueue = () => {
+  let dirs;
+  try { dirs = readdirSync(QUEUE_DIR, { withFileTypes: true }); }
+  catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const items = [];
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const dir = path.join(QUEUE_DIR, d.name);
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.json')) continue;
+      const slug = f.slice(0, -5);
+      let o = null;
+      try { o = checkItem(JSON.parse(readFileSync(path.join(dir, f), 'utf8')), d.name, slug); } catch {}
+      if (o) items.push(o); else noteBadItem(path.join(dir, f));
+    }
+  }
+  return queueOrder(items);
+};
+/** The cap of runs at the same time on the computer: an integer 1–50 from launch-gate.json, else 6. */
+const loadGate = () => {
+  const n = (loadJson(GATE_FILE, null) || {}).maxRuns;
+  return Number.isInteger(n) && n >= 1 && n <= 50 ? n : DEFAULT_MAX_RUNS;
+};
+const saveGate = (maxRuns) => writeJsonFile(GATE_FILE, { maxRuns });
+/** The time (ms) of the last start in any server, from launch-last.json; 0 when none. */
+const loadLast = () => {
+  const v = (loadJson(LAST_FILE, null) || {}).at;
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+};
+/** Writes "now" as the last start. Every start calls it: the line, the watcher, a resume, a generic launcher (D3). */
+const noteStart = () => {
+  try { writeJsonFile(LAST_FILE, { at: Date.now() }); }
+  catch (e) { console.log('launch queue: cannot write the last start: ' + redact(e.message || e)); }
+};
+
+/**
+ * Reads the machine: `{ load, cores, memFree }`. With DASH_LOAD_FILE (a test hook) the JSON of that file,
+ * read on each call; a file that cannot be read gives an unknown load, so the gate holds.
+ * Else the 1-minute load average, the CPU count and the free memory of `memory_pressure -Q` (macOS only, else null).
+ */
+const machineNow = async () => {
+  const f = process.env.DASH_LOAD_FILE;
+  if (f) {
+    try {
+      const o = JSON.parse(readFileSync(f, 'utf8'));
+      return { load: Number(o.load), cores: Math.max(1, Number(o.cores) || 1), memFree: typeof o.memFree === 'number' ? o.memFree : null };
+    } catch { return { load: Infinity, cores: 1, memFree: null }; }
+  }
+  const memFree = process.platform !== 'darwin' ? null : await new Promise((resolve) =>
+    execFile('memory_pressure', ['-Q'], { timeout: 5000 }, (err, stdout) => resolve(err ? null : parseMemoryFree(stdout))));
+  return { load: os.loadavg()[0], cores: Math.max(1, os.cpus().length), memFree };
+};
+/**
+ * Counts the runs of all `projects`: the running plans, the live runs of plans already moved to done/,
+ * and the starts marked in the launch line in the last PENDING_MS that no plan row shows yet.
+ * Puts the rows of each project in `rowsBy` (project name -> rows of listPlans()).
+ * Cost: one listPlans() per project (one pgrep per plan). It runs only while the line is not empty,
+ * at a watcher start, and on GET /api/launch-gate.
+ */
+const globalRunning = async (projects, rowsBy) => {
+  let n = 0;
+  for (const p of projects) {
+    const rows = await listPlans(p);
+    rowsBy.set(p.name, rows);
+    // a live process counts for as long as it runs; a "running" report with no process (a run that died with
+    // its launcher, for example in a reboot) holds its place only CRASH_FREE_MS after its last write, not STALE_RUN_MS
+    n += runningCount(rows.filter((x) => !x.archived), Date.now(), CRASH_FREE_MS);
+    for (const r of rows) {
+      if (!r.archived) continue;
+      if (p.hasPipeline ? r.worktree && await pipelineLive(p, r.slug) : genericRunInfo(p, r.slug).live) n++;
+    }
+  }
+  // a start marked in the line (D9) that its plan does not show yet: a launcher still in its preflight after a
+  // server stop. It counts for PENDING_MS only, so a mark of a launch that died cannot hold the gate for ever.
+  let line = [];
+  try { line = readQueue(); } catch {}
+  for (const it of line) {
+    if (it.startedAt == null || Date.now() - it.startedAt >= PENDING_MS) continue;
+    const row = (rowsBy.get(it.project) || []).find((r) => r.slug === it.slug && !r.archived);
+    if (!row || (runningCount([row], Date.now(), STALE_RUN_MS) === 0 && !row.worktree)) n++;
+  }
+  return n;
+};
+// the result of the last gate check in this server, for the reason in a queued row
+let lastGate = null;
+/**
+ * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, memFree, lastStartAt, rowsBy }`.
+ * `lastStartAt` is read first, so a start in any server during the awaits shows as a changed value later.
+ */
+const gateNow = async (projects) => {
+  const lastStartAt = loadLast();
+  const rowsBy = new Map();
+  const running = await globalRunning(projects, rowsBy);
+  const m = await machineNow();
+  const maxRuns = loadGate();
+  const g = gateCheck({ running, maxRuns, ...m, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: GAP_MS, now: Date.now() });
+  lastGate = { ...g, running, maxRuns, ...m, lastStartAt };
+  return { ...lastGate, rowsBy };
+};
+// One start at a time in this server: the queue timer and the watcher's step 6 run their checks and their start in it (D8).
+let startChain = Promise.resolve();
+/** Runs `fn` after every earlier `fn` ended, and returns its result. */
+const withStartLock = (fn) => {
+  const r = startChain.then(() => fn());
+  startChain = r.catch(() => {});
+  return r;
+};
+// a launcher (auto-pipeline.sh) for the plan still runs, for example in its preflight after a server stop
+const launcherAlive = (slug) => new Promise((resolve) =>
+  execFile('pgrep', ['-f', `[a]uto-pipeline\\.sh .*${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.md`], (err) => resolve(!err)));
+const queueDrop = (item, reason, trace) => {
+  if (!removeItem(item.project, item.slug, item.id)) return;
+  console.log(`launch queue: removed ${item.project}/${item.slug}: ${reason}`);
+  // a marked item that has a run or a worktree now did start: no "didn't start" for it (D9)
+  // a launch that is starting now (a resume) keeps its own state
+  if (trace && item.startedAt == null && launches.get(item.project + '/' + item.slug)?.state !== 'starting')
+    launches.set(item.project + '/' + item.slug, { state: 'failed', at: Date.now(), output: 'removed from the launch line: ' + reason });
+};
+/** Gives the reason why a plan in line can never start (its project, pipeline or plan file is gone), or null. */
+const lineGone = (projects, item) => {
+  const proj = projects.find((p) => p.name === item.project);
+  return !proj ? 'no project' : !proj.hasPipeline ? 'no pipeline'
+    : !existsSync(path.join(proj.plansDir, item.slug + '.md')) ? 'no plan file' : null;
+};
+/**
+ * Starts at most one plan from the line (D6, D11): the first item that can start, when the gate is open.
+ * Items that can never start are removed; items that must wait keep their place. Returns the key of the started plan, or null.
+ * Runs inside withStartLock(). From the last check to the launch there is no await (D8).
+ */
+const startFromLine = async (projects) => {
+  // a plan whose project, pipeline or plan file is gone leaves the line also while the gate is closed,
+  // so it does not hold a "#n" place for as long as the computer is busy
+  const q = [];
+  for (const item of readQueue()) {
+    const gone = lineGone(projects, item);
+    if (gone) queueDrop(item, gone, false); else q.push(item);
+  }
+  if (!q.length) return null;
+  const gate = await gateNow(projects);
+  if (!gate.open) {
+    // only the gap holds the gate: check again when the gap ends. The gap and the queue timer are both 30 s,
+    // so without this a check that comes some ms early would let the next start wait a second interval.
+    const now = Date.now(), rest = GAP_MS - (now - gate.lastStartAt);
+    if (rest > 0 && rest <= GAP_MS && gateCheck({ ...gate, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: 0, now }).open)
+      setTimeout(queueTick, rest + 100).unref();
+    return null;
+  }
+  const alive = new Map();
+  for (const it of q) {
+    if (it.startedAt != null && Date.now() - it.startedAt >= PENDING_MS && !alive.has(it.slug))
+      alive.set(it.slug, await launcherAlive(it.slug));
+  }
+  for (const item of q) {
+    const key = item.project + '/' + item.slug;
+    const proj = projects.find((p) => p.name === item.project);
+    const gone = lineGone(projects, item);
+    if (gone) { queueDrop(item, gone, false); continue; }
+    const row = (gate.rowsBy.get(proj.name) || []).find((r) => r.slug === item.slug && !r.archived) || null;
+    const p = row && { ...row, running: runningCount([row], Date.now(), STALE_RUN_MS) === 1 };
+    const ch = chats.get(key);
+    const act = itemAction(item, p, ch && { busy: ch.busy, bg: ch.bg.size, waits: ch.waits.size }, Date.now(), PENDING_MS, alive.get(item.slug) || false);
+    if (act === 'drop') { queueDrop(item, dropReason(p), true); continue; }
+    if (act === 'wait') continue;
+    if (act === 'retry') {
+      const cur = readItem(item.project, item.slug);
+      if (cur && cur.id === item.id) { const { startedAt, ...rest } = cur; writeJsonFile(itemFile(item.project, item.slug), rest); }
+      continue;
+    }
+    // 'start': from here to the launch no await, so no request and no other check can start the plan in between
+    fence();
+    const cur = readItem(item.project, item.slug);
+    if (!cur || cur.id !== item.id || cur.startedAt != null) return null;   // removed, replaced or marked during the awaits
+    if (loadLast() !== gate.lastStartAt) return null;                        // a start in any server during the awaits
+    if (launches.get(key)?.state === 'starting') continue;                   // a resume of this plan runs now
+    if (!existsSync(path.join(proj.plansDir, item.slug + '.md'))) return null;
+    const c2 = chats.get(key);
+    if (existsSync(worktreeOf(proj, item.slug)) || loadMeta(proj)[item.slug]?.status === 'proposed'
+      || (c2 && (c2.busy || c2.bg.size || c2.waits.size))) return null;      // the next check drops or waits for it
+    writeJsonFile(itemFile(item.project, item.slug), { ...cur, startedAt: Date.now() });
+    noteStart();
+    try { launchPipeline(proj, [{ slug: item.slug, mode: cur.mode }]); }
+    catch (e) {
+      writeJsonFile(itemFile(item.project, item.slug), cur);
+      console.log(`launch queue: ${key} did not launch: ${redact(e.message || e)}`);
+      return null;
+    }
+    removeItem(item.project, item.slug, cur.id);
+    invalidateState();
+    return key;
+  }
+  return null;
+};
+let queueing = false, queueAgain = false;
+/**
+ * One check of the launch line. Only the server that holds watcher.lock starts plans (D2).
+ * A call during a check runs one more check after it, so a ▶ Launch during a check is not lost until the next interval.
+ */
+const queueTick = async () => {
+  if (!queueOn()) return;
+  if (queueing) { queueAgain = true; return; }
+  queueing = true;
+  try {
+    if (!holdsLock() && !takeLock()) return;
+    await withStartLock(() => startFromLine(allProjects()));
+  } catch (e) {
+    console.log(e === LOST_LOCK ? 'launch queue: lost the lock, check stopped' : `launch queue: ${redact(e.message || e)}`);
+  } finally {
+    queueing = false;
+    if (queueAgain) { queueAgain = false; setTimeout(queueTick, 0).unref(); }
+  }
+};
+// the `launch` of a plan in line, for /api/state: its place across all projects and the reason it waits:
+// its own busy chat first (the check skips the plan then, also with an open gate), else the reason of the last check
+const queuedLaunch = (queue, key) => {
+  const i = queue.findIndex((q) => q.project + '/' + q.slug === key);
+  if (i < 0) return null;
+  const ch = chats.get(key);
+  const reason = ch && (ch.busy || ch.bg.size || ch.waits.size) ? 'waits for its chat'
+    : lastGate && !lastGate.open ? lastGate.reason : null;
+  return { state: 'queued', at: queue[i].at, position: i + 1, reason };
 };
 // what /api/state shows for a plan's `Waits for:` lines: the last tick's result, or "not met yet"
 const planWaits = (key, content) => {
@@ -4708,6 +5034,22 @@ const server = http.createServer(async (req, res) => {
       const runs = await Promise.all(all.map(runLanes));
       return json(res, 200, { projects: all.map((p, i) => ({ name: p.name, ...runs[i] })) });
     }
+    // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue")
+    if (url.pathname === '/api/launch-gate' && req.method === 'GET') {
+      try {
+        const on = queueOn();
+        let gate = null;
+        if (on) {
+          const g = await gateNow(allProjects());
+          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
+        }
+        const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
+        return json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: GAP_MS, gate, items });
+      } catch (e) {
+        console.log('launch queue: ' + redact(e.message || e));
+        return json(res, 500, { error: 'launch queue error' });
+      }
+    }
     if (url.pathname === '/api/registry' && req.method === 'GET')
       return json(res, 200, loadRegistry().map((e) => ({
         ...e, _hasPipeline: resolveProject(e).hasPipeline,
@@ -4829,8 +5171,43 @@ const server = http.createServer(async (req, res) => {
         if (!proj || !proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
         if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => safeName(i.slug)))
           return json(res, 400, { error: 'no valid plans' });
-        launchPipeline(proj, b.items);
+        // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
+        if (!queueOn()) { noteStart(); launchPipeline(proj, b.items); return json(res, 200, { ok: true }); }
+        // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
+        try {
+          // each item after the newest one in line and after the one before it: the batch keeps its order (D14)
+          let last = readQueue().reduce((m, q) => Math.max(m, Date.parse(q.at)), 0);
+          for (const it of b.items) {
+            const key = proj.name + '/' + it.slug;
+            if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
+            last = Math.max(last + 1, Date.now());
+            writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
+          }
+        } catch (e) {
+          console.log('launch queue: ' + redact(e.message || e));
+          return json(res, 500, { error: 'launch queue error' });
+        }
+        queueTick();
         return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/launch-gate') {
+        const n = b.maxRuns;
+        if (!Number.isInteger(n) || n < 1 || n > 50) return json(res, 400, { error: 'maxRuns must be 1 to 50' });
+        try { saveGate(n); } catch (e) {
+          console.log('launch queue: ' + redact(e.message || e));
+          return json(res, 500, { error: 'launch queue error' });
+        }
+        return json(res, 200, { ok: true, maxRuns: n });
+      }
+      if (url.pathname === '/api/unqueue') {
+        if (!proj || !safeName(b.slug)) return json(res, 400, { error: 'bad request' });
+        if (!queueOn()) return json(res, 409, { error: 'the launch queue is off' });
+        let removed;
+        try { removed = removeItem(proj.name, b.slug); } catch (e) {
+          console.log('launch queue: ' + redact(e.message || e));
+          return json(res, 500, { error: 'launch queue error' });
+        }
+        return json(res, 200, { ok: true, removed });
       }
       if (url.pathname === '/api/bootstrap-upgrade') {
         if (!proj) return json(res, 400, { error: 'unknown project' });
@@ -4929,6 +5306,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/resume') {
         if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
+        // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
+        noteStart();
         runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug]);
         return json(res, 200, { ok: true });
       }

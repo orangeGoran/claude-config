@@ -698,7 +698,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
   assert.match(page, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
-  assert.match(page, /const savedRows = JSON\.stringify\(rows\);\s*settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows;/);
+  // the launch queue's "Runs at the same time" field counts as an edit too
+  assert.match(page, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved;/);
   assert.match(page, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
@@ -3630,11 +3631,12 @@ test('the page: a tab shows a readable title and a status word', () => {
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [pick(/^function tabStatus\(p\) \{[\s\S]*?\n\}$/m), pick(/^const tabTitle = .*$/m)].join('\n');
   const answered = new Set(['acme/b']);
-  const { tabStatus, tabTitle } = new Function('starting', 'notStarted', 'outOf', 'chatAnswered', body + '\nreturn { tabStatus, tabTitle };')(
-    (p) => !!p.starting, (p) => !!p.failedLaunch, (p) => (p.run ? p.run.outcome : null), answered);
+  const { tabStatus, tabTitle } = new Function('starting', 'inLine', 'notStarted', 'outOf', 'chatAnswered', body + '\nreturn { tabStatus, tabTitle };')(
+    (p) => !!p.starting, (p) => !!p.inLine, (p) => !!p.failedLaunch, (p) => (p.run ? p.run.outcome : null), answered);
   const word = (p) => tabStatus({ key: 'acme/a', ...p })[1];
   assert.equal(word({ chatWaits: 1, live: true }), 'asks you', 'a question beats a live run');
   assert.equal(word({ chatting: true }), 'working');
+  assert.equal(word({ inLine: true }), 'working', 'a plan in the launch line counts as working, as a starting one does');
   assert.equal(word({ run: { outcome: 'running' } }), 'working');
   assert.equal(word({ failedLaunch: true }), 'failed');
   assert.equal(word({ run: { outcome: 'needs-you' } }), 'your turn');
@@ -3645,6 +3647,23 @@ test('the page: a tab shows a readable title and a status word', () => {
   assert.equal(word({ kind: 'wt', agent: 'idle' }), 'idle');
   assert.equal(tabTitle({ title: 'Contracts: cancelled D3 state', slug: '20261123-120428-contracts' }), 'Contracts: cancelled D3 state');
   assert.equal(tabTitle({ title: '20261123-120428-contracts', slug: '20261123-120428-contracts' }), 'contracts', 'no title: the slug without its date');
+});
+
+test('the page: the run strip shows starting plans first, then the plans in the launch line by their place', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = [pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const launching = .*$/m)].join('\n');
+  const starting = (p) => p.launch && p.launch.state === 'starting';
+  const inLine = (p) => p.launch && p.launch.state === 'queued';
+  const inPick = [
+    { key: 'demo/one', launch: { state: 'queued', position: 1 } },
+    { key: 'demo/three', launch: { state: 'queued', position: 3 } },
+    { key: 'demo/idle', launch: null },
+    { key: 'demo/two', launch: { state: 'queued', position: 2 } },
+    { key: 'demo/go', launch: { state: 'starting' } },
+  ];
+  const launching = new Function('starting', 'inLine', 'inPick', body + '\nreturn launching;')(starting, inLine, inPick);
+  assert.deepEqual(launching.map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
 });
 
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {
