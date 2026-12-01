@@ -6,16 +6,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // readAccounts() reads the store, so point it at an empty temp folder before the import
 const store = mkdtempSync(path.join(os.tmpdir(), 'qa-profile-test-'));
 process.env.QA_HOME = store;
-const { missing, evidenceMode, readProject } = await import('../skills/browser-usability-test/scripts/profile.mjs');
+const { missing, evidenceMode, readProject, listFlows } = await import('../skills/browser-usability-test/scripts/profile.mjs');
 test.after(() => rmSync(store, { recursive: true, force: true }));
 
 const SKILL = fileURLToPath(new URL('../skills/browser-usability-test/', import.meta.url));
@@ -123,6 +123,85 @@ test('resolve prints the evidence mode, "ask" without the field and "auto" with 
   r = runProfile(['resolve'], { QA_PROJECT: 'shop-auto' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).evidence, 'auto');
+});
+
+// ── flow library ─────────────────────────────────────────────────────────────
+
+const flowsPath = path.join(store, 'shop-flows', 'flows');
+
+test('listFlows: no flows/ folder gives no index and no scripts', () => {
+  const r = listFlows('shop-flows-none');
+  assert.equal(r.index, null);
+  assert.deepEqual(r.scripts, []);
+  assert.equal(r.error, undefined);
+});
+
+test('listFlows: a folder that cannot be read gives no scripts and an error code, and throws nothing', {
+  skip: process.getuid?.() === 0 && 'root can read every folder',
+}, () => {
+  const dir = path.join(store, 'shop-flows-locked', 'flows');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'a.mjs'), '// a\n');
+  chmodSync(dir, 0o000);
+  try {
+    const r = listFlows('shop-flows-locked');
+    assert.deepEqual(r.scripts, []);
+    assert.equal(r.index, null);
+    assert.equal(r.error, 'EACCES');
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+/** Makes the made-up flow library of shop-flows (files, a folder, a good and a broken symlink). */
+function writeFlows() {
+  rmSync(flowsPath, { recursive: true, force: true });
+  mkdirSync(path.join(flowsPath, 'old.mjs'), { recursive: true });
+  writeFileSync(path.join(flowsPath, 'INDEX.md'), '# flows\n- seed-order.mjs — makes one paid order\n');
+  writeFileSync(path.join(flowsPath, 'seed-order.mjs'), '// makes one paid order\nexport {};\n');
+  writeFileSync(path.join(flowsPath, 'plain.mjs'), 'import x from "y";\n');
+  writeFileSync(path.join(flowsPath, 'notes.txt'), 'not a script\n');
+  symlinkSync('seed-order.mjs', path.join(flowsPath, 'linked.mjs'));
+  symlinkSync('missing-target.mjs', path.join(flowsPath, 'gone.mjs'));
+}
+
+const expectedFlows = () => ({
+  dir: flowsPath,
+  index: path.join(flowsPath, 'INDEX.md'),
+  scripts: [
+    { file: 'linked.mjs', path: path.join(flowsPath, 'linked.mjs'), about: 'makes one paid order' },
+    { file: 'plain.mjs', path: path.join(flowsPath, 'plain.mjs'), about: '' },
+    { file: 'seed-order.mjs', path: path.join(flowsPath, 'seed-order.mjs'), about: 'makes one paid order' },
+  ],
+});
+
+test('listFlows: lists .mjs files and symlinks to files, sorted, with the first comment line; skips other files, folders and broken links', () => {
+  writeFlows();
+  assert.deepEqual(listFlows('shop-flows'), expectedFlows());
+});
+
+test('resolve prints the flow library under "flows"', needsAjv, () => {
+  writeProfile('shop-flows', { app: { url: 'http://localhost:5173' } });
+  writeFlows();
+  const r = runProfile(['resolve'], { QA_PROJECT: 'shop-flows' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).flows, expectedFlows());
+});
+
+// lib.mjs loads the profile and Playwright when imported, so this case needs the skill's packages.
+const hasPlaywright = (() => { try { return Boolean(skillRequire.resolve('playwright-core')); } catch { return false; } })();
+const needsPackages = { skip: !(hasAjv && hasPlaywright) && 'the skill\'s packages are not installed' };
+
+test('lib.mjs still exports the log helpers that run scripts import', needsPackages, () => {
+  writeProfile('shop-lib', { app: { url: 'http://localhost:5173' } });
+  const lib = path.join(SKILL, 'scripts', 'lib.mjs');
+  const code = `const m = await import(${JSON.stringify(pathToFileURL(lib).href)});` +
+    `console.log(JSON.stringify(['collectLog','newLog','markStep','settleLog','summarizeLog','logLine'].map((k) => typeof m[k])));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8', cwd: store, env: { ...process.env, QA_HOME: store, QA_PROJECT: 'shop-lib', QA_DIR: path.join(store, 'qa-dir') },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), Array(6).fill('function'));
 });
 
 test('the skill docs name no real project profile: every projects/<name>/ path is the <project> placeholder', () => {

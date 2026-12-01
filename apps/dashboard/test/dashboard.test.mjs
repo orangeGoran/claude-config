@@ -187,7 +187,8 @@ const start = async () => {
   throw new Error('server never came up: ' + err);
 };
 const stop = async (child) => {
-  if (!child || child.exitCode != null) return;
+  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
@@ -1591,6 +1592,33 @@ test('a new step refreshes the log, so a queued message the agent has read moves
   assert.match(afterStep(), /event: history/);
   const until = Date.now() + 5000;
   while (Date.now() < until && (await (await get('/api/chat?' + q)).json()).busy) await sleep(100);
+});
+
+test('an open chat gets a history event when another program writes its transcript', async () => {
+  const q = 'project=demo&slug=demo-plan';
+  await sleep(1500);   // the last turn's own late history events are over
+  const { session, busy } = await (await get('/api/chat?' + q)).json();
+  assert.equal(busy, false);
+  const file = path.join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), session + '.jsonl');
+  const ctl = new AbortController();
+  const ev = await fetch(`http://127.0.0.1:${port}/api/chat/events?${q}`, { signal: ctl.signal });
+  let text = '';
+  const read = (async () => { for await (const c of ev.body) text += Buffer.from(c).toString(); })().catch(() => {});
+  // no change: the check sends nothing
+  await sleep(2500);
+  const quiet = text;
+  assert.doesNotMatch(quiet, /event: history/, 'no history event without a change');
+  // a VS Code copy or a terminal session writes the transcript
+  appendFileSync(file, JSON.stringify({ type: 'user', message: { content: 'typed in VS Code' }, timestamp: new Date().toISOString() }) + '\n');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !text.slice(quiet.length).includes('event: history')) await sleep(50);
+  ctl.abort();
+  await read;
+  const after = text.slice(quiet.length);
+  assert.match(after, /event: history/);
+  assert.match(after, /event: state/, 'the header and tabs get the new state too');
+  const h = await (await get('/api/chat/history?' + q)).json();
+  assert.ok(h.items.some((it) => it.text === 'typed in VS Code'));
 });
 
 test("the chat shows a subagent's report as one folded row, whichever way it arrived", async () => {
@@ -3462,6 +3490,13 @@ test('the page: the upgrade chip shows the run state, and only an open PR for th
   assert.ok(!/data-bsupgrade/.test(upgradeChip('acme', sp({ state: 'running' }))), 'a live run has no click');
   const open = upgradeChip('acme', sp(pr()));
   assert.match(open, /href="https:\/\/github\.com\/o\/r\/pull\/41"[^>]*>upgrade PR #41</);
+  // with a chat of the same run, the chip opens that chat (its PR view and the Claude session), not GitHub
+  const up = { slug: 'bootstrap-upgrade-abc', hash: 'abc' };
+  const withChat = upgradeChip('acme', { ...sp(pr()), upgradeChat: up });
+  assert.match(withChat, /data-upchat="acme\/bootstrap-upgrade-abc"[^>]*>upgrade PR #41</);
+  assert.ok(!/href=/.test(withChat), 'no GitHub link when the chat exists');
+  for (const other of [{ ...up, archived: true }, { ...up, hash: 'old' }])
+    assert.match(upgradeChip('acme', { ...sp(pr()), upgradeChat: other }), /href="https:\/\/github\.com\/o\/r\/pull\/41"/, JSON.stringify(other));
   for (const other of [pr({ prState: 'CLOSED' }), pr({ hash: 'old' }), pr({ hash: 'old', prState: 'MERGED' })])
     assert.match(upgradeChip('acme', sp(other)), />bootstrap update ▶</, JSON.stringify(other));
   // merged on GitHub but not pulled yet: no click, a run would fail at the answers check

@@ -6,7 +6,7 @@
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import {
@@ -15,6 +15,15 @@ import {
   pickAccount,
   requireProject,
 } from "./profile.mjs";
+import {
+  logLine,
+  makeCollector,
+  markStep,
+  newLog,
+  saveRunLog,
+  settleLog,
+  summarizeLog,
+} from "./log-summary.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_DIR = resolve(HERE, "..");
@@ -107,103 +116,13 @@ export function creds() {
 /**
  * Records console errors/warnings, page errors, failed requests, HTTP >= 400 and
  * a count of every API request (for duplicate detection). Known noise is kept
- * separately so the report can say it was seen and ignored.
+ * separately so the report can say it was seen and ignored. Each entry names its
+ * step; close() of launch() saves the redacted summary and prints the count line.
+ * The logic is in log-summary.mjs. A script that calls summarizeLog() itself awaits
+ * settleLog(log) first, so each HTTP entry has its body.
  */
-export function collectLog(page, log = newLog()) {
-  page.on("console", (msg) => {
-    const type = msg.type();
-    if (type !== "error" && type !== "warning") return;
-    const entry = { type, text: msg.text().slice(0, 500), url: page.url() };
-    (isNoise("console", entry) ? log.noise : log.console).push(entry);
-  });
-  page.on("pageerror", (err) =>
-    log.pageErrors.push({
-      text: String(err.message ?? err).slice(0, 500),
-      url: page.url(),
-    }),
-  );
-  page.on("requestfailed", (req) => {
-    const failure = req.failure()?.errorText ?? "failed";
-    // Aborted SSE/fetches on navigation are normal.
-    if (failure.includes("ERR_ABORTED")) return;
-    log.failed.push({ method: req.method(), url: req.url(), failure });
-  });
-  page.on("request", (req) => {
-    if (!req.url().startsWith(API_URL)) return;
-    const key = `${req.method()} ${req.url().replace(API_URL, "")}`;
-    const bucket = (log.requests[log.segment] ??= {});
-    bucket[key] = (bucket[key] ?? 0) + 1;
-  });
-  page.on("response", async (res) => {
-    if (res.status() < 400) return;
-    const entry = {
-      status: res.status(),
-      method: res.request().method(),
-      url: res.url(),
-      body: "",
-    };
-    try {
-      entry.body = (await res.text()).slice(0, 300);
-    } catch {
-      /* body not available (redirect, aborted) */
-    }
-    if (entry.status === 429 && throttleRe?.test(entry.url))
-      log.throttled.push(entry);
-    (isNoise("http", entry) ? log.noise : log.http).push(entry);
-  });
-  return log;
-}
-
-export function newLog() {
-  return {
-    console: [],
-    pageErrors: [],
-    failed: [],
-    http: [],
-    noise: [],
-    throttled: [],
-    requests: {},
-    segment: "load",
-  };
-}
-
-/**
- * Starts a new segment of the request count, so duplicates are reported per user
- * action ("filter by status") instead of across the whole run. step() calls it.
- */
-export function markStep(log, name) {
-  log.segment = name;
-}
-
-/**
- * Compact summary for the report. `duplicates` lists API calls made more than
- * once within one step. `throttled` non-empty means auth hit its rate limit and
- * evidence gathered after that point is not trustworthy (blank pages).
- */
-export function summarizeLog(log) {
-  const duplicates = Object.entries(log.requests)
-    .flatMap(([segment, keys]) =>
-      Object.entries(keys)
-        .filter(([, n]) => n > 1)
-        .map(([key, n]) => ({ segment, key, n })),
-    )
-    .sort((a, b) => b.n - a.n);
-  if (log.throttled.length) {
-    console.error(
-      `!! ${log.throttled.length} auth request(s) got 429 — results after that point are unreliable. Pause 60 s before the next script.`,
-    );
-  }
-  return {
-    throttled: log.throttled,
-    consoleErrors: log.console.filter((e) => e.type === "error"),
-    consoleWarnings: log.console.filter((e) => e.type === "warning"),
-    pageErrors: log.pageErrors,
-    failedRequests: log.failed,
-    httpErrors: log.http,
-    duplicates,
-    ignoredNoise: log.noise.length,
-  };
-}
+export const collectLog = makeCollector({ isNoise, apiUrl: API_URL, throttleRe });
+export { newLog, markStep, settleLog, summarizeLog, logLine };
 
 // ── browser ──────────────────────────────────────────────────────────────────
 
@@ -284,20 +203,51 @@ export async function launch({
   const page = await context.newPage();
   const log = collectLog(page);
 
-  await page.goto(APP_URL + path);
-  const restored = await waitForSession(page, () => token, log);
-  if (log.throttled.length) {
-    await browser.close();
-    throw new Error(
-      `${log.throttled[0].method} ${log.throttled[0].url} returned 429 (rate limit). Wait 60 s and run again; do not fall back to a UI login.`,
-    );
+  // A failed sign-in closes the browser, so a script that catches the error
+  // leaves no Chromium behind.
+  try {
+    await page.goto(APP_URL + path);
+    const restored = await waitForSession(page, () => token, log);
+    if (log.throttled.length) {
+      throw new Error(
+        `${log.throttled[0].method} ${log.throttled[0].url} returned 429 (rate limit). Wait 60 s and run again; do not fall back to a UI login.`,
+      );
+    }
+    if (!restored) {
+      await uiLogin(page);
+      if (!new URL(page.url()).pathname.startsWith(path.split("?")[0]))
+        await page.goto(APP_URL + path);
+    }
+    await context.storageState({ path: STATE_FILE });
+  } catch (err) {
+    await browser.close().catch(() => {});
+    throw err;
   }
-  if (!restored) {
-    await uiLogin(page);
-    if (!new URL(page.url()).pathname.startsWith(path.split("?")[0]))
-      await page.goto(APP_URL + path);
-  }
-  await context.storageState({ path: STATE_FILE });
+
+  // close() runs once: a second call gets the promise of the first.
+  let closing = null;
+  const close = async () => {
+    await context.storageState({ path: STATE_FILE }).catch(() => {});
+    try {
+      const unreadBodies = await settleLog(log);
+      const s = summarizeLog(log, { warn: false, unreadBodies });
+      const file = saveRunLog(OUT_DIR, s, {
+        script: basename(process.argv[1] ?? "", ".mjs"),
+      });
+      console.error(logLine(s) + (file ? ` → ${file}` : " (not saved)"));
+    } catch (err) {
+      console.error(`log: not saved (${String(err?.message ?? err)})`);
+    }
+    try {
+      if (token)
+        writeFileSync(
+          TOKEN_FILE,
+          JSON.stringify({ token, savedAt: Date.now() }),
+        );
+    } finally {
+      await browser.close();
+    }
+  };
 
   return {
     browser,
@@ -305,15 +255,7 @@ export async function launch({
     page,
     log,
     token: () => token,
-    close: async () => {
-      await context.storageState({ path: STATE_FILE }).catch(() => {});
-      if (token)
-        writeFileSync(
-          TOKEN_FILE,
-          JSON.stringify({ token, savedAt: Date.now() }),
-        );
-      await browser.close();
-    },
+    close: () => (closing ??= close()),
   };
 }
 
