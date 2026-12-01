@@ -154,7 +154,7 @@ Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboar
 
 A plan starts only when all four checks pass (the launch gate):
 
-- fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. A live run of a plan that is in `done/` counts too.
+- fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its process is live, when it is starting, or when its report says it is running and changed in the last minute. So a run that died together with its launcher (for example in a reboot) gives its place to the next plan after 1 minute. A live run of a plan that is in `done/` counts too, and so does a Claude session that works in a plan's worktree from a terminal. The chat panel of the dashboard does not count.
 - the 1-minute CPU load is below the number of CPU cores.
 - more than 20 % of the memory is free (`memory_pressure -Q`). A computer without `memory_pressure` (not macOS) has no memory check.
 - the last start was at least 30 s ago.
@@ -163,8 +163,8 @@ Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts
 
 - The row and the board card show `🚦 in line #n`; hover the chip to see why the plan waits. `#n` counts the plans of all projects, also those the project picker hides: the line is one for the computer. The board shows a plan in line under Running.
 - **✕ Remove from line** in the plan view takes the plan out.
-- The line starts the plans in the order you launched them. A plan that cannot start now (its chat works, has background tasks, or asks you for a permission) keeps its place and the next one starts.
-- A plan that can never start leaves the line at the next check that finds the gate open. A plan that is proposed, has a live run, a running report or a worktree shows "⚠ didn't start" with the reason in its row. A plan with no plan file (archived or deleted) or no project leaves the line with no message.
+- The line starts the plans in the order you launched them. A plan that cannot start now (its chat works, has background tasks, or asks you for a permission) keeps its place, its row says "waits for its chat", and the next one starts.
+- A plan with no plan file (moved to `done/` or deleted) or no project leaves the line at the next check, with no message, also while the gate is closed. Any other plan that can never start leaves the line at the next check that finds the gate open: a plan that is proposed, has a live run, a running report or a worktree shows "⚠ didn't start" with the reason in its row.
 - ⟳ Resume and the launchers of generic projects start at once, but their runs count, and the next start from the line waits 30 s after them.
 - A `Waits for:` start and the line use the same gate; the first check that finds the gate open starts its plan. A plan in the line is started only from the line, also when its `Waits for:` lines become true.
 - The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
@@ -437,7 +437,7 @@ A `Waits for:` line is the owner's "go": when all its conditions are true, the d
 
 The dashboard does not start a plan by itself when:
 
-- the launch gate is closed (see [Launch queue](#launch-queue)): too many runs on the computer, high CPU load, low memory, or a start in the last 30 s. A plan runs when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. The plan starts at a later check.
+- the launch gate is closed (see [Launch queue](#launch-queue)): too many runs on the computer, high CPU load, low memory, or a start in the last 30 s. The runs are counted as in the launch queue. The plan starts at a later check.
 - the plan is in the launch line. The line starts it, not the watcher.
 - the plan's chat is working, or it asks you for a permission. The start comes when the chat stops.
 - its status is `parked` or `proposed`.

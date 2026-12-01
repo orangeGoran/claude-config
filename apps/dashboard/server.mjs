@@ -2439,7 +2439,8 @@ const queueOn = () => WATCH_MS > 0 && QUEUE_MS > 0;
 const STALE_RUN_MS = 30 * 60 * 1000;       // a "running" report older than this and no process: a dead run
 const WATCH_LOCK = path.join(CENTRAL, 'watcher.lock');
 const EVENTS_KEPT = 5000;
-const PENDING_MS = 10 * 60 * 1000;         // an auto-start that shows no run after this has failed
+const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
+const PENDING_MS = 10 * 60 * 1000;        // an auto-start that shows no run after this has failed
 const BUTTON_MARK_MS = 60 * 60 * 1000;
 // PR_JQ plus the times the watcher compares
 const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', createdAt: .created_at, closedAt: .closed_at, updatedAt: .updated_at}]');
@@ -3150,7 +3151,9 @@ const globalRunning = async (projects, rowsBy) => {
   for (const p of projects) {
     const rows = await listPlans(p);
     rowsBy.set(p.name, rows);
-    n += runningCount(rows.filter((x) => !x.archived), Date.now(), STALE_RUN_MS);
+    // a live process counts for as long as it runs; a "running" report with no process (a run that died with
+    // its launcher, for example in a reboot) holds its place only CRASH_FREE_MS after its last write, not STALE_RUN_MS
+    n += runningCount(rows.filter((x) => !x.archived), Date.now(), CRASH_FREE_MS);
     for (const r of rows) {
       if (!r.archived) continue;
       if (p.hasPipeline ? r.worktree && await pipelineLive(p, r.slug) : genericRunInfo(p, r.slug).live) n++;
@@ -3202,13 +3205,25 @@ const queueDrop = (item, reason, trace) => {
   if (trace && item.startedAt == null && launches.get(item.project + '/' + item.slug)?.state !== 'starting')
     launches.set(item.project + '/' + item.slug, { state: 'failed', at: Date.now(), output: 'removed from the launch line: ' + reason });
 };
+/** Gives the reason why a plan in line can never start (its project, pipeline or plan file is gone), or null. */
+const lineGone = (projects, item) => {
+  const proj = projects.find((p) => p.name === item.project);
+  return !proj ? 'no project' : !proj.hasPipeline ? 'no pipeline'
+    : !existsSync(path.join(proj.plansDir, item.slug + '.md')) ? 'no plan file' : null;
+};
 /**
  * Starts at most one plan from the line (D6, D11): the first item that can start, when the gate is open.
  * Items that can never start are removed; items that must wait keep their place. Returns the key of the started plan, or null.
  * Runs inside withStartLock(). From the last check to the launch there is no await (D8).
  */
 const startFromLine = async (projects) => {
-  const q = readQueue();
+  // a plan whose project, pipeline or plan file is gone leaves the line also while the gate is closed,
+  // so it does not hold a "#n" place for as long as the computer is busy
+  const q = [];
+  for (const item of readQueue()) {
+    const gone = lineGone(projects, item);
+    if (gone) queueDrop(item, gone, false); else q.push(item);
+  }
   if (!q.length) return null;
   const gate = await gateNow(projects);
   if (!gate.open) {
@@ -3227,8 +3242,7 @@ const startFromLine = async (projects) => {
   for (const item of q) {
     const key = item.project + '/' + item.slug;
     const proj = projects.find((p) => p.name === item.project);
-    const gone = !proj ? 'no project' : !proj.hasPipeline ? 'no pipeline'
-      : !existsSync(path.join(proj.plansDir, item.slug + '.md')) ? 'no plan file' : null;
+    const gone = lineGone(projects, item);
     if (gone) { queueDrop(item, gone, false); continue; }
     const row = (gate.rowsBy.get(proj.name) || []).find((r) => r.slug === item.slug && !r.archived) || null;
     const p = row && { ...row, running: runningCount([row], Date.now(), STALE_RUN_MS) === 1 };
@@ -3284,11 +3298,15 @@ const queueTick = async () => {
     if (queueAgain) { queueAgain = false; setTimeout(queueTick, 0).unref(); }
   }
 };
-// the `launch` of a plan in line, for /api/state: its place across all projects and the reason of the last check
+// the `launch` of a plan in line, for /api/state: its place across all projects and the reason it waits:
+// its own busy chat first (the check skips the plan then, also with an open gate), else the reason of the last check
 const queuedLaunch = (queue, key) => {
   const i = queue.findIndex((q) => q.project + '/' + q.slug === key);
   if (i < 0) return null;
-  return { state: 'queued', at: queue[i].at, position: i + 1, reason: lastGate && !lastGate.open ? lastGate.reason : null };
+  const ch = chats.get(key);
+  const reason = ch && (ch.busy || ch.bg.size || ch.waits.size) ? 'waits for its chat'
+    : lastGate && !lastGate.open ? lastGate.reason : null;
+  return { state: 'queued', at: queue[i].at, position: i + 1, reason };
 };
 // what /api/state shows for a plan's `Waits for:` lines: the last tick's result, or "not met yet"
 const planWaits = (key, content) => {

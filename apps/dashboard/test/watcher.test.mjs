@@ -1782,6 +1782,21 @@ test('launch queue: a high CPU load and low memory hold the line; a calm machine
   } finally { unregister(['q-load']); await resetGate(); }
 });
 
+test('launch queue: a plan moved to done/ leaves the line while the gate is closed, and the next plan moves up', async () => {
+  const root = makeRepo('q-gone', { plans: queuePlans('first', 'second') });
+  try {
+    register([{ name: 'q-gone', root }]);
+    setLoad(HIGH);
+    await launchIn('q-gone', ['first', 'second']);
+    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/8');
+    mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
+    renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
+    await until(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
+    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/8');
+    assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
+  } finally { unregister(['q-gone']); await resetGate(); }
+});
+
 test('launch queue: the gap between two starts, and a resume closes the gap too', async () => {
   const h2 = path.join(tmp, 'home-gap');
   mkdirSync(path.join(h2, '.claude'), { recursive: true });
@@ -2065,7 +2080,9 @@ test('launch queue: a busy chat holds its plan in line, and the chat is not ende
     await launchIn('q-chat', ['talk']);
     await ticks(3);
     assert.deepEqual(argsOf(root), [], 'no start while the chat works');
-    assert.equal((await launchOf('q-chat', 'talk')).state, 'queued');
+    const held = await launchOf('q-chat', 'talk');
+    assert.equal(held.state, 'queued');
+    assert.equal(held.reason, 'waits for its chat', 'the row says why, also with an open gate');
     assert.equal((await plan('q-chat', 'talk')).chatting, true, 'the chat still works');
     assert.deepEqual(await post('/api/chat/stop', { project: 'q-chat', slug: 'talk' }), { ok: true });
     await until(() => argsOf(root).length === 1, 'the start after the chat');
@@ -2181,6 +2198,24 @@ test('launch queue: a queue error gives a fixed 500 with no path', async () => {
     assert.deepEqual(await r.json(), { error: 'launch queue error' });
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200, 'the state still answers');
   } finally { rmSync(queueDir(), { force: true }); unregister(['q-err']); await resetGate(); }
+});
+
+test('launch queue: a "running" report with no process holds its place one minute, then the next plan takes it', async () => {
+  const root = makeRepo('q-dead', { plans: queuePlans('dead', 'next') });
+  report(root, 'dead', 'RUNNING');
+  try {
+    register([{ name: 'q-dead', root }]);
+    const base = await runningNow();
+    await setCap(base);
+    await launchIn('q-dead', ['next']);
+    await inLineWith('q-dead', 'next', (l) => l.reason === `runs ${base}/${base}`);
+    assert.deepEqual(argsOf(root), [], 'a fresh "running" report still counts');
+    // the run died two minutes ago: its report was not written since, and no process runs it
+    const old = (Date.now() - 2 * 60 * 1000) / 1000;
+    utimesSync(path.join(root, '.plans', 'auto-runs', 'dead.md'), old, old);
+    await until(() => argsOf(root).length === 1, 'the next plan to take the place');
+    assert.deepEqual(argsOf(root), ['--to-pr next.md']);
+  } finally { unregister(['q-dead']); await resetGate(); }
 });
 
 test('launch queue: a resume is not held by a full cap', async () => {
