@@ -1544,6 +1544,8 @@ function chatBind(p) {
   chatLoad('init');
   chatMetaLoad(p);
   c.es = new EventSource('/api/chat/events?' + chatQs(p));
+  // after a reconnect (sleep, dashboard restart) the events of the gap are lost: load the end of the log again
+  c.es.addEventListener('open', () => { if (c.opened && ch === c) chatLoad('new'); c.opened = true; });
   c.es.addEventListener('state', (e) => { if (ch === c) { chatState(JSON.parse(e.data)); localSoon(); } });
   c.es.addEventListener('history', () => { if (ch === c) { chatLoad('new'); localSoon(); } });
   c.es.addEventListener('delta', (e) => {
@@ -1606,6 +1608,8 @@ function paintIdle() {
   E.setAttribute('aria-label', E.title);
 }
 setInterval(paintIdle, 30000);
+// a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
 // "Fix conflicts" in the chat row: shown when the PR's base has commits the PR lacks, or GitHub
 // reports conflicts. It sends /merge-parent <base>: merge the base in, fix, check, push.
 function paintSync() {
@@ -3926,9 +3930,16 @@ function upgradeStripOf(sp) {
 function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'running')
     return '<span class="chip warn" title="the upgrade runs in a worktree (step ' + escA(run.step || '') + ')">upgrading…</span>';
-  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED' && run.prState !== 'MERGED')
+  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED' && run.prState !== 'MERGED') {
+    // the run's chat shows the PR (body, Files tab) beside its Claude session: the chip opens it there;
+    // with no chat for this run, the chip opens the PR on GitHub
+    const up = sp.upgradeChat;
+    if (up && !up.archived && up.hash === run.hash)
+      return '<span class="chip warn x" data-upchat="' + escA(project + '/' + up.slug) + '" title="open the upgrade: its PR and the chat with its Claude session">upgrade PR #' +
+        esc(String(run.pr.number)) + '</span>';
     return '<a class="chip warn x" data-bspr="1" href="' + escA(run.pr.url) + '" target="_blank" rel="noopener" title="open the draft PR of the upgrade">upgrade PR #' +
       esc(String(run.pr.number)) + '</a>';
+  }
   // merged on GitHub, not pulled yet: a new run would fail ("push or pull .claude/bootstrap.json first")
   if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
     return '<span class="chip warn" title="upgrade PR #' + escA(String(run.pr.number)) +

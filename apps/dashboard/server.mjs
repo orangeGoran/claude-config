@@ -94,6 +94,9 @@ Environment
                       e.g. sonnet or claude-opus-5-5
   DASH_WATCH_MS=<n>   how often the event watcher runs, in ms (default 60000;
                       0 turns it off — set it for a test dashboard with the real HOME)
+  DASH_CHAT_CHECK_MS=<n>
+                      how often an open chat checks its transcript for changes made
+                      outside this dashboard, in ms (default 2000; 0 turns it off)
   DASH_STATE_CACHE_MS=<n>
                       how long, from the start of a build, all clients share that
                       /api/state build and its answer, in ms (default 1000; 0 turns
@@ -4362,7 +4365,56 @@ const chatEvents = (req, res, proj, slug) => {
   chatClients.get(key).add(res);
   res.write('event: state\ndata: ' + JSON.stringify(chatState(proj, slug)) + '\n\n');
   const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  chatWatchAdd(key, proj, slug);
   req.on('close', () => { clearInterval(ping); chatClients.get(key)?.delete(res); });
+};
+
+// ---------- chat file check: a transcript that grows without this dashboard's claude ----------
+// A VS Code copy, a terminal session or a chat from before a restart writes the transcript, but only the
+// dashboard's own claude sends `history`. One timer for all open chat streams compares the size and time of each
+// transcript (one stat per chat) and sends `history` and `state` when they change. It finds the transcript again
+// (chatTranscript reads the session folder) only when the folder changes, or every CHAT_FIND_TICKS ticks.
+const CHAT_CHECK_MS = process.env.DASH_CHAT_CHECK_MS == null ? 2000 : +process.env.DASH_CHAT_CHECK_MS;   // 0: off
+const CHAT_FIND_TICKS = 15;
+const chatChecked = new Map();   // plan key -> { proj, slug, file, dir, sig, dirSig, n }
+let chatCheckTimer = null;
+const statSig = (f) => { try { const s = statSync(f); return s.size + ':' + s.mtimeMs; } catch { return ''; } };
+/** Finds the transcript that the chat `w` shows now, and keeps its folder for the next ticks. */
+const chatCheckFind = (w) => {
+  const tr = chatTranscript(w.proj, w.slug);
+  w.file = tr ? tr.file : null;
+  w.dir = tr ? path.dirname(tr.file) : null;
+  w.dirSig = w.dir ? statSig(w.dir) : '';
+  w.n = 0;
+};
+/** Starts the check of the chat `key` for an open stream. The first tick has a change only when the transcript changes after now. */
+const chatWatchAdd = (key, proj, slug) => {
+  if (!CHAT_CHECK_MS) return;
+  let w = chatChecked.get(key);
+  if (!w) {
+    w = { proj, slug };
+    try { chatCheckFind(w); } catch { w.file = w.dir = null; w.dirSig = ''; w.n = 0; }
+    w.sig = w.file ? w.file + '|' + statSig(w.file) : '';
+    chatChecked.set(key, w);
+  }
+  if (!chatCheckTimer) { chatCheckTimer = setInterval(chatCheckTick, CHAT_CHECK_MS); chatCheckTimer.unref(); }
+};
+/** One check of every chat with an open stream. A chat without streams leaves the check; without chats the timer stops. */
+const chatCheckTick = () => {
+  for (const [key, w] of chatChecked) {
+    if (!(chatClients.get(key) || new Set()).size) { chatChecked.delete(key); continue; }
+    try {
+      if (++w.n >= CHAT_FIND_TICKS || (w.dir && statSig(w.dir) !== w.dirSig)) chatCheckFind(w);
+      const sig = w.file ? w.file + '|' + statSig(w.file) : '';
+      if (sig === w.sig) continue;
+      w.sig = sig;
+      // a turn of the dashboard's own claude sends its own history events
+      if (chats.get(key)?.busy) continue;
+      chatEmit(key, 'history', {});
+      chatEmitState(w.proj, w.slug);
+    } catch (e) { console.log(`chat check: ${key}: ${redact(e.message || e)}`); }
+  }
+  if (!chatChecked.size) { clearInterval(chatCheckTimer); chatCheckTimer = null; }
 };
 
 // ---------- conductor: one group chat that gets the watcher events of its group ----------
