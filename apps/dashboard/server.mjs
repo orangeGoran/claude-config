@@ -38,6 +38,7 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from './watch.mjs';
+import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
@@ -866,9 +867,10 @@ const runLauncher = (proj, args, slugs) => {
   const keys = slugs.map((s) => proj.name + '/' + s);
   for (const s of slugs) chatEnd(proj, s);
   for (const k of keys) { launches.set(k, { state: 'starting', at: Date.now() }); }
-  // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist")
+  // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist"),
+  // and their roots, for the run's read-only git -C rules
   const child = spawn('bash', [proj.launcherScript, ...args], {
-    cwd: proj.root, env: { ...ENV, DASH_RELATED_REPOS: relatedEnv(proj) }, detached: true, stdio: ['ignore', fd, fd],
+    cwd: proj.root, env: { ...ENV, DASH_RELATED_REPOS: relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, allProjects()).join('\n') }, detached: true, stdio: ['ignore', fd, fd],
   });
   closeSync(fd); // the child holds its own copy
   child.on('exit', (code) => {
@@ -2221,6 +2223,10 @@ const prsFor = (proj) => {
   if (!c || Date.now() - c.at > PR_TTL) refreshPrList(proj);
   return (c && c.byBranch) || {};
 };
+// the PR of a chat's run is open by a fresh, good read of the PR list (run-rules.mjs prOpenForGrant).
+// prsFor() starts a new read only after PR_TTL, and the read takes a few seconds: a list up to
+// 2 × PR_TTL old still counts, so a chat that starts during that read gets the rules too
+const prOpenNow = (proj, slug) => { prsFor(proj); return prOpenForGrant(prLists[proj.root], slug, Date.now(), 2 * PR_TTL); };
 
 // ---------- needs-triage issues (gh CLI) ----------
 // A pipeline run that cannot tell which repo has a defect opens an issue in its own repo with the labels
@@ -4344,12 +4350,13 @@ const defaultSession = (ps) => {
   return run ? followCopies(ps.transcriptDir, run) : ps.sessions.at(-1)?.id || null;
 };
 // headless runs ignore .claude/settings.json, so its allow rules travel on the command line
-const repoAllowRules = (dirs) => {
+// (key 'deny' gives the deny rules, passed as --disallowedTools)
+const repoAllowRules = (dirs, key = 'allow') => {
   const rules = new Set();
   for (const d of new Set(dirs))
     for (const f of ['settings.json', 'settings.local.json'])
       try {
-        for (const r of JSON.parse(readFileSync(path.join(d, '.claude', f), 'utf8')).permissions?.allow || [])
+        for (const r of JSON.parse(readFileSync(path.join(d, '.claude', f), 'utf8')).permissions?.[key] || [])
           rules.add(String(r));
       } catch {}
   return [...rules];
@@ -4827,14 +4834,30 @@ const chatStart = (proj, slug, b) => {
   const mode = CHAT_MODES.includes(b.mode) ? b.mode : 'default';
   const model = chatModel(b.model) === 'default' ? '' : b.model;
   // the conductor gets one rule: the read-only dash CLI and its dash note (D3)
-  const rules = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : repoAllowRules([wtPath, ...(ps.addDirs || []), proj.root]);
-  // the flags the VS Code extension starts its sessions with; --allowedTools takes every word
-  // after it, so it comes last
+  const dirs = [wtPath, ...(ps.addDirs || []), proj.root];
+  // the chat of an open "to PR" run, in its run worktree, also gets the rules of the run:
+  // auto-pipeline.sh --chat-rules prints them (an older script without the case is never run).
+  // Only the plan's run worktree: not the repo root and not the run folder of an upgrade chat
+  const inWorktree = !proj.isGroup && proj.hasPipeline && wtPath !== proj.root && wtPath === worktreeOf(proj, slug) && existsSync(wtPath);
+  let lines = [];
+  if (inWorktree)
+    try {
+      if (CHAT_RULES_RE.test(readFileSync(proj.launcherScript, 'utf8')))
+        lines = execFileSync('bash', [proj.launcherScript, '--chat-rules', slug], {
+          cwd: proj.root, env: { ...ENV, DASH_LOCAL_REPOS: localRepos(proj, allProjects()).join('\n') },
+          timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n');
+    } catch { lines = []; }
+  // the PR list is read only when there are rules to give: a group or root chat starts no gh call
+  const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
+  const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run];
+  const deny = proj.isGroup ? [] : repoAllowRules(dirs, 'deny');
+  // the flags the VS Code extension starts its sessions with; --disallowedTools and
+  // --allowedTools take every word after them, so they come last
   const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
   const { child, metaFile } = chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
     ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
-    ...(rules.length ? ['--allowedTools', ...rules] : [])], wtPath);
+    ...permissionArgs({ allow, deny })], wtPath);
   return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
 };
 // the chat's state around its claude. fresh: claude has just started; otherwise this is a

@@ -427,9 +427,10 @@ export const baseBranch = (p) => str(p?.git?.base, 'develop');
  * Gives the allow rules for the git submodules of the repo: read commands and the pointer
  * move (`checkout`, `switch --detach`) inside each submodule, as `git -C <path> …`. A plan
  * may write the checkout with or without `--detach`, so the checkout rule takes both.
+ * No grep: git grep -O starts a program.
  */
 export function submoduleAllow(paths) {
-  const verbs = ['fetch', 'status', 'rev-parse', 'log', 'show', 'diff', 'merge-base', 'cat-file', 'ls-tree', 'grep', 'checkout', 'switch --detach'];
+  const verbs = ['fetch', 'status', 'rev-parse', 'log', 'show', 'diff', 'merge-base', 'cat-file', 'ls-tree', 'checkout', 'switch --detach'];
   return arr(paths).flatMap((sp) => verbs.map((v) => `Bash(git -C ${sp} ${v}*)`));
 }
 
@@ -492,6 +493,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // never a push or a PR write rule here: those live only in the "to PR" overlay of
   // auto-pipeline.sh (lesson 1; verify.mjs checks it). The read-only PR and git commands
   // stay, so a chat that continues a run (/pr-feedback, /merge-parent) does not ask for each one.
+  // git remote get-url and git rev-list are read only (/pr-feedback, /merge-parent, the GitHub
+  // link rule). No git grep rule: git grep -O starts a program.
   const allow = [
     'Read(./**)', 'Edit(./**)',
     'Bash(git status*)', 'Bash(git diff*)', 'Bash(git log*)', 'Bash(git show*)',
@@ -499,6 +502,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     // the test-review revert check compares file hashes before and after (every mode)
     'Bash(git hash-object*)',
     'Bash(git fetch*)', 'Bash(git ls-tree*)', 'Bash(git rev-parse*)', 'Bash(git cat-file*)',
+    'Bash(git remote get-url*)', 'Bash(git rev-list*)',
     'Bash(gh pr view*)', 'Bash(gh pr diff*)', 'Bash(gh pr list*)',
     'Bash(grep *)', 'Bash(ls *)', 'Bash(diff *)', 'Bash(cp .plans/*)', 'Bash(mkdir -p .plans/*)',
     // gh issue list: skill-1-plan reads the open from-pipeline tickets (read only; issue writes are in the "to PR" overlay)
@@ -516,6 +520,10 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // A force push and a new repo are destructive and no skill uses them, so they stay denied.
   const deny = [
     'Bash(git reset --hard*)', 'Bash(git clean*)', 'Bash(rm -rf*)',
+    // options and neighbours of the allowed git read commands that write a file (--output,
+    // also shortened), start a program (--ext-diff, difftool, --upload-pack)
+    'Bash(git *log*--ou*)', 'Bash(git *diff*--ou*)', 'Bash(git *show*--ou*)', 'Bash(git *rev-list*--ou*)',
+    'Bash(git *--ext*)', 'Bash(git *difftool*)', 'Bash(git *--upl*)',
     'Bash(git push --force*)', 'Bash(git push -f*)', 'Bash(gh repo create*)', 'Bash(gh repo delete*)',
     ...arr(r.protectedPaths).flatMap((pp) => [`Edit(${pp})`, `Write(${pp})`]),
   ];
