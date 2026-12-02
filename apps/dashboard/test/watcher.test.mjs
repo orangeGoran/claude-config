@@ -33,6 +33,7 @@ const freePort = () => new Promise((resolve, reject) => {
 //   updated.json   the sort=updated list, in pages of 100
 //   pr-<n>.json    one PR (merged_at, baseRefName, headRefName)
 //   fail-list, fail-pr-<n>, fail-merge   that call fails with the file's text
+//   fail-open-list only the open-PR list (`pulls?state=open`) fails with the file's text
 //   delay-pr-<n>   the single-PR call answers after that many milliseconds
 //   issues.json    the needs-triage issue list, as the TRIAGE_JQ output { full, items } (default: none)
 //   fail-issues    the issues call fails with the file's text
@@ -47,6 +48,7 @@ const read = (n, d) => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : d;
 const fail = (n) => { process.stderr.write(read(n, 'failed') + '\\n'); process.exit(1); };
 if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   if (fs.existsSync(f('fail-list'))) fail('fail-list');
+  if (/state=open/.test(a[1]) && fs.existsSync(f('fail-open-list'))) fail('fail-open-list');
   const upd = /sort=updated/.test(a[1]) && fs.existsSync(f('updated.json'));
   const rows = JSON.parse(read(upd ? 'updated.json' : 'list.json', '[]'));
   const page = +((a[1].match(/[?&]page=(\\d+)/) || [])[1] || 1);
@@ -96,7 +98,9 @@ const envFor = (h, p, q, extra = {}) => ({
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, DASH_WATCH_MS: String(TICK),
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', CODE_LOG: path.join(tmp, 'code.log'),
   // each test reads the files it just wrote; the result cache has its own test
-  DASH_STATE_CACHE_MS: '0', ...extra,
+  DASH_STATE_CACHE_MS: '0',
+  // the launch gate reads a made-up machine (calm unless a test changes it), with no gap and a check per tick
+  DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK), ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env, script = SCRIPT) => {
@@ -115,7 +119,8 @@ const startServer = async (env, script = SCRIPT) => {
   throw new Error('server never came up: ' + text);
 };
 const stop = async (child) => {
-  if (!child || child.exitCode != null) return;
+  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
@@ -181,9 +186,22 @@ const ofType = (list, type) => list.filter((e) => e.type === type);
 const plan = async (name, slug, p = port) =>
   (await (await fetch(`http://127.0.0.1:${p}/api/state`)).json()).find((x) => x.name === name).plans.find((x) => x.slug === slug);
 const notes = () => (existsSync(notifyLog) ? readFileSync(notifyLog, 'utf8').trim().split('\n').filter(Boolean) : []);
-const post = (p, data) => fetch(`http://127.0.0.1:${port}${p}`, {
+const postTo = (srv, p, data) => fetch(`http://127.0.0.1:${srv}${p}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
 }).then((r) => r.json());
+const post = (p, data) => postTo(port, p, data);
+// the launch gate: a made-up machine load and the cap of runs (each test that changes them puts them back)
+const CALM = { load: 1, cores: 8, memFree: 80 };
+const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
+const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
+const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate`)).json();
+// the runs that the projects of earlier tests still count: a cap test adds its own runs on top
+const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
+const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');
+const itemPath = (name, slug, h = home) => path.join(queueDir(h), name, slug + '.json');
+const readItemFile = (name, slug, h = home) => JSON.parse(readFileSync(itemPath(name, slug, h), 'utf8'));
+// every queue test ends with an empty line, the calm load and the default cap
+const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: true }); setLoad(CALM); await setCap(6); };
 const ticks = (n) => sleep(n * TICK + 400);
 
 before(async () => {
@@ -200,6 +218,7 @@ before(async () => {
   // a stand-in for VS Code's code: it only logs what it would open
   writeFileSync(path.join(bin, 'code'), '#!/bin/sh\necho "$*" >> "$CODE_LOG"\n', { mode: 0o755 });
   register([]);
+  setLoad(CALM);
   port = await freePort();
   qaPort = await freePort();
   server = await startServer(mainEnv());
@@ -402,21 +421,36 @@ test('plan … merged with a slug that has no plan file and no PR is an error th
   unregister(['api10t', 'web10t']);
 });
 
-test('the 4-run limit: a met plan waits while 4 runs run, and a CLEANED report does not count', async () => {
+test('the launch gate: a met plan waits while the cap of runs on the computer is full, across projects; a CLEANED report does not count', async () => {
   const api = makeRepo('api11', { pipeline: false });
   setPrs('api11', [prRow(1, 'MERGED')]);
-  const plans = { fifth: planText(['api11 PR #1 merged']), cleaned: '# Plan: cleaned\n' };
-  for (const s of ['r1', 'r2', 'r3', 'r4']) plans[s] = '# Plan: ' + s + '\n';
+  const other = makeRepo('a11', { plans: { r1: '# Plan: r1\n', r2: '# Plan: r2\n' } });
+  const plans = { fifth: planText(['api11 PR #1 merged']), cleaned: '# Plan: cleaned\n', r3: '# Plan: r3\n', r4: '# Plan: r4\n' };
   const web = makeRepo('web11', { plans });
-  for (const s of ['r1', 'r2', 'r3', 'r4']) report(web, s, 'RUNNING');
+  for (const s of ['r1', 'r2']) report(other, s, 'RUNNING');
+  for (const s of ['r3', 'r4']) report(web, s, 'RUNNING');
   report(web, 'cleaned', 'CLEANED — worktree removed');
-  register([{ name: 'api11', root: api }, { name: 'web11', root: web }]);
-  await until(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
-  await ticks(3);
-  assert.deepEqual(argsOf(web), [], 'four runs run');
-  report(web, 'r2', 'PR OPEN — https://example.test/pr/1');
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
-  unregister(['api11', 'web11']);
+  const base = await runningNow();
+  try {
+    // 2 runs in a11 and 2 in web11 fill the cap: only the sum of both projects closes the gate
+    await setCap(base + 4);
+    register([{ name: 'api11', root: api }, { name: 'a11', root: other }, { name: 'web11', root: web }]);
+    await until(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
+    await ticks(3);
+    assert.deepEqual(argsOf(web), [], 'four runs run in two projects');
+    assert.equal(await runningNow(), base + 4, 'the CLEANED report does not count');
+    report(other, 'r2', 'PR OPEN — https://example.test/pr/1');
+    const beforeStart = Date.now();
+    assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
+    // the watcher's start writes the last start too, so the line waits the gap after it
+    const last = JSON.parse(readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'launch-last.json'), 'utf8')).at;
+    assert.ok(last >= beforeStart, 'the auto-start wrote launch-last.json');
+    await ticks(3);
+    assert.deepEqual(argsOf(web), ['--to-pr fifth.md'], 'started once');
+  } finally {
+    unregister(['api11', 'a11', 'web11']);
+    await resetGate();
+  }
 });
 
 test('a busy chat delays the start until the chat ends', async () => {
@@ -436,6 +470,107 @@ test('a busy chat delays the start until the chat ends', async () => {
   assert.deepEqual(await post('/api/chat/stop', { project: 'web12', slug: 'chatty' }), { ok: true });
   assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr chatty.md']);
   unregister(['api12', 'web12']);
+});
+
+// ---- shared files: a stand-in plan-lanes.mjs that prints lanes.json from its own folder ----
+const lanesFake = (root, data) => {
+  const dir = path.join(root, '.claude', 'scripts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'plan-lanes.mjs'), "import { readFileSync } from 'node:fs';\n" +
+    "process.stdout.write(readFileSync(new URL('./lanes.json', import.meta.url), 'utf8'));\n");
+  writeFileSync(path.join(dir, 'lanes.json'), JSON.stringify(data));
+};
+const laneE = (slug, hardFiles, blockedByActiveRun = []) => ({ slug, branch: 'auto/' + slug, hardFiles, blockedByActiveRun });
+
+// owner decision 2026-12-02: plans that only share files run in parallel; /merge-parent fixes the conflicts
+test('a met plan starts while a running run changes the same files', async () => {
+  const api = makeRepo('api31', { pipeline: false });
+  setPrs('api31', [prRow(1, 'OPEN')]);
+  setPrs('web31', []);
+  const web = makeRepo('web31', { plans: { alpha: planText(['api31 PR #1 merged']), 'run-z': '# Plan: run-z\n' } });
+  report(web, 'run-z', 'RUNNING');
+  lanesFake(web, { plans: [laneE('alpha', ['apps/x.mjs'], [{ slug: 'run-z', state: 'in-flight', files: ['apps/x.mjs'] }]), laneE('run-z', ['apps/x.mjs'])] });
+  register([{ name: 'api31', root: api }, { name: 'web31', root: web }]);
+  await seen('api31');
+  await seen('web31');
+  setPrs('api31', [prRow(1, 'MERGED')]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start of alpha'), ['--to-pr alpha.md']);
+  assert.equal((await plan('web31', 'run-z')).run.status, 'RUNNING', 'run-z still runs');
+  unregister(['api31', 'web31']);
+});
+
+test('an edited Waits for line on a met plan resets met, and the new line is checked', async () => {
+  const api = makeRepo('api33', { pipeline: false });
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'OPEN')]);
+  const web = makeRepo('web33', { plans: { edit: planText(['api33 PR #1 merged']) } });
+  mkdirSync(stateDir('web33'), { recursive: true });
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({ edit: { status: 'parked', tags: [] } }));
+  register([{ name: 'api33', root: api }, { name: 'web33', root: web }]);
+  await until(async () => ofType(await events('web33'), 'wait-met').length, 'wait-met');
+  await until(() => watchJson('web33')?.met?.edit === true, 'met.edit');
+  assert.deepEqual(watchJson('web33').waits.edit, [{ text: 'api33 PR #1 merged', met: true, error: null }]);
+
+  writeFileSync(path.join(web, '.plans', 'edit.md'), planText(['api33 PR #2 merged']));
+  const [reset] = await until(async () => { const r = ofType(await events('web33'), 'wait-reset'); return r.length && r; }, 'wait-reset');
+  assert.equal(reset.slug, 'edit');
+  assert.deepEqual(reset.was, ['api33 PR #1 merged']);
+  assert.deepEqual(reset.conditions, ['api33 PR #2 merged']);
+  const wj = watchJson('web33');
+  assert.equal(wj.met.edit, undefined);
+  assert.deepEqual(wj.waits.edit, [{ text: 'api33 PR #2 merged', met: false, error: null }]);
+
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({}));
+  await ticks(3);
+  assert.deepEqual(argsOf(web), [], 'the new condition is not met');
+  assert.equal(ofType(await events('web33'), 'wait-reset').length, 1, 'one reset');
+
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr edit.md']);
+  assert.equal(ofType(await events('web33'), 'wait-met').length, 2, 'a second wait-met for the new line');
+  unregister(['api33', 'web33']);
+});
+
+test('the saved waits show on a server without the watcher lock', async () => {
+  const api = makeRepo('api38', { pipeline: false });
+  setPrs('api38', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web38', { plans: { 'parked-met': planText(['api38 PR #1 merged']) } });
+  mkdirSync(stateDir('web38'), { recursive: true });
+  writeFileSync(path.join(stateDir('web38'), 'plan-meta.json'), JSON.stringify({ 'parked-met': { status: 'parked', tags: [] } }));
+  register([{ name: 'api38', root: api }, { name: 'web38', root: web }]);
+  await until(() => watchJson('web38')?.met?.['parked-met'] === true, 'met');
+  const main = (await plan('web38', 'parked-met')).waits;
+  assert.deepEqual(main, [{ text: 'api38 PR #1 merged', met: true, error: null }]);
+  const p = await freePort(), q = await freePort();
+  const s = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    assert.deepEqual((await plan('web38', 'parked-met', p)).waits, main, 'the saved result, not "not met"');
+  } finally { await stop(s); }
+  unregister(['api38', 'web38']);
+});
+
+test('an old watch.json keeps met with no reset; a plan with no Waits for line loses met and waits, with no event', async () => {
+  const api = makeRepo('api40', { pipeline: false });
+  setPrs('api40', [prRow(1, 'OPEN')]);
+  const web = makeRepo('web40', { plans: { kept: planText(['api40 PR #1 merged']), unwaited: '# Plan: unwaited\n' } });
+  mkdirSync(stateDir('web40'), { recursive: true });
+  writeFileSync(path.join(stateDir('web40'), 'plan-meta.json'), JSON.stringify({ kept: { status: 'parked', tags: [] } }));
+  const at = new Date().toISOString();
+  // kept: met in a watch.json from before (no waits entry); unwaited: met and waits, but its plan has no Waits for line
+  writeFileSync(path.join(stateDir('web40'), 'watch.json'), JSON.stringify({ prs: null, outcomes: null, launched: {}, errors: {}, since: at, checkedAt: null,
+    met: { kept: true, unwaited: true },
+    waits: { unwaited: [{ text: 'api40 PR #1 merged', met: true, error: null }] } }));
+  register([{ name: 'api40', root: api }, { name: 'web40', root: web }]);
+  await until(() => watchJson('web40')?.waits?.kept, 'the first check of kept');
+  await ticks(2);
+  const w = watchJson('web40');
+  assert.equal(w.met.kept, true, 'met counts at any age: no waits entry means no reset');
+  assert.deepEqual(w.waits.kept, [{ text: 'api40 PR #1 merged', met: false, error: null }]);
+  assert.equal(w.met.unwaited, undefined);
+  assert.equal(w.waits.unwaited, undefined);
+  assert.deepEqual((await events('web40')).filter((e) => ['wait-reset', 'wait-met'].includes(e.type)), []);
+  assert.deepEqual(argsOf(web), []);
+  unregister(['api40', 'web40']);
 });
 
 test('submodule condition: starts when the pointer on origin/<base> contains the commit; bad ones are errors', async () => {
@@ -1749,4 +1884,1376 @@ test('the chat of an open "to PR" run in its worktree gets the run rules; a merg
     for (const name of names) await post('/api/chat/stop', { project: name, slug });
     unregister(names);
   }
+});
+
+// ---- the PR update after a merge (docs/plans-dashboard.md, "Waits for and the event watcher") ----
+// package.json and a lockfile v3 at `version`; `lockVersion` and `deps` (in packages[""] only) change the lock file
+const writePkg = (dir, version, { lockVersion = version, deps } = {}) => {
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'web', version, private: true }, null, 2) + '\n');
+  writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ name: 'web', version: lockVersion, lockfileVersion: 3, requires: true,
+    packages: { '': { name: 'web', version: lockVersion, ...(deps ? { dependencies: deps } : {}) } } }, null, 2) + '\n');
+};
+/**
+ * A PR world: a bare origin, the registered main checkout `root` (pipeline script, git identity, package files at
+ * `version`) and a scratch clone that plays GitHub's side (branches, merges). `pkg: false` makes no package files.
+ */
+const prWorld = (name, { version = '1.4.0', pkg = true, deps, entry = {}, files = {}, plans = {}, githubPath = false } = {}) => {
+  const root = makeRepo(name, { plans });
+  // githubPath: a local bare origin whose path ends in github.com/example/<name>.git, so the server reads it as a GitHub repo
+  const origin = githubPath ? path.join(tmp, 'github.com', 'example', name + '.git') : path.join(tmp, name + '-origin.git');
+  const scratch = path.join(tmp, name + '-scratch');
+  mkdirSync(path.dirname(origin), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(root, 'init', '-q', '-b', 'main');
+  // the server's commits run with the throwaway HOME, which has no git identity
+  git(root, 'config', 'user.name', 't');
+  git(root, 'config', 'user.email', 't@example.test');
+  writeFileSync(path.join(root, 'README.md'), 'line one\nline two\n');
+  if (pkg) writePkg(root, version, { deps });
+  for (const [f, text] of Object.entries(files)) { mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); writeFileSync(path.join(root, f), text); }
+  git(root, 'add', 'README.md', ...(pkg ? ['package.json', 'package-lock.json'] : []), ...Object.keys(files));
+  git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', '-u', 'origin', 'main');
+  git(tmp, 'clone', '-q', origin, scratch);
+  return { name, root, origin, scratch, entry: { name, root, ...entry } };
+};
+// a PR branch from origin/main: the version in both package files, one file of its own; returns the SHA it pushed
+const prBranch = (w, branch, { version, lockVersion, deps, file, text } = {}) => {
+  git(w.scratch, 'fetch', '-q', 'origin');
+  git(w.scratch, 'checkout', '-q', '-B', branch, 'origin/main');
+  if (version) writePkg(w.scratch, version, { lockVersion, deps });
+  writeFileSync(path.join(w.scratch, file || branch.replace(/\//g, '-') + '.txt'), text ?? branch + '\n');
+  git(w.scratch, 'add', '-A');
+  git(w.scratch, 'commit', '-qm', 'work on ' + branch);
+  git(w.scratch, 'push', '-q', 'origin', branch);
+  return git(w.scratch, 'rev-parse', 'HEAD');
+};
+// GitHub's merge button: a --no-ff merge (or a squash) of the branch into main, pushed; returns the new main SHA
+const mergeOnOrigin = (w, branch, { squash = false } = {}) => {
+  git(w.scratch, 'fetch', '-q', 'origin');
+  git(w.scratch, 'checkout', '-q', '-B', 'main', 'origin/main');
+  if (squash) { git(w.scratch, 'merge', '-q', '--squash', 'origin/' + branch); git(w.scratch, 'commit', '-qm', 'squash ' + branch); }
+  else git(w.scratch, 'merge', '-q', '--no-ff', '-m', 'merge ' + branch, 'origin/' + branch);
+  git(w.scratch, 'push', '-q', 'origin', 'main');
+  return git(w.scratch, 'rev-parse', 'HEAD');
+};
+const commitOnMain = (w, file, text) => {
+  git(w.scratch, 'fetch', '-q', 'origin');
+  git(w.scratch, 'checkout', '-q', '-B', 'main', 'origin/main');
+  mkdirSync(path.dirname(path.join(w.scratch, file)), { recursive: true });
+  writeFileSync(path.join(w.scratch, file), text);
+  git(w.scratch, 'add', '-A');
+  git(w.scratch, 'commit', '-qm', 'change ' + file);
+  git(w.scratch, 'push', '-q', 'origin', 'main');
+};
+const pkgAt = (w, ref) => JSON.parse(git(w.origin, 'show', ref + ':package.json'));
+const lockAt = (w, ref) => JSON.parse(git(w.origin, 'show', ref + ':package-lock.json'));
+const headOf = (w, branch) => git(w.origin, 'rev-parse', branch);
+const prow = (w, n, branch, sha, state = 'OPEN', extra = {}) =>
+  prRow(n, state, { headRefName: branch, headRefOid: sha, headRepo: 'example/' + w.name, baseRepo: 'example/' + w.name, ...extra });
+const prUpdateEvents = async (name) => ofType(await events(name), 'pr-update');
+const waitPrUpdates = (name, n, what) =>
+  until(async () => { const l = await prUpdateEvents(name); return l.length >= n && l; }, what || n + ' pr-update events', 40000);
+const prNotes = (name) => notes().filter((l) => l.includes('-title ' + name + ' · '));
+const CV = (v) => "#!/usr/bin/env node\nconst VERSION_FILE = '" + v + "';\n";
+const VALIDATE = '.claude/scripts/changelog-validate.mjs';
+const updateDir = (name) => path.join(stateDir(name), 'pr-update');
+
+test("PR update: the owner's chain — B and C get 1.6.0, then B gets 1.7.0 after a clean merge", async () => {
+  const w = prWorld('pu-chain');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const c = prBranch(w, 'auto/pr-c', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    register([w.entry]);
+    await seen(w.name);
+    const mainA = mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    const ev = await waitPrUpdates(w.name, 2);
+    assert.deepEqual(ev.map((e) => [e.number, e.result, e.version, e.after]).sort(), [[41, 'updated', '1.6.0', 40], [42, 'updated', '1.6.0', 40]]);
+    for (const br of ['auto/pr-b', 'auto/pr-c']) {
+      assert.equal(pkgAt(w, br).version, '1.6.0');
+      const lock = lockAt(w, br);
+      assert.equal(lock.version, '1.6.0');
+      assert.equal(lock.packages[''].version, '1.6.0');
+      assert.equal(git(w.origin, 'rev-parse', br + '^2'), mainA, 'the second parent is origin/main');
+      assert.equal(git(w.origin, 'log', '-1', '--format=%s', br), 'chore: merge main into ' + br + ', version 1.6.0');
+    }
+    assert.equal(ev.find((e) => e.number === 41).sha, headOf(w, 'auto/pr-b'));
+    assert.equal(ev.find((e) => e.number === 41).worktree, 'none');
+    assert.equal(prNotes(w.name).length, 0, 'no notification for an update');
+    // the rows carry the pushed heads, then C merges with a squash
+    const b2 = headOf(w, 'auto/pr-b'), c2 = headOf(w, 'auto/pr-c');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b2), prow(w, 42, 'auto/pr-c', c2)]);
+    await ticks(2);
+    const mainC = mergeOnOrigin(w, 'auto/pr-c', { squash: true });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b2), prow(w, 42, 'auto/pr-c', c2, 'MERGED')]);
+    const ev2 = await waitPrUpdates(w.name, 3);
+    assert.deepEqual([ev2[2].number, ev2[2].result, ev2[2].version, ev2[2].after], [41, 'updated', '1.7.0', 42]);
+    assert.equal(pkgAt(w, 'auto/pr-b').version, '1.7.0');
+    assert.equal(lockAt(w, 'auto/pr-b').packages[''].version, '1.7.0');
+    assert.equal(headOf(w, 'main'), mainC, 'the dashboard never pushes main');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a real version conflict takes our side and gives the next step', async () => {
+  const w = prWorld('pu-patch');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const e = prBranch(w, 'auto/pr-e', { version: '1.4.1' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-e', e)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-e', e)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated', JSON.stringify(ev));
+    assert.equal(ev.version, '1.5.1');
+    assert.equal(pkgAt(w, 'auto/pr-e').version, '1.5.1');
+    const lock = lockAt(w, 'auto/pr-e');
+    assert.equal(lock.version, '1.5.1');
+    assert.equal(lock.packages[''].version, '1.5.1');
+    for (const f of ['package.json', 'package-lock.json'])
+      assert.doesNotMatch(git(w.origin, 'show', 'auto/pr-e:' + f), /^(<{7}|={7}|>{7})/m);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a dependency line next to the version line is a real conflict', async () => {
+  const w = prWorld('pu-deps', { deps: { x: '^1.0.0' } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0', deps: { x: '^2.0.0' } });
+    const f = prBranch(w, 'auto/pr-f', { version: '1.4.1', deps: { x: '^3.0.0' } });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-f', f)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-f', f)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'stopped');
+    assert.equal(ev.kind, 'conflict');
+    assert.ok(ev.files.includes('package-lock.json'), JSON.stringify(ev));
+    assert.equal(headOf(w, 'auto/pr-f'), f);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a real conflict stops, the branch stays and the owner gets one notification', async () => {
+  const w = prWorld('pu-conflict', { plans: { 'pr-d': '# Plan: pr-d\n' } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0', file: 'README.md', text: 'line one from A\nline two\n' });
+    const d = prBranch(w, 'auto/pr-d', { version: '1.5.0', file: 'README.md', text: 'line one from D\nline two\n' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 43, 'auto/pr-d', d)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 43, 'auto/pr-d', d)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'stopped');
+    assert.equal(ev.kind, 'conflict');
+    assert.deepEqual(ev.files, ['README.md']);
+    assert.equal(headOf(w, 'auto/pr-d'), d, 'the branch stays as it was');
+    await until(() => prNotes(w.name).length, 'the stop notification');
+    await ticks(2);
+    const n = prNotes(w.name);
+    assert.equal(n.length, 1, 'one notification');
+    assert.ok(n[0].includes('PR needs a merge') && n[0].includes('PR #43') && n[0].includes('/merge-parent'), n[0]);
+    assert.equal((await prUpdateEvents(w.name)).length, 1, 'one event');
+    // the chat's status line reads the stop from the plan row while the PR head is still d
+    assert.deepEqual(watchJson(w.name).prStops['auto/pr-d'].files, ['README.md']);
+    const row = await until(async () => (await plan(w.name, 'pr-d'))?.prUpdate, 'the stop on the plan row');
+    assert.deepEqual([row.state, row.kind, row.reason, row.files], ['stopped', 'conflict', 'merge conflict in README.md', ['README.md']]);
+    const dirs = readdirSync(updateDir(w.name)).filter((x) => statSync(path.join(updateDir(w.name), x)).isDirectory());
+    assert.deepEqual(dirs, [], 'no temporary worktree folder is left');
+    assert.equal(git(w.root, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1,
+      'no update worktree is left in git');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a version file that is not a package.json stops with a version hint', async () => {
+  const w = prWorld('pu-pyproject', { files: { [VALIDATE]: CV('pyproject.toml') } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const c = prBranch(w, 'auto/pr-c', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    await ticks(3);
+    assert.equal((await prUpdateEvents(w.name)).length, 1, 'one event per merge, not one per PR');
+    assert.equal(ev.number, null);
+    assert.equal(ev.result, 'stopped');
+    assert.equal(ev.kind, 'version');
+    assert.match(ev.reason, /pyproject\.toml is not a package\.json/);
+    const n = prNotes(w.name);
+    assert.equal(n.length, 1);
+    assert.ok(n[0].includes('Set the version by hand'), n[0]);
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+    assert.equal(headOf(w, 'auto/pr-c'), c);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a version file that is not a package.json makes no stop when no auto/ PR is open', async () => {
+  const w = prWorld('pu-pyquiet', { files: { [VALIDATE]: CV('pyproject.toml') } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED')]);
+    await until(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length,
+      'the base is read', 30000);
+    await ticks(2);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.equal(prNotes(w.name).length, 0, 'no notification');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a lock file with no version for the version file is left as it is', async () => {
+  const webPkg = (v) => JSON.stringify({ name: 'web', version: v }, null, 2) + '\n';
+  const w = prWorld('pu-sublock', { files: { [VALIDATE]: CV('web/package.json'), 'web/package.json': webPkg('1.4.0') } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { file: 'web/package.json', text: webPkg('1.5.0') });
+    const b = prBranch(w, 'auto/pr-b', { file: 'web/package.json', text: webPkg('1.5.0') });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated', JSON.stringify(ev));
+    assert.equal(ev.version, '1.6.0');
+    assert.equal(JSON.parse(git(w.origin, 'show', 'auto/pr-b:web/package.json')).version, '1.6.0');
+    assert.deepEqual(lockAt(w, 'auto/pr-b'), lockAt(w, 'main'), 'the root lock file of another package stays');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a failed open-PR list keeps the queue', async () => {
+  const w = prWorld('pu-faillist');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    writeFileSync(path.join(ghData(w.name), 'fail-open-list'), 'HTTP 502');
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
+    await ticks(3);
+    assert.ok(watchJson(w.name).prBases.main, 'the base stays queued');
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+    unlinkSync(path.join(ghData(w.name), 'fail-open-list'));
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: more than 1000 open PRs keeps the queue', async () => {
+  const w = prWorld('pu-many');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const many = Array.from({ length: 1000 }, (_, i) => prow(w, 100 + i, 'auto/many-' + i, 'c'.repeat(40)));
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), ...many]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), ...many]);
+    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event', 30000);
+    await ticks(3);
+    assert.ok(watchJson(w.name).prBases.main, 'the base stays queued');
+    assert.deepEqual(watchJson(w.name).prUpdates, {});
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a row head that is not the branch head waits, then updates', async () => {
+  const w = prWorld('pu-head');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    // the row keeps prRow()'s made-up a…a head
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prRow(41, 'OPEN', { headRefName: 'auto/pr-b', headRepo: 'example/' + w.name, baseRepo: 'example/' + w.name })]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prRow(41, 'OPEN', { headRefName: 'auto/pr-b', headRepo: 'example/' + w.name, baseRepo: 'example/' + w.name })]);
+    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason, 'the queued PR', 30000);
+    await ticks(3);
+    assert.equal(watchJson(w.name).prUpdates['auto/pr-b'].lastReason, 'the branch changed');
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a nested auto/ branch is skipped and the queue goes on', async () => {
+  const w = prWorld('pu-nested');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const t = prBranch(w, 'auto/team/feature', { version: '1.5.0' });
+    const rows = (s) => [prow(w, 40, 'auto/pr-a', a, s), prow(w, 41, 'auto/pr-b', b), prow(w, 44, 'auto/team/feature', t)];
+    setPrs(w.name, rows('OPEN'));
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, rows('MERGED'));
+    const ev = await waitPrUpdates(w.name, 2);
+    const nested = ev.find((e) => e.branch === 'auto/team/feature');
+    assert.equal(nested.result, 'skipped');
+    assert.equal(nested.reason, 'not a plan branch');
+    assert.equal(ev.find((e) => e.branch === 'auto/pr-b').result, 'updated');
+    assert.equal(headOf(w, 'auto/team/feature'), t);
+    assert.ok(!existsSync(path.join(updateDir(w.name), 'team')), 'no folder or lock with a / is made');
+    assert.ok(readdirSync(updateDir(w.name)).every((x) => !x.startsWith('team')));
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: the version file is read from the base that is merged', async () => {
+  const w = prWorld('pu-movedbase');
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline pr-b.md'], { stdio: 'ignore' });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason === 'busy', 'the busy PR', 30000);
+    commitOnMain(w, VALIDATE, CV('pyproject.toml'));
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'stopped');
+    assert.equal(ev.kind, 'version');
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { helper.kill(); unregister([w.name]); }
+});
+
+test('PR update: a stale lock file does not hold the plan', async () => {
+  const w = prWorld('pu-stale');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const c = prBranch(w, 'auto/pr-c', { version: '1.5.0' });
+    const rows = (s) => [prow(w, 40, 'auto/pr-a', a, s), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)];
+    setPrs(w.name, rows('OPEN'));
+    register([w.entry]);
+    await seen(w.name);
+    // a PID that has exited, and a file that is not JSON
+    const deadPid = +execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    mkdirSync(updateDir(w.name), { recursive: true });
+    writeFileSync(path.join(updateDir(w.name), 'pr-b.lock'), JSON.stringify({ pid: deadPid, cmd: 'node server.mjs' }));
+    writeFileSync(path.join(updateDir(w.name), 'pr-c.lock'), 'not json');
+    for (const slug of ['pr-b', 'pr-c']) {
+      const r = await fetch(`http://127.0.0.1:${port}/api/launch`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: w.name, items: [{ slug, mode: 'pr' }] }) });
+      assert.equal(r.status, 200, slug + ' is not held by a stale lock');
+    }
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, rows('MERGED').map((r, i) => (i ? { ...r, state: 'OPEN', mergedAt: null } : r)));
+    const ev = await waitPrUpdates(w.name, 2);
+    assert.deepEqual(ev.map((e) => e.result), ['updated', 'updated']);
+    assert.ok(!existsSync(path.join(updateDir(w.name), 'pr-b.lock')));
+    assert.ok(!existsSync(path.join(updateDir(w.name), 'pr-c.lock')));
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a fork PR with the same branch name is not touched', async () => {
+  const w = prWorld('pu-fork');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const fork = prow(w, 41, 'auto/pr-b', b, 'OPEN', { headRepo: 'someone/web' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), fork]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), fork]);
+    await until(() => watchJson(w.name)?.prBases && !Object.keys(watchJson(w.name).prBases).length
+      && ofType(readFileSync(path.join(stateDir(w.name), 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)), 'pr-merged').length,
+    'the base is read', 30000);
+    await ticks(2);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.deepEqual(watchJson(w.name).prUpdates, {});
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a stale lock-file version is fixed after a clean merge', async () => {
+  const w = prWorld('pu-lockfix');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const g = prBranch(w, 'auto/pr-g', { version: '1.6.0', lockVersion: '1.4.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-g', g)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-g', g)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated', JSON.stringify(ev));
+    assert.equal(ev.version, '1.6.0');
+    assert.equal(pkgAt(w, 'auto/pr-g').version, '1.6.0');
+    const lock = lockAt(w, 'auto/pr-g');
+    assert.equal(lock.version, '1.6.0');
+    assert.equal(lock.packages[''].version, '1.6.0');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: an empty VERSION_FILE means merge only', async () => {
+  const w = prWorld('pu-noversion', { files: { [VALIDATE]: CV('') } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.4.1' });
+    const c = prBranch(w, 'auto/pr-c');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    const ev = await waitPrUpdates(w.name, 2);
+    const eb = ev.find((e) => e.number === 41), ec = ev.find((e) => e.number === 42);
+    assert.equal(eb.result, 'stopped');
+    assert.equal(eb.kind, 'conflict');
+    assert.equal(ec.result, 'updated');
+    assert.equal('version' in ec, false);
+    assert.equal(pkgAt(w, 'auto/pr-c').version, '1.5.0', 'the base version, unchanged');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a queue saved before a restart runs after it', async () => {
+  const w = prWorld('pu-restart');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    mkdirSync(stateDir(w.name), { recursive: true });
+    const at = new Date().toISOString();
+    writeFileSync(path.join(stateDir(w.name), 'watch.json'), JSON.stringify({ prs: { 40: { state: 'MERGED' }, 41: { state: 'OPEN' } },
+      since: ago(3600000), checkedAt: at, prBases: { main: { after: 40, branch: 'auto/pr-a', at } } }));
+    register([w.entry]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated');
+    assert.equal(ev.after, 40);
+    assert.equal(ofType(await events(w.name), 'pr-merged').length, 0, 'no second pr-merged event');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a base that cannot be read is dropped after 24 hours', async () => {
+  const w = prWorld('pu-gonebase');
+  try {
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 41, 'auto/pr-b', b)]);
+    mkdirSync(stateDir(w.name), { recursive: true });
+    const old = ago(25 * 3600000), now = new Date().toISOString();
+    // `gone` is a deleted base branch: its fetch fails on every tick
+    writeFileSync(path.join(stateDir(w.name), 'watch.json'), JSON.stringify({ prs: { 41: { state: 'OPEN' } },
+      since: ago(3600000), checkedAt: now,
+      prBases: { gone: { after: 40, branch: 'auto/pr-a', at: old } },
+      prUpdates: { 'auto/pr-b': { number: 41, base: 'gone', after: 40, at: old, head: b } } }));
+    register([w.entry]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.deepEqual([ev.number, ev.result, ev.base], [41, 'skipped', 'gone']);
+    assert.match(ev.reason, /^not updated for 24 hours: cannot read origin\/gone/);
+    await until(() => { const j = watchJson(w.name); return j && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
+      'an empty queue');
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a PR closed during the update gets no push, and the lock blocks a launch', async () => {
+  const w = prWorld('pu-closed');
+  const [p2, q2] = [await freePort(), await freePort()];
+  const second = await startServer(envFor(home, p2, q2, { DASH_WATCH_MS: '0' }));
+  extraServers.push(second);
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    writeFileSync(path.join(ghData(w.name), 'delay-pr-41'), '8000');
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(() => /pulls\/41 /.test(ghCalls(w.name)), 'the check before the push', 30000);
+    const call = (p, route, data) => fetch(`http://127.0.0.1:${p}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    for (const [route, data] of [['/api/launch', { project: w.name, items: [{ slug: 'pr-b', mode: 'pr' }] }],
+      ['/api/resume', { project: w.name, slug: 'pr-b' }], ['/api/cleanup', { project: w.name, slug: 'pr-b' }]]) {
+      const r = await call(port, route, data);
+      assert.equal(r.status, 409, route);
+      assert.match(r.body.output, /PR update is running/, route);
+    }
+    const r2 = await call(p2, '/api/launch', { project: w.name, items: [{ slug: 'pr-b', mode: 'pr' }] });
+    assert.equal(r2.status, 409, 'the second dashboard sees the lock file');
+    assert.match(r2.body.output, /PR update is running/);
+    // Push, Discard and the chat refuse with their lock texts, in this dashboard and in the second one
+    for (const p of [port, p2]) {
+      for (const route of ['/api/local-push', '/api/local-discard']) {
+        const r = await call(p, route, { project: w.name, slug: 'pr-b', head: 'a'.repeat(40), sig: 'b'.repeat(40) });
+        assert.equal(r.body.ok, false, route);
+        assert.equal(r.body.output, 'A Push, Discard or PR update is running in this plan already.', route);
+      }
+      const chat = await call(p, '/api/chat/send', { project: w.name, slug: 'pr-b', text: 'hello' });
+      assert.equal(chat.body.ok, false);
+      assert.equal(chat.body.output, 'A Push, Discard or PR update is running in this plan. Send it when that has finished.');
+    }
+    writeFileSync(path.join(ghData(w.name), 'pr-41.json'), JSON.stringify({ merged_at: null, state: 'closed', baseRefName: 'main' }));
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'skipped');
+    assert.equal(ev.reason, 'the PR changed during the update');
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { await stop(second); unregister([w.name]); }
+});
+
+test('PR update: a PR merged or moved to another base before the push gets no push', async () => {
+  const w = prWorld('pu-changed');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const c = prBranch(w, 'auto/pr-c', { version: '1.5.0' });
+    const rows = (s) => [prow(w, 40, 'auto/pr-a', a, s), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)];
+    setPrs(w.name, rows('OPEN'));
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, rows('MERGED'));
+    // the open-PR list still shows both as open on main; the single-PR read before the push does not
+    writeFileSync(path.join(ghData(w.name), 'pr-41.json'), JSON.stringify({ merged_at: new Date().toISOString(), state: 'closed', baseRefName: 'main' }));
+    writeFileSync(path.join(ghData(w.name), 'pr-42.json'), JSON.stringify({ merged_at: null, state: 'open', baseRefName: 'develop' }));
+    const ev = await waitPrUpdates(w.name, 2);
+    for (const n of [41, 42]) {
+      const e = ev.find((x) => x.number === n);
+      assert.equal(e.result, 'skipped', JSON.stringify(e));
+      assert.equal(e.reason, 'the PR changed during the update');
+    }
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+    assert.equal(headOf(w, 'auto/pr-c'), c);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: turning it off clears a saved queue', async () => {
+  const w = prWorld('pu-offqueue', { entry: { autoUpdatePrs: false } });
+  try {
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 41, 'auto/pr-b', b)]);
+    mkdirSync(stateDir(w.name), { recursive: true });
+    const at = new Date().toISOString();
+    writeFileSync(path.join(stateDir(w.name), 'watch.json'), JSON.stringify({ prs: { 41: { state: 'OPEN' } }, since: ago(3600000), checkedAt: at,
+      prBases: { main: { after: 40, branch: 'auto/pr-a', at } },
+      prUpdates: { 'auto/pr-b': { number: 41, base: 'main', after: 40, at, head: b } } }));
+    register([w.entry]);
+    await until(() => { const j = watchJson(w.name); return j && j.checkedAt !== at && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
+      'the cleared queue', 30000);
+    await ticks(2);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a queued PR that waited 24 hours is dropped with its last reason', async () => {
+  const w = prWorld('pu-expired');
+  try {
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 41, 'auto/pr-b', b)]);
+    mkdirSync(stateDir(w.name), { recursive: true });
+    const old = ago(25 * 3600000), now = new Date().toISOString();
+    writeFileSync(path.join(stateDir(w.name), 'watch.json'), JSON.stringify({ prs: { 41: { state: 'OPEN' } }, since: ago(3600000), checkedAt: now,
+      prUpdates: { 'auto/pr-b': { number: 41, base: 'main', after: 40, at: old, head: b, lastReason: 'busy' } } }));
+    register([w.entry]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.deepEqual([ev.number, ev.result, ev.reason], [41, 'skipped', 'not updated for 24 hours: busy']);
+    assert.equal(headOf(w, 'auto/pr-b'), b, 'no push');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a PR that holds the base already is up to date, and old update files are cleaned', async () => {
+  const w = prWorld('pu-uptodate');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    // made after the merge: it holds the new main already
+    const b = prBranch(w, 'auto/pr-b', { version: '1.6.0' });
+    // the leftovers of a server that died: a temporary worktree folder and a temporary lock file
+    const deadPid = +execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    mkdirSync(path.join(updateDir(w.name), 'pr-z.' + deadPid), { recursive: true });
+    writeFileSync(path.join(updateDir(w.name), 'pr-z.lock.' + deadPid), '{}');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'up-to-date');
+    assert.equal('sha' in ev, false);
+    assert.equal(headOf(w, 'auto/pr-b'), b, 'no push');
+    assert.ok(!existsSync(path.join(updateDir(w.name), 'pr-z.' + deadPid)), 'the dead folder is removed');
+    assert.ok(!existsSync(path.join(updateDir(w.name), 'pr-z.lock.' + deadPid)), 'the dead temporary lock file is removed');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a version conflict in the lock file only, with no version step in the PR, stops with a version hint', async () => {
+  const w = prWorld('pu-nostep');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    // package.json stays at the merge base's 1.4.0; only the lock file's version lines change
+    const k = prBranch(w, 'auto/pr-k', { version: '1.4.0', lockVersion: '1.4.9' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-k', k)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-k', k)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'stopped', JSON.stringify(ev));
+    assert.equal(ev.kind, 'version');
+    assert.equal(ev.reason, 'the version lines conflict, but the PR made no version step');
+    assert.equal(headOf(w, 'auto/pr-k'), k);
+    const n = await until(() => prNotes(w.name)[0], 'the stop notification');
+    assert.ok(n.includes('Set the version by hand'), n);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: the temporary update worktree does not show in the worktree list', async () => {
+  const w = prWorld('pu-wtlist', { githubPath: true });
+  const extra = path.join(tmp, 'pu-wtlist-extra');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    // the check before the push waits long enough for one worktree-list refresh (it is cached for 15 s)
+    writeFileSync(path.join(ghData(w.name), 'delay-pr-41'), '25000');
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(() => /pulls\/41 /.test(ghCalls(w.name)), 'the check before the push', 30000);
+    const tmpWt = readdirSync(updateDir(w.name)).find((x) => statSync(path.join(updateDir(w.name), x)).isDirectory());
+    assert.ok(tmpWt, 'the temporary worktree exists while the update waits');
+    // a worktree made now shows once the list was read again, so the list was read while the update worktree existed
+    git(w.root, 'worktree', 'add', '-q', '--detach', extra, 'main');
+    const list = await until(async () => {
+      const st = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
+      const wts = (st.find((x) => x.name === w.name) || {}).worktrees || [];
+      return wts.some((x) => x.path === extra) && wts;
+    }, 'the refreshed worktree list', 25000);
+    assert.ok(list.every((x) => !x.path.includes(path.sep + 'pr-update' + path.sep)), JSON.stringify(list.map((x) => x.path)));
+    await waitPrUpdates(w.name, 1);
+  } finally {
+    try { git(w.root, 'worktree', 'remove', '--force', extra); } catch {}
+    unregister([w.name]);
+  }
+});
+
+test('PR update: at most 3 PRs update in one tick, the 4th in the next', async () => {
+  const w = prWorld('pu-cap');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const heads = {};
+    for (const n of [41, 42, 43, 44]) heads[n] = prBranch(w, 'auto/pr-' + n, { version: '1.5.0' });
+    const rows = (s) => [prow(w, 40, 'auto/pr-a', a, s), ...[41, 42, 43, 44].map((n) => prow(w, n, 'auto/pr-' + n, heads[n]))];
+    setPrs(w.name, rows('OPEN'));
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, rows('MERGED'));
+    const ev = await waitPrUpdates(w.name, 4);
+    assert.deepEqual(ev.map((e) => e.result), ['updated', 'updated', 'updated', 'updated']);
+    // the check before each push is one `pulls/<n>` call; a new tick starts with the `sort=updated` read
+    const calls = ghCalls(w.name).split('\n');
+    const at = (re, from = 0) => calls.findIndex((l, i) => i >= from && re.test(l));
+    const third = at(/pulls\/43 /), fourth = at(/pulls\/44 /);
+    assert.ok(third >= 0 && fourth > third, 'both checks ran');
+    const tickBetween = at(/sort=updated/, third);
+    assert.ok(tickBetween > third && tickBetween < fourth, 'the 4th update ran in a later tick');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a refused push stops with a git hint and leaves the branch', async () => {
+  const w = prWorld('pu-refused');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    // a ref lock on the remote: the branch reads as before, but a push to it fails
+    const refLock = path.join(w.origin, 'refs', 'heads', 'auto', 'pr-b.lock');
+    writeFileSync(refLock, '');
+    try {
+      setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+      const [ev] = await waitPrUpdates(w.name, 1);
+      assert.equal(ev.result, 'stopped', JSON.stringify(ev));
+      assert.equal(ev.kind, 'git');
+      assert.match(ev.reason, /^git push refused/);
+      const n = await until(() => prNotes(w.name)[0], 'the stop notification');
+      assert.ok(n.includes('The next merge tries again'), n);
+    } finally { unlinkSync(refLock); }
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: the watcher does not auto-start a plan that a PR update holds', async () => {
+  const w = prWorld('pu-autostart', { plans: { 'pr-h': planText(['pu-autostart PR #40 merged']) } });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)'], { stdio: 'ignore' });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a)]);
+    register([w.entry]);
+    await seen(w.name);
+    await sleep(300);
+    // a lock file of another live server of this HOME: the PID runs the command the file names
+    const cmd = execFileSync('ps', ['-p', String(helper.pid), '-o', 'command='], { encoding: 'utf8' }).trim();
+    mkdirSync(updateDir(w.name), { recursive: true });
+    writeFileSync(path.join(updateDir(w.name), 'pr-h.lock'), JSON.stringify({ pid: helper.pid, cmd }));
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED')]);
+    await until(async () => ofType(await events(w.name), 'wait-met').length, 'the wait-met event', 30000);
+    await ticks(3);
+    assert.deepEqual(argsOf(w.root), [], 'no auto-start while the PR update holds the plan');
+    helper.kill();
+    const lines = await until(() => argsOf(w.root).length && argsOf(w.root), 'the auto-start after the holder stops', 30000);
+    assert.deepEqual(lines, ['--to-pr pr-h.md']);
+  } finally { helper.kill(); unregister([w.name]); }
+});
+
+test('PR update: a clean merge with no package.json version is pushed', async () => {
+  const w = prWorld('pu-nopkg', { pkg: false });
+  try {
+    const a = prBranch(w, 'auto/pr-a');
+    const b = prBranch(w, 'auto/pr-b');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    const mainA = mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated');
+    assert.equal('version' in ev, false);
+    assert.equal(git(w.origin, 'rev-parse', 'auto/pr-b^2'), mainA);
+    assert.equal(git(w.origin, 'log', '-1', '--format=%s', 'auto/pr-b'), 'chore: merge main into auto/pr-b');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: off with autoUpdatePrs false', async () => {
+  const w = prWorld('pu-off', { entry: { autoUpdatePrs: false } });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
+    await ticks(3);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.deepEqual(watchJson(w.name).prBases, {});
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: only open auto/ PRs on the same base', async () => {
+  const w = prWorld('pu-filter');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const x = prBranch(w, 'feature/x', { version: '1.5.0' });
+    const dv = prBranch(w, 'auto/pr-dev', { version: '1.5.0' });
+    const cl = prBranch(w, 'auto/pr-closed', { version: '1.5.0' });
+    const rows = (s) => [prow(w, 40, 'auto/pr-a', a, s), prow(w, 41, 'feature/x', x), prow(w, 42, 'auto/pr-dev', dv, 'OPEN', { baseRefName: 'develop' }),
+      prow(w, 43, 'auto/pr-closed', cl, 'CLOSED')];
+    setPrs(w.name, rows('OPEN'));
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, rows('MERGED'));
+    await until(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length, 'the base is read', 30000);
+    await ticks(2);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.deepEqual(watchJson(w.name).prBases, {});
+    assert.deepEqual(watchJson(w.name).prUpdates, {});
+    assert.deepEqual([headOf(w, 'feature/x'), headOf(w, 'auto/pr-dev'), headOf(w, 'auto/pr-closed')], [x, dv, cl]);
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: a live run waits, and is updated when it stops', async () => {
+  const w = prWorld('pu-live');
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline pr-b.md'], { stdio: 'ignore' });
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b'], 'the queued PR', 30000);
+    await ticks(3);
+    assert.equal((await prUpdateEvents(w.name)).length, 0);
+    assert.equal(watchJson(w.name).prUpdates['auto/pr-b'].lastReason, 'busy');
+    assert.equal(headOf(w, 'auto/pr-b'), b);
+    helper.kill();
+    const [ev] = await waitPrUpdates(w.name, 1);
+    assert.equal(ev.result, 'updated');
+  } finally { helper.kill(); unregister([w.name]); }
+});
+
+test('PR update: the run worktree moves forward when clean, and a dirty one is skipped', async () => {
+  const w = prWorld('pu-wt');
+  try {
+    const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
+    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
+    const c = prBranch(w, 'auto/pr-c', { version: '1.5.0' });
+    git(w.root, 'fetch', '-q', 'origin');
+    const wtB = path.join(tmp, 'worktrees', w.name, 'pr-b'), wtC = path.join(tmp, 'worktrees', w.name, 'pr-c');
+    git(w.root, 'worktree', 'add', '-q', '-b', 'auto/pr-b', wtB, 'origin/auto/pr-b');
+    git(w.root, 'worktree', 'add', '-q', '-b', 'auto/pr-c', wtC, 'origin/auto/pr-c');
+    writeFileSync(path.join(wtC, 'README.md'), 'an edit of the owner\n');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    register([w.entry]);
+    await seen(w.name);
+    mergeOnOrigin(w, 'auto/pr-a');
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b), prow(w, 42, 'auto/pr-c', c)]);
+    const ev = await waitPrUpdates(w.name, 2);
+    const eb = ev.find((e) => e.number === 41), ec = ev.find((e) => e.number === 42);
+    assert.equal(eb.result, 'updated');
+    assert.equal(eb.worktree, 'moved');
+    assert.equal(git(wtB, 'rev-parse', 'HEAD'), headOf(w, 'auto/pr-b'));
+    assert.equal(ec.result, 'skipped');
+    assert.equal(ec.reason, 'the run worktree has 1 changed files');
+    assert.equal(headOf(w, 'auto/pr-c'), c);
+    assert.equal(prNotes(w.name).length, 0, 'no notification for a skip');
+  } finally { unregister([w.name]); }
+});
+
+test('PR update: Settings keep autoUpdatePrs false and drop true', async () => {
+  const oldText = readFileSync(regFile(), 'utf8');
+  const a = makeRepo('pu-set-a'), b = makeRepo('pu-set-b');
+  try {
+    const r = await post('/api/registry', { projects: [...registry(), { name: 'pu-set-a', root: a, autoUpdatePrs: false },
+      { name: 'pu-set-b', root: b, autoUpdatePrs: true }] });
+    assert.equal(r.ok, true);
+    const saved = registry();
+    assert.equal(saved.find((e) => e.name === 'pu-set-a').autoUpdatePrs, false);
+    assert.equal('autoUpdatePrs' in saved.find((e) => e.name === 'pu-set-b'), false);
+  } finally { writeFileSync(regFile(), oldText); }
+});
+
+// ---- the launch queue (docs/plans-dashboard.md, "Launch queue") ----
+// like PIPE_SCRIPT, and each started plan gets a RUNNING report at once, so it counts toward the cap
+const RUNNING_SCRIPT = PIPE_SCRIPT +
+  `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a" ;; esac; done\n`;
+const HIGH = { load: 20, cores: 8, memFree: 80 };
+const launchOf = async (name, slug, p = port) => (await plan(name, slug, p)).launch;
+const inLineWith = (name, slug, test, p = port) => until(async () => {
+  const l = await launchOf(name, slug, p);
+  return l && l.state === 'queued' && test(l) && l;
+}, name + '/' + slug + ' in line');
+const queuePlans = (...slugs) => Object.fromEntries(slugs.map((s) => [s, '# Plan: ' + s + '\n']));
+const launchIn = (name, slugs, mode = 'pr', p = port) =>
+  postTo(p, '/api/launch', { project: name, items: slugs.map((slug) => ({ slug, mode })) });
+
+test('launch queue: a batch goes in line and starts one by one, in the order of the batch', async () => {
+  const root = makeRepo('q-batch', { plans: queuePlans('one', 'two', 'three'), script: RUNNING_SCRIPT });
+  try {
+    const base = await runningNow();
+    await setCap(base + 2);
+    register([{ name: 'q-batch', root }]);
+    // the batch order is one, two, three; the slug order would be one, three, two
+    assert.deepEqual(await launchIn('q-batch', ['one', 'two', 'three']), { ok: true });
+    await until(() => argsOf(root).length === 2, 'two starts');
+    assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md']);
+    const l = await inLineWith('q-batch', 'three', (x) => x.reason);
+    assert.equal(l.position, 1);
+    assert.equal(l.reason, `runs ${base + 2}/${base + 2}`);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md'], 'the cap holds three');
+    assert.equal((await launchOf('q-batch', 'three')).state, 'queued');
+    report(root, 'one', 'PR OPEN — https://example.test/pr/1');
+    await until(() => argsOf(root).length === 3, 'three starts');
+    assert.equal(argsOf(root)[2], '--to-pr three.md');
+    assert.equal(existsSync(itemPath('q-batch', 'three')), false, 'the item file is gone');
+  } finally { unregister(['q-batch']); await resetGate(); }
+});
+
+test('launch queue: an eligible item starts at once, and its item file is gone', async () => {
+  const root = makeRepo('q-start', { plans: queuePlans('solo') });
+  try {
+    register([{ name: 'q-start', root }]);
+    assert.deepEqual(await launchIn('q-start', ['solo']), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start', 2 * TICK + 3000);
+    assert.deepEqual(argsOf(root), ['--to-pr solo.md']);
+    await until(() => !existsSync(itemPath('q-start', 'solo')), 'the item removed');
+  } finally { unregister(['q-start']); await resetGate(); }
+});
+
+test('launch queue: a high CPU load and low memory hold the line; a calm machine starts it', async () => {
+  const root = makeRepo('q-load', { plans: queuePlans('held') });
+  try {
+    register([{ name: 'q-load', root }]);
+    setLoad(HIGH);
+    await launchIn('q-load', ['held']);
+    await inLineWith('q-load', 'held', (l) => l.reason === 'CPU load 20.0/8');
+    setLoad({ load: 1, cores: 8, memFree: 10 });
+    await inLineWith('q-load', 'held', (l) => l.reason === 'memory 10% free');
+    assert.deepEqual(argsOf(root), []);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr held.md']);
+  } finally { unregister(['q-load']); await resetGate(); }
+});
+
+test('launch queue: a plan moved to done/ leaves the line while the gate is closed, and the next plan moves up', async () => {
+  const root = makeRepo('q-gone', { plans: queuePlans('first', 'second') });
+  try {
+    register([{ name: 'q-gone', root }]);
+    setLoad(HIGH);
+    await launchIn('q-gone', ['first', 'second']);
+    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/8');
+    mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
+    renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
+    await until(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
+    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/8');
+    assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
+  } finally { unregister(['q-gone']); await resetGate(); }
+});
+
+test('launch queue: the gap between two starts, and a resume closes the gap too', async () => {
+  const h2 = path.join(tmp, 'home-gap');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-gap', { plans: queuePlans('g1', 'g2', 'r', 'n') });
+  register([{ name: 'q-gap', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '3000' }));
+  extraServers.push(s2);
+  try {
+    assert.deepEqual(await launchIn('q-gap', ['g1', 'g2'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the first start');
+    const t1 = Date.now();
+    await inLineWith('q-gap', 'g2', (l) => /^next start in \d+ s$/.test(l.reason || ''), p2);
+    await until(() => argsOf(root).length === 2, 'the second start', 3000 + 2 * TICK + 5000);
+    assert.ok(Date.now() - t1 >= 2000, 'the second start waited the gap');
+    assert.deepEqual(argsOf(root), ['--to-pr g1.md', '--to-pr g2.md']);
+    // a resume starts at once and writes the last start, so the next plan from the line waits the gap again
+    await sleep(3200);
+    const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    const before = JSON.parse(readFileSync(lastFile, 'utf8')).at;
+    assert.deepEqual(await postTo(p2, '/api/resume', { project: 'q-gap', slug: 'r' }), { ok: true });
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > before, 'the resume wrote launch-last.json');
+    const tr = Date.now();
+    await launchIn('q-gap', ['n'], 'pr', p2);
+    await until(() => argsOf(root).some((a) => a.startsWith('--resume r')), 'the resume');
+    await inLineWith('q-gap', 'n', (l) => /^next start in/.test(l.reason || ''), p2);
+    await until(() => argsOf(root).includes('--to-pr n.md'), 'the start after the gap', 3000 + 2 * TICK + 5000);
+    assert.ok(Date.now() - tr >= 2000, 'n waited the gap after the resume');
+  } finally { await stop(s2); }
+});
+
+test('launch queue: a check that only the gap holds checks again when the gap ends, not one queue interval later', async () => {
+  const h2 = path.join(tmp, 'home-gap-timer');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-gap-timer', { plans: queuePlans('a1', 'a2') });
+  register([{ name: 'q-gap-timer', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  // the queue interval is 60 s: only the check of ▶ Launch and the gap timer can start a2 in this test
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '1500', DASH_QUEUE_MS: '60000' }));
+  extraServers.push(s2);
+  try {
+    assert.deepEqual(await launchIn('q-gap-timer', ['a1'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the first start');
+    const t1 = Date.now();
+    assert.deepEqual(await launchIn('q-gap-timer', ['a2'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 2, 'the start when the gap ends', 10000);
+    assert.ok(Date.now() - t1 >= 1000, 'a2 waited the gap');
+    assert.deepEqual(argsOf(root), ['--to-pr a1.md', '--to-pr a2.md']);
+  } finally { await stop(s2); }
+});
+
+test('launch queue: DASH_QUEUE_MS=0 starts a launch at once, and the launch still writes the last start for the watcher gap', async () => {
+  const h2 = path.join(tmp, 'home-noqueue');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-off', { plans: queuePlans('now') });
+  register([{ name: 'q-off', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_QUEUE_MS: '0' }));
+  extraServers.push(s2);
+  try {
+    const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    assert.equal(existsSync(lastFile), false);
+    assert.deepEqual(await launchIn('q-off', ['now'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr now.md']);
+    assert.equal(existsSync(path.join(h2, '.claude', 'pipeline-dashboard', 'launch-queue', 'q-off', 'now.json')), false, 'no item in line');
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > 0, 'the launch wrote launch-last.json');
+  } finally { await stop(s2); }
+});
+
+test('launch queue: a re-launch after "didn\'t start" goes in line again and starts', async () => {
+  const skip = PIPE_SCRIPT + 'echo "SKIP: again.md has a worktree"\n';
+  const root = makeRepo('q-again', { plans: queuePlans('again'), script: skip });
+  try {
+    register([{ name: 'q-again', root }]);
+    await launchIn('q-again', ['again']);
+    await until(async () => (await launchOf('q-again', 'again'))?.state === 'failed', 'the failed launch');
+    writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), PIPE_SCRIPT);
+    setLoad(HIGH);
+    await launchIn('q-again', ['again']);
+    assert.equal((await launchOf('q-again', 'again')).state, 'queued', 'the old failure does not hide the line');
+    await ticks(2);
+    assert.equal((await launchOf('q-again', 'again')).state, 'queued');
+    // the re-launch cleared the old "didn't start": out of the line again, the plan has no launch state
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-again', slug: 'again' }), { ok: true, removed: true });
+    assert.equal(await launchOf('q-again', 'again'), null, 'the old failure is gone');
+    await launchIn('q-again', ['again']);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 2, 'the second start');
+    assert.equal(existsSync(itemPath('q-again', 'again')), false);
+  } finally { unregister(['q-again']); await resetGate(); }
+});
+
+test('launch queue: an old mark with no launcher goes back in line and starts', async () => {
+  const root = makeRepo('q-retry', { plans: queuePlans('stale') });
+  try {
+    register([{ name: 'q-retry', root }]);
+    mkdirSync(path.join(queueDir(), 'q-retry'), { recursive: true });
+    // a mark of 11 minutes ago, no report, no worktree, no launcher process: the start never happened
+    writeFileSync(itemPath('q-retry', 'stale'), JSON.stringify({
+      id: 'feedbeef00112233', project: 'q-retry', slug: 'stale', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
+    }));
+    await until(() => argsOf(root).length === 1, 'the start after the retry');
+    assert.deepEqual(argsOf(root), ['--to-pr stale.md']);
+    assert.equal(existsSync(itemPath('q-retry', 'stale')), false);
+  } finally { unregister(['q-retry']); await resetGate(); }
+});
+
+test('launch queue: a launch that throws keeps the plan in line at its place, with no mark', async () => {
+  const root = makeRepo('q-throw', { plans: queuePlans('boom') });
+  const runs = path.join(root, '.plans', 'auto-runs');
+  try {
+    // the launcher log cannot be opened: launchPipeline() throws
+    rmSync(runs, { recursive: true, force: true });
+    writeFileSync(runs, 'not a folder');
+    register([{ name: 'q-throw', root }]);
+    await launchIn('q-throw', ['boom']);
+    await until(() => /launch queue: q-throw\/boom did not launch/.test(server.out()), 'the log line of the failed launch');
+    const item = readItemFile('q-throw', 'boom');
+    assert.equal(item.startedAt, undefined, 'the mark is removed');
+    assert.deepEqual(argsOf(root), []);
+    rmSync(runs, { force: true });
+    mkdirSync(runs, { recursive: true });
+    await until(() => argsOf(root).length === 1, 'the start once the log can be written');
+    assert.equal(readFileSync(path.join(root, '.claude', 'scripts', 'args.log'), 'utf8').trim(), '--to-pr boom.md');
+  } finally { unregister(['q-throw']); await resetGate(); }
+});
+
+test('launch queue: a generic launch writes the last start, and a live run of a done plan counts toward the cap', async () => {
+  const root = makeRepo('q-gen', { pipeline: false, plans: queuePlans('gen') });
+  try {
+    register([{ name: 'q-gen', root, launchers: [{ label: 'noop', cmd: 'true' }] }]);
+    const base = await runningNow();
+    const lastFile = path.join(home, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    const before = Date.now();
+    assert.equal((await post('/api/launch-generic', { project: 'q-gen', slug: 'gen', launcher: 0 })).ok, true);
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at >= before, 'the generic launch wrote launch-last.json');
+    await until(async () => (await runningNow()) === base, 'the end of the generic run');
+    // a plan moved to done/ whose generic run is still live (its pid is this test process)
+    mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
+    writeFileSync(path.join(root, '.plans', 'done', 'old-gen.md'), '# Plan: old-gen\n');
+    mkdirSync(stateDir('q-gen'), { recursive: true });
+    const runsFile = path.join(stateDir('q-gen'), 'runs.json');
+    const runsNow = JSON.parse(readFileSync(runsFile, 'utf8'));
+    writeFileSync(runsFile, JSON.stringify({ ...runsNow, 'old-gen': { pid: process.pid, label: 'noop', cmd: 'true', startedAt: new Date().toISOString(), exitCode: null } }));
+    await until(async () => (await runningNow()) === base + 1, 'the live run of the done plan counted');
+  } finally { unregister(['q-gen']); await resetGate(); }
+});
+
+test('launch queue: the same slug removed and added again with another mode gets a new id and runs the new mode', async () => {
+  const root = makeRepo('q-mode', { plans: queuePlans('swap') });
+  try {
+    register([{ name: 'q-mode', root }]);
+    setLoad(HIGH);
+    await launchIn('q-mode', ['swap'], 'verify');
+    const first = readItemFile('q-mode', 'swap');
+    assert.equal(first.mode, 'verify');
+    assert.match(first.id, /^[0-9a-f]{16}$/);
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-mode', slug: 'swap' }), { ok: true, removed: true });
+    await launchIn('q-mode', ['swap'], 'pr');
+    const second = readItemFile('q-mode', 'swap');
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.mode, 'pr');
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr swap.md']);
+  } finally { unregister(['q-mode']); await resetGate(); }
+});
+
+test('launch queue: an item marked by a crash is not started twice, and is dropped when its worktree shows', async () => {
+  const root = makeRepo('q-crash', { plans: queuePlans('marked') });
+  try {
+    register([{ name: 'q-crash', root }]);
+    const base = await runningNow();
+    mkdirSync(path.join(queueDir(), 'q-crash'), { recursive: true });
+    writeFileSync(itemPath('q-crash', 'marked'), JSON.stringify({
+      id: 'abcdef0123456789', project: 'q-crash', slug: 'marked', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now(),
+    }));
+    // its launcher may still be in its preflight: the fresh mark counts as a run, so it holds a full cap
+    assert.equal(await runningNow(), base + 1, 'a fresh mark counts toward the cap');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), [], 'a fresh mark waits');
+    assert.ok(existsSync(itemPath('q-crash', 'marked')), 'the item stays');
+    mkdirSync(path.join(tmp, 'worktrees', 'q-crash', 'marked'), { recursive: true });
+    await until(() => !existsSync(itemPath('q-crash', 'marked')), 'the drop');
+    assert.deepEqual(argsOf(root), []);
+    assert.notEqual((await launchOf('q-crash', 'marked'))?.state, 'failed', 'a marked item that got a worktree did start');
+    // a start whose run ended (report, no worktree) before the server came back: an old mark is dropped, not retried
+    writeFileSync(path.join(root, '.plans', 'done-run.md'), '# Plan: done-run\n');
+    writeFileSync(itemPath('q-crash', 'done-run'), JSON.stringify({
+      id: '0123abcd0123abcd', project: 'q-crash', slug: 'done-run', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
+    }));
+    report(root, 'done-run', 'PR OPEN — https://example.test/pr/9');
+    await until(() => !existsSync(itemPath('q-crash', 'done-run')), 'the drop of the finished start');
+    await ticks(2);
+    assert.deepEqual(argsOf(root), [], 'the finished start is not launched again');
+    assert.notEqual((await launchOf('q-crash', 'done-run'))?.state, 'failed');
+  } finally { unregister(['q-crash']); await resetGate(); }
+});
+
+test('launch queue: Remove from line, and the bad requests of /api/unqueue', async () => {
+  const root = makeRepo('q-rm', { plans: queuePlans('gone') });
+  try {
+    register([{ name: 'q-rm', root }]);
+    setLoad(HIGH);
+    await launchIn('q-rm', ['gone']);
+    assert.equal((await launchOf('q-rm', 'gone')).state, 'queued');
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-rm', slug: 'gone' }), { ok: true, removed: true });
+    assert.equal(await launchOf('q-rm', 'gone'), null);
+    setLoad(CALM);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), []);
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-rm', slug: 'gone' }), { ok: true, removed: false });
+    const raw = (data, headers = {}) => fetch(`http://127.0.0.1:${port}/api/unqueue`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+    const bad = await raw({ project: 'q-rm', slug: '../x' });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await bad.json(), { error: 'bad request' });
+    assert.equal((await raw({ project: 'nope-q', slug: 'gone' })).status, 400);
+    assert.equal((await raw({ project: 'q-rm', slug: 'gone' }, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/unqueue`)).status, 404);
+  } finally { unregister(['q-rm']); await resetGate(); }
+});
+
+test('launch queue: off when the watcher is off — /api/launch-gate says so, /api/unqueue answers 409', async () => {
+  const h = path.join(tmp, 'home-qoff');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const root = makeRepo('q-off', { plans: queuePlans('now') });
+  register([{ name: 'q-off', root }], h);
+  const [p, q] = [await freePort(), await freePort()];
+  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    const g = await gateInfo(p);
+    assert.equal(g.on, false);
+    assert.equal(g.gate, null);
+    const r = await fetch(`http://127.0.0.1:${p}/api/unqueue`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'q-off', slug: 'now' }) });
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'the launch queue is off' });
+    // the queue is off: ▶ Launch starts at once, as before
+    assert.deepEqual(await launchIn('q-off', ['now'], 'pr', p), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.equal(existsSync(queueDir(h)), false, 'no line written');
+  } finally { await stop(s); }
+});
+
+test('launch queue: the line owns a plan in line — the watcher does not start it when its Waits for line becomes true', async () => {
+  const api = makeRepo('api-qown', { pipeline: false });
+  setPrs('api-qown', [prRow(1, 'OPEN')]);
+  // a started plan gets its report at once, as a real launcher writes one: a plan with no trace of its start
+  // (no report, no worktree, no launch) would look new to the watcher, with or without the line
+  const root = makeRepo('q-own', { plans: { owned: planText(['api-qown PR #1 merged']), met: planText(['api-qown PR #2 merged']) }, script: RUNNING_SCRIPT });
+  setPrs('api-qown', [prRow(1, 'OPEN'), prRow(2, 'MERGED')]);
+  try {
+    setLoad(HIGH);
+    register([{ name: 'api-qown', root: api }, { name: 'q-own', root }]);
+    await until(async () => ofType(await events('q-own'), 'wait-met').length, 'the wait-met of met');
+    // "met" is met already, the gate is closed; it is put in line by hand before the gate opens
+    await launchIn('q-own', ['owned', 'met']);
+    setPrs('api-qown', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+    await until(async () => ofType(await events('q-own'), 'wait-met').length === 2, 'the wait-met of owned');
+    await ticks(2);
+    assert.deepEqual(argsOf(root), []);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 2, 'both start from the line');
+    await ticks(3);
+    assert.deepEqual(argsOf(root).sort(), ['--to-pr met.md', '--to-pr owned.md'], 'each started once');
+    assert.deepEqual(ofType(await events('q-own'), 'auto-launch'), [], 'no auto-start of a plan in line');
+  } finally { unregister(['api-qown', 'q-own']); await resetGate(); }
+});
+
+test('launch queue: a busy chat holds its plan in line, and the chat is not ended', async () => {
+  const root = makeRepo('q-chat', { plans: queuePlans('talk') });
+  mkdirSync(path.join(stateDir('q-chat'), 'ask'), { recursive: true });
+  writeFileSync(path.join(stateDir('q-chat'), 'ask', 'talk.json'), JSON.stringify({ root: true }));
+  try {
+    register([{ name: 'q-chat', root }]);
+    assert.deepEqual(await post('/api/chat/send', { project: 'q-chat', slug: 'talk', text: 'hold on' }), { ok: true });
+    await until(async () => (await plan('q-chat', 'talk')).chatting, 'the chat to be busy');
+    await launchIn('q-chat', ['talk']);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), [], 'no start while the chat works');
+    const held = await launchOf('q-chat', 'talk');
+    assert.equal(held.state, 'queued');
+    assert.equal(held.reason, 'waits for its chat', 'the row says why, also with an open gate');
+    assert.equal((await plan('q-chat', 'talk')).chatting, true, 'the chat still works');
+    assert.deepEqual(await post('/api/chat/stop', { project: 'q-chat', slug: 'talk' }), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start after the chat');
+  } finally { unregister(['q-chat']); await resetGate(); }
+});
+
+test('launch queue: a parked plan and a cleaned plan start; a plan with a worktree is removed with a reason', async () => {
+  const root = makeRepo('q-kinds', { plans: queuePlans('parkd', 'clnd', 'wtree') });
+  report(root, 'clnd', 'CLEANED — worktree removed');
+  mkdirSync(path.join(tmp, 'worktrees', 'q-kinds', 'wtree'), { recursive: true });
+  try {
+    register([{ name: 'q-kinds', root }]);
+    assert.deepEqual(await post('/api/meta', { project: 'q-kinds', slug: 'parkd', status: 'parked' }), { ok: true });
+    await launchIn('q-kinds', ['parkd', 'clnd', 'wtree']);
+    await until(() => argsOf(root).length === 2, 'two starts');
+    assert.deepEqual(argsOf(root).sort(), ['--to-pr clnd.md', '--to-pr parkd.md']);
+    const l = await until(async () => { const x = await launchOf('q-kinds', 'wtree'); return x?.state === 'failed' && x; }, 'the removed item');
+    assert.match(l.output, /^removed from the launch line: /);
+    assert.equal(existsSync(itemPath('q-kinds', 'wtree')), false);
+  } finally { unregister(['q-kinds']); await resetGate(); }
+});
+
+test('launch queue: Settings — the cap is checked, saved and read back; cross-site posts are refused', async () => {
+  try {
+    const raw = (data, headers = {}) => fetch(`http://127.0.0.1:${port}/api/launch-gate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+    for (const maxRuns of [0, 'x', 51, 2.5]) {
+      const r = await raw({ maxRuns });
+      assert.equal(r.status, 400);
+      assert.deepEqual(await r.json(), { error: 'maxRuns must be 1 to 50' });
+    }
+    await setCap(3);
+    const g = await gateInfo();
+    assert.equal(g.maxRuns, 3);
+    assert.equal(g.on, true);
+    assert.deepEqual(Object.keys(g.gate).sort(), ['cores', 'load', 'memFree', 'open', 'reason', 'running']);
+    assert.equal(g.minFreePct, 20);
+    assert.equal((await raw({ maxRuns: 4 }, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await gateInfo()).maxRuns, 3);
+  } finally { await resetGate(); }
+});
+
+test('launch queue: a second server on the same HOME adds a plan; only the lock holder starts it, once', async () => {
+  const root = makeRepo('q-two', { plans: queuePlans('shared') });
+  const [p3, q3] = [await freePort(), await freePort()];
+  let s3;
+  try {
+    register([{ name: 'q-two', root }]);
+    s3 = await startServer(envFor(home, p3, q3));
+    extraServers.push(s3);
+    assert.deepEqual(await launchIn('q-two', ['shared'], 'pr', p3), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr shared.md'], 'started once');
+    // the lock holder keeps a "didn't start" in memory; a re-launch through the second server shows in line there too
+    const skipRoot = makeRepo('q-two-skip', { plans: queuePlans('again2'), script: PIPE_SCRIPT + 'echo "SKIP: again2.md has a worktree"\n' });
+    register([{ name: 'q-two-skip', root: skipRoot }]);
+    await launchIn('q-two-skip', ['again2']);
+    await until(async () => (await launchOf('q-two-skip', 'again2'))?.state === 'failed', 'the failed launch in the holder');
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('q-two-skip', ['again2'], 'pr', p3), { ok: true });
+    assert.equal((await launchOf('q-two-skip', 'again2')).state, 'queued', 'the holder shows the shared line, not its old failure');
+  } finally { await stop(s3); unregister(['q-two', 'q-two-skip']); await resetGate(); }
+});
+
+test('launch queue: a restart keeps the line and its place', async () => {
+  const root = makeRepo('q-rest', { plans: queuePlans('kept') });
+  try {
+    register([{ name: 'q-rest', root }]);
+    setLoad(HIGH);
+    await launchIn('q-rest', ['kept']);
+    const before = await inLineWith('q-rest', 'kept', (l) => l.reason);
+    await stop(server);
+    server = await startServer(mainEnv());
+    const after = await inLineWith('q-rest', 'kept', () => true);
+    assert.equal(after.position, before.position);
+    assert.equal(after.at, before.at);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr kept.md']);
+  } finally { unregister(['q-rest']); await resetGate(); }
+});
+
+test('launch queue: a bad queue file is skipped and kept; a drop leaves a log line', async () => {
+  const root = makeRepo('q-bad', { plans: queuePlans('good') });
+  const badFile = path.join(queueDir(), 'q-bad', 'bad.json');
+  try {
+    register([{ name: 'q-bad', root }]);
+    mkdirSync(path.dirname(badFile), { recursive: true });
+    writeFileSync(badFile, '{');
+    // an item of a project that is not registered
+    mkdirSync(path.join(queueDir(), 'ghost-q'), { recursive: true });
+    writeFileSync(itemPath('ghost-q', 'lost'), JSON.stringify({ id: '0011223344556677', project: 'ghost-q', slug: 'lost', mode: 'pr', at: new Date().toISOString() }));
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200);
+    await launchIn('q-bad', ['good']);
+    await until(() => argsOf(root).length === 1, 'the good item starts');
+    assert.ok(existsSync(badFile), 'the bad file stays');
+    await until(() => !existsSync(itemPath('ghost-q', 'lost')), 'the drop of the unknown project');
+    assert.match(server.out(), /launch queue: removed ghost-q\/lost: no project/);
+  } finally { unregister(['q-bad']); await resetGate(); }
+});
+
+test('launch queue: a queue error gives a fixed 500 with no path', async () => {
+  const root = makeRepo('q-err', { plans: queuePlans('err') });
+  try {
+    register([{ name: 'q-err', root }]);
+    rmSync(queueDir(), { recursive: true, force: true });
+    writeFileSync(queueDir(), 'not a folder');
+    const r = await fetch(`http://127.0.0.1:${port}/api/launch`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'q-err', items: [{ slug: 'err', mode: 'pr' }] }) });
+    assert.equal(r.status, 500);
+    assert.deepEqual(await r.json(), { error: 'launch queue error' });
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200, 'the state still answers');
+  } finally { rmSync(queueDir(), { force: true }); unregister(['q-err']); await resetGate(); }
+});
+
+test('launch queue: a "running" report with no process holds its place one minute, then the next plan takes it', async () => {
+  const root = makeRepo('q-dead', { plans: queuePlans('dead', 'next') });
+  report(root, 'dead', 'RUNNING');
+  try {
+    register([{ name: 'q-dead', root }]);
+    const base = await runningNow();
+    await setCap(base);
+    await launchIn('q-dead', ['next']);
+    await inLineWith('q-dead', 'next', (l) => l.reason === `runs ${base}/${base}`);
+    assert.deepEqual(argsOf(root), [], 'a fresh "running" report still counts');
+    // the run died two minutes ago: its report was not written since, and no process runs it
+    const old = (Date.now() - 2 * 60 * 1000) / 1000;
+    utimesSync(path.join(root, '.plans', 'auto-runs', 'dead.md'), old, old);
+    await until(() => argsOf(root).length === 1, 'the next plan to take the place');
+    assert.deepEqual(argsOf(root), ['--to-pr next.md']);
+  } finally { unregister(['q-dead']); await resetGate(); }
+});
+
+test('launch queue: a resume is not held by a full cap', async () => {
+  const root = makeRepo('q-res', { plans: queuePlans('busy', 'back') });
+  report(root, 'busy', 'RUNNING');
+  try {
+    register([{ name: 'q-res', root }]);
+    await setCap(Math.max(1, await runningNow()));
+    assert.equal((await gateInfo()).gate.open, false);
+    assert.deepEqual(await post('/api/resume', { project: 'q-res', slug: 'back' }), { ok: true });
+    await until(() => argsOf(root).some((a) => a.startsWith('--resume back')), 'the resume');
+  } finally { unregister(['q-res']); await resetGate(); }
 });

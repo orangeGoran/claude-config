@@ -116,6 +116,17 @@ export function canAutoLaunch(plan, waits, launched, running, limit) {
     && running < limit;
 }
 
+/**
+ * Tells if two lists of conditions have the same texts in the same order.
+ * Each item is a condition text, or an object with a `text` field.
+ * Returns false when one of the two is not an array.
+ */
+export function sameConditions(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const textOf = (x) => (x && typeof x === 'object' ? x.text : x);
+  return a.every((x, i) => textOf(x) === textOf(b[i]));
+}
+
 /** Returns the last `max` lines of `text`. A final line end stays. */
 export function capLines(text, max) {
   const s = String(text || '');

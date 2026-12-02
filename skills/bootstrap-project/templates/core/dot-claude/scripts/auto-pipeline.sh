@@ -82,13 +82,17 @@ INSTALL_PREWARM_FIX="${INSTALL_PREWARM_FIX:-}"
 
 # --add-dir for a browser-test run: run.mjs runs click scripts only from a temp folder, and a
 # headless session writes only in its working directories. /tmp/claude-<uid> holds the
-# session scratchpad, so the click script can be written there.
+# session scratchpad, so the click script can be written there. The flow library of the
+# project (~/.claude/browser-usability-test/projects/<project>/flows) is added too, so the
+# browser test can save a reusable script there.
 add_dir_args() {
   ADD_DIR_ARGS=()
   [ -n "$BROWSER_TEST_PROJECT" ] || return 0
   local d
   d="$(cd /tmp && pwd -P)/claude-$(id -u)"
   mkdir -p "$d" && ADD_DIR_ARGS=(--add-dir "$d")
+  local f="$HOME/.claude/browser-usability-test/projects/$BROWSER_TEST_PROJECT/flows"
+  mkdir -p "$f" && ADD_DIR_ARGS+=(--add-dir "$f")
   return 0
 }
 
@@ -362,16 +366,26 @@ rule_matches() {
     pat="${rule#Bash(}"
     pat="${pat%)}"
     case "$pat" in *':*') pat="${pat%:\*}*" ;; esac
+    # only "*" is a wildcard in a rule: "[", "]" and "?" are plain text
+    pat="${pat//\[/\\[}"
+    pat="${pat//\]/\\]}"
+    pat="${pat//\?/\\?}"
     # shellcheck disable=SC2053 # the rule is a glob pattern
     [[ "$cmd" == $pat ]] && return 0
   done
   return 1
 }
 
-# the commands a run will need, one per line, written the way the session runs them
+# the commands a run will need, one per line, written the way the session runs them.
+# The repo's own commands with "run": true come from .claude/bootstrap.json at each launch,
+# so a kept CONFIG block cannot hide a new one. They are checked, never run.
 run_commands() {
   local c
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
+  if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
+    jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
+      || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
+  fi
   if [ -n "$BROWSER_TEST_PROJECT" ]; then
     echo "node $HOME/.claude/skills/browser-usability-test/scripts/profile.mjs resolve"
     echo "QA_APP_URL=http://localhost:3999 node $HOME/.claude/skills/browser-usability-test/scripts/smoke.mjs /"
@@ -382,12 +396,21 @@ run_commands() {
   return 0
 }
 
+# exits when a tool that a launch or a resume needs is missing; the preflight reads its
+# rules with jq, so without this check a missing jq looks like a bad .claude/bootstrap.json
+need_tools() {
+  command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
+  command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+}
+
 # exits when a needed command matches no allow rule, or matches a deny rule
 check_run_permissions() {
   local cmd
   local refused=()
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
+    # the read error of run_commands() is refused before the rules: a wide rule such as Bash(*) must not hide it
+    case "$cmd" in '(.claude/bootstrap.json cannot be read'*) refused+=("$cmd"); continue ;; esac
     if rule_matches "$cmd" ${DENY_RULES[@]+"${DENY_RULES[@]}"}; then
       refused+=("$cmd   (a deny rule matches)")
     elif ! rule_matches "$cmd" ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"}; then
@@ -398,7 +421,9 @@ check_run_permissions() {
   echo "FATAL: preflight — the headless run would be refused these commands:"
   printf '  %s\n' "${refused[@]}"
   echo "Add an allow rule for each (pipeline.runAllow or pipeline.preflight in .claude/bootstrap.json,"
-  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). Nothing was launched."
+  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). A stack.extraCommands row with"
+  echo "\"run\": true gets its rule when the upgrade takes the answers (--reset-config --apply .claude/scripts/auto-pipeline.sh)."
+  echo "When .claude/bootstrap.json cannot be read, make it valid JSON first. Nothing was launched."
   exit 1
 }
 
@@ -468,7 +493,11 @@ This headless auto-pipeline run has ended. The owner continues this session late
 8. Background jobs that are still running.
 9. Standing rules that the owner gave during the run.
 10. The browser test report: its link, its file, the path of its items.json, the QA_DIR and the account that took the shots, and the screenshot names of each finding. Keep this rule word for word: "When a later turn fixes a browser-test finding, or the owner says they fixed one, re-read section 8 of ~/.claude/skills/browser-usability-test/SKILL.md, retake that finding's shots with QA_PHASE=after, set its result in the same items.json and run compare.mjs again, before you say the fix is done."
+@@IF HAS_BROWSER_TEST@@
+A code-review fix that changes a screen gets a new browser test of that screen.
+@@END@@
 Before answering a follow-up, re-read the run report, git and gh. Do not answer from this summary alone.
+A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".
 EOF
 }
 
@@ -716,6 +745,7 @@ if [ "${1:-}" = "--resume" ]; then
   plan_base="$slug.md"
   [ -d "$wt" ] || { echo "No worktree at $wt — nothing to resume."; exit 1; }
   [ -f "$report" ] || { echo "No report for $slug — nothing to resume."; exit 1; }
+  need_tools
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A pipeline session for $slug is already running."; exit 1
@@ -798,8 +828,7 @@ if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
   cp "$HOME/.claude.json" "$HOME/.claude.json.bak-auto-pipeline"
 fi
 
-command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
-command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+need_tools
 # worktrees are created FROM the remote $BASE_BRANCH, so local unpushed commits stay out
 BASE_REF="origin/$BASE_BRANCH"
 echo "-> fetching $BASE_REF"

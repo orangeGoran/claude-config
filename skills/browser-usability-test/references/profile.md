@@ -7,6 +7,21 @@ One folder per project in `~/.claude/browser-usability-test/projects/<project>/`
 | `project.json` | Repos, links, database, roles, tenancy, account setup, auth, UI hooks, noise |
 | `accounts.json` | Test accounts with passwords, mode 600. Write it with `profile.mjs add-account` |
 | `notes.md` | Project rules for test runs: where code lives, traps, rate limits |
+| `flows/` | The flow library: reusable click and setup scripts, and `flows/INDEX.md` |
+
+## `flows/`
+
+Reusable scripts of this project: sign in, make test data, close a case through the API, an old/new compare, a phone check. `profile.mjs resolve` lists them under `flows` (`index`, and each `.mjs` file with its first `//` comment line as `about`). An empty or missing folder is fine.
+
+`flows/INDEX.md` has one line per script: what it does and its arguments. Example:
+
+```markdown
+- flows/seed-order.mjs — makes one paid order for the signed-in account; args: <tenant id>
+```
+
+- A script imports `lib.mjs` by its absolute path, and starts with a `//` line that says what it does.
+- Run it in place with `run.mjs`, or copy it to the scratchpad to change it. `run.mjs` checks the real path, so copy it first when the store is moved with `QA_HOME` or the script is a symlink to a file outside the store.
+- A run saves a script here only when another run can use it: no plan-specific checks, no secrets, credentials only through `QA_ACCOUNT` / `QA_EMAIL`. It keeps the `INDEX.md` line current.
 
 ## `project.json`
 
