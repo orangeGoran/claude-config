@@ -1486,25 +1486,26 @@ function chatBind(p) {
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
     '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
-      '<span class="dim cwho" id="cwho"></span><span style="flex:1"></span>' +
+      '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>' +
       '<button id="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
+    '<div class="csyncl" id="csyncl" role="status" hidden><span class="ic" id="csyncic" aria-hidden="true"></span><span class="tx" id="csynctx"></span>' +
+      '<button id="csync" hidden>/merge-parent</button></div>' +
     '<div class="ctabs" id="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
     '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
       '<div id="clive"></div></div>' +
     '<div id="cwaits"></div>' +
     '<div class="cbox"><div id="cmenu" class="cmenu" role="listbox" hidden></div><div id="csel"></div><div id="cimgs" class="cimgs"></div>' +
-      '<textarea id="cin" rows="3" aria-label="Message for the agent" placeholder="Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line."></textarea>' +
+      '<div class="cinw"><textarea id="cin" rows="3" aria-label="Message for the agent" placeholder="Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line."></textarea>' +
+        '<button id="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>' +
       '<div class="crow"><select id="cmode" aria-label="Permission mode" title="What the agent may do without asking (Shift+Tab switches)">' +
         CHAT_MODES.map(([v, l]) => '<option value="' + v + '"' + (v === chatMode ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
         '<select id="cmodel" aria-label="Model"><option value="">Model: default</option></select>' +
-        '<span class="cctx" id="cctx" hidden></span><span class="cidle" id="cidle" hidden></span><button id="ccompact">Compact</button>' +
-        '<button id="csync" hidden>Fix conflicts</button>' +
-        '<span style="flex:1"></span><button id="cstop" hidden>Stop</button><button id="cgo" class="primary">Send</button></div></div>';
+        '<span class="cctx" id="cctx" hidden></span><span class="cidle" id="cidle" hidden></span></div></div>';
   const inp = byId('cin');
   inp.value = chatDraft[p.key] || '';
   chatHistAt = -1;
@@ -1528,11 +1529,12 @@ function chatBind(p) {
   });
   paintImgs();
   inp.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inp) byId('cmenu').hidden = true; }, 150));
-  byId('cgo').addEventListener('click', () => chatSendMsg());
-  byId('ccompact').addEventListener('click', (e) => {
-    if (!confirm('Compact this chat?\n\nThe agent replaces the conversation so far with a summary. Details of earlier messages are lost to it.')) return;
-    e.target.disabled = true; chatSendMsg('/compact').finally(paintContext);
+  // one button: Send, Queue while the agent works, and Stop while it works and the box is empty
+  byId('cgo').addEventListener('click', () => {
+    if (sendIsStop()) post('/api/chat/stop', { ...chatWho(c.p) });
+    else chatSendMsg();
   });
+  inp.addEventListener('input', paintSend);
   byId('csync').addEventListener('click', (e) => {
     const d = prData[c.key];
     if (!d || !d.baseRefName) return;
@@ -1540,7 +1542,7 @@ function chatBind(p) {
     chatSendMsg('/merge-parent ' + d.baseRefName);
   });
   paintSync();
-  byId('cstop').addEventListener('click', () => post('/api/chat/stop', { ...chatWho(c.p) }));
+  paintSend();
   byId('cfork').addEventListener('click', () => post('/api/chat/fork', { ...chatWho(c.p) }));
   // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
   byId('crefresh').addEventListener('click', () => { if (ch === c) chatBind(find(c.key) || c.p); });
@@ -1603,20 +1605,18 @@ async function chatMetaLoad(p) {
 // the context meter beside the pickers. The window size comes from the session, or before its
 // first answer from the probe of that folder; without either it shows only the count.
 function paintContext() {
-  const c = ch, E = byId('cctx'), B = byId('ccompact');
-  if (!c || !E || !B) return;
-  B.disabled = !!c.st.busy;
-  B.title = c.st.busy ? 'Wait for the agent to finish this step' : 'Run /compact: replace the earlier conversation with a summary, to free up context';
+  const c = ch, E = byId('cctx');
+  if (!c || !E) return;
   const x = c.st.context, max = (x && x.max) || (chatMetas[chatMetaKey(c.p)] || {}).contextMax || 0;
   E.hidden = !x;
   if (!x) return;
   const tok = (n) => n >= 1e6 ? +(n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
   const pct = max ? Math.round(x.used / max * 100) : null;
   E.className = 'cctx' + (pct >= 90 ? ' bad' : pct >= 70 ? ' warn' : '');
-  E.title = 'Context used: ' + x.used.toLocaleString() + (max ? ' of ' + max.toLocaleString() : '') + ' tokens';
+  E.title = 'Context used: ' + x.used.toLocaleString() + (max ? ' of ' + max.toLocaleString() : '') + ' tokens. Type /compact to replace the earlier conversation with a summary.';
   E.setAttribute('aria-label', E.title);
   E.innerHTML = pct == null ? esc(tok(x.used)) + ' used'
-    : '<span class="cctxbar"><i style="width:' + Math.min(pct, 100) + '%"></i></span>' + pct + '% of ' + esc(tok(max));
+    : pct + '% of ' + esc(tok(max));
 }
 // the time since the session's last activity; past an hour the prompt cache has likely expired,
 // so the next message reads the whole context again at full price
@@ -1639,18 +1639,81 @@ function paintIdle() {
 setInterval(paintIdle, 30000);
 // a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
-// "Fix conflicts" in the chat row: shown when the PR's base has commits the PR lacks, or GitHub
-// reports conflicts. It sends /merge-parent <base>: merge the base in, fix, check, push.
+// The status line under the chat header: is the PR's branch up to date with its base? It reads the plan row's
+// prUpdate (the watcher's PR update: running, queued or stopped) and the PR's behindBy and mergeable. The
+// /merge-parent button sends /merge-parent <base>: the agent merges the base in, fixes the conflicts, checks and pushes.
+const syncLoading = new Set();
+/**
+ * Gives what the status line shows, or null when it is hidden. `u` is the plan row's prUpdate, `d` the loaded PR
+ * (prData), `base` the PR's base branch. Returns { cls, ic, text, title, button }; cls 'live', 'warn' or 'bad'.
+ */
+function syncView(u, d, base) {
+  const commits = (n) => n + ' commit' + (n > 1 ? 's' : '');
+  if (u && u.state === 'running') return { cls: 'live', ic: '⟳', text: 'Updating from ' + base + '…',
+    title: 'The dashboard merges ' + base + ' into this branch and pushes. No agent and no tokens.', button: false };
+  if (u && u.state === 'queued') return { cls: 'live', ic: '⟳', text: 'Update from ' + base + ' queued' +
+    (u.reason === 'busy' ? ' · waits until the run, the chat or a Push ends' : u.reason === 'held' ? ' · waits for another update' : ''),
+    title: 'The dashboard merges ' + base + ' into this branch at its next check' + (u.at ? ' (queued ' + new Date(u.at).toLocaleString() + ')' : '') + '.',
+    button: false };
+  if (u && u.state === 'stopped') return { cls: 'bad', ic: '✕', text: 'The auto-update stopped: ' + (u.reason || 'it could not merge ' + base),
+    title: (u.at ? 'Stopped ' + new Date(u.at).toLocaleString() + '. ' : '') + 'Click /merge-parent: the agent merges ' + base + ' in, fixes the conflicts, runs the checks and pushes.',
+    button: true };
+  if (!d || d.error || d.state !== 'OPEN') return null;
+  const conflicts = d.mergeable === 'CONFLICTING', behind = d.behindBy > 0;
+  if (!conflicts && !behind) return null;
+  return { cls: conflicts ? 'bad' : 'warn', ic: conflicts ? '✕' : '!',
+    text: 'Not up to date with ' + base + (behind ? ' · ' + commits(d.behindBy) + ' behind' : '') + (conflicts ? ' · conflicts' : ''),
+    title: (behind ? base + ' has ' + commits(d.behindBy) + ' this branch does not have. ' : '') + (conflicts ? 'GitHub reports conflicts with ' + base + '. ' : '') +
+      'Click /merge-parent: the agent merges ' + base + ' in, fixes the conflicts, runs the checks and pushes.',
+    button: true };
+}
 function paintSync() {
-  const B = byId('csync'), d = ch && prData[ch.key];
-  if (!B) return;
-  const conflicts = d && d.mergeable === 'CONFLICTING';
-  B.hidden = !(d && d.state === 'OPEN' && d.baseRefName && (conflicts || d.behindBy > 0));
-  if (B.hidden) return;
+  const L = byId('csyncl'), B = byId('csync'), K = byId('cbase');
+  if (!L || !B || !ch) return;
+  const p = find(ch.key), pr = p && p.pr, d = prData[ch.key];
+  // the PR of the chat changed (a push, an update) or was never loaded: load it once, loadPr paints again
+  if (pr && pr.number && pr.state === 'OPEN' && (!d || d.from !== JSON.stringify(pr)) && !syncLoading.has(ch.key)) {
+    const key = ch.key;
+    syncLoading.add(key);
+    loadPr(p).catch(() => {}).finally(() => syncLoading.delete(key));
+  }
+  const base = (d && d.baseRefName) || (pr && pr.base) || '';
+  const v = pr && pr.state === 'OPEN' && base ? syncView(p.prUpdate, d, base) : null;
+  L.hidden = !v;
+  // up to date: no line, only a small check in the header
+  K.hidden = !(pr && pr.state === 'OPEN' && base && !v && d && !d.error && d.state === 'OPEN');
+  K.textContent = '✓ ' + base;
+  K.title = 'Up to date with ' + base + ': no commits behind and no conflicts.';
+  if (!v) return;
+  L.className = 'csyncl ' + v.cls;
+  byId('csyncic').textContent = v.ic;
+  byId('csynctx').textContent = v.text;
+  L.title = v.title;
+  B.hidden = !v.button;
   B.disabled = false;
-  B.title = (conflicts ? 'Conflicts with ' + d.baseRefName + '. ' : '') +
-    (d.behindBy > 0 ? d.baseRefName + ' has ' + d.behindBy + ' commit' + (d.behindBy > 1 ? 's' : '') + ' this branch does not have. ' : '') +
-    'Sends /merge-parent ' + d.baseRefName + ': the agent merges it in, fixes the conflicts, runs the checks and pushes.';
+  B.title = 'Sends /merge-parent ' + base + ' to this chat: the agent merges it in, fixes the conflicts, runs the checks and pushes.';
+}
+/** True when the one button of the box stops the agent: it works and the box has no text and no image. */
+function sendIsStop() {
+  const inp = byId('cin');
+  return !!(ch && ch.st.busy && inp && !inp.value.trim() && !(chatImgs[ch.key] || []).length);
+}
+// the button inside the box: ↑ Send, ↑ Queue while the agent works, ■ Stop while it works and the box is empty
+function paintSend() {
+  const B = byId('cgo');
+  if (!B || !ch) return;
+  const stop = sendIsStop(), inp = byId('cin');
+  const empty = !inp.value.trim() && !(chatImgs[ch.key] || []).length;
+  const label = stop ? 'Stop' : ch.st.busy ? 'Queue' : 'Send';
+  if (B.dataset.mode !== label) {
+    B.dataset.mode = label;
+    B.innerHTML = stop ? '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+  }
+  B.className = 'csend' + (stop ? ' stop' : '');
+  B.setAttribute('aria-label', label);
+  B.title = stop ? 'Stop the agent' : ch.st.busy ? 'Queue: the agent reads it when it finishes this step (Enter)' : 'Send (Enter)';
+  B.disabled = !stop && empty;
 }
 function chatSetMode(mode, model) {
   chatMode = mode; chatModel = model;
@@ -1819,9 +1882,7 @@ function chatState(st) {
   }
   T.hidden = !tabsHtml;
   byId('cfork').disabled = !!st.fork;
-  byId('cgo').textContent = st.busy ? 'Queue' : 'Send';
-  byId('cgo').title = st.busy ? 'The agent reads it when it finishes this step' : '';
-  byId('cstop').hidden = !st.busy;
+  paintSend();
   if (st.mode && st.mode !== chatMode) { chatMode = st.mode; byId('cmode').value = st.mode; }
   if (st.session !== c.session && c.session != null) chatLoad('init');
   else if (was.busy && !st.busy) chatLoad('new');
@@ -1951,6 +2012,7 @@ async function chatSendMsg(command) {
   c.st.partial = ''; c.st.busy = true; c.st.error = '';
   paintLive();
   paintIdle();
+  paintSend();
 }
 // --- the / and @ menu above the box ---
 let chatMenuItems = [], chatMenuAt = 0, chatMenuPick = 0;
@@ -2078,6 +2140,7 @@ function paintImgs() {
     paintImgs();
     byId('cin').focus();
   }));
+  paintSend();
 }
 // --- selected lines: from VS Code's diff view, the table diff or the plan text ---
 function setChatSel(s) { chatSel = s; paintSel(); }
@@ -2441,7 +2504,7 @@ function drawPr(p) {
   const admin = !!(d.merge && d.merge.admin);
   if (behind) line('bad', '✕', '<b>Not up to date with <code>' + esc(d.baseRefName) + '</code></b> · ' +
     (d.behindBy > 0 ? esc(d.baseRefName) + ' has ' + d.behindBy + ' commit' + (d.behindBy > 1 ? 's' : '') + ' this branch does not have, and ' : '') +
-    'the branch rules need them merged in first. Click <b>Fix conflicts</b> in the chat to merge ' + esc(d.baseRefName) + ' in.',
+    'the branch rules need them merged in first. Click <b>/merge-parent</b> in the chat to merge ' + esc(d.baseRefName) + ' in.',
     null, 'behind ' + d.baseRefName);
   else if (rules) line('bad', '✕', '<b>GitHub blocks the merge</b> · ' + (d.reviewDecision === 'REVIEW_REQUIRED'
     ? 'the branch rules need an approving review' : c.failed.length || c.running ? 'the branch rules need the checks to pass'
@@ -4102,7 +4165,11 @@ async function openSettings() {
         '</div>';
       h += '<div class="pcard-foot">' +
         (e._hasPipeline
-          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed'
+          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed' +
+            // on by default: only false is stored (registry autoUpdatePrs)
+            ' · <label title="After a PR merges, the dashboard merges the base into the other open auto/ PRs, sets the next version and pushes">' +
+            '<input type="checkbox" data-upd="' + i + '"' + (e.autoUpdatePrs === false ? '' : ' checked') +
+            '> update open auto/ PRs after a merge</label>'
           : ln + ' launcher' + (ln === 1 ? '' : 's') +
             (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">⚙ Edit launchers</button>'
                      : ' · save the project first, then configure launchers')) + '</div>';
@@ -4120,6 +4187,11 @@ async function openSettings() {
       el.addEventListener('input', () => { rows[+el.dataset.i][el.dataset.f] = el.value; }));
     byId('logbody').querySelectorAll('input[data-col]').forEach((el) =>
       el.addEventListener('change', () => { rows[+el.dataset.col].color = el.value; render(); }));
+    byId('logbody').querySelectorAll('input[data-upd]').forEach((el) =>
+      el.addEventListener('change', () => {
+        if (el.checked) delete rows[+el.dataset.upd].autoUpdatePrs;
+        else rows[+el.dataset.upd].autoUpdatePrs = false;
+      }));
     byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
       el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
     byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
@@ -5083,6 +5155,7 @@ async function refreshOnce() {
       if (!closed) openGuide(0);
     }
     renderBar();
+    paintSync();
     lastStateRaw = raw;   // only once a full repaint has actually landed
     firstPaint = true;
   }

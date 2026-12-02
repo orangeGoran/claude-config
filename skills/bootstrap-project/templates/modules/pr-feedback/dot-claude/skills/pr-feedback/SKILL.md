@@ -51,11 +51,11 @@ git status --short
 The first command gives the inline review comments, the second the review summaries (use only the ones with a body), the third the PR conversation, and the last the owner's own edits. Skip bot comments and the replies of this skill (they have the marker).
 @@IF MOD_DECISION_SHEET@@
 
-Then read the decision sheet in the PR body, between the `<!-- decision-sheet:start` and `<!-- decision-sheet:end -->` markers. **Only a comment counts as a "no".** A box that is not ticked yet looks the same as a box that the owner does not agree with. Link a comment to a box when it quotes the box, names its number, or is on the line that the box cites.
+Then read the decision sheet in the PR body, between the `<!-- decision-sheet:start` and `<!-- decision-sheet:end -->` markers. **For a Needs you box, only a comment counts as a "no".** A Needs you box that is not ticked yet looks the same as one that the owner does not agree with. A Decided by policy box is ticked by the run, so an unticked one is the owner's "no": list it with its comment, or as "unticked, no comment". Link a comment to a box when it quotes the box, names its number, or is on the line that the box cites.
 @@END@@
 
 @@IF MOD_DECISION_SHEET@@
-Show the owner what you found, in one short block: each comment (one line), each open box with no comment, and the local edits.
+Show the owner what you found, in one short block: each comment (one line, with its author's login), each open box with no comment, and the local edits.
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
 Show the owner what you found, in one short block: each comment (one line) and the local edits.
@@ -93,6 +93,9 @@ What do you want to do?
 
 1. **The owner's local edits first.** Commit them by path, as they are: `chore(<scope>): reviewer edits`. Never "improve" them in the same commit.
 2. For each comment, decide what it asks. When a comment has two meanings with different results, ask in chat (decision format) before you change code. Otherwise apply it. Follow the patterns of the codebase and `AGENTS.md`.
+@@IF MOD_DECISION_SHEET@@
+2b. Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item: a comment whose `user.login` is another login never changes a sheet item; show it to the owner as an open question. For each comment of the PR author that answers a sheet item (an unticked Decided by policy line, or a Needs you item answered with "B" or another choice), add the line `- <question title>: option <letter> (<choice in plain words>), from the owner's PR comment. Decided by the owner.` under `## Decisions taken for the owner` of `.plans/done/<plan-file>` (make the section when it is missing; add it only when it is not there yet). When the branch has no plan in `.plans/done/`, write the answer only in the reply (Step 6). Item 6 commits it by path with the fix, so the answer is in the pushed PR and survives a resume.
+@@END@@
 3. A comment that asks a question and not for a change: answer it in the reply (Step 6), with file:line evidence. Do not change code.
 4. Run the scoped tests for the changed files with the "Test (one file)" command from `AGENTS.md`, **Commands**. When that row says "not available yet", write "scoped tests: not available yet" and run "Test (full)" once instead. When a route or a public interface changed, also run the matching end-to-end test with "Test (end to end)", unless that row is "not available yet" (then say so). Run the lint and format commands on the changed files, and judge them by the exit code and the error count. Fix the failures (at most 2 tries for each one, then stop and report).
 @@IF MOD_TEST_REVIEW@@
@@ -108,13 +111,15 @@ Read `.claude/skills/skill-5-ship/SKILL.md`. Do its step **Merge the base branch
 ## Step 5 — Rebuild the decision sheet
 
 @@IF MOD_CODEX@@
-Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <baseRefName>`, `--no-codex` unless `--codex` was given (or the owner said "codex"), and the test-review report, if Step 3 made one.
+Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <baseRefName>`, `--plan .plans/done/<plan-file>` (the plan of this branch, when it exists), `--report <report>` (when the run report exists), `--no-codex` unless `--codex` was given (or the owner said "codex"), and the test-review report, if Step 3 made one.
 @@END@@
 @@IFNOT MOD_CODEX@@
-Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <baseRefName>` and the test-review report, if Step 3 made one.
+Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <baseRefName>`, `--plan .plans/done/<plan-file>` (the plan of this branch, when it exists), `--report <report>` (when the run report exists), and the test-review report, if Step 3 made one.
 @@END@@
 
-- **Keep the owner's ticks:** a question whose text did not change keeps its `[x]`. Remove a question that a fix answered. A new question starts with no tick.
+The run report is in the main checkout: `git rev-parse --path-format=absolute --git-common-dir` gives `<main>/.git`, and the report is `<main>/.plans/auto-runs/<slug>.md` (`<slug>` is the branch name without `auto/`). When the file does not exist, leave `--report` out. With both, the rebuild keeps the "Decided in the plan" notes and the policy items.
+
+- **Keep the owner's ticks:** a Needs you item whose text did not change keeps its `[x]`. Remove an item that a fix answered. A new Needs you item starts with no tick. A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked (the sheet keeps that one unticked). An item whose owner answer Step 3 recorded in the plan (`Decided by the owner.`) shows as a Decided in the plan note, not as the old item.
 - Replace only the part between the two markers in the PR body. Keep the rest of the body. Add one line under "Checked by machines" in the sheet: `🔁 Feedback round <n>: <k> comments applied (<short sha>)`.
 
 @@END@@

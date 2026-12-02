@@ -143,10 +143,11 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 @@IFNOT HAS_TICKETS@@
    - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and the next round's subagent retests that screen.
 @@END@@
-   - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise list it with `file:line`.
+   - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise follow the bullet "Outside the plan, with one clear small fix" below.
    - **A defect of another repo** (wrong data, a missing field, a wrong error from an API or a shared part this repo does not own): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it with its evidence (the request and the answer) as `other repo (<owner/repo or unclear>)`. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.
-   - **Outside the plan:** do not fix it. List it as a known limit.
-5. Repeat the browser test on the changed screens until no finding inside the plan is open, at most 3 rounds. Findings still open after round 3 go to the summary as open points.
+   - **Outside the plan, with one clear small fix** in a file or on a screen that this branch changes (also an older defect, and a finding at 390 px): fix it now, as a finding inside the plan. A fix that makes another test fail is undone, and the finding stays open with the reason `no clear fix`. Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix.
+   - **Any other finding outside the plan** stays open with one reason: `needs a PO decision`, `too large for this PR` or `no clear fix`.
+5. Repeat the browser test on the changed screens until no finding inside the plan is open, at most 3 rounds. Findings still open after round 3 go to the summary as open points, each with its reason from item 4 (or "still failing after 3 rounds").
 6. Stop the server and delete the temporary files of step 2 with the skill's `scripts/cleanup.mjs` (full path, as above; it removes the `vite.qa.config.*` files and `node_modules/.vite-qa-*` caches of this tree, and lists other untracked files a script may have left). Keep the report page link.
 @@END@@
 

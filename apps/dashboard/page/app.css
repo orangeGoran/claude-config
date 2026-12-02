@@ -718,7 +718,21 @@
   .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
   .chead .cicon { padding:4px 6px; line-height:0; }
   .chead .cicon svg { display:block; }
-  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* the session text wraps to a second line: no part of it is cut off */
+  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+  .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .cbase[hidden] { display:none; }
+  /* the status line under the header: is the branch up to date with its base? */
+  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); flex-shrink:0;
+            font-size:calc(12.5px * var(--fs)); }
+  .csyncl[hidden] { display:none; }
+  .csyncl .ic { font-weight:700; flex-shrink:0; }
+  .csyncl .tx { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .csyncl button { padding:3px 9px; font:calc(12px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .csyncl button[hidden] { display:none; }
+  .csyncl.bad { background:color-mix(in srgb, var(--bad) 12%, transparent); } .csyncl.bad .ic { color:var(--bad); }
+  .csyncl.warn { background:color-mix(in srgb, var(--warn) 12%, transparent); } .csyncl.warn .ic { color:var(--warn); }
+  .csyncl.live .ic { color:var(--run); }
   .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }
   .ctab { font:calc(11.5px * var(--fs)) ui-monospace,monospace; padding:3px 10px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0;
@@ -781,16 +795,22 @@
   .cwait pre { font:calc(11.5px * var(--fs)) ui-monospace,monospace; background:var(--codebg); border-radius:6px; padding:6px 8px; margin:0; max-height:200px; overflow:auto; }
   .cplan { max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
   .cbox { position:relative; border-top:1px solid var(--line); padding:8px 10px 10px; flex-shrink:0; }
-  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  .cinw { position:relative; }
+  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 46px 8px 10px; font:inherit; display:block; }
+  /* the one button inside the box: send, queue, or stop while the agent works and the box is empty */
+  .csend { position:absolute; right:8px; bottom:8px; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center;
+           background:var(--accent); border:1px solid var(--accent); color:var(--accentfg); cursor:pointer; }
+  .csend:disabled { opacity:.35; cursor:default; }
+  .csend.stop { background:var(--fg); border-color:var(--fg); color:var(--panel); }
+  .csend svg { display:block; }
   .crow { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:calc(12.5px * var(--fs)); flex-wrap:wrap; }
-  .crow select { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:3px 6px; max-width:48%; }
+  /* the mode and model menus as small text menus: no box until hover or focus */
+  .crow select { background:transparent; color:var(--fg); border:1px solid transparent; border-radius:7px; padding:3px 4px; max-width:48%; cursor:pointer; }
+  .crow select:hover, .crow select:focus-visible { border-color:var(--line); background:var(--input); }
   .cctx { display:inline-flex; align-items:center; gap:5px; color:var(--dim); white-space:nowrap; }
   .cctx[hidden] { display:none; }
   .cidle { color:var(--dim); white-space:nowrap; } .cidle[hidden] { display:none; } .cidle.warn { color:var(--warn); }
-  .cctxbar { width:44px; height:5px; border-radius:3px; background:var(--line); overflow:hidden; }
-  .cctxbar i { display:block; height:100%; background:var(--run); }
-  .cctx.warn .cctxbar i { background:var(--warn); } .cctx.warn { color:var(--warn); }
-  .cctx.bad .cctxbar i { background:var(--bad); } .cctx.bad { color:var(--bad); }
+  .cctx.warn { color:var(--warn); } .cctx.bad { color:var(--bad); }
   .cchip { display:inline-flex; align-items:center; gap:4px; font:calc(11.5px * var(--fs)) ui-monospace,monospace; border:1px solid var(--line);
            border-radius:6px; padding:1px 6px; margin:0 4px 4px 0; background:var(--card); white-space:normal; }
   .cchip.csel { display:flex; margin:0 0 6px; } .cchip.csel b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }

@@ -218,6 +218,41 @@ export function checkParams(p) {
     if (!str(p.git?.staging)) errs.push('git.tickets.board.reviewStatus needs git.staging: a ticket moves to it only when its work is on staging');
     if (!str(p.project?.remote)) errs.push('git.tickets.board.reviewStatus needs project.remote (owner/repo): /staging-review reads the PRs on GitHub');
   }
+  // the decision policy: the PO login and where a backend gap goes (all optional)
+  const login = (v) => v === undefined || v === '' || (typeof v === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(v));
+  const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const pol = p.policy;
+  if (pol !== undefined && !isObj(pol)) errs.push('policy must be an object');
+  else {
+    const P = pol ?? {};
+    if (P.po !== undefined && !isObj(P.po)) errs.push('policy.po must be an object');
+    else if (!login(P.po?.assignee)) errs.push('policy.po.assignee must be a GitHub login, for example "ana-po", or empty');
+    if (P.backend !== undefined && !isObj(P.backend)) errs.push('policy.backend must be an object');
+    else {
+      const be = P.backend || {};
+      if (be.repo !== undefined && (typeof be.repo !== 'string' || (be.repo !== '' && be.repo !== 'self' && !/^[\w.-]+\/[\w.-]+$/.test(be.repo)))) {
+        errs.push('policy.backend.repo must be "self" or "<owner>/<repo>", or empty');
+      }
+      // no "@" either, so no @@NAME@@ can reach the render
+      if (be.labels !== undefined && !(Array.isArray(be.labels) && be.labels.every((x) => typeof x === 'string' && x.trim() && /^[^"'`$\\;&|<>,@\r\n]{1,50}$/.test(x)))) {
+        errs.push('policy.backend.labels must be a list of label names (max 50 characters, no quotes, commas or shell characters)');
+      }
+      if (!login(be.assignee)) errs.push('policy.backend.assignee must be a GitHub login, or empty');
+      if (be.board !== undefined && (!isObj(be.board) || typeof be.board.owner !== 'string' || !/^[\w.-]+$/.test(be.board.owner) || !/^\d+$/.test(String(be.board.number ?? '')))) {
+        errs.push('policy.backend.board needs "owner" and a numeric "number"');
+      }
+      // a backtick or "@@" would break the code span or the render of the policy file
+      if (be.status !== undefined && (typeof be.status !== 'string' || /[\r\n`]|@@/.test(be.status))) {
+        errs.push('policy.backend.status must be "same-as-ticket" or a column name');
+      }
+      if ((arr(be.labels).length || str(be.assignee) || be.board || str(be.status)) && !str(be.repo)) {
+        errs.push('policy.backend.labels, assignee, board and status need policy.backend.repo');
+      }
+      if (str(be.status) && !be.board && !p.git?.tickets?.board) errs.push('policy.backend.status needs a board: policy.backend.board or git.tickets.board');
+      // "same-as-ticket" copies the column of the plan's ticket, which is only on git.tickets.board
+      else if (str(be.status) === 'same-as-ticket' && !p.git?.tickets?.board) errs.push('policy.backend.status "same-as-ticket" needs git.tickets.board: the plan\'s ticket has a Status column only there');
+    }
+  }
   return errs;
 }
 
@@ -240,7 +275,7 @@ export const moduleOn = (p, m) => (DEFAULT_OFF.includes(m) ? p.modules?.[m] === 
 const MODULE_INFO = {
   codex: 'Codex checks the plan a second time with another AI, and the finished code in each verify round (unless pipeline.codexInVerify is false) (.codex/skills/validate-plan, validate-implementation)',
   changelog: 'a changelog entry for each PR, the changelog-entry skill and a GitHub check that blocks a PR without an entry (changelog.d/)',
-  'decision-sheet': 'a PR decision sheet: at most 5 yes/no questions only a person can answer, plus what the machines already checked',
+  'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked',
   'test-review': 'an independent review of the tests of a change, with revert checks (test-review skill, test-reviewer agent)',
   'step-gate': 'a hook that blocks "git commit" until the plan steps (implement, test, verify, document) are done',
   'post-edit-lint': 'a hook that runs the lint fixer and the formatter on each file Claude edits',
@@ -517,6 +552,11 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   const tickets = g.tickets || {};
   const hasTickets = tickets.evidence === true || Boolean(tickets.board);
   const board = tickets.board || null;
+  // the decision policy (.claude/decision-policy.md): the PO and where a backend gap goes
+  const pol = (p.policy && typeof p.policy === 'object') ? p.policy : {};
+  const po = pol.po || {}, be = pol.backend || {};
+  const beRepo = str(be.repo);
+  const beBoard = be.board || board;
   // the evidence step reads its comment back (gh api); the board step reopens a closed ticket
   if (hasTickets) runExtra.push('Bash(gh issue view*)', 'Bash(gh issue comment*)', 'Bash(gh api repos/*/issues/comments/*)');
   if (board) runExtra.push('Bash(gh issue reopen*)', 'Bash(gh project field-list*)', 'Bash(gh project item-list*)', 'Bash(gh project item-edit*)', 'Bash(gh project view*)');
@@ -782,6 +822,15 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     BOARD_OWNER: board ? str(board.owner) : '',
     BOARD_NUMBER: board ? String(board.number) : '',
     BOARD_STATUS: board ? str(board.status) : '',
+    // the decision policy: display text (a code span or "none"), read by a model
+    HAS_PO: Boolean(str(po.assignee)),
+    POLICY_PO: str(po.assignee),
+    HAS_BACKEND_ROUTE: Boolean(beRepo),
+    POLICY_BACKEND_REPO_MD: beRepo === 'self' ? 'this repo (`self`)' : (beRepo ? code(beRepo) : 'none'),
+    POLICY_BACKEND_LABELS_MD: arr(be.labels).length ? arr(be.labels).map((l) => code(str(l))).join(', ') : 'none',
+    POLICY_BACKEND_ASSIGNEE_MD: str(be.assignee) ? code(str(be.assignee)) : 'none',
+    POLICY_BACKEND_BOARD_MD: beRepo && beBoard ? `${code(str(beBoard.owner))} project ${beBoard.number}` : 'none',
+    POLICY_BACKEND_STATUS_MD: str(be.status) === 'same-as-ticket' ? "the same Status column as the plan's ticket" : (str(be.status) ? code(str(be.status)) : 'none'),
     // the staging gate: ship sets BOARD_STATUS, /staging-review moves a ticket on to BOARD_REVIEW_STATUS
     HAS_REVIEW_GATE: Boolean(board && str(board.reviewStatus) && staging && pr.remote),
     BOARD_REVIEW_STATUS: board ? str(board.reviewStatus) : '',
