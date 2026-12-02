@@ -50,6 +50,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
 import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns } from './insights.mjs';
+import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
 
@@ -2140,6 +2141,14 @@ const gh = (proj, args, input) =>
         : { ok: true, out: stdout }));
     if (input != null) child.stdin.end(input);
   });
+/** Runs `gh` like gh(), but keeps the answer as bytes (a Buffer), for pictures. */
+const ghBytes = (proj, args) =>
+  new Promise((resolve) => {
+    execFile('gh', args, { cwd: proj.root, env: ENV, timeout: 30000, maxBuffer: PR_IMAGE_MAX + 1024 * 1024, encoding: 'buffer' },
+      (err, stdout, stderr) => resolve(err
+        ? { ok: false, output: String(stderr || err.message).trim() || 'gh failed' }
+        : { ok: true, out: stdout }));
+  });
 // GitHub refuses the whole-PR diff above 300 files (HTTP 406). The files list goes up to 3000
 // files, each with its own patch (none for binary or very large files), so the page gets the
 // same unified diff text, put together file by file.
@@ -2477,12 +2486,86 @@ const prDetail = async (proj, number) => {
   const behindBy = behind && behind.ok ? (parseInt(behind.out, 10) || 0) : null;
   return { ok: true, pr: { ...rest, commits: typeof commits === 'number' ? commits : (commits || []).length, checks, merge, behindBy } };
 };
-// task-list boxes ("- [ ] …") in order, skipping fenced code — the same ones the page draws
+// PR pictures (/api/pr-image): the PR's body_html names the signed address of each user-attachments
+// picture. One read per PR for 60 s; a failed read is not kept.
+const prHtmlCache = new Map();   // proj.root + '#' + n -> { at, p }
+/** Gives the `body_html` of PR `n` (a string), or null when gh fails. Kept for 60 s. */
+const prHtml = (proj, n) => {
+  const key = proj.root + '#' + n, hit = prHtmlCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.p;
+  // drop the old reads, so the store does not keep each PR's body_html for the life of the process
+  for (const [k, v] of prHtmlCache) if (Date.now() - v.at >= 60000) prHtmlCache.delete(k);
+  const p = gh(proj, ['api', '-H', 'Accept: application/vnd.github.html+json', 'repos/{owner}/{repo}/pulls/' + n, '--jq', '.body_html // ""'])
+    .then((r) => {
+      if (r.ok) return r.out;
+      if (prHtmlCache.get(key)?.p === p) prHtmlCache.delete(key);
+      return null;
+    });
+  prHtmlCache.set(key, { at: Date.now(), p });
+  return p;
+};
+// the downloaded user-attachments pictures, for the life of the process (a signed address lives ~5 minutes)
+const prImageCache = imageCache(100, PR_IMAGE_CACHE_MAX);   // proj.root + '#' + n + '#' + id -> { type, data }
+/**
+ * Gives one picture of PR `n`: `{ code: 200, im: { type, data } }`, `{ code: 400 }` for an address outside the
+ * allow rule, or `{ code: 404 }`. A user-attachments picture must be an <img> of that PR's body_html, also when
+ * it is kept already; an own-repo picture comes from the repo that the rule checked.
+ */
+const prImage = async (proj, n, src) => {
+  const t = prImageTarget(src, (issuesUrlFor(proj.root).match(/github\.com\/([^/]+\/[^/]+)\/issues\/$/) || [])[1] || '');
+  if (!t) return { code: 400 };
+  if (t.kind === 'attachment') {
+    const html = await prHtml(proj, n);
+    const url = html && attachmentUrl(html, t.id);
+    if (!url) return { code: 404 };
+    const key = proj.root + '#' + n + '#' + t.id;
+    const kept = prImageCache.get(key);
+    if (kept) return { code: 200, im: kept };
+    const im = await readImage(url);
+    if (!im) return { code: 404 };
+    prImageCache.set(key, im);
+    return { code: 200, im };
+  }
+  // one lookup: the first segment after raw|blob is the ref (plan decision). A ref with '/' (auto/x) is read as
+  // ref "auto" and path "x/..."; when that file does not exist the picture shows as a link
+  const r = await ghBytes(proj, ['api', '-H', 'Accept: application/vnd.github.raw',
+    'repos/' + t.owner + '/' + t.repo + '/contents/' + t.segments.map(encodeURIComponent).join('/') + '?ref=' + encodeURIComponent(t.ref)]);
+  if (!r.ok || r.out.length > PR_IMAGE_MAX) return { code: 404 };
+  const type = imageType(r.out);
+  return type ? { code: 200, im: { type, data: r.out } } : { code: 404 };
+};
+// task-list boxes ("- [ ] …") in order, skipping fenced code and HTML comments — the same ones the page draws
+// The page drops each comment (`<!--` … `-->`, also over several lines) before it draws, so the text before an
+// open `<!--` and the text after its `-->` join into one visible line. That joined line is a box when it starts
+// like one.
+// Each answer is { line, at }: the line and the column of the visible box's `[`, so a tick never changes a
+// bracket inside a comment on the same line.
 const taskLines = (body) => {
-  const out = []; let fence = false;
+  const out = []; let fence = false, comment = null;   // comment: the visible characters before an open <!--
   body.split('\n').forEach((line, i) => {
-    if (/^\s*```/.test(line)) fence = !fence;
-    else if (!fence && /^\s*(?:[-*]|\d+[.)])\s+\[[ xX]\]/.test(line)) out.push(i);
+    let from = 0, head = [];
+    if (comment) {
+      const end = line.indexOf('-->');
+      if (end < 0) return;
+      head = comment; from = end + 3; comment = null;
+    } else {
+      if (/^\s*```/.test(line)) { fence = !fence; return; }
+      if (fence) return;
+    }
+    // the characters of the line outside comments, each with its line and column
+    const chars = [...head];
+    let k = from, open = false;
+    while (k < line.length) {
+      if (line.startsWith('<!--', k)) {
+        const e = line.indexOf('-->', k + 4);
+        if (e < 0) { open = true; break; }
+        k = e + 3; continue;
+      }
+      chars.push({ line: i, at: k, c: line[k] }); k++;
+    }
+    if (open) { comment = chars; return; }
+    const m = chars.map((x) => x.c).join('').match(/^(\s*(?:[-*]|\d+[.)])\s+)\[[ xX]\]/);
+    if (m) out.push({ line: chars[m[1].length].line, at: chars[m[1].length].at });
   });
   return out;
 };
@@ -2530,10 +2613,10 @@ const runPrAction = async (proj, b) => {
     if (!r.ok) return r;
     const lines = JSON.parse(r.out).body.split('\n');
     const tasks = taskLines(lines.join('\n'));
-    const i = tasks[+b.index];
-    if (tasks.length !== +b.count || i == null || /\[[xX]\]/.test(lines[i]) !== !!b.was)
+    const t = tasks[+b.index];
+    if (tasks.length !== +b.count || t == null || /[xX]/.test(lines[t.line][t.at + 1]) !== !!b.was)
       return { ok: false, output: 'The PR description changed on GitHub since this page loaded it. It is reloaded now — tick the box again.' };
-    lines[i] = lines[i].replace(/\[[ xX]\]/, b.was ? '[ ]' : '[x]');
+    lines[t.line] = lines[t.line].slice(0, t.at) + (b.was ? '[ ]' : '[x]') + lines[t.line].slice(t.at + 3);
     return gh(proj, ['pr', 'edit', n, '--body-file', '-'], lines.join('\n'));
   }
   return { ok: false, output: 'Unknown action.' };
@@ -5680,6 +5763,16 @@ const server = http.createServer(async (req, res) => {
       const r = await gh(proj, ['api', '-H', 'Accept: application/vnd.github.diff', 'repos/{owner}/{repo}/pulls/' + n]);
       if (r.ok || !/HTTP 406|maximum number of files|too_large/i.test(r.output)) return json(res, 200, r.ok ? { ok: true, diff: r.out } : r);
       return json(res, 200, await prDiffFromFiles(proj, n));
+    }
+    if (url.pathname === '/api/pr-image') {
+      // one picture of a PR body: user-attachments of that PR, or a file of the project's own repo
+      const proj = getProj();
+      const n = url.searchParams.get('number') || '', src = url.searchParams.get('src') || '';
+      if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
+      const r = await prImage(proj, n, src);
+      if (r.code !== 200) return json(res, r.code, { error: r.code === 400 ? 'bad request' : 'image not found' });
+      res.writeHead(200, { 'Content-Type': r.im.type, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(r.im.data);
     }
     if (url.pathname === '/api/local' || url.pathname === '/api/local-file') {
       const proj = getProj(), file = url.searchParams.get('path') || '';
