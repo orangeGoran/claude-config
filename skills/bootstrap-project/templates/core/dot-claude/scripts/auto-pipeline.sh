@@ -337,6 +337,13 @@ run_commands() {
   return 0
 }
 
+# exits when a tool that a launch or a resume needs is missing; the preflight reads its
+# rules with jq, so without this check a missing jq looks like a bad .claude/bootstrap.json
+need_tools() {
+  command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
+  command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+}
+
 # exits when a needed command matches no allow rule, or matches a deny rule
 check_run_permissions() {
   local cmd
@@ -659,6 +666,7 @@ if [ "${1:-}" = "--resume" ]; then
   plan_base="$slug.md"
   [ -d "$wt" ] || { echo "No worktree at $wt — nothing to resume."; exit 1; }
   [ -f "$report" ] || { echo "No report for $slug — nothing to resume."; exit 1; }
+  need_tools
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A pipeline session for $slug is already running."; exit 1
@@ -741,8 +749,7 @@ if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
   cp "$HOME/.claude.json" "$HOME/.claude.json.bak-auto-pipeline"
 fi
 
-command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
-command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+need_tools
 # worktrees are created FROM the remote $BASE_BRANCH, so local unpushed commits stay out
 BASE_REF="origin/$BASE_BRANCH"
 echo "-> fetching $BASE_REF"

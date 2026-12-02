@@ -476,6 +476,32 @@ test('run_commands: no bootstrap.json or no REPO adds nothing, a broken one fail
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('need_tools: a missing jq stops a launch and a resume with "jq not found", before the preflight', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    // a PATH with bash and a fake claude, but no jq
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin);
+    symlinkSync('/bin/bash', path.join(bin, 'bash'));
+    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\n', { mode: 0o755 });
+    const noJq = pipelineBash(repo, ['need_tools'], 'need_tools; echo PASSED', { PATH: bin });
+    assert.equal(noJq.status, 1, noJq.stdout + noJq.stderr);
+    assert.equal(noJq.stdout.trim(), 'jq not found');
+    rmSync(path.join(bin, 'claude'));
+    const noClaude = pipelineBash(repo, ['need_tools'], 'need_tools; echo PASSED', { PATH: bin });
+    assert.equal(noClaude.stdout.trim(), 'claude CLI not found');
+    // the resume and the launch both check the tools before the permission preflight
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const resume = src.slice(src.indexOf('if [ "${1:-}" = "--resume" ]'), src.indexOf('# --- launch ---'));
+    const launch = src.slice(src.indexOf('# --- launch ---'));
+    for (const [name, part] of [['resume', resume], ['launch', launch]]) {
+      const tools = part.search(/^\s*need_tools$/m);
+      assert.ok(tools > 0, `${name} calls need_tools`);
+      assert.ok(tools < part.indexOf('check_run_permissions'), `${name} checks the tools before the preflight`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the validators, skill-1-plan and AGENTS.md name the allow rule of a headless run', () => {
   const { dir, repo } = bootstrapRepo();
   try {
