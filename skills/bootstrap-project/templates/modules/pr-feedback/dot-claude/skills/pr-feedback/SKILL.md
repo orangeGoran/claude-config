@@ -51,7 +51,7 @@ git status --short
 The first command gives the inline review comments, the second the review summaries (use only the ones with a body), the third the PR conversation, and the last the owner's own edits. Skip bot comments and the replies of this skill (they have the marker). Keep the author login and the `author_association` of each comment: Step 3 needs them for a value comment.
 @@IF MOD_DECISION_SHEET@@
 
-Then read the decision sheet in the PR body, between the `<!-- decision-sheet:start` and `<!-- decision-sheet:end -->` markers. **For a Needs you box, only a comment counts as a "no".** A Needs you box that is not ticked yet looks the same as one that the owner does not agree with. A Decided by policy box is ticked by the run, so an unticked one is the owner's "no": list it with its comment, or as "unticked, no comment". Link a comment to a box when it quotes the box, names its number, or is on the line that the box cites.
+Then read the decision sheet in the PR body: every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker (part 1 under `## Needs you`, part 2 in the `Checks and details` block). **For a Needs you box, only a comment counts as a "no".** A Needs you box that is not ticked yet looks the same as one that the owner does not agree with. A Decided by policy box is ticked by the run, so an unticked one is the owner's "no": list it with its comment, or as "unticked, no comment". Link a comment to a box when it quotes the box, names its number, or is on the line that the box cites.
 @@END@@
 
 @@IF MOD_DECISION_SHEET@@
@@ -134,20 +134,39 @@ Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <baseRe
 The run report is in the main checkout: `git rev-parse --path-format=absolute --git-common-dir` gives `<main>/.git`, and the report is `<main>/.plans/auto-runs/<slug>.md` (`<slug>` is the branch name without `auto/`). When the file does not exist, leave `--report` out. With both, the rebuild keeps the "Decided in the plan" notes and the policy items.
 
 - **Keep the owner's ticks:** a Needs you item whose text did not change keeps its `[x]`. Remove an item that a fix answered. A new Needs you item starts with no tick. A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked (the sheet keeps that one unticked). An item whose owner answer Step 3 recorded in the plan (`Decided by the owner.`) shows as a Decided in the plan note, not as the old item.
-- Replace only the part between the two markers in the PR body. Keep the rest of the body. Add one line under "Checked by machines" in the sheet: `🔁 Feedback round <n>: <k> comments applied (<short sha>)`.
+- Split the new sheet as `skill-5-ship` Step 5 says, and replace each marked part in place: part 1 under `## Needs you`, part 2 in the collapsed block. A body with only one sheet block (an older PR, with no collapsed block yet): keep both parts for Step 6, which builds the body again in the new order with part 1 under `## Needs you` and part 2 at the end of the collapsed block. Keep the rest of the body. Add one line under "Checked by machines" in the sheet: `🔁 Feedback round <n>: <k> comments applied (<short sha>)`.
 - **Exception to the remove rule above: boxes a chat follow-up ticked** (with `fixed in <sha>` or `answered: …`) stay ticked, with their note. Do not remove them. Match such a box by its text without the note.
 
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
 ## Step 5 — Update the PR body
 
-Add one line under `## Open points` in the PR body: `Feedback round <n>: <k> comments applied (<short sha>)`. Keep the rest of the body.
+Add one line at the end of the `Checks and details` block: `Feedback round <n>: <k> comments applied (<short sha>)`. An older body has no such block yet: keep the line for Step 6, which builds the block and adds the line at its end. Keep the rest of the body.
 
 @@END@@
 ## Step 6 — Push, reply, update the PR
 
 1. `gh pr view <PR#> --json state --jq .state`; not `OPEN`, or the command fails → stop, push nothing, and say so. Then `git push origin <headRefName>` (never `--force`); a failed push → stop before item 2, and say so.
-2. Read the live body again (`gh pr view <PR#> --json body --jq .body`) and keep each tick that it has and your new body lacks. Write the new body with the Write tool to the scratchpad. Then run `gh pr edit <PR#> --body-file <path>`. For each value set in Step 3, tick the box of its `bootstrap-upgrade:value` line and add `(set in <short sha>)`.
+2. Read the live body again (`gh pr view <PR#> --json body --jq .body`) and keep each tick that it has and your new body lacks. Write the new body with the Write tool to the scratchpad, in the order of `skill-5-ship` Step 5. Change each section in place, never add a section at the end.
+@@IF MOD_CHANGELOG@@
+   - Copy the changelog entry into `## Summary` again (`skill-5-ship` Step 5), also when this round did not change it. Find the files after the commits of this round (Step 3 commits by path, so a new or changed entry is committed) with `git diff --name-only --diff-filter=A origin/<baseRefName>...HEAD -- changelog.d/`: this diff is the one source, the `<!-- changelog-entry: … -->` line only names what the last copy used. Two files: copy each, as `skill-5-ship` Step 5 says.
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
+     No file and no `no-changelog` label: `No changelog entry: none on the branch` and an `open` line under Findings (the Changelog Gate check fails). No file and the PR has the `no-changelog` label (`gh pr view <PR#> --json labels`): `No changelog entry: the PR has the no-changelog label`, then at most 2 sentences from the old Summary.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+     No file and the old body has a `Changelog: none — <reason>` line: keep that line as it is (the changelog gate reads it), then at most 2 sentences from the old Summary. No file and no such line: `No changelog entry: none on the branch` and an `open` line under Findings (the changelog gate fails).
+@@END@@
+@@END@@
+@@IFNOT MOD_CHANGELOG@@
+   - Keep `## Summary` as it is unless the round changed what it says.
+@@END@@
+   - **An older body** (no `Checks and details` block): build the whole body again in the order of `skill-5-ship` Step 5 from the old sections. The old `## Browser test` becomes `## Screens`: the report page line and one `### <k>.` block per row of the plan's **Done when** table (`skill-5-ship` Step 5), with its result and its ticket's comment link. Drop the old image lines: the pictures stay on the ticket comments and the report page. Never upload a picture again. The old `## Plan`, `## Changes`, `## Verification`, `## Code review`, `## Test review` and `## Merge conflicts resolved` go into the collapsed block. The old `## Open points` lines go by kind: a question to `## Needs you`, a limit or follow-up to `## Findings`, a manual step and the ticket lines to `## After merge`. The old `## API contract notes` go to `## Architecture`.
+@@IF MOD_DECISION_SHEET@@
+     The old sheet block is split into its two parts (Step 5).
+@@END@@
+   - Build `## Architecture` again from `git diff --name-status origin/<baseRefName>...HEAD` (`skill-5-ship` Step 5 rules), since the round can add or delete files. A finding this round fixed becomes `fixed in <short sha>` under `## Findings`. The Step 4 check results replace the `Checks:` line and the verification table, and `### Changes` gets the new commits. The `## Defects in other repos` block stays as it is.
+   - A bootstrap upgrade PR keeps its `## 📝 Values the upgrade needs from you` section in place (also in an older body). For each value set in Step 3, tick the box of its `bootstrap-upgrade:value` line and add `(set in <short sha>)`.
+   - Then run `gh pr edit <PR#> --body-file <path>`.
 3. Reply to each handled comment. Every reply ends with `<!-- pr-feedback:done <comment-id> -->`. Write each reply to a file with the Write tool first.
    - Inline review comment: `gh api -X POST repos/{owner}/{repo}/pulls/<PR#>/comments/<id>/replies -F body=@<file>`
    - PR conversation or review summary: one PR comment that quotes the first line of each comment and answers it, with one marker for each comment id: `gh pr comment <PR#> --body-file <file>`.

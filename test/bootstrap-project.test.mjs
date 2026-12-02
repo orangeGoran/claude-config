@@ -3257,3 +3257,196 @@ test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent,
     assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------------------
+// the PR body leads with the evidence: Summary, Screens, Needs you, Findings, Architecture, After merge, Checks
+// ---------------------------------------------------------------------------
+// the Step 5 body block of skill-5-ship: from "Sections:" to the next step (Step 5.5 only with a browser test)
+const bodyBlock = (ship) => between(ship, 'Sections:', ship.includes('## Step 5.5') ? '## Step 5.5' : '## Step 6');
+const BODY_ORDER = [/^## Summary$/m, /^## Screens$/m, /^## Needs you$/m, /^## Findings$/m, /^## Architecture$/m, /^## After merge$/m, /^Checks: all passed$/m, /<summary>Checks and details<\/summary>/];
+
+test('the PR body has the owner order, with the sheet in two parts and the old sections in the details block', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    const at = BODY_ORDER.map((re) => block.search(re));
+    for (let i = 0; i < at.length; i++) assert.ok(at[i] >= 0, `missing ${BODY_ORDER[i]}`);
+    for (let i = 1; i < at.length; i++) assert.ok(at[i - 1] < at[i], `${BODY_ORDER[i - 1]} before ${BODY_ORDER[i]}`);
+    assert.ok(block.includes('### <k>. <the Done when line'), 'one block per Done when row');
+    // 1A: the Screens blocks link the ticket comment and copy no image line
+    const screens = between(block, '## Screens', '## Needs you');
+    assert.ok(screens.includes('Evidence: <the comment link from Step 4>'), 'each block links the ticket comment');
+    assert.ok(screens.includes('Report page:'), 'Screens links the report page');
+    assert.ok(!screens.includes('!['), 'no image line in Screens');
+    assert.ok(!screens.includes('user-attachments'), 'no uploaded picture URL in Screens');
+    assert.ok(screens.includes('Never copy an image line into the PR body'));
+    const part1 = block.indexOf('<!-- decision-sheet:start v1 -->');
+    const part2 = block.indexOf('<!-- decision-sheet:start v1 part=2 -->');
+    assert.ok(part1 >= 0 && part1 < block.search(/^## Findings$/m), 'part 1 before Findings');
+    assert.ok(part2 > block.indexOf('<summary>Checks and details'), 'part 2 inside the details block');
+    // part 2 ends before the block closes, so the policy items stay folded (test review B3)
+    const end2 = block.indexOf('<!-- decision-sheet:end -->', part2);
+    assert.ok(end2 > part2 && end2 < block.indexOf('</details>'), 'part 2 ends inside the details block');
+    // the visible Checks line names failures and skips; a failure is never hidden in the block (test review B5)
+    assert.ok(block.includes('`Checks: <n> failed: <names>`'));
+    assert.ok(block.includes('A failure is never only inside the block below'));
+    // the ticket lines are under After merge, before the Checks line (test review B17)
+    const tickets = block.indexOf('To be closed after staging QA: #<n>');
+    assert.ok(tickets > block.search(/^## After merge$/m) && tickets < block.search(/^Checks: all passed$/m), 'ticket lines under After merge');
+    // Architecture comes from the diff; Findings lines have a fixed shape (test review B18)
+    assert.ok(between(block, '## Architecture', '## After merge').includes('git diff --name-status origin/<base>...HEAD'));
+    assert.ok(between(block, '## Findings', '## Architecture').includes('`- F<n> fixed in <short sha>: <gist> (<file:line>)`'));
+    assert.doesNotMatch(block, /^## (Verification|Changes|Code review|Open points|Browser test)$/m);
+    // the dashboard PR tab takes the first ## heading inside the first marked part as its decisions box
+    const fromPart1 = block.slice(part1);
+    const needs = fromPart1.search(/^## Needs you$/m);
+    assert.ok(needs > 0, 'the Needs you heading is after the start marker');
+    assert.doesNotMatch(fromPart1.slice(0, needs), /^## /m, 'no other heading between the marker and Needs you');
+    // a plan without a browser test still gets its Done when results, in the details block
+    assert.match(block, /^### Done when$/m, 'the heading has no condition text in it');
+    assert.ok(block.includes('Write this section only when `## Screens` has no `### <k>.` block'));
+    assert.ok(!block.includes('—'), 'no em dash in the new body text');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the PR body Summary is the changelog entry; without the changelog module it is 2 sentences', () => {
+  const def = bootstrapRepo();
+  const noLog = bootstrapRepo((p) => { p.modules.changelog = false; return p; });
+  try {
+    const block = bodyBlock(skillOf(def.repo, 'skill-5-ship'));
+    for (const want of ['<!-- changelog-entry: changelog.d/<file> -->', '**Developer note:**', '**Customer note (<locale>):**', 'No changelog entry: <the reason of Step 3.5>']) {
+      assert.ok(block.includes(want), want);
+    }
+    assert.ok(!block.includes('at most 2 sentences: what changed'));
+    // CHANGELOG_SUMMARY on (the default): the entry's summary text comes first, before the developer note (test review B9)
+    const sumAt = block.indexOf('<the `summary` text of the entry');
+    assert.ok(sumAt >= 0 && sumAt < block.indexOf('**Developer note:**'), 'summary text before the developer note');
+    assert.ok(!bodyBlock(skillOf(def.repo, 'skill-5-ship')).includes('@@'), 'no switch is left in the output');
+    assert.ok(skillOf(def.repo, 'pr-feedback').includes('Copy the changelog entry into `## Summary` again'));
+    const off = bodyBlock(skillOf(noLog.repo, 'skill-5-ship'));
+    assert.ok(off.includes('at most 2 sentences'));
+    assert.ok(!off.includes('changelog-entry:'));
+    // noEntry "body": the Summary, the commit-mode body and the pr-feedback rewrite keep the line the gate reads
+    const bodyEntry = bootstrapRepo((p) => { p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; });
+    try {
+      assert.ok(bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('the line `Changelog: none — <the reason of Step 3.5>`'));
+      assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('No changelog entry: <the reason of Step 3.5>'));
+      assert.ok(between(skillOf(bodyEntry.repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**').includes('`Changelog: none — <the reason'));
+      const pf = skillOf(bodyEntry.repo, 'pr-feedback');
+      assert.ok(pf.includes('keep that line as it is (the changelog gate reads it)'));
+      assert.ok(!pf.includes('no-changelog'));
+      // a validateCmd turns CHANGELOG_SUMMARY off: the entry has no summary key, so the body copies none (test review B9)
+      assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('<the `summary` text of the entry'));
+    } finally { rmSync(bodyEntry.dir, { recursive: true, force: true }); }
+  } finally {
+    for (const r of [def, noLog]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('without a browser test, Screens is one None line and the Done when results go into the details block', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    assert.ok(block.includes('None: this project has no browser test'));
+    assert.ok(block.indexOf('### Done when') > block.indexOf('<summary>Checks and details'), 'Done when is in the details block');
+    assert.ok(!block.includes('### <k>. <the Done when line'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without the sheet module, the body has a plain Needs you section and pr-feedback writes into the details block', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    assert.match(block, /^## Needs you$/m);
+    assert.ok(!block.includes('decision-sheet:start'));
+    const pf = skillOf(repo, 'pr-feedback');
+    assert.ok(pf.includes('at the end of the `Checks and details` block'));
+    assert.ok(!between(pf, '## Step 5', '## Step 6').includes('## Open points'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('skill-5-ship Step 6.5 (board) does not edit the PR body', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const board = between(skillOf(repo, 'skill-5-ship'), '## Step 6.5', '## Step 7');
+    assert.ok(board.includes('Step 6.5 does not edit the PR body'));
+    // the only gh pr edit is in the reason sentence: no step of 6.5 runs it
+    assert.equal(board.replace('(`gh pr edit` replaces the whole body)', '').includes('gh pr edit'), false);
+    assert.ok(!board.includes('under Open points'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pr-feedback rebuilds an older body and the Architecture tree; commit mode never claims a sheet', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const pf = skillOf(repo, 'pr-feedback');
+    for (const want of ['Build `## Architecture` again from', '**An older body**', 'the PR has the `no-changelog` label', 'replace each marked part in place', 'in the order of `skill-5-ship` Step 5']) {
+      assert.ok(pf.includes(want), want);
+    }
+    assert.ok(!pf.includes('Replace only the part between the two markers'));
+    // an older body's Browser test becomes Screens with one linked block per Done when row, and its image lines go (1A)
+    assert.ok(pf.includes('The old `## Browser test` becomes `## Screens`: the report page line and one `### <k>.` block per row'));
+    assert.ok(pf.includes('Drop the old image lines'));
+    const commit = between(skillOf(repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**');
+    assert.ok(commit.includes('never write that a sheet checked it'));
+    assert.ok(commit.includes('in the order of `skill-5-ship` Step 5'));
+    let last = -1;
+    for (const name of ['## Summary', '## Screens', '## Needs you', '## Findings', '## Architecture', '## After merge', 'Checks and details']) {
+      const i = commit.indexOf(name, last + 1);
+      assert.ok(i > last, `${name} in order`);
+      last = i;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the CI check reads both sheet parts: an open box in either part fails, a box outside the parts does not', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const yml = readF(repo, '.github/workflows/decision-sheet.yml');
+    const script = yml.slice(yml.indexOf('run: |') + 'run: |'.length).split('\n').map((l) => l.replace(/^ {10}/, '')).join('\n');
+    const run = (body) => spawnSync('bash', ['-c', script], { env: { ...process.env, BODY: body }, encoding: 'utf8' });
+    const body = (a, b, outside = '') => ['## Summary', 'acme/web filters invoices by status.', '', '<!-- decision-sheet:start v1 -->', '## Needs you', 'Status: 🟢', '',
+      `- ${a} 1. Product choice: the filter keeps its value after a page change. OK?`, '<!-- decision-sheet:end -->', '', '## Findings', 'None', outside, '',
+      '<details>', '<summary>Checks and details</summary>', '', '<!-- decision-sheet:start v1 part=2 -->', '## Decided by policy',
+      `- ${b} 2. Decided in the plan: ana-po owns the ticket.`, '## Checked by machines', '✅ Local gates: 12 passed', '<!-- decision-sheet:end -->', '', '</details>'].join('\n');
+    const all = run(body('[x]', '[x]'));
+    assert.equal(all.status, 0, all.stdout + all.stderr);
+    assert.ok(all.stdout.includes('All 2 decision(s) ticked.'), all.stdout);
+    assert.equal(run(body('[ ]', '[x]')).status, 1, 'an open box in part 1 fails');
+    assert.equal(run(body('[x]', '[ ]')).status, 1, 'an unticked policy line in part 2 fails');
+    const outside = run(body('[x]', '[x]', '- [ ] 3. A line outside the sheet.'));
+    assert.equal(outside.status, 0, outside.stdout + outside.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the gate rows, the decision sheet and AGENTS.md read the Screens name', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const ship = skillOf(repo, 'skill-5-ship');
+    const gate = between(ship, '## Step 5.5', '## Step 6');
+    assert.ok(gate.includes('`## Screens` section has a `### <k>.` block for each row'));
+    assert.ok(!gate.includes("PR body's **Browser test** section"));
+    // row c: each block has its result and the ticket's comment link, and Screens has no image line (1A)
+    assert.ok(gate.includes("with its result and its ticket's comment link, and the section has no image line"));
+    assert.ok(!gate.includes('picture lines of each pair'));
+    assert.ok(!gate.includes('Other screens'));
+    // a check that is "not available yet" is skipped on the visible Checks line, never hidden behind "all passed" (codex F8)
+    assert.ok(bodyBlock(ship).includes('a ⏭ line and a `not available yet` row count as skipped'));
+    // an owner's untick in the folded part 2 shows in the visible part 1, as a line the CI check does not count (F15)
+    assert.ok(bodyBlock(ship).includes('one line `Unticked by you: <n>.'));
+    assert.ok(bodyBlock(ship).includes('Never start that line with `- [`.'));
+    const sheet = skillOf(repo, 'decision-sheet');
+    assert.ok(sheet.includes("the PR body's `## Screens` section"));
+    assert.ok(!sheet.includes("PR body's **Browser test** section"));
+    assert.ok(sheet.includes('read every part between a'));
+    assert.ok(!ship.includes('becomes a question ("choice nobody planned")'));
+    assert.ok(readF(repo, 'AGENTS.md').includes('(Summary, Screens, Needs you, Findings, Architecture, After merge'));
+    // Step 4 keeps the comment link and the row results for the PR body, and no picture line (1A)
+    const step4 = between(ship, '## Step 4', '## Step 5');
+    assert.ok(step4.includes('Keep, for each ticket, the comment link and the result of each **Done when** row'));
+    assert.ok(step4.includes('it copies no picture'));
+    assert.ok(!step4.includes('Step 5 copies them into the PR body'));
+    // pr-feedback reads both marked parts, so an untick in part 2 is not missed (test review B6)
+    assert.ok(between(skillOf(repo, 'pr-feedback'), '## Step 1', '## Step 2').includes('every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
