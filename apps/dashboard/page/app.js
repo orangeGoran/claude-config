@@ -4597,9 +4597,16 @@ function laneCardHtml(p, run) {
   const look = escA(projLook(p.name).style);
   if (p.error) return '<div class="lcard pcx" style="' + look + '"><div class="lhead"><b>' + esc(p.name) + '</b></div>' +
     '<div class="lnote">⚠️ ' + esc(p.error) + '</div></div>';
-  const batch = p.recommendedBatch || [];
+  // a plan that is starting or waits in the launch line (the gate holds it) is no suggestion any more:
+  // it leaves the batch and shows under In flight, also in an analysis saved before its launch
+  const launching = (b) => { const pl = find(p.name + '/' + b.slug); return !!pl && (starting(pl) || inLine(pl)); };
+  const all = p.recommendedBatch || [];
+  const batch = all.filter((b) => !launching(b));
   const multi = (p.lanes || []).filter((l) => (l.members || []).length > 1);
-  const fl = p.inFlight || [];
+  const fl = [...all.filter(launching).map((b) => {
+    const pl = find(p.name + '/' + b.slug);
+    return { slug: b.slug, autoRunStatus: starting(pl) ? 'starting' : 'in the launch line' };
+  }), ...(p.inFlight || []).filter((f) => !all.some((b) => b.slug === f.slug && launching(b)))];
   const link = (s) => '<span class="plink" data-open="' + escA(p.name + '/' + s) + '">' + esc(s) + '</span>';
   let h = '<div class="lcard pcx" style="' + look + '"><div class="lhead">' +
     (batch.length ? '<input type="checkbox" aria-label="select all plans of ' + escA(p.name) + '" data-ball="' + escA(p.name) + '">' : '') +
@@ -4644,7 +4651,7 @@ function renderLanes(scope) {
 function queueBatches(keys) {
   for (const k of keys) {
     const pl = find(k);
-    if (pl && !pl.live && !pl.worktree) picked.add(pl.key);
+    if (pl && !pl.live && !pl.worktree && !starting(pl) && !inLine(pl)) picked.add(pl.key);
   }
   renderBar(); renderList(); closeLog();
 }
@@ -7286,7 +7293,7 @@ async function sheetStart(type) {
   sheetBusy = true; go.disabled = true; errEl.hidden = true;
   let r;
   try {
-    r = await post('/api/project-chat', { project, type, text, model: chatModel || 'default' });
+    r = await post('/api/project-chat', { project, type, text, mode: chatMode, model: chatModel || 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
   } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }

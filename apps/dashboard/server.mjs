@@ -1985,8 +1985,8 @@ const projectChatsOf = (proj) => {
   return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
 };
 /**
- * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, model }`.
- * The first message always runs in the mode "Ask before edits" (`default`); a `plan` chat sends
+ * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, mode, model }`.
+ * The chat starts in `b.mode` (the mode the page last used); a missing or unknown mode gives "Ask before edits" (`default`). A `plan` chat sends
  * `/skill-1-plan <text>`. Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
  */
 const projectChatStart = async (proj, b) => {
@@ -2011,8 +2011,8 @@ const projectChatStart = async (proj, b) => {
   }
   let r;
   try {
-    // the chat runs in the main checkout: it starts in "Ask before edits", whatever mode the page last used
-    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, mode: 'default', model: b.model });
+    // the chat starts in the mode the page last used; chatMessage makes an unknown mode "Ask before edits"
+    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, mode: b.mode, model: b.model });
   } catch (e) {
     try { rmSync(file, { force: true }); } catch (e2) { console.log('project chat ' + proj.name + ': cannot remove ' + redact(String(e2.code || e2))); }
     console.log('project chat ' + proj.name + ': ' + redact(String(e.message || e)));
