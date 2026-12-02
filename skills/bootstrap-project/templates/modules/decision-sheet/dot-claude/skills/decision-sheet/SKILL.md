@@ -100,7 +100,7 @@ Collect the items from the facts: each change of behavior for existing users, ea
 Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
 - The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. OK?`. A tick means "yes, keep option A".
-- Indented under it (6 spaces), in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`).
+- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). In this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`).
 - One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
 - Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
@@ -128,14 +128,20 @@ Write `--out` with the Write tool, in exactly this shape. The markers and the ch
 Status: 🔴 1 item needs you
 
 - [ ] 1. Production data: the run drops the column `invoices.legacy_total`. OK?
-      **The facts.** <2 to 4 sentences>
-      **Example, step by step:**
-      1. <actor and real values>
-      2. <the event the decision affects, before → after>
-      **Option A: <name> (recommended)** <what happens at each step; this is what the run built>
-      **Option B: <name>** <what happens at each step>
-      **Why I recommend A:** <2 or 3 short reasons>
-      (src/…:88)
+
+  **The facts.** <2 to 4 sentences>
+
+  **Example, step by step:**
+  1. <actor and real values>
+  2. <the event the decision affects, before → after>
+
+  **Option A: <name> (recommended)** <what happens at each step; this is what the run built>
+
+  **Option B: <name>** <what happens at each step>
+
+  **Why I recommend A:** <2 or 3 short reasons>
+
+  (src/…:88)
 
 Tick a box to keep option A. For option B, comment on the PR, then run `/pr-feedback <PR#>`.
 

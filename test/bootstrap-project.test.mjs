@@ -1564,6 +1564,11 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
     const shape = sheetShape(sheet);
     const lines = shape.split('\n');
     assert.equal(lines.find((l) => l.startsWith('## ')), '## Needs you');
+    // GitHub shows each part of a Needs you item as its own paragraph: a blank line, then 2 spaces.
+    // No blank line joins the lines into one paragraph; 6 spaces after a blank line is a code block.
+    assert.ok(shape.includes('OK?\n\n  **The facts.**'), 'a blank line, then the facts at 2 spaces');
+    assert.ok(shape.includes('\n\n  **Option A: '), 'option A is its own paragraph');
+    assert.ok(!/^ {6}\S/m.test(shape), 'no line of the shape is indented 6 spaces');
     const iNeed = shape.indexOf('## Needs you'), iPolicy = shape.indexOf('## Decided by policy'), iMachines = shape.indexOf('## Checked by machines');
     assert.ok(iNeed >= 0 && iNeed < iPolicy && iPolicy < iMachines, `${iNeed} ${iPolicy} ${iMachines}`);
     const before = shape.slice(0, iPolicy);
@@ -1647,6 +1652,14 @@ test('clear fixes outside the plan are fixed in the loop, also older defects', (
     assert.equal(times(v), 2);
     assert.ok(v.includes('findings that have one clear fix (Step 1)'));
     assert.equal(times(skillOf(no.repo, 'skill-4-verify')), 1);
+    // an old test that checks the wrong behavior is changed, not a reason to undo a right fix
+    const EXC = 'Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix.';
+    for (const s of [t, v, skillOf(no.repo, 'skill-4-verify')]) {
+      assert.ok(s.includes(EXC), 'the exception is there');
+      assert.equal(s.split('is undone').length, s.split(EXC).length, 'every undo rule has the exception');
+    }
+    assert.ok(v.includes('Fix a failure before the Codex part, or undo the fix as item 3 says.'));
+    assert.ok(skillOf(no.repo, 'skill-4-verify').includes('Fix a failure before the next round, or undo the fix as item 3 says.'));
     for (const r of [web, def, no]) for (const s of ['skill-3-test', 'skill-4-verify']) assert.ok(!skillOf(r.repo, s).includes('"other repo"'), s);
   } finally {
     for (const r of [web, def, no]) rmSync(r.dir, { recursive: true, force: true });
