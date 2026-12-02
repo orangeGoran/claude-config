@@ -63,6 +63,19 @@
       }
     }
   },
+  "policy": {
+    "po": {
+      "assignee": "ana-po"
+    },
+    "backend": {
+      "repo": "self",
+      "labels": [
+        "backend"
+      ],
+      "assignee": "",
+      "status": "same-as-ticket"
+    }
+  },
   "rules": {
     "hard": [
       {
