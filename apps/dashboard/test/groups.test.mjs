@@ -85,6 +85,11 @@ test('planStep: one case per step and per rule order', () => {
   assert.equal(step({}), 'planned');
 });
 
+test('planStep: a plan in the launch line counts as running', () => {
+  assert.equal(step({ launch: { state: 'queued', at: '2026-11-27T11:59:00.000Z', position: 1, reason: 'runs 6/6' } }), 'running');
+  assert.equal(step({ ...PR('CLOSED'), launch: { state: 'queued' } }), 'running');
+});
+
 const plan = (slug, extra = {}) => ({ slug, title: slug.slice(16), tickets: [], ...extra });
 
 test('buildChain: groups one ticket across two repos (the Goal example)', () => {

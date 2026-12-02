@@ -89,6 +89,7 @@ Projects live in `~/.claude/pipeline-projects.json`. Copy [`scripts/pipeline-pro
 | `client` | no | grouping header in the sidebar (default `Default`) |
 | `group` | no | repos that share work: each group gets one ledger and one ☑ Checklist (see [Groups and the checklist](#groups-and-the-checklist)) |
 | `watchSubmodules` | no | submodule paths that the watcher checks once a minute (see [Contracts jump](#contracts-jump)) |
+| `autoUpdatePrs` | no | `false` turns off the PR update after a merge (default: on for pipeline projects); the ⚙ Settings checkbox "update open auto/ PRs after a merge" (see [Waits for and the event watcher](#waits-for-and-the-event-watcher)) |
 | `plansDir` | no | folder holding the `*.md` plans (default `<root>/.plans`) |
 | `doneDir` | no | where archived plans move (default `<plansDir>/done`) |
 | `launchers` | no | shell commands the ▶ Launch button can run — see below |
@@ -147,6 +148,28 @@ echo "- **Link**: Open PR | $pr_url" >> "$PLAN_REPORT"
 For a pipeline project without `--describe`, the setup guide shows a tip with a prompt that adds it.
 
 Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses and tags are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
+
+## Launch queue
+
+▶ Launch and "▶ Launch queued" do not start the plans of a pipeline project at once. They put them in one line (the launch queue) for the whole computer. The dashboard starts the next plan in line only when the computer has room, so a batch of 20 plans does not fill the memory and the swap.
+
+A plan starts only when all four checks pass (the launch gate):
+
+- fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its process is live, when it is starting, or when its report says it is running and changed in the last minute. So a run that died together with its launcher (for example in a reboot) gives its place to the next plan after 1 minute. A live run of a plan that is in `done/` counts too, and so does a Claude session that works in a plan's worktree from a terminal. The chat panel of the dashboard does not count.
+- the 1-minute CPU load is below the number of CPU cores.
+- more than 20 % of the memory is free (`memory_pressure -Q`). A computer without `memory_pressure` (not macOS) has no memory check.
+- the last start was at least 30 s ago.
+
+Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts at once. The dashboard checks again every 30 s and starts one plan per check while the checks pass. When only the 30 s gap stops a check, the dashboard checks again when the gap ends. When the CPU load is 15.2 on 14 cores, the rest stay in line with the reason `CPU load 15.2/14`.
+
+- The row and the board card show `🚦 in line #n`; hover the chip to see why the plan waits. `#n` counts the plans of all projects, also those the project picker hides: the line is one for the computer. The board shows a plan in line under Running.
+- **✕ Remove from line** in the plan view takes the plan out.
+- The line starts the plans in the order you launched them. A plan that cannot start now (its chat works, has background tasks, or asks you for a permission) keeps its place, its row says "waits for its chat", and the next one starts.
+- A plan with no plan file (moved to `done/` or deleted) or no project leaves the line at the next check, with no message, also while the gate is closed. Any other plan that can never start leaves the line at the next check that finds the gate open: a plan that is proposed, has a live run, a running report or a worktree shows "⚠ didn't start" with the reason in its row.
+- ⟳ Resume and the launchers of generic projects start at once, but their runs count, and the next start from the line waits 30 s after them.
+- A `Waits for:` start and the line use the same gate; the first check that finds the gate open starts its plan. A plan in the line is started only from the line, also when its `Waits for:` lines become true.
+- The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
+- A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit) and `launch-last.json` (the time of the last start).
 
 ## Board
 
@@ -230,22 +253,43 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 | Ctrl+W | Close the open tab; the tab to its right opens (else the one to its left) |
 | Ctrl+Tab, Ctrl+Shift+Tab | Open the next tab, the previous tab (the first tab when no tab is open) |
 | Ctrl+Shift+T | Open the last closed tab again |
-| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan or a worktree (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). A row shows the project, the PR tag (`PR #283 · open`), the title and the status word. |
+| ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
+| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
 | Arrow Up / Arrow Down, Enter | In the palette: pick a row, run it |
 | Esc | In the palette: close it; the focus goes back where it was |
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()` and `useNativeMenu()`.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()` and `newSession()`.
 
 Known limits:
 
 - ⌘K inside the Files changed diff editor opens the palette.
+- On macOS, ⌃N in a text box usually moves the cursor one line down. The page takes the key and opens the sheet instead.
 - Two browser windows share one `dash-tabs` list; the last change wins.
 - Back or Forward to a closed plan opens it as a tab again.
 - macOS can take Ctrl+1 … Ctrl+9 when "Switch to Desktop N" is on (System Settings → Keyboard → Keyboard Shortcuts → Mission Control).
 - On Windows and Linux the browser keeps Ctrl+1 … Ctrl+8, Ctrl+W and Ctrl+Shift+T for itself. There, use Ctrl+K and clicks.
 - Chrome, Safari and Firefox keep Ctrl+Tab and Ctrl+Shift+Tab for their own tabs on every system. These keys work in Shipyard.
+
+## New session
+
+One key opens the new-session sheet: ⌃N in a browser on macOS, Alt+N in a browser on Windows and Linux (their browsers keep Ctrl+N for a new window), and ⌘N in Shipyard (Tabs → New Session…). The **＋** button in the header and "New session" in the ⌘K palette open it too. Esc or a click outside closes it.
+The sheet has three choices. It opens on the choice you used last in this browser.
+
+- **Ask about the project**: pick a project, type a question, and click **Start chat** (or ⌘Enter; Ctrl+Enter on Windows and Linux). A new project chat starts and opens in a tab, with the cursor in its message box.
+- **New plan**: the same form. The chat sends `/skill-1-plan <your text>`, so the agent asks its questions in that chat and saves the plan in `.plans/`. A `/skill-1-plan` that you type at the start is sent only once. The plan file shows as a new card at the next refresh; the chat stays a project chat. A project with no `.claude/skills/skill-1-plan/SKILL.md` cannot be picked here: set it up with `/bootstrap-project` first.
+- **Launch a ready plan**: the plans of the board's Ready column (validated, or with the status `ready`) that can start now: not started, no worktree, no `Waits for` line that is still open, no chat that is still answering (a launch would cut it), and a project that can launch (a pipeline project, or a generic project with a launcher). **▶ Launch** starts the plan in its mode, as **▶ Launch now** does, and opens it. When the server refuses the launch, the sheet stays open and the row shows the reason.
+
+The project list follows the [project picker](#project-picker): it lists the projects of the pick, with the project of the open plan first.
+A project chat is a Claude session in the repo root of its project (the main checkout, not a worktree). It is not a plan: it has no plan file, no card on the board and no run. Its state is in `~/.claude/pipeline-dashboard/state/<project>/ask/chat-<YYYYMMDD-HHMMSS>.json`.
+A project chat always starts in the mode **Ask before edits**, also when you used another mode in another chat, because it works in the main checkout. After the start, the mode picker of the chat panel works as in every chat.
+A project chat shows in four places: a tab (its title is the first line of your first message), a row in the **Chats** section of its project in the sidebar (with `Question` or `New plan`, its status and its age), a row in the ⌘K palette, and its detail (when it started, and **📦 Archive chat**). The **💬** button right of **＋** in the header (or "Chats: show all" in the palette) lists every chat of every project, archived ones last, and its box searches only the chats. Its count shows the chats that ask you (red), or else the chats that work. With the 🔔 on, it rings "The agent answered" and "The agent asks for permission", as a plan chat does.
+**📦 Archive chat** takes the chat out of the sidebar and closes its tab. It is refused while the agent works (a turn or a background task): stop it or wait for the answer first. A search finds an archived chat in **📦 Archived**; open it and click **↩ Unarchive** to bring it back. The transcript is never deleted.
+
+Known limits:
+
+- The archive sees only the chats of the dashboard that runs them. A second dashboard with the same HOME does not see that chat as busy.
 
 ## Mac app
 
@@ -268,6 +312,7 @@ The app opens the domain of the installed dashboard (from `~/.claude/pipeline-da
 | ⇧⌘[ / ⇧⌘] | Open the previous / next tab |
 | ⌘W | Close the open tab |
 | ⇧⌘T | Open the last closed tab again |
+| ⌘N | Open the [new-session sheet](#new-session) (Tabs → New Session…) |
 | ⌘K | Open the palette |
 | ⌘L | Open the chat of the open plan and put the cursor in its message box |
 | ⌘B | Open or close the board |
@@ -280,7 +325,7 @@ The app opens the domain of the installed dashboard (from `~/.claude/pipeline-da
 
 The page's header row is the window's title bar: the window buttons sit at its left end. Drag an empty part of the header to move the window, and double-click it to zoom the window (as set in System Settings → Desktop & Dock). The waiting page keeps the normal title bar.
 
-Closing the window hides it. The app keeps running in the background, and it never stops a run or a chat: they run under the dashboard service. Click the Dock icon to show the window again, at the same size and place. While the window is hidden, the menu keys do nothing; a question from the page (for example "Compact this chat?") shows the window. ⌘Q quits the app; runs and chats keep going then too.
+Closing the window hides it. The app keeps running in the background, and it never stops a run or a chat: they run under the dashboard service. Click the Dock icon to show the window again, at the same size and place. While the window is hidden, the menu keys do nothing; a question from the page (for example a "Discard?" confirm) shows the window. ⌘Q quits the app; runs and chats keep going then too.
 
 Links to other sites (GitHub, QA reports, `vscode:` links) open in the default browser or app. Links to the dashboard stay in the window. When the dashboard does not answer, the window shows "Waiting for the dashboard…" and loads the page again every 5 s.
 
@@ -311,7 +356,7 @@ When a plan's branch `auto/<slug>` has a PR on GitHub, the plan shows a `PR #n` 
 
 The PR's state, **↗ GitHub** and the next step (**Ready for review** for a draft, **Merge…** after that) sit at the right end of the tab row; the plan tab has **↗ GitHub** next to **Open PR**. **Files changed** opens in review mode: the plan list and the page header are hidden, and one bar holds **‹ Plan** (or Esc), the plan name, the tabs and that next step. The **Plan · PR** / **Files changed** switch is at the same place in this bar as in the page header. The address bar keeps the open plan, tab and file, and the pick of the project picker (`proj`), so a reload reopens them and Back goes to the previous plan, tab or pick.
 
-- **Pull request**: the plan's 💡 summary, then the PR's title, branches, size, a merge box, and the description as formatted text. The merge box lists what GitHub checks before a merge (draft, CI checks, review, conflicts). A draft or a PR with conflicts cannot be merged here. When the base branch has commits that the PR does not have (GitHub's compare API), or GitHub reports conflicts, the chat shows **Fix conflicts** next to **Compact**. A click sends `/merge-parent <base>` to the chat: the agent merges the base branch into the worktree's branch, resolves the conflicts, runs the checks and pushes. Failed checks and a missing review are shown as warnings. When GitHub itself blocks the merge (a branch rule, such as a required approval), the box says so; a repo admin can tick **Merge as admin** (`gh pr merge --admin`). When GitHub refuses an action, its message shows at the top of the tab. **Merge into <base>** uses the methods the repo allows (your last choice is remembered), can delete the branch on GitHub, and merges only the commit you reviewed (`--match-head-commit`). After the merge, the dashboard runs `git pull --ff-only` in the repo's main checkout, never in the worktree, and only when that checkout is on the PR's base branch; the merged plan then shows in `done/`. When that pull cannot run (for example, the local branch has commits that GitHub does not have), the page shows a warning and a red line that tell you to pull by hand. With 🔔 on, a sound also plays, and a desktop notification comes when the tab is not in front. To pull without a merge, click **📥 Pull** on the project header: it runs the same `git pull --ff-only` in the main checkout, on the branch it is on, from that branch's remote. **Back to draft** and **Close PR** are under **⋯**. A description checkbox writes the change back to GitHub, the same as ticking it on github.com. If the description changed on GitHub since the page loaded it, the tick is refused and the page loads the description again.
+- **Pull request**: the plan's 💡 summary, then the PR's title, branches, size, a merge box, and the description as formatted text. The merge box lists what GitHub checks before a merge (draft, CI checks, review, conflicts). A draft or a PR with conflicts cannot be merged here. The chat shows the status of the branch against its base in a line under its header. Example: `✕ Not up to date with main · 21 commits behind · conflicts`, with a **/merge-parent** button. A click sends `/merge-parent <base>` to the chat: the agent merges the base branch into the worktree's branch, resolves the conflicts, runs the checks and pushes. While the dashboard updates the PR by itself (see "Waits for and the event watcher"), the line says `⟳ Updating from main…` or `⟳ Update from main queued`, with no button. When that update stopped, the line says why, for example `✕ The auto-update stopped: merge conflict in apps/dashboard/server.mjs`, with the **/merge-parent** button; the line goes away after the next push to the branch. A branch that is up to date shows no line, only a green `✓ main` in the header. The line reads GitHub's compare API (commits behind) and GitHub's conflict check. Failed checks and a missing review are shown as warnings. When GitHub itself blocks the merge (a branch rule, such as a required approval), the box says so; a repo admin can tick **Merge as admin** (`gh pr merge --admin`). When GitHub refuses an action, its message shows at the top of the tab. **Merge into <base>** uses the methods the repo allows (your last choice is remembered), can delete the branch on GitHub, and merges only the commit you reviewed (`--match-head-commit`). After the merge, the dashboard runs `git pull --ff-only` in the repo's main checkout, never in the worktree, and only when that checkout is on the PR's base branch; the merged plan then shows in `done/`. When that pull cannot run (for example, the local branch has commits that GitHub does not have), the page shows a warning and a red line that tell you to pull by hand. With 🔔 on, a sound also plays, and a desktop notification comes when the tab is not in front. To pull without a merge, click **📥 Pull** on the project header: it runs the same `git pull --ff-only` in the main checkout, on the branch it is on, from that branch's remote. **Back to draft** and **Close PR** are under **⋯**. A description checkbox writes the change back to GitHub, the same as ticking it on github.com. If the description changed on GitHub since the page loaded it, the tick is refused and the page loads the description again.
 - **Files changed**: the changed files as a folder tree, and the diff of one file at a time in VS Code's diff view (Monaco, the editor inside VS Code, loaded from cdn.jsdelivr.net the first time): syntax colours, changed words marked inside a line, a minimap and change marks on the right, and a divider between the sides that drags. **Whole file** shows the whole file (read at the PR's latest commit with `gh api`; the old side is rebuilt from it and the diff), **Changes only** folds the unchanged parts, as VS Code does. A file opens at its first change. Without internet the page falls back to a plain diff table with its own change strip and divider. A file you mark as viewed is remembered in this browser until its diff changes. **⚑ Recheck** (in the diff header, on a file row, or F in the tree) marks a file to come back to; a file is either viewed or to recheck, and the bar counts both. A folder's box marks every file in it. In the tree, ↑/↓ move, Enter opens, Space marks a file viewed, F marks it to recheck. Drag the file list's right edge to resize it (double-click puts it back); this browser remembers it.
 
 Everything goes through the `gh` CLI, so it must be installed and logged in. The guide's first step shows a **GitHub CLI** row with the fix when it is not, and a plan in a GitHub repo says why its PRs are not shown. The dashboard checks the list of PRs at most once a minute per project; **⟳** in the PR bar reads the PR, its checks and its diff again right away (for example after a push). PRs on other branches (for example, a PR that you opened by hand) are not shown.
@@ -320,7 +365,7 @@ Everything goes through the `gh` CLI, so it must be installed and logged in. The
 
 When the bootstrap-project templates or a project's answers changed since the last apply, the project header of a GitHub repo shows **bootstrap update ▶** (a repo with no GitHub origin shows **bootstrap update**, which copies the `/bootstrap-project --upgrade` prompt). A click starts `skills/bootstrap-project/scripts/upgrade-run.mjs <repo>` in the background, with no chat. The chip then says **upgrading…**.
 
-The run makes the worktree `../worktrees/<repo>/bootstrap-upgrade-<hash>` on the branch `auto/bootstrap-upgrade-<hash>` from `origin/<base>`. A headless Claude session decides merge, keep or replace for each changed file, in a temp run folder only. The script runs the install step of the answers (`stack.installCmd`) in the worktree so the checks and the git hooks find their tools, runs the repo's own lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`), runs `verify.mjs`, writes the files, runs `verify.mjs` and the two checks again, makes one commit, pushes the branch and opens a draft PR. The chip then says **upgrade PR #n** and opens the PR. The PR body lists each file, and the items only you can decide as checkboxes.
+The run makes the worktree `../worktrees/<repo>/bootstrap-upgrade-<hash>` on the branch `auto/bootstrap-upgrade-<hash>` from `origin/<base>`. A headless Claude session decides merge, keep or replace for each changed file, in a temp run folder only. The script runs the install step of the answers (`stack.installCmd`) in the worktree so the checks and the git hooks find their tools, runs the repo's own lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`), runs `verify.mjs`, writes the files, runs `verify.mjs` and the two checks again, makes one commit, pushes the branch and opens a draft PR. The chip then says **upgrade PR #n**. A click opens the upgrade chat: the PR view (body, Files tab) beside the Claude session of the run, where you can ask for changes to the PR. When the run has no chat, the chip opens the PR on GitHub. The PR body lists each file, and the items only you can decide as checkboxes.
 
 A check that the upgrade breaks (it fails after the apply and did not fail before) does not stop the run. It shows at the top of the PR body under **❌ Checks that fail after the upgrade**, with the last 40 lines of its output (at most 4000 characters), and gets the checkbox "Fix the failing checks before the merge". Do not merge until it passes. The **Verify** section of the body names each check: passes, already failing, could not start, or skipped (no command).
 
@@ -350,18 +395,21 @@ A plan with a Claude session always has a chat panel on the right of Files chang
 
 - **Sidebar status**: the plan's row in the sidebar (and in the strips at the top) shows what its chat is doing: `💬 working…` while the agent works, `🔐 asks you` while it waits for a permission answer, and `💬 answered` when it finished while that chat was not open. `answered` stays until you open that plan's chat; this browser remembers it across reloads.
 - **History**: the panel shows the session's transcript: the run first, then the chat. Each tool call is one line (for example `Edit src/x.ts`); click it to see its input and result. A subagent's report is one line with its title (for example `Subagent report: Test review`); click it to read the report. Older messages load when you scroll up.
-- **Live session**: the first message starts one `claude -p` that stays open (`--input-format stream-json`, the protocol the VS Code extension uses). The answer appears word by word, already formatted as Markdown. **Stop** ends the turn. A message sent while the agent works is queued. After 15 minutes without a message the session closes; the next message opens it again. Starting a run in that plan closes the chat first. A chat cannot start while a run works in that folder.
-- **Permissions**: when the agent needs permission, a card shows the command or file with **Allow**, **Allow for this chat** (that rule, for this session only; nothing is written to the repo's settings) and **Deny**. An edit card offers **Allow all edits in this chat** instead: the session switches to Edit automatically until it closes. To tell the agent what to do instead, type it in the box and click **Deny**. In Plan mode, the agent's plan appears in a card to approve. The mode picker sets what the agent may do without asking: **Ask before edits**, **Edit automatically**, **Plan mode** or **Auto** (Shift+Tab in the box switches). It applies right away, also during an answer.
+- **Live session**: the first message starts one `claude -p` that stays open (`--input-format stream-json`, the protocol the VS Code extension uses). The answer appears word by word, already formatted as Markdown. The round button inside the box sends (Enter does the same). While the agent works, it queues a message you typed, and with an empty box it is **■ Stop**: it ends the turn. A message sent while the agent works is queued. After 15 minutes without a message the session closes; the next message opens it again. Starting a run in that plan closes the chat first. A chat cannot start while a run works in that folder.
+- **Permissions**: when the agent needs permission, a card shows the command or file with **Allow**, **Allow for this chat** (that rule, for this session only; nothing is written to the repo's settings) and **Deny**. An edit card offers **Allow all edits in this chat** instead: the session switches to Edit automatically until it closes. To tell the agent what to do instead, type it in the box and click **Deny**. In Plan mode, the agent's plan appears in a card to approve. The mode picker sets what the agent may do without asking: **Ask before edits**, **Edit automatically**, **Plan mode** or **Auto** (Shift+Tab in the box switches). It applies right away, also during an answer. A chat of a plan whose "to PR" run has a worktree and an open PR also gets the rules of the run (from `.claude/scripts/auto-pipeline.sh --chat-rules <slug>`, for example the push of the `auto/<slug>` branch), so it does not ask again for what the run was allowed to do.
 - **Selected lines**: lines you select in the diff (either side) or text you select in the plan show as a chip above the box and go with the next message, in the same form the VS Code extension sends them. ✕ leaves them out.
 - **/ and @**: `/` lists the skills and commands the session has in that folder; `@` lists the PR's changed files. ↑/↓ choose, Enter or Tab inserts.
 - **Model**: the model picker lists the models your account has; it applies to the open session right away.
-- **Context size**: a meter beside the pickers shows how full the session's context is, for example `41% of 1M` (hover for the exact tokens). It turns yellow at 70% and red at 90%. **Compact** runs `/compact`: the earlier conversation is replaced with a summary. It is disabled while the agent works, and your draft and selected lines stay in the box.
+- **Context size**: a text beside the pickers shows how full the session's context is, for example `41% of 1M` (hover for the exact tokens). It turns yellow at 70% and red at 90%. Type `/compact` to replace the earlier conversation with a summary.
 - **Fork** (the fork icon in the chat header): the next message continues in a copy of the session (`--fork-session`). The session the run wrote then keeps only what the run did.
 - **Session tabs**: when the chat has a copy, or its open session is not the run's latest, a row of tabs under the header shows `run <id>` (the run's latest session) and one `copy <id>` tab for each copy. Hover a tab to see its full id, your last message in it and when it last changed. Click a tab to switch the chat to that session; the next message continues it. While the tab row shows, a click on the open tab cancels a pending Fork. The tabs are disabled while the agent works. Older run sessions (from before a resume) get no tab; they stay in **AI session history**. When you continue a run session in VS Code, the chat opens the VS Code copy and gives it a `copy` tab; the `run` tab stays on the run session. A tab you click stays open until you continue its VS Code copy after the click.
+- **Updates from outside**: while a chat is open, the dashboard checks its transcript every 2 seconds (`DASH_CHAT_CHECK_MS`). When VS Code, a terminal session or a chat from before a restart writes it, the chat loads the new messages. After the page reconnects (sleep, restart) or the tab becomes visible again, the chat loads the newest messages. ⟳ still connects again by hand.
 
 The current chat's session is kept in `~/.claude/pipeline-dashboard/state/<project>/ask/<slug>.json`.
 
 A group's conductor chat has the same panel, beside the ☑ Checklist (see [The conductor](#the-conductor)).
+
+A project chat (from the [new-session sheet](#new-session)) has the same panel, in the repo root of its project.
 
 ## AI session history
 
@@ -413,11 +461,16 @@ Write one or more `- **Waits for**:` lines in the plan header (the lines before 
 
 A `Waits for:` line is the owner's "go": when all its conditions are true, the dashboard starts the plan by itself in the project's "to PR" mode (`pr`), or in the project's default mode when the project has no such mode. Only pipeline projects (with `.claude/scripts/auto-pipeline.sh`) can start a plan by itself. While the plan waits, its row and its board card show `⏳ waits`; hover the chip to see each condition with ✓ or ✗ and the reason when a condition cannot be checked.
 
-`plan-lanes.mjs` and `/plans-parallel` show such a plan as waiting and never put it in the suggested launch batch, until the watcher has seen all its conditions met. They read the watcher's result (`watch.json`) and do not check the conditions themselves. A plan that runs or shipped is not shown as waiting.
+`plan-lanes.mjs` and `/plans-parallel` show such a plan as waiting and never put it in the suggested launch batch, until the watcher has seen all its conditions met and the lines did not change after that check. They read the watcher's result (`watch.json`: `met`, and `waits` with the result of each condition) and do not check the conditions themselves. A condition that the watcher cannot check shows its reason in the note. A plan that runs or shipped is not shown as waiting.
+
+The ⚡ drawer lists the waiting plans of each project under "Waiting for a condition", with their conditions and note. A batch plan that shares code files with a waiting plan shows `!! shares <n> file(s) with waiting <slug>`: the watcher can start the waiting plan by itself while the batch plan runs. Both run in parallel; when the two PRs conflict, the second one to merge fixes it with `/merge-parent`.
+
+When you change the `Waits for:` lines of a plan that the watcher saw met (for example, to wait for one more PR), the plan is not met any more. The watcher writes a `wait-reset` event, checks the new lines on its next check, and starts the plan only when they are met.
 
 The dashboard does not start a plan by itself when:
 
-- 4 plans of the project run already. A plan runs when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. A manual ▶ Launch counts toward the 4, but the dashboard never refuses it.
+- the launch gate is closed (see [Launch queue](#launch-queue)): too many runs on the computer, high CPU load, low memory, or a start in the last 30 s. The runs are counted as in the launch queue. The plan starts at a later check.
+- the plan is in the launch line. The line starts it, not the watcher.
 - the plan's chat is working, or it asks you for a permission. The start comes when the chat stops.
 - its status is `parked` or `proposed`.
 - it has a run, a run report or a worktree already.
@@ -426,6 +479,8 @@ The dashboard does not start a plan by itself when:
 The dashboard starts a plan by itself only once. When that start fails (for example, the launcher prints `SKIP:`), the dashboard says why in an event and a notification, and does not try again: launch the plan again from the page. A plan that you archive and put back does not start again.
 
 After a merge on GitHub, the dashboard runs `git pull --ff-only` in the main checkout of that repo, when the checkout is on the PR's base branch. It never pulls the dashboard's own repo: pull it and restart the dashboard by hand (see `AGENTS.md`). A PR that you merge with the dashboard's merge button is pulled by the button, not again by the watcher. A failed pull is not tried again: use **📥 Pull**. When a second dashboard with the same HOME merges a PR, two pulls can meet; the slower one then says "Pull by hand". Worktrees stay after a merge until you click **Clean up run**.
+
+After a merge on GitHub, the dashboard also updates the other open `auto/` PRs of that repo on the same base, with no LLM and no question to you. Example: `main` is `1.4.0`, and the open PRs #40, #41 and #42 each set `1.5.0`. You merge #40, so `main` is `1.5.0`. Within a minute, the dashboard merges `main` into #41 and #42 in a temporary worktree, makes the PR's own step again on the base's version (a minor step: `1.6.0`), commits `chore: merge main into auto/<slug>, version 1.6.0` and pushes with no force. A PR that holds the base already is left as it is. The version file is the `VERSION_FILE` of the project's `.claude/scripts/changelog-validate.mjs` (default `package.json`); its lines in `package-lock.json` follow it. A conflict in the version lines only is fixed this way; any other conflict stops the update of that PR: the branch stays as it was, and you get one notification "PR needs a merge" that says what to do (for a conflict: click **/merge-parent** in the chat, on the status line under its header). A version file that is not a `package.json` stops the update with one notification per merge, when the base has open `auto/` PRs. The update skips a PR whose run worktree has your changes, unpushed commits or another branch; it waits (up to 24 hours) while the plan's run is live, its chat works or asks a permission, or a Push or Discard runs. While an update runs, Launch, Resume and Clean up run refuse with "A PR update is running in this plan", and Push, Discard and the chat refuse with "A Push, Discard or PR update is running in this plan". A queued merge or PR whose base cannot be read (for example a deleted base branch) is dropped after 24 hours. The update runs no repo hooks (`--no-verify`) and no tests or lint: the PR's CI runs on the push. A clean run worktree moves forward with the push; when an event says `worktree: not moved`, pull in the run worktree before the next Push. At most 3 PRs per project update in one check. Turn it off for one project with `autoUpdatePrs: false` (the ⚙ Settings checkbox).
 
 The dashboard reads at most 10 pages of 100 updated PRs per check. After a very long time with the dashboard off, older updates make no event. A PR merged before the dashboard first saw the project makes no event.
 
@@ -438,11 +493,13 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `run-outcome` | `slug`, `outcome`, `status`, `previous` |
 | `wait-met` | `slug`, `conditions` |
 | `wait-error` | `slug`, `text`, `reason` |
+| `wait-reset` | `slug`, `was`, `conditions` |
 | `auto-launch` | `slug`, `mode` |
 | `auto-launch-failed` | `slug`, `output` |
 | `submodule-behind` | `path`, `branch`, `pin`, `tip`, `upstream` |
 | `submodule-error` | `path`, `reason` |
 | `triage-ticket` | `number`, `title`, `url` |
+| `pr-update` | `number`, `branch`, `base`, `after` (the merged PR), `result` (`updated`, `up-to-date`, `stopped`, `skipped`), `sha`, `version`, `worktree`, `reason`, `kind`, `files` |
 
 A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
@@ -584,10 +641,14 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `QA_HOME` | where those reports live (default `~/.claude/browser-usability-test/projects`). Each project folder has `reports/` (the skill's report pages) and `artifacts/` (single-file pages written by `node scripts/artifact-copies.mjs --save <page.html>`, and Claude artifacts downloaded from claude.ai); `_other/artifacts/` holds pages of no project. Saving a page again keeps its link and moves the old page to `.versions/<page>/v<n>.html` in the same folder; a version menu on the page opens it (`?v=<n>`) |
 | `CLAUDE_TMP` | Claude Code's session temp folders (default `/private/tmp/claude-<uid>`); HTML in their scratchpads is listed as unpublished drafts |
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
+| `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
+| `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
+| `DASH_LOAD_FILE` | test hook: a JSON file `{ "load": 1, "cores": 8, "memFree": 80 }` that the launch gate reads instead of the real CPU load and free memory |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
 | `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
+| `DASH_LOCAL_REPOS` | not a setting: the dashboard sets it for each pipeline launch, resume and chat-rules call, to the roots of the other projects of the group, one per line. `auto-pipeline.sh` gives the run read-only `git -C <root>` rules for them |
 | `DASH_NOTIFIER` | the notifier program the watcher calls with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`) |
 
 > [!WARNING]

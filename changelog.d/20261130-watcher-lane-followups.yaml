@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  When you edit the Waits for lines of a met plan, the plan waits again for the new lines. The watcher saves the result of each condition, so the plan list and /plans-parallel show it also on a dashboard without the watcher. The ⚡ drawer now lists the waiting plans and warns on a batch plan that shares files with one. A met plan still starts while another run changes the same files: the two run in parallel, and /merge-parent fixes a conflict.
+internal: |
+  watch.mjs: new sameConditions(). watchProject() step 5: a new wait-reset event removes met when the Waits for texts change; a plan with no Waits for line loses met and waits. watch.json gets waits (slug → [{ text, met, error }]); /api/state reads the saved waits when the memory has none. GET /api/lanes gives 500 "analyzer returned invalid JSON" when the checker prints JSON that is not an object. conductor eventLine() reads wait-reset. plan-lanes.mjs template: waitStateOf() reads waits (changed lines are not met, condition errors go into the note) and gives results. This repo's own .claude/scripts/plan-lanes.mjs needs a hand copy or /bootstrap-project --upgrade. After the merge and git pull, restart the dashboard (check pgrep -fl chat-relay.mjs first).

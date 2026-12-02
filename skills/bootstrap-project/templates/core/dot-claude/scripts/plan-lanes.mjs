@@ -14,7 +14,7 @@
 //                  but does not force serialization: fix the merge conflict by hand.
 // Soft conflict  = shared append-only files (registrations, translations,
 //                  generated types, the version bump). Reported only.
-// Waiting       = the plan header has a "- **Waits for**:" line that the plans dashboard's watcher has not seen met. A waiting plan stays in its lane but is never in the batch: the watcher can start it by itself when it is met.
+// Waiting       = the plan header has a "- **Waits for**:" line that the plans dashboard's watcher has not seen met, or the lines changed after its last check. A waiting plan stays in its lane but is never in the batch: the watcher can start it by itself when it is met.
 //
 // Repo-specific settings are in the CONFIG block; the rest is the same in every
 // repo that has this script (template: claude-config skills/bootstrap-project).
@@ -117,7 +117,7 @@ const pick = (...files) => files.find((f) => existsSync(f)) ?? files[0];
 const META_FILE = path.join(CENTRAL_STATE, 'plan-meta.json');
 const SUMMARY_CACHE = pick(path.join(RUNS_DIR, 'plan-summaries.json'), path.join(CENTRAL_STATE, 'plan-summaries.json'));
 const GENERIC_RUNS = path.join(CENTRAL_STATE, 'runs.json');
-// the dashboard watcher's result: met[slug] and checkedAt (server.mjs saveWatch)
+// the dashboard watcher's result: met[slug], waits[slug] ([{ text, met, error }] of its last check) and checkedAt (server.mjs saveWatch)
 const WATCH_FILE = path.join(CENTRAL_STATE, 'watch.json');
 
 const MINOR_MAX_SHARED = 2;
@@ -260,11 +260,18 @@ const watch = readJson(WATCH_FILE);
 /**
  * The one place that decides if a plan's conditions are met. It reads the dashboard watcher's result and never checks a condition itself.
  * A stored met[slug] === true counts at any age: the conditions do not go back. Without it the plan waits (the safe side).
- * Returns null when the plan has no condition, else { conditions, met, checkedAt, stale, note }.
+ * When the watcher saved other condition texts (waits[slug]) than the plan has now, the owner changed the lines: the plan is not met.
+ * Returns null when the plan has no condition, else { conditions, met, checkedAt, stale, note, results }.
+ * `results` is the watcher's [{ text, met, error }] when its texts are the same as the plan's, else null.
  */
 function waitStateOf(slug, conditions) {
   if (!conditions.length) return null;
-  const met = watch.met?.[slug] === true;
+  const saved = Array.isArray(watch.waits?.[slug]) ? watch.waits[slug] : null;
+  const same = !!saved && saved.length === conditions.length && saved.every((w, i) => w && w.text === conditions[i]);
+  const changed = !!saved && !same;
+  const met = watch.met?.[slug] === true && !changed;
+  const results = same ? saved.map(({ text, met: ok, error }) => ({ text, met: ok === true, error: error ?? null })) : null;
+  const errors = (results || []).filter((r) => r.error);
   const checkedAt = typeof watch.checkedAt === 'string' ? watch.checkedAt : null;
   const age = checkedAt ? Date.now() - Date.parse(checkedAt) : NaN;
   const stale = !(age >= 0 && age < WAIT_STALE_MS);   // no time, a bad time and a future time are stale
@@ -275,10 +282,14 @@ function waitStateOf(slug, conditions) {
     // the watcher skips a plan with a run report (server.mjs watchProject: `p.run`), so it never checks or starts it
     : slug in runStatus ? `run report .plans/auto-runs/${slug}.md exists: the watcher does not check or start it; launch it by hand when the condition is met`
     : !Object.keys(watch).length ? 'no watcher state: start the plans dashboard to check the conditions'
+    // the watcher skips a plan it started before (server.mjs watchProject: `next.launched`), also after a failed start
+    : changed && watch.launched?.[slug] ? 'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met'
+    : changed ? "the Waits for lines changed after the watcher's last check: it checks them again on its next tick"
     // checkedAt moves only when the watcher's PR read works (server.mjs watchProject step 1)
     : stale ? `watcher last checked ${checkedAt ? when : 'never'}: start the plans dashboard, or check that its gh can read the PRs`
+    : errors.length ? errors.map((r) => `cannot check: ${r.text} (${r.error})`).join('; ')
     : null;
-  return { conditions, met, checkedAt, stale, note };
+  return { conditions, met, checkedAt, stale, note, results };
 }
 
 // --- collect plans -----------------------------------------------------------------
@@ -610,7 +621,7 @@ const result = {
   laneCount: lanes.length,
   inFlight,
   waitingCount: waitingPlans.length,
-  waiting: waitingPlans.map((p) => ({ slug: p.slug, file: p.file, conditions: p.waits.conditions, checkedAt: p.waits.checkedAt, stale: p.waits.stale, note: p.waits.note })),
+  waiting: waitingPlans.map((p) => ({ slug: p.slug, file: p.file, conditions: p.waits.conditions, checkedAt: p.waits.checkedAt, stale: p.waits.stale, note: p.waits.note, results: p.waits.results })),
   awaitingReview,
   needsCleanup,
   staleReports,

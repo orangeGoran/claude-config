@@ -20,6 +20,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -89,6 +90,47 @@ const projectDir = (name) => join(STORE, name);
 const projectFile = (name) => join(projectDir(name), "project.json");
 const accountsFile = (name) => join(projectDir(name), "accounts.json");
 export const notesFile = (name) => join(projectDir(name), "notes.md");
+/** The flow library of a project: reusable click and setup scripts. */
+export const flowsDir = (name) => join(projectDir(name), "flows");
+
+/**
+ * The flow library of a project: `{ dir, index, scripts }`. `index` is the path of
+ * flows/INDEX.md, or null. `scripts` lists each .mjs file (a symlink to a file too),
+ * sorted by name, as `{ file, path, about }`; `about` is its first line when that
+ * line is a `//` comment. A folder that cannot be read adds `error` (its code).
+ */
+export function listFlows(name) {
+  const dir = flowsDir(name);
+  if (!existsSync(dir)) return { dir, index: null, scripts: [] };
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch (err) {
+    return { dir, index: null, scripts: [], error: err.code ?? "EUNKNOWN" };
+  }
+  const isFile = (path) => {
+    try {
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const indexPath = join(dir, "INDEX.md");
+  const scripts = [];
+  for (const file of entries.filter((f) => f.endsWith(".mjs")).sort()) {
+    const path = join(dir, file);
+    if (!isFile(path)) continue;
+    let first;
+    try {
+      first = readFileSync(path, "utf8").split("\n", 1)[0];
+    } catch {
+      continue;
+    }
+    const about = first.startsWith("//") ? first.replace(/^\/\/\s*/, "").trim() : "";
+    scripts.push({ file, path, about });
+  }
+  return { dir, index: isFile(indexPath) ? indexPath : null, scripts };
+}
 
 export function listProjects() {
   if (!existsSync(STORE)) return [];
@@ -337,6 +379,7 @@ function cli([cmd, ...args]) {
       evidence: evidenceMode(project),
       accounts: readAccounts(project.name).map(masked),
       notes: existsSync(notesFile(project.name)) ? notesFile(project.name) : null,
+      flows: listFlows(project.name),
       missing: missing(project),
     });
   }

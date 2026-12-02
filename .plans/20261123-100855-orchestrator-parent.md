@@ -67,7 +67,7 @@ The research read three real sessions of one client project (a frontend "parent"
 - Q4 A: the owner merges every PR; a merge starts the next waiting step by itself.
 - The conductor acts for the owner ("conductor = almost me"): it may say "go" to plans, answer engineering questions, choose the next tickets in priority order (as the owner did from the high-priority board columns), and launch runs. Only the PR review and merge stay with the owner.
 - Q5 (2026-11-23): ticket choice is the one daily owner touch. Once a day the conductor proposes what to work on next (from the board, the goals and what is in flight) and asks the owner; the owner picks, and from then on the autopilot runs without a "go".
-- Q6 (2026-11-23): at most 4 runs at the same time per project.
+- Q6 (2026-11-23): at most 4 runs at the same time per project. Replaced on 2026-11-30 by one limit for the whole computer (default 6, ⚙ Settings) and a CPU and memory check: `.plans/20261130-135209-launch-queue-resource-gate.md`.
 
 ### Phase 2 decisions (owner, 2026-11-27)
 
