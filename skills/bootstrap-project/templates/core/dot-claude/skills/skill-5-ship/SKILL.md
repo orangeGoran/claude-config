@@ -122,7 +122,7 @@ Record each resolved file in one line (what each side changed and how you combin
 
 ### Rebuild the decision sheet after a merge with conflicts
 
-The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes a question ("choice nobody planned"). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
+The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes an item of the sheet; the policy table gives it its kind (`choice nobody planned`, or `no rule` when the side does not match the plan). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments: `--base <base>`, `--plan .plans/done/<plan-file>` (when the branch has a plan), `--report <path>` (unattended), the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Without the plan and the report, the sheet cannot see what the plan answers. Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
 @@END@@
 
 ## Step 3 — Checks
@@ -194,11 +194,11 @@ Write the body with the Write tool. Unattended: to `<report dir>/<slug>-pr-body.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 
-The decision sheet is usually built before Step 4 posted the pictures. When its "Browser test" line does not match the evidence of Step 4, build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one.
+The decision sheet is usually built before Step 4 posted the pictures. When its "Browser test" line does not match the evidence of Step 4, build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments of Step 2 (`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`), and copy the Codex line and the Codex questions from the old sheet into the new one.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 
-When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one.
+When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments of Step 2 (`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`), and copy the Codex line and the Codex questions from the old sheet into the new one.
 @@END@@
 @@END@@
 @@END@@
