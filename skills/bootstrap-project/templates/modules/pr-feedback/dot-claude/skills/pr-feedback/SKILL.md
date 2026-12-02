@@ -121,6 +121,7 @@ The run report is in the main checkout: `git rev-parse --path-format=absolute --
 
 - **Keep the owner's ticks:** a Needs you item whose text did not change keeps its `[x]`. Remove an item that a fix answered. A new Needs you item starts with no tick. A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked (the sheet keeps that one unticked). An item whose owner answer Step 3 recorded in the plan (`Decided by the owner.`) shows as a Decided in the plan note, not as the old item.
 - Split the new sheet as `skill-5-ship` Step 5 says, and replace each marked part in place: part 1 under `## Needs you`, part 2 in the collapsed block. A body with only one sheet block (an older PR, with no collapsed block yet): keep both parts for Step 6, which builds the body again in the new order with part 1 under `## Needs you` and part 2 at the end of the collapsed block. Keep the rest of the body. Add one line under "Checked by machines" in the sheet: `🔁 Feedback round <n>: <k> comments applied (<short sha>)`.
+- **Exception to the remove rule above: boxes a chat follow-up ticked** (with `fixed in <sha>` or `answered: …`) stay ticked, with their note. Do not remove them. Match such a box by its text without the note.
 
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
@@ -131,8 +132,8 @@ Add one line at the end of the `Checks and details` block: `Feedback round <n>: 
 @@END@@
 ## Step 6 — Push, reply, update the PR
 
-1. `git push origin <headRefName>` (never `--force`).
-2. Write the new body with the Write tool to the scratchpad, in the order of `skill-5-ship` Step 5. Change each section in place, never add a section at the end.
+1. `gh pr view <PR#> --json state --jq .state`; not `OPEN`, or the command fails → stop, push nothing, and say so. Then `git push origin <headRefName>` (never `--force`); a failed push → stop before item 2, and say so.
+2. Read the live body again (`gh pr view <PR#> --json body --jq .body`) and keep each tick that it has and your new body lacks. Write the new body with the Write tool to the scratchpad, in the order of `skill-5-ship` Step 5. Change each section in place, never add a section at the end.
 @@IF MOD_CHANGELOG@@
    - Copy the changelog entry into `## Summary` again (`skill-5-ship` Step 5), also when this round did not change it. Find the files after the commits of this round (Step 3 commits by path, so a new or changed entry is committed) with `git diff --name-only --diff-filter=A origin/<baseRefName>...HEAD -- changelog.d/`: this diff is the one source, the `<!-- changelog-entry: … -->` line only names what the last copy used. Two files: copy each, as `skill-5-ship` Step 5 says.
 @@IFNOT CHANGELOG_NO_ENTRY_BODY@@

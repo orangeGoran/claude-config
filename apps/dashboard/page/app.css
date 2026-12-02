@@ -853,6 +853,9 @@
   button.loading { cursor:progress; opacity:.8; }
   button.loading::after { content:''; display:inline-block; width:.8em; height:.8em; margin-left:6px; vertical-align:-1px;
     border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:btnspin .7s linear infinite; }
+  button.loading.iconload { position:relative; }
+  button.loading.iconload > svg { visibility:hidden; }
+  button.loading.iconload::after { position:absolute; inset:0; margin:auto; }
   @keyframes btnspin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation-duration:2s; } }
   .prsum { margin:0 0 14px; max-width:calc(1000px * var(--fs)); }
@@ -979,10 +982,12 @@
   .jumpbtn[hidden] { display:none; }
   /* your last message, pinned over the top of the chat log once it scrolled out of view (pinLastAsk in app.js) */
   .pinwrap { position:relative; height:0; flex-shrink:0; z-index:3; }
-  .pinask { position:absolute; top:0; left:0; right:0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  /* the clamp sits on the inner span: WebKit ignores -webkit-line-clamp on a button; max-height is the backstop */
+  .pinask { position:absolute; top:0; left:0; right:0; display:block; max-height:calc(2.9em + 13px);
             overflow:hidden; text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.45; border-radius:0;
             padding:6px 12px; border:0; border-bottom:1px solid var(--line); font-size:calc(12.5px * var(--fs)); color:var(--fg);
             background:color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow:0 4px 12px rgba(0,0,0,.25); cursor:pointer; }
+  .pinask > span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .pinask:hover { color:var(--accent); }
   .pinask[hidden] { display:none; }
 
@@ -1231,6 +1236,26 @@
   .grpf-name input { font:inherit; padding:6px 9px; }
   .grpf-pick { display:flex; align-items:center; gap:8px; padding:4px 0; font-family:ui-monospace, Menlo, monospace; font-weight:600; }
   .grpf-acts { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+  /* the ⌘N new-session sheet (#newdlg), built like #grpdlg */
+  #newdlg { width:min(560px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:12px; }
+  #newdlg::backdrop { background:rgba(5,7,12,.5); }
+  .newform h3 { margin:0 0 10px; }
+  .newchoices { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .newchoices button { flex:1 1 140px; padding:7px 10px; border-radius:8px; }
+  .newchoices button[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
+  .newf-proj { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-bottom:8px; }
+  .newf-proj select { font:inherit; padding:5px 8px; }
+  .newform textarea { box-sizing:border-box; width:100%; min-height:96px; font:inherit; padding:8px 10px; resize:vertical; }
+  .newf-acts { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .newf-acts .hint { margin:0 auto 0 0; }
+  .newready { display:flex; flex-direction:column; gap:6px; max-height:50vh; overflow:auto; }
+  .newrow { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; flex-wrap:wrap; }
+  .newrow .nrt { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+  .newrow .bad { flex-basis:100%; margin:2px 0 0; }
+  #newerr, .newrow .bad { color:var(--bad); }
+  /* a project chat title is a sentence: it wraps between words (.item .name and h2.fname break inside words, for file names) */
+  .pchatrow .name, h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
@@ -1338,7 +1363,11 @@
   .pali .dim { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .pali .dot { margin-top:0; }
   .pali kbd { margin-left:auto; }
-  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); min-width:4.6em; flex-shrink:0; }
+  .palsec { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px; padding:8px 12px 4px; background:var(--panel); color:var(--dim); font-size:calc(10.5px * var(--fs)); font-weight:700; text-transform:uppercase; letter-spacing:.06em; border-top:1px solid var(--line); }
+  .palsec:first-child { border-top:0; }
+  .palsec .cnt { font-weight:500; opacity:.8; }
+  #chatsN { margin-left:4px; padding:0 5px; font-size:calc(10px * var(--fs)); }
   .pali.on, .pali:hover { background:var(--sel); }
   .pali.none { cursor:default; color:var(--dim); } .pali.none:hover { background:none; }
   #stabs[hidden], #palette[hidden] { display:none; }

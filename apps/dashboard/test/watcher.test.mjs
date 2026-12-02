@@ -67,6 +67,7 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
 `;
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt
 const FAKE_CLAUDE = `#!/usr/bin/env node
+require('fs').appendFileSync(require('path').join(process.env.FAKE_GH_DIR, 'claude-calls.log'), process.argv.slice(2).join(' ') + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 let held = false, buf = '';
 const handle = (j) => {
@@ -469,6 +470,107 @@ test('a busy chat delays the start until the chat ends', async () => {
   assert.deepEqual(await post('/api/chat/stop', { project: 'web12', slug: 'chatty' }), { ok: true });
   assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr chatty.md']);
   unregister(['api12', 'web12']);
+});
+
+// ---- shared files: a stand-in plan-lanes.mjs that prints lanes.json from its own folder ----
+const lanesFake = (root, data) => {
+  const dir = path.join(root, '.claude', 'scripts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'plan-lanes.mjs'), "import { readFileSync } from 'node:fs';\n" +
+    "process.stdout.write(readFileSync(new URL('./lanes.json', import.meta.url), 'utf8'));\n");
+  writeFileSync(path.join(dir, 'lanes.json'), JSON.stringify(data));
+};
+const laneE = (slug, hardFiles, blockedByActiveRun = []) => ({ slug, branch: 'auto/' + slug, hardFiles, blockedByActiveRun });
+
+// owner decision 2026-12-02: plans that only share files run in parallel; /merge-parent fixes the conflicts
+test('a met plan starts while a running run changes the same files', async () => {
+  const api = makeRepo('api31', { pipeline: false });
+  setPrs('api31', [prRow(1, 'OPEN')]);
+  setPrs('web31', []);
+  const web = makeRepo('web31', { plans: { alpha: planText(['api31 PR #1 merged']), 'run-z': '# Plan: run-z\n' } });
+  report(web, 'run-z', 'RUNNING');
+  lanesFake(web, { plans: [laneE('alpha', ['apps/x.mjs'], [{ slug: 'run-z', state: 'in-flight', files: ['apps/x.mjs'] }]), laneE('run-z', ['apps/x.mjs'])] });
+  register([{ name: 'api31', root: api }, { name: 'web31', root: web }]);
+  await seen('api31');
+  await seen('web31');
+  setPrs('api31', [prRow(1, 'MERGED')]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start of alpha'), ['--to-pr alpha.md']);
+  assert.equal((await plan('web31', 'run-z')).run.status, 'RUNNING', 'run-z still runs');
+  unregister(['api31', 'web31']);
+});
+
+test('an edited Waits for line on a met plan resets met, and the new line is checked', async () => {
+  const api = makeRepo('api33', { pipeline: false });
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'OPEN')]);
+  const web = makeRepo('web33', { plans: { edit: planText(['api33 PR #1 merged']) } });
+  mkdirSync(stateDir('web33'), { recursive: true });
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({ edit: { status: 'parked', tags: [] } }));
+  register([{ name: 'api33', root: api }, { name: 'web33', root: web }]);
+  await until(async () => ofType(await events('web33'), 'wait-met').length, 'wait-met');
+  await until(() => watchJson('web33')?.met?.edit === true, 'met.edit');
+  assert.deepEqual(watchJson('web33').waits.edit, [{ text: 'api33 PR #1 merged', met: true, error: null }]);
+
+  writeFileSync(path.join(web, '.plans', 'edit.md'), planText(['api33 PR #2 merged']));
+  const [reset] = await until(async () => { const r = ofType(await events('web33'), 'wait-reset'); return r.length && r; }, 'wait-reset');
+  assert.equal(reset.slug, 'edit');
+  assert.deepEqual(reset.was, ['api33 PR #1 merged']);
+  assert.deepEqual(reset.conditions, ['api33 PR #2 merged']);
+  const wj = watchJson('web33');
+  assert.equal(wj.met.edit, undefined);
+  assert.deepEqual(wj.waits.edit, [{ text: 'api33 PR #2 merged', met: false, error: null }]);
+
+  writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({}));
+  await ticks(3);
+  assert.deepEqual(argsOf(web), [], 'the new condition is not met');
+  assert.equal(ofType(await events('web33'), 'wait-reset').length, 1, 'one reset');
+
+  setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr edit.md']);
+  assert.equal(ofType(await events('web33'), 'wait-met').length, 2, 'a second wait-met for the new line');
+  unregister(['api33', 'web33']);
+});
+
+test('the saved waits show on a server without the watcher lock', async () => {
+  const api = makeRepo('api38', { pipeline: false });
+  setPrs('api38', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web38', { plans: { 'parked-met': planText(['api38 PR #1 merged']) } });
+  mkdirSync(stateDir('web38'), { recursive: true });
+  writeFileSync(path.join(stateDir('web38'), 'plan-meta.json'), JSON.stringify({ 'parked-met': { status: 'parked', tags: [] } }));
+  register([{ name: 'api38', root: api }, { name: 'web38', root: web }]);
+  await until(() => watchJson('web38')?.met?.['parked-met'] === true, 'met');
+  const main = (await plan('web38', 'parked-met')).waits;
+  assert.deepEqual(main, [{ text: 'api38 PR #1 merged', met: true, error: null }]);
+  const p = await freePort(), q = await freePort();
+  const s = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    assert.deepEqual((await plan('web38', 'parked-met', p)).waits, main, 'the saved result, not "not met"');
+  } finally { await stop(s); }
+  unregister(['api38', 'web38']);
+});
+
+test('an old watch.json keeps met with no reset; a plan with no Waits for line loses met and waits, with no event', async () => {
+  const api = makeRepo('api40', { pipeline: false });
+  setPrs('api40', [prRow(1, 'OPEN')]);
+  const web = makeRepo('web40', { plans: { kept: planText(['api40 PR #1 merged']), unwaited: '# Plan: unwaited\n' } });
+  mkdirSync(stateDir('web40'), { recursive: true });
+  writeFileSync(path.join(stateDir('web40'), 'plan-meta.json'), JSON.stringify({ kept: { status: 'parked', tags: [] } }));
+  const at = new Date().toISOString();
+  // kept: met in a watch.json from before (no waits entry); unwaited: met and waits, but its plan has no Waits for line
+  writeFileSync(path.join(stateDir('web40'), 'watch.json'), JSON.stringify({ prs: null, outcomes: null, launched: {}, errors: {}, since: at, checkedAt: null,
+    met: { kept: true, unwaited: true },
+    waits: { unwaited: [{ text: 'api40 PR #1 merged', met: true, error: null }] } }));
+  register([{ name: 'api40', root: api }, { name: 'web40', root: web }]);
+  await until(() => watchJson('web40')?.waits?.kept, 'the first check of kept');
+  await ticks(2);
+  const w = watchJson('web40');
+  assert.equal(w.met.kept, true, 'met counts at any age: no waits entry means no reset');
+  assert.deepEqual(w.waits.kept, [{ text: 'api40 PR #1 merged', met: false, error: null }]);
+  assert.equal(w.met.unwaited, undefined);
+  assert.equal(w.waits.unwaited, undefined);
+  assert.deepEqual((await events('web40')).filter((e) => ['wait-reset', 'wait-met'].includes(e.type)), []);
+  assert.deepEqual(argsOf(web), []);
+  unregister(['api40', 'web40']);
 });
 
 test('submodule condition: starts when the pointer on origin/<base> contains the commit; bad ones are errors', async () => {
@@ -1560,7 +1662,10 @@ test('insights ledger: the watcher logs a run it cannot read once, also when the
 });
 
 // ---- cross-repo tickets: related repos, needs-triage ----
-const RELATED_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$DASH_RELATED_REPOS" >> "$(dirname "$0")/related.log"\n`;
+const RELATED_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$DASH_RELATED_REPOS" >> "$(dirname "$0")/related.log"\n`
+  // the group roots for the read-only git -C rules, one launch per line (| between roots)
+  + `printf '%s\\n' "$(printf '%s' "$DASH_LOCAL_REPOS" | tr '\\n' '|')" >> "$(dirname "$0")/local.log"\n`;
+const localLog = (root) => { const f = path.join(root, '.claude', 'scripts', 'local.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
 const relatedLog = (root) => { const f = path.join(root, '.claude', 'scripts', 'related.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
 const setIssues = (name, items, full = false) => writeFileSync(path.join(ghData(name), 'issues.json'), JSON.stringify({ full, items }));
 const issue = (n, at = '2026-11-28T09:00:00Z') => ({ number: n, title: 'Total is null', url: 'https://example.test/issues/' + n, createdAt: at });
@@ -1586,6 +1691,9 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
     await post('/api/launch', { project: 'ct-web', items: [{ slug, mode: 'pr' }] });
     await until(() => relatedLog(web).length === 1, 'the launch line');
     assert.deepEqual(JSON.parse(relatedLog(web)[0]), want);
+    // the roots of the other projects of the group (also one with no git remote), not of another group
+    await until(() => localLog(web).length === 1, 'the launch line of the group roots');
+    assert.deepEqual(localLog(web)[0].split('|').sort(), [api, nogit].sort());
     await post('/api/resume', { project: 'ct-web', slug });
     await until(() => relatedLog(web).length === 2, 'the resume line');
     assert.deepEqual(JSON.parse(relatedLog(web)[1]), want);
@@ -1597,6 +1705,8 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
     await post('/api/launch', { project: 'ct-lone', items: [{ slug, mode: 'pr' }] });
     await until(() => relatedLog(lone).length === 1, 'the line of the project with no group');
     assert.equal(relatedLog(lone)[0], '');
+    await until(() => localLog(lone).length === 1, 'the roots line of the project with no group');
+    assert.equal(localLog(lone)[0], '', 'no group: no roots');
   } finally { unregister(['ct-web', 'ct-api', 'ct-nogit', 'ct-other', 'ct-lone']); }
 });
 
@@ -1722,6 +1832,63 @@ test('cross-repo tickets: a project with no group makes no triage call', async (
     assert.ok(!ghCalls('ct-solo').includes('/issues?'), ghCalls('ct-solo'));
     assert.equal(watchJson('ct-solo').triage, null);
   } finally { unregister(['ct-solo']); }
+});
+
+// ---- permission gaps: the chat of an open "to PR" run gets the rules of --chat-rules ----
+test('the chat of an open "to PR" run in its worktree gets the run rules; a merged PR and an older script get none', async () => {
+  const slug = 'cr-plan';
+  // a launcher with the --chat-rules case: it prints the exact push rule of the slug and a PR rule
+  const rulesScript = `case "$1" in\n  --describe) echo '${JSON.stringify(MODES)}'; exit 0 ;;\n`
+    + `  --chat-rules) printf '%s\\n' "$(printf '%s' "$DASH_LOCAL_REPOS" | tr '\\n' '|')" >> "$(dirname "$0")/chat-local.log"; echo "Bash(git push -u origin auto/$2)"; echo "Bash(gh pr edit*)"; exit 0 ;;\nesac\n`
+    + `echo "$*" >> "$(dirname "$0")/args.log"\n`;
+  // cr-root: an open PR and the rules script, but a root chat (no worktree folder): it gets no run rules
+  const names = ['cr-open', 'cr-merged', 'cr-old', 'cr-root'];
+  const roots = {};
+  for (const name of names) {
+    const root = roots[name] = makeRepo(name, { plans: { [slug]: planText([]) }, script: name === 'cr-old' ? PIPE_SCRIPT : rulesScript });
+    // the run worktree (the path worktreeOf() gives) and an old session transcript of it; the root chat's is in the root
+    const wt = path.join(path.dirname(root), 'worktrees', name, slug);
+    if (name === 'cr-root') {
+      mkdirSync(path.join(stateDir(name), 'ask'), { recursive: true });
+      const id = 'ses-' + name;
+      writeFileSync(path.join(stateDir(name), 'ask', slug + '.json'), JSON.stringify({ root: true, own: [id], current: { id, base: id, copy: false } }));
+    } else mkdirSync(wt, { recursive: true });
+    const tdir = path.join(home, '.claude', 'projects', (name === 'cr-root' ? root : wt).replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(tdir, { recursive: true });
+    const t = path.join(tdir, 'ses-' + name + '.jsonl');
+    writeFileSync(t, '{}\n');
+    // older than the "a chat is active here" window, so the plan does not look busy
+    const old = new Date(Date.now() - 3600000);
+    utimesSync(t, old, old);
+    setPrs(name, [prRow(1, name === 'cr-merged' ? 'MERGED' : 'OPEN', { headRefName: 'auto/' + slug })]);
+  }
+  // a deny rule of the repo's settings goes to the chat as --disallowedTools
+  writeFileSync(path.join(roots['cr-open'], '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Bash(git *--ext*)'] } }));
+  const calls = () => { const f = path.join(ghDir, 'claude-calls.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n') : []; };
+  const spawnOf = (name) => calls().find((l) => l.includes('--resume ses-' + name));
+  try {
+    // cr-open and cr-merged are one group: the --chat-rules call of cr-open gets the root of cr-merged
+    register(names.map((name) => ({ name, root: roots[name], autoUpdatePrs: false, ...(name === 'cr-open' || name === 'cr-merged' ? { group: 'crg' } : {}) })));
+    for (const name of names)
+      await until(async () => (await plan(name, slug))?.pr?.state === (name === 'cr-merged' ? 'MERGED' : 'OPEN'), 'the PR of ' + name);
+    for (const name of names) {
+      assert.deepEqual(await post('/api/chat/send', { project: name, slug, text: 'fix F3' }), { ok: true }, name);
+      await until(() => spawnOf(name), 'the chat of ' + name);
+    }
+    const open = spawnOf('cr-open');
+    assert.ok(open.includes('--disallowedTools Bash(git *--ext*) --allowedTools'), open);
+    assert.ok(open.indexOf('--allowedTools') > 0 && open.indexOf('Bash(gh pr edit*)') > open.indexOf('--allowedTools'), open);
+    assert.ok(open.includes(`Bash(git push -u origin auto/${slug})`), open);
+    // the --chat-rules call gets the other roots of the group as DASH_LOCAL_REPOS, so its git -C rules match the run's
+    const chatLocal = readFileSync(path.join(roots['cr-open'], '.claude', 'scripts', 'chat-local.log'), 'utf8').trim().split('\n');
+    assert.deepEqual(chatLocal, [roots['cr-merged'].replace(/\/+$/, '')]);
+    assert.ok(!spawnOf('cr-merged').includes('Bash(gh pr edit*)'), spawnOf('cr-merged'));
+    assert.ok(!spawnOf('cr-root').includes('Bash(gh pr edit*)'), 'a root chat gets no run rules: ' + spawnOf('cr-root'));
+    assert.ok(!argsOf(roots['cr-old']).some((l) => l.includes('--chat-rules')), 'an older script is never called with --chat-rules');
+  } finally {
+    for (const name of names) await post('/api/chat/stop', { project: name, slug });
+    unregister(names);
+  }
 });
 
 // ---- the PR update after a merge (docs/plans-dashboard.md, "Waits for and the event watcher") ----

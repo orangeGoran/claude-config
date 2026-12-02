@@ -27,7 +27,7 @@ const TAG_SUGGESTIONS = ['small', 'big', 'db-migration', 'frontend-needed', 'ai'
 const BT = String.fromCharCode(96); // backtick, kept out of this template literal
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
-let state = [], plans = [], wts = [], ups = [], selected = null, logKey = null, logKind = 'log', planCache = {};
+let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKey = null, logKind = 'log', planCache = {};
 let CUR_ISSUES = '';
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
@@ -70,6 +70,11 @@ const byId = (i) => document.getElementById(i);
  * A click on a button marks it for the rest of that turn (until `later` runs); each request started in that turn holds the button.
  * Returns the wrapped fetch.
  */
+/** Tells if a button shows only an icon: each child is an svg or text with no letters. Used by trackButtonFetches. */
+function iconOnly(b) {
+  return [...b.childNodes].some((n) => n.nodeName.toLowerCase() === 'svg')
+    && [...b.childNodes].every((n) => n.nodeName.toLowerCase() === 'svg' || !n.textContent.trim());
+}
 function trackButtonFetches(doc, realFetch, later) {
   let clicked = null;
   const held = new Map(); // button -> requests still open
@@ -84,12 +89,14 @@ function trackButtonFetches(doc, realFetch, later) {
     if (!b) return res;
     held.set(b, (held.get(b) || 0) + 1);
     b.classList.add('loading');
+    // a button that shows only an icon: the spinner takes the icon's place, so the button keeps its size
+    b.classList.toggle('iconload', iconOnly(b));
     b.setAttribute('aria-busy', 'true');
     const done = () => {
       const n = held.get(b) - 1;
       if (n > 0) { held.set(b, n); return; }
       held.delete(b);
-      b.classList.remove('loading');
+      b.classList.remove('loading', 'iconload');
       b.removeAttribute('aria-busy');
     };
     res.then(done, done);
@@ -129,9 +136,9 @@ function pinnedAsk(boxes, viewTop) {
 function pinLastAsk(L) {
   const wrap = document.createElement('div');
   wrap.className = 'pinwrap';
-  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"></button>';
+  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"><span></span></button>';
   L.before(wrap);
-  const b = wrap.firstChild;
+  const b = wrap.firstChild, label = b.firstChild;
   let queued = false, target = null;
   const update = () => {
     if (queued) return;
@@ -139,12 +146,13 @@ function pinLastAsk(L) {
     requestAnimationFrame(() => {
       queued = false;
       const asks = [...L.querySelectorAll('.cyou')];
-      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + 4);
+      // a message under the pin is hidden too: it counts as scrolled out, so the pin never covers a newer message
+      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + (b.hidden ? 0 : b.offsetHeight) + 4);
       target = at < 0 ? null : asks[at];
       b.hidden = !target;
       if (!target) return;
       const msg = target.querySelector('.amsg.you'), text = (msg ? msg.textContent : '').replace(/\s+/g, ' ').trim();
-      b.textContent = text || 'Your message (image)';
+      label.textContent = text || 'Your message (image)';
     });
   };
   b.addEventListener('click', () => { if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
@@ -152,6 +160,46 @@ function pinLastAsk(L) {
   new MutationObserver(update).observe(L, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(update).observe(L);
   update();
+}
+/** Gives the index of the first item whose bottom is below the top of the view (viewTop), or -1 when none is.
+ *  rect(item) gives the item's { top, bottom } in screen pixels; the items are in page order. */
+function firstInView(items, viewTop, rect) {
+  for (let n = 0; n < items.length; n++) if (rect(items[n]).bottom > viewTop) return n;
+  return -1;
+}
+// A list keeps the line you read when its box changes size (a window or pane resize, a taller composer). The text
+// wraps again and every line moves, so a kept scrollTop would show another part of the list. At the end, it stays at the end.
+function keepReadingPlace(L) {
+  let place = null;
+  const rect = (el) => el.getBoundingClientRect();
+  const remember = (force) => {
+    if (!L.clientHeight) return;   // a hidden list keeps the last place
+    // a scroll or repaint between the resize and its observer would record the place that already moved
+    if (!force && place && (place.w !== L.clientWidth || place.h !== L.clientHeight)) return;
+    const top = rect(L).top;
+    let el = L;
+    for (let depth = 0; depth < 8 && el.children.length; depth++) {   // down to the paragraph or table row at the top
+      const kids = el.children, at = firstInView(kids, top, rect);
+      if (at < 0) break;
+      el = kids[at];
+    }
+    place = { end: L.scrollHeight - L.scrollTop - L.clientHeight < 80, el, off: rect(el).top - top, w: L.clientWidth, h: L.clientHeight };
+  };
+  let queued = false;
+  const later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; remember(); });
+  };
+  L.addEventListener('scroll', () => remember(), { passive: true });
+  new MutationObserver(later).observe(L, { childList: true, subtree: true, characterData: true });
+  new ResizeObserver(() => {
+    if (!place || !L.clientHeight) return;
+    if (place.end) L.scrollTop = L.scrollHeight;
+    else if (place.el !== L && L.contains(place.el)) L.scrollTop += rect(place.el).top - rect(L).top - place.off;
+    remember(true);
+  }).observe(L);
+  remember();
 }
 // Every repaint assigns innerHTML, which replaces the nodes a selection is
 // anchored in and so silently drops whatever the user had highlighted. These
@@ -223,9 +271,10 @@ async function copyText(text) {
     return ok;
   } catch { return false; }
 }
-const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key);
-// the name of an item's kind on its tabs: a plan, a worktree, or the chat of a bootstrap upgrade run
-const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : 'Plan';
+const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key)
+  || pcs.find((c) => c.key === key);
+// the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
+const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
 // --- project scope ---
 // The pick of the header picker: '' is all projects, '<project>' is one project, 'group:<group>' is one group of repos.
 /** Gives true when the pick `scope` holds `project`. `projects` is the /api/state list ({ name, group, client, … }). */
@@ -438,7 +487,7 @@ function visiblePlans() {
 function archivedMatches() {
   const q = byId('q').value.toLowerCase();
   // an upgrade chat whose PR is merged or closed is archived too
-  return [...plans, ...ups].filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key) && scopeHas(projScope, p.project, state))
+  return [...plans, ...ups, ...pcs].filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key) && scopeHas(projScope, p.project, state))
     .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
 }
 // Project look: every project gets a color and a short tag, so cards from different projects
@@ -628,6 +677,42 @@ const wtSectionHtml = (proj, list) => {
     (working ? '<span class="chip live">● ' + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map(wtItemHtml).join(''));
 };
+// ---- chats section: the project chats of the ⌘N sheet (a chat in the repo root with no plan file) ----
+/** Gives the project chats of the pick that match the sidebar search. */
+function visibleChats() {
+  const q = byId('q').value.toLowerCase();
+  return pcs.filter((c) => scopeHas(projScope, c.project, state) &&
+    (!q.trim() || matchesFields([c.title, c.slug, c.project, projLook(c.project).short, c.client], q)));
+}
+/** Gives the sidebar row of project chat `c`; `withProject` adds its project pill (the 📦 Archived list mixes projects). */
+const pchatItemHtml = (c, withProject) => `
+    <div class="item pchatrow ${selected === c.key ? 'sel' : ''} ${c.chatting ? 'live' : ''}" data-key="${escA(c.key)}"${selected === c.key ? ' aria-current="true"' : ''}>
+      <div class="t">
+        <div class="name">${selected === c.key ? openMark : ''}💬 ${withProject ? projPill(c.project) : ''}${esc(c.title)}</div>
+        <div class="chiprow"><span class="chip">${c.type === 'plan' ? 'New plan' : 'Question'}</span>${chatChip(c)}${c.archived ? '<span class="chip">📦 archived</span>' : ''}${c.createdAt ? '<span class="chip">' + esc(ago(c.createdAt)) + '</span>' : ''}</div>
+      </div>
+      <div class="dot ${c.chatWaits ? 'warn' : c.chatting ? 'live' : ''}"></div>
+    </div>`;
+/** Gives the Chats section of project `proj` in the sidebar, folded by `collapsedProjects` ('chat:' + proj). */
+const pchatSectionHtml = (proj, list) => {
+  if (!list.length) return '';
+  const closed = collapsedProjects.has('chat:' + proj);
+  const working = list.filter((c) => c.chatting).length;
+  return '<div class="wthead" data-chatfold="' + escA(proj) + '" title="Chats about this project, started with ＋ (New session)">' +
+    '<span class="chev">' + (closed ? '▸' : '▾') + '</span>Chats' +
+    (working ? '<span class="chip live">● ' + working + '</span>' : '') +
+    '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map((c) => pchatItemHtml(c, false)).join(''));
+};
+/** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
+function drawChatsBtn() {
+  const live = pcs.filter((c) => !c.archived);
+  const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
+  const n = asks || working;
+  byId('chatsN').textContent = n ? String(n) : '';
+  byId('chatsN').className = 'chip ' + (asks ? 'bad' : 'live');
+  byId('chatsN').hidden = !n;
+  byId('chatsBtn').title = 'All chats (' + live.length + ')' + (asks ? ', ' + asks + ' ask you' : '') + (working ? ', ' + working + ' working' : '');
+}
 // ---- favicon mood ring ----
 // the 16px tab should answer "is the fleet working, or does it want me?" on its own.
 // running/waiting = machine's turn; dead/done = your turn, most urgent first.
@@ -651,7 +736,9 @@ function setMood(counts) {
 }
 // the open plan names the tab: "(4) #667 navigation-settings-help", so a row of Plans tabs tells apart
 function setSelTitle(p) {
-  selTitle = p ? (p.pr ? '#' + p.pr.number + ' ' : '') + (p.file || p.name || '').replace(/^\d{8}-\d{6}-/, '').replace(/\.md$/, '') : '';
+  // a project chat has no file name: its slug (chat-<stamp>) says nothing, so its title names the tab
+  selTitle = p ? (p.pr ? '#' + p.pr.number + ' ' : '') + (p.kind === 'chat' ? p.title || p.slug
+    : (p.file || p.name || '').replace(/^\d{8}-\d{6}-/, '').replace(/\.md$/, '')) : '';
   paintTitle();
 }
 // While you are in another app, each alert also goes in front of the tab title, so you can
@@ -784,8 +871,9 @@ function renderList() {
   const filtering = byId('q').value;
   const arch = archivedMatches();
   const visWts = visibleWts();
+  const visPcs = visibleChats().filter((c) => !c.archived);
   const shownProjs = state.filter((s) => scopeHas(projScope, s.name, state) && (!filtering || vis.some((p) => p.project === s.name)
-    || visWts.some((w) => w.project === s.name)));
+    || visWts.some((w) => w.project === s.name) || visPcs.some((c) => c.project === s.name)));
   const clients = [...new Set(shownProjs.map((s) => s.client))];
   byId('side').innerHTML = !state.length
     ? '<div class="emptyproj" style="padding:18px 16px">No projects on the dashboard yet.<br><br>' +
@@ -849,10 +937,12 @@ function renderList() {
         '</span></div>' + (closed ? '' : (items.length ? planRows(items, foldedParents, selected, !!filtering, picked).map((r) => itemHtml(r.p, false, r)).join('')
           : filtering ? '' : '<div class="emptyproj">' + (projPlans.length ? 'All plans are archived.'
             : 'No plans yet — add a <code>.md</code> file to <code>' + esc(sp.plansDir) + '</code>.') + '</div>') +
-          wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
+          wtSectionHtml(pr, visWts.filter((w) => w.project === pr)) +
+          pchatSectionHtml(pr, visPcs.filter((c) => c.project === pr))) + '</div>';
     }
   }).join('') + (arch.length ? '<div class="ghead">📦 Archived' + (filtering ? ' — ' + arch.length + ' match' +
-    (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' + arch.map((p) => itemHtml(p, true)).join('') + '</div>' : '');
+    (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
+    arch.map((p) => p.kind === 'chat' ? pchatItemHtml(p, true) : itemHtml(p, true)).join('') + '</div>' : '');
   byId('side').querySelectorAll('[data-guide]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -925,6 +1015,12 @@ function renderList() {
   byId('side').querySelectorAll('.wthead[data-wtfold]').forEach((el) =>
     el.addEventListener('click', () => {
       const k = 'wt:' + el.dataset.wtfold;
+      collapsedProjects.has(k) ? collapsedProjects.delete(k) : collapsedProjects.add(k);
+      saveCollapsed(); renderList();
+    }));
+  byId('side').querySelectorAll('.wthead[data-chatfold]').forEach((el) =>
+    el.addEventListener('click', () => {
+      const k = 'chat:' + el.dataset.chatfold;
       collapsedProjects.has(k) ? collapsedProjects.delete(k) : collapsedProjects.add(k);
       saveCollapsed(); renderList();
     }));
@@ -1032,6 +1128,7 @@ async function renderDetail(loadPlan) {
   if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
   syncChat(p);
   drawHdTabs(p);
+  if (p.kind === 'chat') { lastPrDraw = null; return renderProjectChatDetail(p); }
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
   lastPrDraw = null;
   if (p.kind === 'wt') return renderWtDetail(p, loadPlan);
@@ -1404,7 +1501,7 @@ function bindPrTabs(p) {
 // a worktree item's sessions run outside the dashboard: they have resume commands, not the chat panel
 // a group's conductor chat (p.group) always has one: its first message starts the session;
 // the chat of an upgrade run always has its session (the server lists it only then)
-const hasChat = (p) => !!(p && (p.group || (p.kind !== 'wt' && (p.kind === 'upgrade' || (p.sessions && p.sessions.length) || p.asked))));
+const hasChat = (p) => !!(p && (p.group || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
 /** Gives the fields that name a chat in a request body: `{ group, slug }` for a conductor, else `{ project, slug }`. */
 const chatWho = (p) => (p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
@@ -1566,6 +1663,7 @@ function chatBind(p) {
   L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad('old'); }, { passive: true });
   jumpToBottom(L);
   pinLastAsk(L);
+  keepReadingPlace(L);
   // a tool line keeps its open state when the list repaints
   L.addEventListener('toggle', (e) => {
     const i = e.target.dataset && e.target.dataset.i;
@@ -4001,6 +4099,25 @@ function renderUpgradeDetail(p, loadPr0) {
     loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
   }
 }
+/** Shows a project chat of the ⌘N sheet: its kind, when it started, and Archive (or Unarchive). The chat panel beside it is the chat. */
+function renderProjectChatDetail(p) {
+  byId('detail').innerHTML = `
+    <div class="dhead"><div class="dtitle">
+      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
+      <h2 class="fname pctitle">${esc(p.title)}</h2>
+      <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
+      <div class="btns" id="actions">${p.archived
+        ? '<button id="pcArch" data-arch="0" title="Show this chat in the Chats section of ' + escA(p.project) + ' again">↩ Unarchive</button>'
+        : '<button id="pcArch" data-arch="1" title="Take this chat out of the sidebar. A search finds it in 📦 Archived; the transcript stays.">📦 Archive chat</button>'}</div></div>`;
+  document.body.classList.remove('review');
+  byId('pcArch').addEventListener('click', async () => {
+    const archived = byId('pcArch').dataset.arch === '1';
+    const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived });
+    if (!r || !r.ok) return;
+    if (archived) closeSession(p.key);
+    refresh();
+  });
+}
 /**
  * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:
  * 'live' (it runs), 'bad' (it failed and the project is still outdated) or 'ok' (its draft PR waits for a review,
@@ -4262,6 +4379,10 @@ function laneRowHtml(projName, b, run) {
       : (v.claude || v.codex)
         ? '<span class="chip ok">✓ validated ' + (v.claude || 0) + '× claude · ' + (v.codex || 0) + '× codex</span>'
         : '<span class="chip warn copycmd" data-copy="' + escA(vcmd) + '" title="click to copy: ' + escA(vcmd) + '">not validated · copy command</span>') +
+    // the watcher can start a waiting plan by itself while this plan runs on the same files
+    (b.sharesWithWaiting || []).map((w) => '<span class="chip warn" title="' +
+      escA((w.files || []).join(', ') + '; starts by itself when: ' + (w.conditions || []).join('; ')) + '">!! shares ' +
+      (w.files || []).length + ' file(s) with waiting ' + esc(w.slug) + '</span>').join('') +
     '<span class="lareas" title="' + escA(areas.join(', ')) + '">' +
     esc(areas.slice(0, 3).join(' · ') || 'no areas') + (areas.length > 3 ? ' +' + (areas.length - 3) + ' more' : '') + '</span>' +
     '</div></div></div>';
@@ -4278,7 +4399,8 @@ function laneCardHtml(p, run) {
   let h = '<div class="lcard pcx" style="' + look + '"><div class="lhead">' +
     (batch.length ? '<input type="checkbox" aria-label="select all plans of ' + escA(p.name) + '" data-ball="' + escA(p.name) + '">' : '') +
     '<div class="lhtx"><b>' + esc(p.name) + '</b><span class="lstat">' + p.schedulableCount + ' ready · ' + p.laneCount +
-    ' lanes · up to ' + p.maxParallel + ' in parallel</span></div></div>';
+    ' lanes · up to ' + p.maxParallel + ' in parallel' + (p.waitingCount > 0 ? ' · ' + esc(String(p.waitingCount)) + ' waiting' : '') +
+    '</span></div></div>';
   h += batch.length ? batch.map((b) => laneRowHtml(p.name, b, run)).join('') : '<div class="lnote">Nothing to start right now.</div>';
   if (multi.length)
     h += '<details class="lmore" open><summary>One at a time — same files (' + multi.length + ')</summary><ul>' +
@@ -4288,6 +4410,12 @@ function laneCardHtml(p, run) {
     h += '<details class="lmore"><summary>In flight / awaiting review (' + fl.length + ')</summary><ul>' +
       fl.map((f) => '<li>' + link(f.slug) + ' <span class="dim">— ' +
         esc((f.autoRunStatus || '').split(/[.—]/)[0].trim()) + '</span></li>').join('') + '</ul></details>';
+  // plans with a Waits for line the watcher has not seen met: never in the batch, the watcher starts them
+  const wt = p.waiting || [];
+  if (wt.length)
+    h += '<details class="lmore"><summary>Waiting for a condition (' + wt.length + ')</summary><ul>' +
+      wt.map((w) => '<li>' + link(w.slug) + ' <span class="dim">— ' + esc((w.conditions || []).join('; ')) + '</span>' +
+        (w.note ? '<div class="dim">' + esc(w.note) + '</div>' : '') + '</li>').join('') + '</ul></details>';
   return h + '</div>';
 }
 function renderLanes(scope) {
@@ -4295,7 +4423,7 @@ function renderLanes(scope) {
   const idle = [];
   let cards = '';
   for (const p of run.projects) {
-    const empty = !p.error && !(p.recommendedBatch || []).length && !(p.inFlight || []).length &&
+    const empty = !p.error && !(p.recommendedBatch || []).length && !(p.inFlight || []).length && !(p.waiting || []).length &&
       !(p.lanes || []).some((l) => (l.members || []).length > 1);
     if (empty && scope === '*') idle.push(p.name);
     else cards += laneCardHtml(p, run);
@@ -4428,6 +4556,7 @@ document.addEventListener('keydown', (e) => {
   if (byId('hdmenu').matches(':popover-open')) return;   // Esc closes only the ⋯ menu (the browser closes it)
   if (byId('scopemenu').matches(':popover-open')) return;   // the same for the project picker
   if (byId('insperpop').matches(':popover-open')) return;   // the same for the period popover of Insights
+  if (document.querySelector('dialog[open]')) return;   // Esc closes only the open dialog (the browser closes it), not the plan, the log or Files changed behind it
   if (e.target.closest && e.target.closest('.monaco-editor') && document.querySelector('.monaco-editor .find-widget.visible')) return;
   if (byId('onb').classList.contains('open')) return closeGuide();
   if (e.target.closest && e.target.closest('#chat')) return;   // Esc in the chat closes only its menu
@@ -4915,7 +5044,7 @@ function openFromAlert(key, tab) {
 function revealInSide(key) {
   const p = find(key);
   if (!p) return;
-  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
+  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : p.kind === 'chat' ? [p.project, 'chat:' + p.project] : [p.project];
   const g = (state.find((s) => s.name === p.project) || {}).group;
   if (g) folds.push('grp:' + g);   // a hidden group shows its projects again
   if (folds.some((f) => collapsedProjects.has(f))) { folds.forEach((f) => collapsedProjects.delete(f)); saveCollapsed(); }
@@ -5018,7 +5147,8 @@ async function alertUser(title, body, key, tab, kind = 'ok') {
   n.onclick = () => { window.focus(); n.close(); openFromAlert(key, tab); };
 }
 function checkAlerts() {
-  for (const p of plans) {
+  // a project chat rings "answered" and "asks for permission" as a plan chat; it has no run, so the run alert never fires
+  for (const p of [...plans, ...pcs]) {
     const run = !!(p.live || starting(p)), ask = !!p.chatting, waits = p.chatWaits || 0, was = wasBusy[p.key];
     if (was && was.run && !run) {
       const o = outOf(p);
@@ -5095,7 +5225,7 @@ async function refreshOnce() {
     if (sv !== projScope) { projScope = sv; saveScope(); }
     // the open plan left the pick (its project left the picked group): the pick follows the plan, as when it opens
     const sp = selected && state.find((s) => s.plans.some((pl) => s.name + '/' + pl.slug === selected) || (s.worktrees || []).some((w) => s.name + '/' + w.slug === selected)
-      || (!!s.upgradeChat && s.name + '/' + s.upgradeChat.slug === selected));
+      || (!!s.upgradeChat && s.name + '/' + s.upgradeChat.slug === selected) || (s.chats || []).some((c) => s.name + '/' + c.slug === selected));
     if (sp && !scopeHas(projScope, sp.name, state)) { projScope = scopeFor(projScope, sp.name, state); saveScope(); }
     plans = state.flatMap((proj) => proj.plans.map((p) => ({
       ...p, pr: p.pr || knownPr[proj.name + '/' + p.slug] || null, project: proj.name, client: proj.client,
@@ -5116,11 +5246,16 @@ async function refreshOnce() {
       title: u.pr && u.pr.title || 'bootstrap upgrade ' + u.hash.slice(0, 8), pr: (u.pr && u.pr.state ? u.pr : null) || knownPr[key] || null,
       wtPath: u.worktree, worktree: false, sessions: [{ id: u.session }], tags: [], status: null,
       project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))(proj.upgradeChat, proj.name + '/' + proj.upgradeChat.slug)] : []);
-    for (const p of [...plans, ...wts, ...ups]) if (p.pr) knownPr[p.key] = p.pr;
+    // the project chats of the ⌘N sheet: a chat in the repo root with no plan file and no PR
+    pcs = state.flatMap((proj) => (proj.chats || []).map((c) => ({ ...c, kind: 'chat', key: proj.name + '/' + c.slug, file: c.slug,
+      worktree: false, sessions: [], tags: [], status: null, pr: null, asked: true,
+      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError })));
+    for (const p of [...plans, ...wts, ...ups, ...pcs]) if (p.pr) knownPr[p.key] = p.pr;
     // don't clobber the pane (and steal focus) while the user is typing in it
     const typing = byId('detail').contains(document.activeElement)
       && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
     drawScopeBtn();   // the picker label and the ⚡ button follow the state
+    drawChatsBtn();
     if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();   // an open picker list keeps its counts current
     checkAlerts();
     // a link with ?sel= opens a plan that may sit in a folded project or far down the list
@@ -5234,6 +5369,7 @@ function tabStatus(p) {
   if (p.chatWaits) return ['bad', 'asks you'];
   if (p.kind === 'wt') return p.agent === 'working' ? ['live', 'working'] : ['', 'idle'];
   if (p.kind === 'upgrade') return p.chatting ? ['live', 'working'] : ['', 'idle'];
+  if (p.kind === 'chat') return p.chatting ? ['live', 'working'] : chatAnswered.has(p.key) ? ['ok', 'answered'] : ['', 'idle'];
   if (p.chatting || p.live || starting(p) || inLine(p) || outOf(p) === 'running') return ['live', 'working'];
   if (notStarted(p) || outOf(p) === 'failed') return ['bad', 'failed'];
   if (outOf(p) === 'needs-you') return ['ok', 'your turn'];
@@ -5259,7 +5395,7 @@ const IS_MAC = /Mac/.test(navigator.platform);
 const tabHint = (i, n) => !IS_MAC ? '' : i === n - 1 && n > 8 ? '⌃9' : i < 8 ? '⌃' + (i + 1) : '';
 // the dot of a tab or a palette row: a working worktree agent, a chat that asks you, else the run's dot
 const sessionDot = (p) => p.kind === 'wt' ? (p.agent === 'working' ? 'live' : '') : p.chatWaits ? 'warn'
-  : p.kind === 'upgrade' ? (p.chatting ? 'live' : '') : dotClass(p);
+  : p.kind === 'upgrade' || p.kind === 'chat' ? (p.chatting ? 'live' : '') : dotClass(p);
 /** Gives [attribute, key] of a tab-strip button (its go or close control), or null for any other element. */
 const tabControlOf = (el) => !el || !el.dataset ? null : el.dataset.goTab != null ? ['data-go-tab', el.dataset.goTab]
   : el.dataset.closeTab != null ? ['data-close-tab', el.dataset.closeTab] : null;
@@ -5375,15 +5511,21 @@ function nextSession(d) {
 /**
  * Gives the palette rows for the query q: the matching actions, then at most 50 matching plans
  * (open tabs first, in tab order, then not archived, then archived newest first). An empty q gives
- * the open tabs, then all actions.
+ * the open tabs, then all actions. In mode 'chat' (the 💬 Chats button) an empty q gives every item,
+ * not archived first, then archived; the caller gives only the chats and no actions.
+ * A chat also matches the words "chat" and its type ("question" or "new plan").
  */
-function paletteMatch(q, plans, actions, tabs) {
+function paletteMatch(q, plans, actions, tabs, mode) {
   const byKey = new Map(plans.map((p) => [p.key, p]));
   const inTabs = tabs.filter((k) => byKey.has(k));
+  if (!q.trim() && mode === 'chat')
+    return [...plans.filter((p) => !p.archived), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
   if (!q.trim()) return [...inTabs.slice(0, 50).map((key) => ({ kind: 'plan', key })), ...actions.map((a) => ({ kind: 'action', id: a.id }))];
   const acts = actions.filter((a) => matchesFields([a.label], q)).map((a) => ({ kind: 'action', id: a.id }));
   // a worktree item matches by its branch too, as in the sidebar
-  const hit = (p) => p.kind === 'wt' && p.branch ? matchesQ({ ...p, tags: [...(p.tags || []), p.branch] }, q) : matchesQ(p, q);
+  const hit = (p) => p.kind === 'wt' && p.branch ? matchesQ({ ...p, tags: [...(p.tags || []), p.branch] }, q)
+    : p.kind === 'chat' ? matchesQ({ ...p, tags: [...(p.tags || []), 'chat', p.type === 'plan' ? 'new plan' : 'question'] }, q)
+    : matchesQ(p, q);
   const tabbed = inTabs.filter((k) => hit(byKey.get(k)));
   const rest = plans.filter((p) => !tabs.includes(p.key) && hit(p));
   const live = rest.filter((p) => !p.archived);
@@ -5398,24 +5540,48 @@ function paletteMatch(q, plans, actions, tabs) {
   keys = keys.slice(0, 50);
   return [...acts, ...keys.map((key) => ({ kind: 'plan', key }))];
 }
+/**
+ * Splits the palette rows into titled sections, in a fixed order, and keeps the row order inside each section.
+ * Typed query: Actions, Open tabs, Plans, Chats, Worktrees, Upgrades, Archived. Empty query: Open tabs, then
+ * Actions (the 💬 Chats list: Chats, then Archived). `items` finds a row's item by key; empty sections are left out.
+ */
+function paletteSections(rows, items, tabs, q) {
+  const KIND = { wt: 'Worktrees', upgrade: 'Upgrades', chat: 'Chats' };
+  const order = q.trim() ? ['Actions', 'Open tabs', 'Plans', 'Chats', 'Worktrees', 'Upgrades', 'Archived']
+    : ['Open tabs', 'Chats', 'Archived', 'Actions'];
+  const of = (r) => {
+    if (r.kind === 'action') return 'Actions';
+    const p = items.get(r.key);
+    return tabs.includes(r.key) ? 'Open tabs' : p && p.archived ? 'Archived' : KIND[p && p.kind] || 'Plans';
+  };
+  const out = order.map((title) => ({ title, rows: [] }));
+  for (const r of rows) { const sec = out.find((x) => x.title === of(r)); (sec || out[out.length - 1]).rows.push(r); }
+  return out.filter((x) => x.rows.length);
+}
 // --- end palette match ---
-/** Gives the inside of a palette row for plan p: the PR number (big), project pill, title and status word,
- *  then a small line with the last run status (no links), the file name and the tags. */
+/** Gives the inside of a palette row for item p: its kind (Plan, Chat, Worktree, Upgrade), the PR number (big),
+ *  project pill, title and status word, then a small line with the last run status (no links), the file name
+ *  and the tags. A chat shows 💬 and, on the small line, its type and age in place of its file name. */
 function paletteRowHtml(p) {
   const [stc, stw] = tabStatus(p);
   const run = p.run && p.run.status ? String(p.run.status).replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim() : '';
-  const facts = [run, p.file, ...(p.tags || [])].filter(Boolean);
-  // the PR number comes first and big: people look a PR up by its number
-  return '<div class="palp"><div class="pal1">' +
+  const chat = p.kind === 'chat';
+  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', p.createdAt ? ago(p.createdAt) : '']
+    : [run, p.file, ...(p.tags || [])].filter(Boolean);
+  // the kind comes first, as "Action" on the action rows: a chat and a plan can have the same words
+  // the PR number comes next and big: people look a PR up by its number
+  return '<span class="palk">' + kindName(p) + '</span><div class="palp"><div class="pal1">' +
     (p.pr ? prNumChip(p.pr) : '') +
-    projPill(p.project) + '<b>' + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
+    projPill(p.project) + '<b>' + (chat ? '💬 ' : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
     (p.archived ? '<span class="chip">📦 archived</span>' : '') + '</div>' +
-    '<div class="pal2 dim">' + facts.map(esc).join(' · ') + '</div></div>';
+    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>';
 }
 // the open plan's PR view switch, as the Plan · PR / Files changed buttons do
 const palettePrTab = (tab) => { prTab[selected] = tab; lastPrDraw = null; renderDetail(false); };
 const openHasPr = () => { const p = find(selected); return !!(p && p.pr); };
 const PALETTE_ACTIONS = [
+  { id: 'new', label: 'New session: ask, plan or launch', keys: IS_MAC ? '⌃N' : 'Alt+N', run: () => openNewSession() },
+  { id: 'chats', label: 'Chats: show all', run: () => openSearch('chat') },
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
@@ -5433,15 +5599,22 @@ const PALETTE_ACTIONS = [
   { id: 'alerts', label: 'Alerts on/off', run: () => byId('alertBtn').click() },
 ];
 // paletteBackTab: the tab button paletteBack is, so the focus finds it again after a strip redraw
-let paletteRows = [], palettePick = 0, paletteBack = null, paletteBackTab = null;
+// paletteMode: '' finds everything, 'chat' finds only the project chats (the 💬 Chats button)
+let paletteRows = [], palettePick = 0, paletteBack = null, paletteBackTab = null, paletteMode = '';
 const paletteOpen = () => !byId('palette').hidden;
-/** Opens the palette with an empty query. When it is open already, selects the query text. */
-function openSearch() {
+/** Opens the palette with an empty query; mode 'chat' lists only the project chats. When it is open already
+ *  in the same mode, selects the query text. */
+function openSearch(mode = '') {
   const inp = byId('palq');
-  if (paletteOpen()) { inp.select(); return; }
-  paletteBack = document.activeElement;
-  paletteBackTab = tabControlOf(paletteBack);
-  byId('palette').hidden = false;
+  if (paletteOpen() && mode === paletteMode) { inp.select(); return; }
+  const label = mode === 'chat' ? 'Search chats' : 'Search plans, chats and actions';
+  inp.placeholder = label + '…'; inp.setAttribute('aria-label', label);
+  paletteMode = mode;
+  if (!paletteOpen()) {
+    paletteBack = document.activeElement;
+    paletteBackTab = tabControlOf(paletteBack);
+    byId('palette').hidden = false;
+  }
   inp.value = ''; palettePick = 0;
   inp.focus();
   paletteDraw();
@@ -5459,28 +5632,39 @@ function closeSearch(back) {
 /** Fills the palette list from the query. With keep, the picked row stays picked when it is still in the list. */
 function paletteDraw(keep) {
   const inp = byId('palq'), L = byId('pall');
-  const acts = PALETTE_ACTIONS.filter((a) => !a.when || a.when());
+  const onlyChats = paletteMode === 'chat';
+  const acts = onlyChats ? [] : PALETTE_ACTIONS.filter((a) => !a.when || a.when());
   const was = keep ? paletteRows[palettePick] : null;
-  paletteRows = paletteMatch(inp.value.toLowerCase(), [...plans, ...wts], acts, shownTabs());
+  // the chats first: they are few, and the 50-row cap must not cut them behind many plans
+  const items = onlyChats ? pcs : [...pcs, ...plans, ...wts];
+  // the 💬 Chats list shows every chat in its section, also the chats in open tabs
+  const tabs = onlyChats ? [] : shownTabs();
+  const secs = paletteSections(paletteMatch(inp.value.toLowerCase(), items, acts, tabs, paletteMode),
+    new Map(items.map((p) => [p.key, p])), tabs, inp.value);
+  paletteRows = secs.flatMap((x) => x.rows);
   if (was) {
     const n = paletteRows.findIndex((r) => r.kind === was.kind && r.key === was.key && r.id === was.id);
     if (n >= 0) palettePick = n;
   }
   inp.setAttribute('aria-controls', 'pall');
   if (!paletteRows.length) {
-    L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">No matches</div>';
+    L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">' +
+      (onlyChats && !pcs.length ? 'No chats yet. Press ＋ (' + (IS_MAC ? '⌃N' : 'Alt+N') + ') to ask about a project.' : 'No matches') + '</div>';
     inp.removeAttribute('aria-activedescendant');
     return;
   }
   palettePick = Math.min(palettePick, paletteRows.length - 1);
+  const firstOf = new Map(secs.map((x) => [x.rows[0], x]));
   L.innerHTML = paletteRows.map((r, n) => {
+    const sec = firstOf.get(r);
+    const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
     const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'action') {
       const a = acts.find((x) => x.id === r.id);
-      return head + '<span class="palk">Action</span><b>' + esc(a.label) + '</b>' + (a.keys ? '<kbd>' + esc(a.keys) + '</kbd>' : '') + '</div>';
+      return hd + head + '<span class="palk">Action</span><b>' + esc(a.label) + '</b>' + (a.keys ? '<kbd>' + esc(a.keys) + '</kbd>' : '') + '</div>';
     }
-    return head + paletteRowHtml(find(r.key)) + '</div>';
+    return hd + head + paletteRowHtml(find(r.key)) + '</div>';
   }).join('');
   inp.setAttribute('aria-activedescendant', 'pali-' + palettePick);
   L.querySelectorAll('[data-n]').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); }));
@@ -5514,7 +5698,7 @@ document.addEventListener('mousedown', (e) => {
 });
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open;
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
@@ -5522,6 +5706,8 @@ document.addEventListener('keydown', (e) => {
   // Esc while an input method builds a word only stops the word
   if (open && e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); return closeSearch(true); }
   if ((IS_MAC ? e.metaKey : e.ctrlKey) && e.code === 'KeyK' && !e.altKey && !e.shiftKey) { e.preventDefault(); return openSearch(); }
+  // ⌃N on macOS, Alt+N elsewhere (the browsers keep Ctrl+N there): the new-session sheet, also over the palette
+  if (newKeyOf(e, IS_MAC)) { e.preventDefault(); return openNewSession(); }
   if (open) return;
   const ctrlOnly = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
   const digit = /^Digit([1-9])$/.exec(e.code);
@@ -5537,6 +5723,8 @@ function toggleBoard() { byId('boardBtn').click(); }
 // nothing while an overlay owns the keys, and no tab hook while the palette is open
 const tabHook = (f) => (...a) => { if (!keysOwned() && !paletteOpen()) f(...a); };
 const searchHook = () => { if (!keysOwned()) openSearch(); };
+// ⌘N in Shipyard: works while the palette is open (openNewSession closes it), as ⌘K does
+const newHook = () => { if (!keysOwned()) openNewSession(); };
 // Shipyard shows the ⋯ menu items in the macOS menu bar: useNativeMenu hides the ⋯ button, and each item has its hook
 // (openQaReports loads the other origin in the main frame: Shipyard opens that in the default browser, and a script
 // click on a target=_blank link is a pop-up that WebKit can block)
@@ -5548,7 +5736,8 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   closeSession: tabHook(() => closeSession()), reopenSession: tabHook(reopenSession), openSearch: searchHook,
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
-  addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu };
+  addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
+  newSession: newHook };
 // --- insights math ---
 // The sums of the Insights page. Pure functions (no document, no localStorage), so the test runs them outside the page.
 const INS_DAY = 864e5;
@@ -6759,6 +6948,169 @@ function openGroupForm(client) {
   byId('grpname').select();
 }
 byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
+// --- new session sheet ---
+// Pure functions of the ⌘N sheet (no document, no state), so the test runs them outside the page.
+/** Gives the names of the projects of `state` that the pick `scope` holds (`has(scope, name, state)`), with `openProject` first when it is one of them. */
+function sheetProjects(state, scope, openProject, has) {
+  const names = state.map((s) => s.name).filter((n) => has(scope, n, state));
+  return names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
+}
+/**
+ * Gives true when plan `p` can start now from the sheet: in the Ready column (`col(p)`), not archived, no worktree,
+ * no unmet `Waits for`, no chat that still answers (a launch would cut it, as the watcher's auto-launch knows), and its project can launch.
+ */
+function readyToLaunch(p, col) {
+  return col(p) === 'ready' && !p.archived && !p.worktree && !p.chatting && (!p.waits || p.waits.every((w) => w.met)) &&
+    (p.hasPipeline ? true : (p.launchers || []).length > 0);
+}
+/** Gives true for the key that opens the sheet: ⌃N on macOS, Alt+N on another system (its browsers keep Ctrl+N). */
+function newKeyOf(e, isMac) {
+  if (e.code !== 'KeyN' || e.metaKey || e.shiftKey) return false;
+  return isMac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
+}
+/** Gives true for the key that starts the sheet's chat: ⌘Enter on macOS, Ctrl+Enter elsewhere; never while an input method builds a word. */
+function submitKeyOf(e, isMac) {
+  if (e.key !== 'Enter' || e.altKey || e.shiftKey || e.isComposing) return false;
+  return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+/**
+ * Refreshes until `find(key)` gives the item, at most 20 more times with `wait(250)` between. One refresh is not enough:
+ * refresh() returns at once while another refresh runs. Gives true when the item is there, else false.
+ */
+async function waitForItem(key, refresh, find, wait) {
+  await refresh();
+  for (let n = 0; n < 20 && !find(key); n++) { await wait(250); await refresh(); }
+  return !!find(key);
+}
+// --- end new session sheet ---
+const NEW_CHOICES = [['ask', 'Ask about the project'], ['plan', 'New plan'], ['launch', 'Launch a ready plan']];
+let sheetBusy = false;
+// the typed text and the picked project of the open sheet: a switch to another choice keeps them; a new open starts empty
+let sheetDraft = { text: '', proj: '' };
+// goes up at each new open of the sheet: a start that answers after the sheet was closed and opened again leaves the new sheet alone
+let sheetGen = 0;
+/** Opens the new-session sheet (＋, ⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser. */
+function openNewSession(choice) {
+  if (paletteOpen()) closeSearch(false);
+  const D = byId('newdlg');
+  if (!D.open) { sheetDraft = { text: '', proj: '' }; sheetGen++; }
+  let pick = choice;
+  if (!pick) { try { pick = localStorage.getItem('dash-new-choice'); } catch {} }
+  if (!NEW_CHOICES.some(([id]) => id === pick)) pick = 'ask';
+  try { localStorage.setItem('dash-new-choice', pick); } catch {}
+  const projs = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
+  const head = '<h3 id="newdlgt">New session</h3><div class="newchoices" role="group" aria-label="What to start">' +
+    NEW_CHOICES.map(([id, label]) => '<button type="button" data-choice="' + id + '" aria-pressed="' + (id === pick) + '">' + esc(label) + '</button>').join('') + '</div>';
+  let body;
+  if (pick === 'launch') {
+    const rows = plans.filter((p) => scopeHas(projScope, p.project, state) && readyToLaunch(p, boardCol));
+    body = rows.length ? '<div class="newready">' + rows.map((p) => '<div class="newrow" data-key="' + escA(p.key) + '">' + projPill(p.project) +
+      '<span class="nrt" title="' + escA(p.file) + '">' + esc(tabTitle(p)) + '</span><span class="chip">' + esc(modeLabel(p)) + '</span>' +
+      '<button class="primary" type="button" data-launch="' + escA(p.key) + '">▶ Launch</button><p class="bad" hidden></p></div>').join('') + '</div>'
+      : '<p class="dim">No ready plan can start now.</p>';
+    body += '<div class="newf-acts"><button type="button" id="newcancel">Close</button></div>';
+  } else {
+    const plan = pick === 'plan';
+    const projOf = (n) => state.find((s) => s.name === n) || {};
+    const firstOk = plan ? projs.find((n) => projOf(n).hasPlanSkill) : projs[0];
+    body = '<form id="newform" class="newform">' +
+      (projs.length ? '<label class="newf-proj">Project <select id="newproj">' + projs.map((n) => {
+        const off = plan && !projOf(n).hasPlanSkill;
+        return '<option value="' + escA(n) + '"' + (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : '') +
+          (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
+      }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
+      '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
+        (plan ? 'What should the plan do?' : 'Ask about the project…') + '"></textarea>' +
+      '<p class="bad" id="newerr" hidden></p>' +
+      '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
+      '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
+        (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
+  }
+  D.innerHTML = '<div class="newform">' + head + body + '</div>';
+  D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
+  byId('newcancel').addEventListener('click', () => D.close());
+  D.querySelectorAll('[data-launch]').forEach((el) => el.addEventListener('click', () => sheetLaunch(el)));
+  const ta = byId('newtext'), sel = byId('newproj');
+  if (sel && [...sel.options].some((o) => o.value === sheetDraft.proj && !o.disabled)) sel.value = sheetDraft.proj;
+  if (sel) sel.addEventListener('change', () => { sheetDraft.proj = sel.value; });
+  if (ta) {
+    ta.value = sheetDraft.text;
+    ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
+    byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick); });
+    // its own listener: the global keydown listener returns while the sheet owns the keys
+    ta.addEventListener('keydown', (e) => { if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); } });
+  }
+  if (!D.open) D.showModal();
+  (ta || D.querySelector('[data-launch]') || byId('newcancel')).focus();
+}
+/** Starts the project chat of the sheet; a second click or ⌘Enter while a start runs does nothing. */
+async function sheetStart(type) {
+  if (sheetBusy) return;
+  const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;
+  const project = byId('newproj')?.value, text = byId('newtext').value;
+  if (!project) return;
+  sheetBusy = true; go.disabled = true; errEl.hidden = true;
+  let r;
+  try {
+    r = await post('/api/project-chat', { project, type, text, model: chatModel || 'default' });
+  } catch (e) {
+    r = { error: String((e && e.message) || e) };
+  } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }
+  // the sheet was closed and opened again while the start ran: the new sheet and its text are not this start's
+  const same = gen === sheetGen;
+  if (!r || !r.ok) {
+    // post() alerts r.output; a 400 answer ({ error }) has no output, so it shows here
+    // (in the form on screen now: a switch of the choice during the start made a new one)
+    const shown = !same ? null : document.contains(errEl) ? errEl : byId('newerr');
+    if (r && r.error && !r.output) { if (shown) { shown.textContent = r.error; shown.hidden = false; } else alert('⚠️ ' + r.error); }
+    return;
+  }
+  if (!same) { refresh(); return; }   // the chat shows in the Chats section; the open sheet stays as it is
+  // empty, so no typed text stays in a closed text box
+  D.close(); D.innerHTML = ''; sheetDraft = { text: '', proj: '' };
+  const key = project + '/' + r.slug;
+  if (!await waitForItem(key, refresh, find, (ms) => new Promise((res) => setTimeout(res, ms))))
+    return alert('The chat started. Open it from the Chats section of ' + project + ' when it shows.');
+  openSession(key); keepTab(key); focusChat();
+}
+/** Launches the plan of a sheet row as ▶ Launch now does; the sheet closes only when the server accepts it. */
+async function sheetLaunch(btnEl) {
+  const p = find(btnEl.dataset.launch), row = btnEl.closest('.newrow'), bad = row.querySelector('.bad');
+  if (!p) return;
+  btnEl.disabled = true; bad.hidden = true;
+  // not post(): it alerts a refusal, and the row shows the refusal itself
+  const send = async (url, data) => answer(await fetch(url, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }));
+  let r;
+  try {
+    r = p.hasPipeline
+      ? await send('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] })
+      : await send('/api/launch-generic', { project: p.project, slug: p.slug, launcher: +modeOf(p) });
+  } catch (e) { r = { error: String((e && e.message) || e) }; }
+  if (r && r.ok) {
+    if (r.output) alert('✅ ' + r.output);
+    byId('newdlg').close();
+    picked.delete(p.key); renderBar();
+    afterLaunch();
+    openSession(p.key);
+    return;
+  }
+  btnEl.disabled = false;
+  bad.textContent = (r && (r.output || r.error)) || 'The launch did not start.'; bad.hidden = false;
+}
+byId('newdlg').addEventListener('click', (e) => {
+  const out = e.target === e.currentTarget && newDownOut && outsideOf(e.currentTarget, e);
+  newDownOut = false;
+  if (out) e.currentTarget.close();
+});
+// a click closes the sheet only when it starts and ends on the backdrop: a click in the sheet's padding,
+// or a text selection dragged out of the box, keeps the sheet and its typed text
+let newDownOut = false;
+/** Gives true when the mouse event `e` is outside the box of element `el` (on a dialog's backdrop). */
+const outsideOf = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+byId('newdlg').addEventListener('mousedown', (e) => { newDownOut = e.target === e.currentTarget && outsideOf(e.currentTarget, e); });
+byId('newBtn').addEventListener('click', () => openNewSession());
+byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
 /** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
 const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
 /**
