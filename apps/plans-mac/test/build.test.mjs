@@ -64,11 +64,11 @@ const pageHooks = () => {
   return [...m[1].matchAll(/(?:^|,)\s*(\w+)/g)].map((x) => x[1]);
 };
 
-test('every hook the Swift menu calls exists in the page, and the menu calls all fifteen', () => {
+test('every hook the Swift menu calls exists in the page, and the menu calls all sixteen', () => {
   const called = [...new Set([...SWIFT.matchAll(/call\("(\w+)\(/g)].map((m) => m[1]))];
   const page = pageHooks();
   for (const name of called) assert.ok(page.includes(name), `the page has window.dashboard.${name}`);
-  assert.deepEqual(called.sort(), ['addProject', 'closeSession', 'focusChat', 'nextSession', 'openQaReports', 'openSearch',
+  assert.deepEqual(called.sort(), ['addProject', 'closeSession', 'focusChat', 'newSession', 'nextSession', 'openQaReports', 'openSearch',
     'openSettings', 'reopenSession', 'switchSession', 'toggleAlerts', 'toggleBoard', 'toggleChecklist', 'toggleNote', 'toggleScout', 'toggleTheme']);
 });
 
@@ -91,7 +91,7 @@ test('each menu key calls its hook', () => {
     1: 'switchSession(1)', 2: 'switchSession(2)', 3: 'switchSession(3)', 4: 'switchSession(4)',
     5: 'switchSession(5)', 6: 'switchSession(6)', 7: 'switchSession(7)', 8: 'switchSession(8)', 9: 'switchSession(9)',
     '{': 'nextSession(-1)', '}': 'nextSession(1)', w: 'closeSession()', T: 'reopenSession()',
-    k: 'openSearch()', l: 'focusChat()', b: 'toggleBoard()', ',': 'openSettings()',
+    k: 'openSearch()', l: 'focusChat()', b: 'toggleBoard()', ',': 'openSettings()', n: 'newSession()',
   };
   for (const [k, hook] of Object.entries(want)) assert.equal(keys[k], hook, `⌘${k} → ${hook}`);
 });
