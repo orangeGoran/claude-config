@@ -189,10 +189,23 @@ done < <(jq -r -s '[.[].permissions.allow // []] | add | unique | .[]' \
       && echo "$REPO/.claude/settings.local.json" || echo "$REPO/.claude/settings.json" )" \
   2>/dev/null || true)
 
+# the deny rules too, as --disallowedTools: the worktree is untrusted, so its settings files
+# do not apply, and an allow rule such as git diff* would then also allow --output or --ext-diff
+DENY_ARGS=()
+while IFS= read -r rule; do
+  [ -n "$rule" ] && DENY_ARGS+=("$rule")
+done < <(jq -r -s '[.[].permissions.deny // []] | add | unique | .[]' \
+  "$REPO/.claude/settings.json" \
+  "$( [ -f "$REPO/.claude/settings.local.json" ] \
+      && echo "$REPO/.claude/settings.local.json" || echo "$REPO/.claude/settings.json" )" \
+  2>/dev/null || true)
+[ ${#DENY_ARGS[@]} -eq 0 ] || DENY_ARGS=(--disallowedTools "${DENY_ARGS[@]}")
+
 run_phase() { # $1 = label, $2 = prompt
   echo "-> $1: $2"
   ( cd "$WT" && claude -p "$2" \
       --permission-mode acceptEdits \
+      ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
       --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
       --verbose --output-format stream-json )
 }

@@ -143,7 +143,9 @@ export function checkParams(p) {
   const preflight = p.pipeline?.preflight;
   if (preflight !== undefined && !(Array.isArray(preflight) && preflight.every((x) => typeof x === 'string'))) errs.push('pipeline.preflight must be a list of commands');
   const cmds = [...Object.values(p.stack?.commands || {}), p.stack?.installCmd, p.stack?.postEditLint?.fix, p.stack?.postEditLint?.format, p.stack?.postEditLint?.typecheck,
-    p.changelog?.validateCmd, ...arr(preflight)];
+    p.changelog?.validateCmd, ...arr(preflight),
+    // a repo row that runs may use becomes a prefix rule: one bare command, like the rest
+    ...arr(p.stack?.extraCommands).filter((x) => x?.run === true).map((x) => x.cmd)];
   for (const c of cmds) {
     // "<file>" is a placeholder, not a redirection
     if (c && /[;&|<>`$"'\\]/.test(String(c).replace(/<[a-z-]+>/g, ''))) errs.push(`command "${c}" has a shell operator, a quote or a "$"; give one bare command`);
@@ -175,8 +177,17 @@ export function checkParams(p) {
     }
   }
   const extra = p.stack?.extraCommands;
-  if (extra !== undefined && !(Array.isArray(extra) && extra.every((x) => x && str(x.label) && str(x.cmd) && (x.note === undefined || typeof x.note === 'string')))) {
-    errs.push('stack.extraCommands must be a list of {label, cmd, note?}');
+  if (extra !== undefined && !(Array.isArray(extra) && extra.every((x) => x && str(x.label) && str(x.cmd) && (x.note === undefined || typeof x.note === 'string')
+    && (x.run === undefined || typeof x.run === 'boolean')))) {
+    errs.push('stack.extraCommands must be a list of {label, cmd, note?, run?} (run: true or false)');
+  }
+  // a run command becomes the rule Bash(<cmd>*): a placeholder or a second line never matches the real command
+  for (const x of arr(extra)) {
+    if (x?.run !== true || typeof x.cmd !== 'string') continue;
+    if (/<[^>]*>|\{[A-Za-z_-]+\}/.test(x.cmd)) errs.push(`stack.extraCommands: the run command "${x.cmd}" has a placeholder; give the command exactly as a run types it`);
+    if (/[\r\n]/.test(x.cmd)) errs.push(`stack.extraCommands: the run command "${x.cmd}" must be one line`);
+    // a "*" in the rule is a wildcard: it would allow other text inside the command
+    if (x.cmd.includes('*')) errs.push(`stack.extraCommands: the run command "${x.cmd}" has a "*"; a rule reads it as any text, so give the command without it`);
   }
   if (p.stack?.nodeVersionFile !== undefined && p.stack.nodeVersionFile !== '' && !/^[\w./-]+$/.test(p.stack.nodeVersionFile)) errs.push('stack.nodeVersionFile must be a repo path, for example ".nvmrc", or empty');
   if (p.layout?.migrationHints !== undefined && !strList(p.layout.migrationHints)) errs.push('layout.migrationHints must be a list of texts');
@@ -416,12 +427,14 @@ export const baseBranch = (p) => str(p?.git?.base, 'develop');
  * Gives the allow rules for the git submodules of the repo: read commands and the pointer
  * move (`checkout`, `switch --detach`) inside each submodule, as `git -C <path> …`. A plan
  * may write the checkout with or without `--detach`, so the checkout rule takes both.
+ * No grep: git grep -O starts a program.
  */
 export function submoduleAllow(paths) {
-  const verbs = ['fetch', 'status', 'rev-parse', 'log', 'show', 'diff', 'merge-base', 'cat-file', 'ls-tree', 'grep', 'checkout', 'switch --detach'];
+  const verbs = ['fetch', 'status', 'rev-parse', 'log', 'show', 'diff', 'merge-base', 'cat-file', 'ls-tree', 'checkout', 'switch --detach'];
   return arr(paths).flatMap((sp) => verbs.map((v) => `Bash(git -C ${sp} ${v}*)`));
 }
 
+/** Builds the template variables from the answers: texts, switches and the allow rules (also the run rules of the rows with "run": true). */
 export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   const pr = p.project, g = p.git || {}, st = p.stack || {}, r = p.rules || {}, ly = p.layout || {};
   const cmd = st.commands || {};
@@ -480,6 +493,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // never a push or a PR write rule here: those live only in the "to PR" overlay of
   // auto-pipeline.sh (lesson 1; verify.mjs checks it). The read-only PR and git commands
   // stay, so a chat that continues a run (/pr-feedback, /merge-parent) does not ask for each one.
+  // git remote get-url and git rev-list are read only (/pr-feedback, /merge-parent, the GitHub
+  // link rule). No git grep rule: git grep -O starts a program.
   const allow = [
     'Read(./**)', 'Edit(./**)',
     'Bash(git status*)', 'Bash(git diff*)', 'Bash(git log*)', 'Bash(git show*)',
@@ -487,6 +502,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     // the test-review revert check compares file hashes before and after (every mode)
     'Bash(git hash-object*)',
     'Bash(git fetch*)', 'Bash(git ls-tree*)', 'Bash(git rev-parse*)', 'Bash(git cat-file*)',
+    'Bash(git remote get-url*)', 'Bash(git rev-list*)',
     'Bash(gh pr view*)', 'Bash(gh pr diff*)', 'Bash(gh pr list*)',
     'Bash(grep *)', 'Bash(ls *)', 'Bash(diff *)', 'Bash(cp .plans/*)', 'Bash(mkdir -p .plans/*)',
     // gh issue list: skill-1-plan reads the open from-pipeline tickets (read only; issue writes are in the "to PR" overlay)
@@ -504,6 +520,10 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // A force push and a new repo are destructive and no skill uses them, so they stay denied.
   const deny = [
     'Bash(git reset --hard*)', 'Bash(git clean*)', 'Bash(rm -rf*)',
+    // options and neighbours of the allowed git read commands that write a file (--output,
+    // also shortened), start a program (--ext-diff, difftool, --upload-pack)
+    'Bash(git *log*--ou*)', 'Bash(git *diff*--ou*)', 'Bash(git *show*--ou*)', 'Bash(git *rev-list*--ou*)',
+    'Bash(git *--ext*)', 'Bash(git *difftool*)', 'Bash(git *--upl*)',
     'Bash(git push --force*)', 'Bash(git push -f*)', 'Bash(gh repo create*)', 'Bash(gh repo delete*)',
     ...arr(r.protectedPaths).flatMap((pp) => [`Edit(${pp})`, `Write(${pp})`]),
   ];
@@ -533,6 +553,10 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // launcher runs each once in the new worktree before the session starts (preflight)
   const preflight = arr(p.pipeline?.preflight).map((c) => str(c)).filter(Boolean);
   runExtra.push(...preflight.map((c) => `Bash(${c})`));
+  // the repo's own Commands rows with "run": true (a dev server, a test server): a prefix rule,
+  // so extra arguments still match; the launch preflight reads them from bootstrap.json and checks it
+  const runRows = [...new Set(arr(st.extraCommands).filter((x) => x?.run === true).map((x) => str(x.cmd)).filter(Boolean))];
+  runExtra.push(...runRows.map((c) => `Bash(${c}*)`));
 
   // browser test of a web UI (skill-1-plan section, skill-3-test step, skill-5-ship gate)
   const reg = p.registry || {};

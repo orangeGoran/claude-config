@@ -253,22 +253,43 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 | Ctrl+W | Close the open tab; the tab to its right opens (else the one to its left) |
 | Ctrl+Tab, Ctrl+Shift+Tab | Open the next tab, the previous tab (the first tab when no tab is open) |
 | Ctrl+Shift+T | Open the last closed tab again |
-| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan or a worktree (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). A row shows the project, the PR tag (`PR #283 · open`), the title and the status word. |
+| ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
+| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
 | Arrow Up / Arrow Down, Enter | In the palette: pick a row, run it |
 | Esc | In the palette: close it; the focus goes back where it was |
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()` and `useNativeMenu()`.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()` and `newSession()`.
 
 Known limits:
 
 - ⌘K inside the Files changed diff editor opens the palette.
+- On macOS, ⌃N in a text box usually moves the cursor one line down. The page takes the key and opens the sheet instead.
 - Two browser windows share one `dash-tabs` list; the last change wins.
 - Back or Forward to a closed plan opens it as a tab again.
 - macOS can take Ctrl+1 … Ctrl+9 when "Switch to Desktop N" is on (System Settings → Keyboard → Keyboard Shortcuts → Mission Control).
 - On Windows and Linux the browser keeps Ctrl+1 … Ctrl+8, Ctrl+W and Ctrl+Shift+T for itself. There, use Ctrl+K and clicks.
 - Chrome, Safari and Firefox keep Ctrl+Tab and Ctrl+Shift+Tab for their own tabs on every system. These keys work in Shipyard.
+
+## New session
+
+One key opens the new-session sheet: ⌃N in a browser on macOS, Alt+N in a browser on Windows and Linux (their browsers keep Ctrl+N for a new window), and ⌘N in Shipyard (Tabs → New Session…). The **＋** button in the header and "New session" in the ⌘K palette open it too. Esc or a click outside closes it.
+The sheet has three choices. It opens on the choice you used last in this browser.
+
+- **Ask about the project**: pick a project, type a question, and click **Start chat** (or ⌘Enter; Ctrl+Enter on Windows and Linux). A new project chat starts and opens in a tab, with the cursor in its message box.
+- **New plan**: the same form. The chat sends `/skill-1-plan <your text>`, so the agent asks its questions in that chat and saves the plan in `.plans/`. A `/skill-1-plan` that you type at the start is sent only once. The plan file shows as a new card at the next refresh; the chat stays a project chat. A project with no `.claude/skills/skill-1-plan/SKILL.md` cannot be picked here: set it up with `/bootstrap-project` first.
+- **Launch a ready plan**: the plans of the board's Ready column (validated, or with the status `ready`) that can start now: not started, no worktree, no `Waits for` line that is still open, no chat that is still answering (a launch would cut it), and a project that can launch (a pipeline project, or a generic project with a launcher). **▶ Launch** starts the plan in its mode, as **▶ Launch now** does, and opens it. When the server refuses the launch, the sheet stays open and the row shows the reason.
+
+The project list follows the [project picker](#project-picker): it lists the projects of the pick, with the project of the open plan first.
+A project chat is a Claude session in the repo root of its project (the main checkout, not a worktree). It is not a plan: it has no plan file, no card on the board and no run. Its state is in `~/.claude/pipeline-dashboard/state/<project>/ask/chat-<YYYYMMDD-HHMMSS>.json`.
+A project chat always starts in the mode **Ask before edits**, also when you used another mode in another chat, because it works in the main checkout. After the start, the mode picker of the chat panel works as in every chat.
+A project chat shows in four places: a tab (its title is the first line of your first message), a row in the **Chats** section of its project in the sidebar (with `Question` or `New plan`, its status and its age), a row in the ⌘K palette, and its detail (when it started, and **📦 Archive chat**). The **💬** button right of **＋** in the header (or "Chats: show all" in the palette) lists every chat of every project, archived ones last, and its box searches only the chats. Its count shows the chats that ask you (red), or else the chats that work. With the 🔔 on, it rings "The agent answered" and "The agent asks for permission", as a plan chat does.
+**📦 Archive chat** takes the chat out of the sidebar and closes its tab. It is refused while the agent works (a turn or a background task): stop it or wait for the answer first. A search finds an archived chat in **📦 Archived**; open it and click **↩ Unarchive** to bring it back. The transcript is never deleted.
+
+Known limits:
+
+- The archive sees only the chats of the dashboard that runs them. A second dashboard with the same HOME does not see that chat as busy.
 
 ## Mac app
 
@@ -291,6 +312,7 @@ The app opens the domain of the installed dashboard (from `~/.claude/pipeline-da
 | ⇧⌘[ / ⇧⌘] | Open the previous / next tab |
 | ⌘W | Close the open tab |
 | ⇧⌘T | Open the last closed tab again |
+| ⌘N | Open the [new-session sheet](#new-session) (Tabs → New Session…) |
 | ⌘K | Open the palette |
 | ⌘L | Open the chat of the open plan and put the cursor in its message box |
 | ⌘B | Open or close the board |
@@ -372,7 +394,7 @@ A plan with a Claude session always has a chat panel on the right of Files chang
 - **Sidebar status**: the plan's row in the sidebar (and in the strips at the top) shows what its chat is doing: `💬 working…` while the agent works, `🔐 asks you` while it waits for a permission answer, and `💬 answered` when it finished while that chat was not open. `answered` stays until you open that plan's chat; this browser remembers it across reloads.
 - **History**: the panel shows the session's transcript: the run first, then the chat. Each tool call is one line (for example `Edit src/x.ts`); click it to see its input and result. A subagent's report is one line with its title (for example `Subagent report: Test review`); click it to read the report. Older messages load when you scroll up.
 - **Live session**: the first message starts one `claude -p` that stays open (`--input-format stream-json`, the protocol the VS Code extension uses). The answer appears word by word, already formatted as Markdown. The round button inside the box sends (Enter does the same). While the agent works, it queues a message you typed, and with an empty box it is **■ Stop**: it ends the turn. A message sent while the agent works is queued. After 15 minutes without a message the session closes; the next message opens it again. Starting a run in that plan closes the chat first. A chat cannot start while a run works in that folder.
-- **Permissions**: when the agent needs permission, a card shows the command or file with **Allow**, **Allow for this chat** (that rule, for this session only; nothing is written to the repo's settings) and **Deny**. An edit card offers **Allow all edits in this chat** instead: the session switches to Edit automatically until it closes. To tell the agent what to do instead, type it in the box and click **Deny**. In Plan mode, the agent's plan appears in a card to approve. The mode picker sets what the agent may do without asking: **Ask before edits**, **Edit automatically**, **Plan mode** or **Auto** (Shift+Tab in the box switches). It applies right away, also during an answer.
+- **Permissions**: when the agent needs permission, a card shows the command or file with **Allow**, **Allow for this chat** (that rule, for this session only; nothing is written to the repo's settings) and **Deny**. An edit card offers **Allow all edits in this chat** instead: the session switches to Edit automatically until it closes. To tell the agent what to do instead, type it in the box and click **Deny**. In Plan mode, the agent's plan appears in a card to approve. The mode picker sets what the agent may do without asking: **Ask before edits**, **Edit automatically**, **Plan mode** or **Auto** (Shift+Tab in the box switches). It applies right away, also during an answer. A chat of a plan whose "to PR" run has a worktree and an open PR also gets the rules of the run (from `.claude/scripts/auto-pipeline.sh --chat-rules <slug>`, for example the push of the `auto/<slug>` branch), so it does not ask again for what the run was allowed to do.
 - **Selected lines**: lines you select in the diff (either side) or text you select in the plan show as a chip above the box and go with the next message, in the same form the VS Code extension sends them. ✕ leaves them out.
 - **/ and @**: `/` lists the skills and commands the session has in that folder; `@` lists the PR's changed files. ↑/↓ choose, Enter or Tab inserts.
 - **Model**: the model picker lists the models your account has; it applies to the open session right away.
@@ -384,6 +406,8 @@ A plan with a Claude session always has a chat panel on the right of Files chang
 The current chat's session is kept in `~/.claude/pipeline-dashboard/state/<project>/ask/<slug>.json`.
 
 A group's conductor chat has the same panel, beside the ☑ Checklist (see [The conductor](#the-conductor)).
+
+A project chat (from the [new-session sheet](#new-session)) has the same panel, in the repo root of its project.
 
 ## AI session history
 
@@ -644,6 +668,7 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
 | `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
+| `DASH_LOCAL_REPOS` | not a setting: the dashboard sets it for each pipeline launch, resume and chat-rules call, to the roots of the other projects of the group, one per line. `auto-pipeline.sh` gives the run read-only `git -C <root>` rules for them |
 | `DASH_NOTIFIER` | the notifier program the watcher calls with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`) |
 
 > [!WARNING]

@@ -38,6 +38,7 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from './watch.mjs';
+import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
@@ -710,6 +711,9 @@ const fullState = async () => {
       bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
+      // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
+      chats: projectChatsOf(proj),
+      hasPlanSkill: hasPlanSkill(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -864,9 +868,10 @@ const runLauncher = (proj, args, slugs) => {
   const keys = slugs.map((s) => proj.name + '/' + s);
   for (const s of slugs) chatEnd(proj, s);
   for (const k of keys) { launches.set(k, { state: 'starting', at: Date.now() }); }
-  // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist")
+  // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist"),
+  // and their roots, for the run's read-only git -C rules
   const child = spawn('bash', [proj.launcherScript, ...args], {
-    cwd: proj.root, env: { ...ENV, DASH_RELATED_REPOS: relatedEnv(proj) }, detached: true, stdio: ['ignore', fd, fd],
+    cwd: proj.root, env: { ...ENV, DASH_RELATED_REPOS: relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, allProjects()).join('\n') }, detached: true, stdio: ['ignore', fd, fd],
   });
   closeSync(fd); // the child holds its own copy
   child.on('exit', (code) => {
@@ -1998,6 +2003,80 @@ const scoutDismiss = async (proj, slug) => {
   saveMeta(proj, m);
   return { ok: true };
 };
+// --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
+/** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
+const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
+const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootstrap-project first.';
+/** Gives true when the project has the project skill /skill-1-plan, which a "New plan" chat sends. */
+const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
+/**
+ * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
+ * that the page needs: `{ slug, type, title, createdAt, archived, chatting, chatWaits }`.
+ */
+const projectChatsOf = (proj) => {
+  let names = [];
+  try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const slug = n.endsWith('.json') ? n.slice(0, -5) : '';
+    if (!PROJECT_CHAT.test(slug)) continue;
+    const a = loadChat(proj, slug);
+    if (a.chat !== 'ask' && a.chat !== 'plan') continue;
+    const ch = chats.get(proj.name + '/' + slug);
+    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, archived: !!a.archived,
+      chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 });
+  }
+  return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
+};
+/**
+ * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, model }`.
+ * The first message always runs in the mode "Ask before edits" (`default`); a `plan` chat sends
+ * `/skill-1-plan <text>`. Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
+ */
+const projectChatStart = async (proj, b) => {
+  const type = b.type;
+  let text = String(b.text || '').trim();
+  if (!text) return { ok: false, output: 'Type a message first.' };
+  if (type === 'plan') {
+    if (!hasPlanSkill(proj)) return { ok: false, output: NO_PLAN_SKILL };
+    // the owner may type the command out of habit: it is sent once (only the whole command, so /skill-1-planner stays)
+    text = text.replace(/^\/skill-1-plan(?:\s+|$)/, '');
+    if (!text) return { ok: false, output: 'Type a message first.' };
+  }
+  const slug = 'chat-' + planStamp(new Date());
+  const title = text.split('\n').find((l) => l.trim()).trim().slice(0, 80);
+  const file = chatFile(proj, slug);
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ root: true, current: null, fork: false, chat: type, title, createdAt: new Date().toISOString() }, null, 2), { flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return { ok: false, output: 'A chat with this name exists. Try again in one second.' };
+    return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };
+  }
+  let r;
+  try {
+    // the chat runs in the main checkout: it starts in "Ask before edits", whatever mode the page last used
+    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, mode: 'default', model: b.model });
+  } catch (e) {
+    try { rmSync(file, { force: true }); } catch (e2) { console.log('project chat ' + proj.name + ': cannot remove ' + redact(String(e2.code || e2))); }
+    console.log('project chat ' + proj.name + ': ' + redact(String(e.message || e)));
+    return { ok: false, output: 'The chat could not start (' + ((e && e.code) || 'error') + '). The server log has the details.' };
+  }
+  if (!r.ok) { rmSync(file, { force: true }); return r; }
+  return { ok: true, slug };
+};
+/**
+ * Sets `archived` of a project chat. Gives null when the chat file is missing or is not a project
+ * chat, `{ ok: false, output }` while the agent works (a turn or a background task), else `{ ok: true }`.
+ */
+const projectChatArchive = (proj, slug, archived) => {
+  const a = loadChat(proj, slug);
+  if (!a.chat) return null;
+  const ch = chats.get(proj.name + '/' + slug);
+  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  saveChat(proj, slug, { ...a, archived });
+  return { ok: true };
+};
 // --- the 🔭 Scout drawer: what is set up on this Mac, each project's last run, the log, Run now ---
 const SCOUT_CFG = path.join(HOME, '.claude', 'scout.json');
 const SCOUT_LOG = path.join(CENTRAL, 'logs', 'scout.log');
@@ -2194,6 +2273,10 @@ const prsFor = (proj) => {
   if (!c || Date.now() - c.at > PR_TTL) refreshPrList(proj);
   return (c && c.byBranch) || {};
 };
+// the PR of a chat's run is open by a fresh, good read of the PR list (run-rules.mjs prOpenForGrant).
+// prsFor() starts a new read only after PR_TTL, and the read takes a few seconds: a list up to
+// 2 × PR_TTL old still counts, so a chat that starts during that read gets the rules too
+const prOpenNow = (proj, slug) => { prsFor(proj); return prOpenForGrant(prLists[proj.root], slug, Date.now(), 2 * PR_TTL); };
 
 // ---------- needs-triage issues (gh CLI) ----------
 // A pipeline run that cannot tell which repo has a defect opens an issue in its own repo with the labels
@@ -4342,12 +4425,13 @@ const defaultSession = (ps) => {
   return run ? followCopies(ps.transcriptDir, run) : ps.sessions.at(-1)?.id || null;
 };
 // headless runs ignore .claude/settings.json, so its allow rules travel on the command line
-const repoAllowRules = (dirs) => {
+// (key 'deny' gives the deny rules, passed as --disallowedTools)
+const repoAllowRules = (dirs, key = 'allow') => {
   const rules = new Set();
   for (const d of new Set(dirs))
     for (const f of ['settings.json', 'settings.local.json'])
       try {
-        for (const r of JSON.parse(readFileSync(path.join(d, '.claude', f), 'utf8')).permissions?.allow || [])
+        for (const r of JSON.parse(readFileSync(path.join(d, '.claude', f), 'utf8')).permissions?.[key] || [])
           rules.add(String(r));
       } catch {}
   return [...rules];
@@ -4856,14 +4940,30 @@ const chatStart = (proj, slug, b) => {
   const mode = CHAT_MODES.includes(b.mode) ? b.mode : 'default';
   const model = chatModel(b.model) === 'default' ? '' : b.model;
   // the conductor gets one rule: the read-only dash CLI and its dash note (D3)
-  const rules = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : repoAllowRules([wtPath, ...(ps.addDirs || []), proj.root]);
-  // the flags the VS Code extension starts its sessions with; --allowedTools takes every word
-  // after it, so it comes last
+  const dirs = [wtPath, ...(ps.addDirs || []), proj.root];
+  // the chat of an open "to PR" run, in its run worktree, also gets the rules of the run:
+  // auto-pipeline.sh --chat-rules prints them (an older script without the case is never run).
+  // Only the plan's run worktree: not the repo root and not the run folder of an upgrade chat
+  const inWorktree = !proj.isGroup && proj.hasPipeline && wtPath !== proj.root && wtPath === worktreeOf(proj, slug) && existsSync(wtPath);
+  let lines = [];
+  if (inWorktree)
+    try {
+      if (CHAT_RULES_RE.test(readFileSync(proj.launcherScript, 'utf8')))
+        lines = execFileSync('bash', [proj.launcherScript, '--chat-rules', slug], {
+          cwd: proj.root, env: { ...ENV, DASH_LOCAL_REPOS: localRepos(proj, allProjects()).join('\n') },
+          timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n');
+    } catch { lines = []; }
+  // the PR list is read only when there are rules to give: a group or root chat starts no gh call
+  const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
+  const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run];
+  const deny = proj.isGroup ? [] : repoAllowRules(dirs, 'deny');
+  // the flags the VS Code extension starts its sessions with; --disallowedTools and
+  // --allowedTools take every word after them, so they come last
   const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
   const { child, metaFile } = chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
     ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
-    ...(rules.length ? ['--allowedTools', ...rules] : [])], wtPath);
+    ...permissionArgs({ allow, deny })], wtPath);
   return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
 };
 // the chat's state around its claude. fresh: claude has just started; otherwise this is a
@@ -6036,6 +6136,17 @@ const server = http.createServer(async (req, res) => {
         if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
         saveConductor(group, s);
         return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds } });
+      }
+      // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
+      if (url.pathname === '/api/project-chat') {
+        if (!proj) return json(res, 400, { error: 'bad project' });
+        if (b.type !== 'ask' && b.type !== 'plan') return json(res, 400, { error: 'bad type' });
+        return json(res, 200, await projectChatStart(proj, b));
+      }
+      if (url.pathname === '/api/project-chat/archive') {
+        if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
+        const r = projectChatArchive(proj, b.slug, b.archived);
+        return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {

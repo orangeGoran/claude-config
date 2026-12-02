@@ -24,6 +24,14 @@ Run shell commands bare: one command per call, no pipes, `&&`, redirection or he
 - **Read each ticket in full.** `gh issue view <n> --comments` for each ticket the work covers, and for each ticket its body or comments name as a follow-up or a part (for example a backend ticket). The body is not enough: owner decisions, QA reviews ("NOK", "Expected", "Actual") and added "Done when" lines are often only in comments. Every such decision and every failed review point becomes a line of the plan's **Done when** section, with its source (body, or the comment date and author). A later comment wins over an earlier one; write the one that wins.
 @@END@@
 - **Open pipeline tickets.** `gh issue list --label from-pipeline --state open --json number,title,url,labels --limit 100`. A pipeline run of another repo opened these. Skip the ones that also have the label `needs-triage` (they wait for triage) and list them in one line. When the list has 100 items, write "100 or more open pipeline tickets: only the newest 100 were read" in the overview. For each one that this work touches or that has the same cause (the same endpoint, field or screen), read it in full (`gh issue view <n> --comments`), merge it into this plan, and name it on the plan's `Tickets:` line. Do not make a second plan for a ticket that this plan covers. A failed command (no GitHub remote, gh not logged in) → write "no pipeline tickets read: <reason>" in the overview and continue.
+- **Reuse a sibling.** Find the features that do the same thing on another screen or in another module. When one already has the component, hook or service, the plan's first step makes it shared, and no step copies it.
+@@IF HAS_BROWSER_TEST@@
+- **Live data.** When a screen shows data that has events (the contracts, an event source or an existing listener name them), the plan has a step for the listener, and the Browser test section checks the update in a second tab.
+@@END@@
+@@IFNOT HAS_BROWSER_TEST@@
+- **Live data.** When a screen shows data that has events (the contracts, an event source or an existing listener name them), the plan has a step for the listener.
+@@END@@
+- **Old data.** Plan a fix-up for old data (a backfill, a migration of old rows, a fallback for an old shape) when there is proof that production has such data: a read-only query that finds it, or a released version that wrote that shape. Proof that it cannot exist (a constraint since the table was made, a feature that was never released): plan no fix-up and say why in the plan's **@@PLAN_CONTEXT@@** section. Anything else is unknown (a schema history or a commit shows only that it could exist): ask the owner in the Question queue, with option A a safe fallback that reads the old shape and rewrites no data. Never guess. A query against production data is read-only, or the owner runs it.
 - If the requirement is unclear, ask. Do not guess. Use the **Question queue** below.
 
 ## Question queue — one question at a time
@@ -126,7 +134,7 @@ Each repeated finding of a plan validation comes from a claim written from memor
 - **Read the test harness rules first.** Before you write the **@@PLAN_TESTS@@** section, read the nested `AGENTS.md` of the end-to-end test folder, when the repo has one (see the **Layout** table of the root `AGENTS.md`). It lists what the harness can and cannot do.
 @@END@@
 - **Owner-only files.** A headless run cannot write `.claude/` or `.vscode/` (Claude Code protects them). A step that changes them is marked "(owner, by hand)" and is not part of the run.
-- **Commands must exist.** A "@@PLAN_VERIFY@@" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check.
+- **Commands must exist.** A "@@PLAN_VERIFY@@" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check. Each such command, and each command the Browser test section starts (a dev server, a test server), needs an allow rule for a headless run: in `.claude/settings.json`, in `RUN_EXTRA_ALLOW` of `.claude/scripts/auto-pipeline.sh` or in the fixed run rules of its `write_run_settings()`, and no matching rule in `.claude/settings.json` `permissions.deny`. A repo's own Commands row gets that rule with `"run": true` in `.claude/bootstrap.json` (owner, by hand, then `/bootstrap-project --upgrade`).
 
 ## Step 4 — Write the plan
 
@@ -311,6 +319,9 @@ Before you show the plan, check it. Fix the plan if any item fails.
 - [ ] No test would still pass with the feature not built
 - [ ] The AI output subsection is filled (real AI, 3 runs, what is measured), or says "None"
 - [ ] Every symbol, path and section was opened in this session, and every signature the plan calls was checked against the source (it would compile)
+- [ ] A sibling that already solves this is made shared, not copied
+- [ ] Data with events on a changed screen has a listener step
+- [ ] Each fix-up for old data has evidence that production has such data, and an unknown is an owner question
 - [ ] No `:line` citation is left that you did not open again after the last edit to the plan
 - [ ] Every number has the command that measured it
 - [ ] No step that edits `.claude/` or `.vscode/` lacks the "(owner, by hand)" mark

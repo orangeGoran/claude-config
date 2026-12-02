@@ -25,7 +25,9 @@
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
+#   --chat-rules <slug>  print the allow rules of a run's overlay (read by the plans dashboard chat)
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
+# DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
 # Every launch and resume runs a preflight first: the allow rules of the commands a run
 # needs, PREFLIGHT_CMDS and the browser-test profile in the worktree, and plan-lanes.
@@ -94,7 +96,16 @@ add_dir_args() {
   return 0
 }
 
-usage() { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+# The deny rules of the settings files and the run overlay, passed as --disallowedTools: a
+# worktree is untrusted, so the deny rules of a settings file may not apply there (lesson 5).
+deny_args() {
+  DENY_ARGS=()
+  local rules=(${DENY_RULES[@]+"${DENY_RULES[@]}"})
+  [ "${#rules[@]}" -gt 0 ] && DENY_ARGS=(--disallowedTools "${rules[@]}")
+  return 0
+}
+
+usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -226,20 +237,69 @@ home_bash_rules() {
   return 0
 }
 
+# Read-only git rules for exact paths, for a session that reads with git -C <absolute path>:
+# ref verbs (no file content) for the main checkout, the other projects of the dashboard group
+# (DASH_LOCAL_REPOS, one root per line) and the submodules of the main checkout; also the
+# content verbs for the run worktree and its submodules. A path with a space or another
+# special character gets none (the submoduleAllow() rule).
+local_git_rules() { # $1 = the run worktree (may be empty)
+  [ -n "${REPO:-}" ] || return 0
+  local wt="${1:-}" r p v line
+  local subs=() refs=("$REPO") content=()
+  if [ -f "$REPO/.gitmodules" ]; then
+    while IFS= read -r line; do
+      p="${line#* }"
+      [ -n "$p" ] && [ "$p" != "$line" ] && subs+=("$p")
+    done < <(git config -f "$REPO/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null || true)
+  fi
+  while IFS= read -r line; do
+    line="${line%/}"
+    [ -n "$line" ] && [ -d "$line" ] && [ "$line" != "$REPO" ] && refs+=("$line")
+  done <<< "${DASH_LOCAL_REPOS:-}"
+  for p in ${subs[@]+"${subs[@]}"}; do refs+=("$REPO/$p"); done
+  if [ -n "$wt" ] && [ -d "$wt" ]; then
+    content+=("$wt")
+    for p in ${subs[@]+"${subs[@]}"}; do content+=("$wt/$p"); done
+  fi
+  for r in "${refs[@]}" ${content[@]+"${content[@]}"}; do
+    [[ "$r" =~ ^[A-Za-z0-9_./-]+$ ]] || continue
+    for v in merge-base rev-parse ls-tree; do echo "Bash(git -C $r $v*)"; done
+    echo "Bash(git -C $r branch --show-current)"
+  done
+  # rev-list only where the content verbs are allowed: its --format prints commit messages
+  for r in ${content[@]+"${content[@]}"}; do
+    [[ "$r" =~ ^[A-Za-z0-9_./-]+$ ]] || continue
+    for v in rev-list log show cat-file status diff ls-files; do echo "Bash(git -C $r $v*)"; done
+  done
+  return 0
+}
+
+# the browser test looks for the dev-server port; generic code, so a kept CONFIG block gets
+# the rules too
+browser_port_rules() {
+  if [ -n "${BROWSER_TEST_PROJECT:-}" ]; then
+    echo 'Bash(lsof -i*)'
+    echo 'Bash(lsof -nP -i*)'
+  fi
+  return 0
+}
+
 # per-run permission overlay: local commit rights + report writing in the MAIN repo
-write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr)
-  # push + PR rights only in pr mode, and only for auto/* branches
+write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = the run worktree, $4 = the slug (both optional)
+  # push + PR rights only in pr mode. The push names the run's own branch exactly: a prefix
+  # rule on auto/* also matches a refspec (auto/x:main), a second branch or --force.
   local pr_rules='[]'
-  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" '[
+  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" --arg s "${4:-}" '[
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
-    "Bash(git push -u origin auto/*)", "Bash(git push origin auto/*)",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
     "Bash(gh issue create*)", "Bash(gh label create*)",
-    "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]')"
-  # rules derived from RUN_EXTRA_ALLOW, one per line (a rule can hold spaces and *)
+    "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]
+    + (if $s == "" then [] else ["Bash(git push -u origin auto/" + $s + ")", "Bash(git push origin auto/" + $s + ")",
+      "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)')"
+  # rules derived from RUN_EXTRA_ALLOW and local facts, one per line (a rule can hold spaces and *)
   local derived=() rule
-  while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules)
+  while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --args '($repo | ltrimstr("/")) as $r | {
     permissions: { allow: ([
       "Bash(git add*)",
@@ -307,16 +367,26 @@ rule_matches() {
     pat="${rule#Bash(}"
     pat="${pat%)}"
     case "$pat" in *':*') pat="${pat%:\*}*" ;; esac
+    # only "*" is a wildcard in a rule: "[", "]" and "?" are plain text
+    pat="${pat//\[/\\[}"
+    pat="${pat//\]/\\]}"
+    pat="${pat//\?/\\?}"
     # shellcheck disable=SC2053 # the rule is a glob pattern
     [[ "$cmd" == $pat ]] && return 0
   done
   return 1
 }
 
-# the commands a run will need, one per line, written the way the session runs them
+# the commands a run will need, one per line, written the way the session runs them.
+# The repo's own commands with "run": true come from .claude/bootstrap.json at each launch,
+# so a kept CONFIG block cannot hide a new one. They are checked, never run.
 run_commands() {
   local c
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
+  if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
+    jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
+      || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
+  fi
   if [ -n "$BROWSER_TEST_PROJECT" ]; then
     echo "node $HOME/.claude/skills/browser-usability-test/scripts/profile.mjs resolve"
     echo "QA_APP_URL=http://localhost:3999 node $HOME/.claude/skills/browser-usability-test/scripts/smoke.mjs /"
@@ -327,12 +397,21 @@ run_commands() {
   return 0
 }
 
+# exits when a tool that a launch or a resume needs is missing; the preflight reads its
+# rules with jq, so without this check a missing jq looks like a bad .claude/bootstrap.json
+need_tools() {
+  command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
+  command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+}
+
 # exits when a needed command matches no allow rule, or matches a deny rule
 check_run_permissions() {
   local cmd
   local refused=()
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
+    # the read error of run_commands() is refused before the rules: a wide rule such as Bash(*) must not hide it
+    case "$cmd" in '(.claude/bootstrap.json cannot be read'*) refused+=("$cmd"); continue ;; esac
     if rule_matches "$cmd" ${DENY_RULES[@]+"${DENY_RULES[@]}"}; then
       refused+=("$cmd   (a deny rule matches)")
     elif ! rule_matches "$cmd" ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"}; then
@@ -343,7 +422,9 @@ check_run_permissions() {
   echo "FATAL: preflight — the headless run would be refused these commands:"
   printf '  %s\n' "${refused[@]}"
   echo "Add an allow rule for each (pipeline.runAllow or pipeline.preflight in .claude/bootstrap.json,"
-  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). Nothing was launched."
+  echo "then /bootstrap-project --upgrade; or RUN_EXTRA_ALLOW in this script's CONFIG). A stack.extraCommands row with"
+  echo "\"run\": true gets its rule when the upgrade takes the answers (--reset-config --apply .claude/scripts/auto-pipeline.sh)."
+  echo "When .claude/bootstrap.json cannot be read, make it valid JSON first. Nothing was launched."
   exit 1
 }
 
@@ -413,7 +494,11 @@ This headless auto-pipeline run has ended. The owner continues this session late
 8. Background jobs that are still running.
 9. Standing rules that the owner gave during the run.
 10. The browser test report: its link, its file, the path of its items.json, the QA_DIR and the account that took the shots, and the screenshot names of each finding. Keep this rule word for word: "When a later turn fixes a browser-test finding, or the owner says they fixed one, re-read section 8 of ~/.claude/skills/browser-usability-test/SKILL.md, retake that finding's shots with QA_PHASE=after, set its result in the same items.json and run compare.mjs again, before you say the fix is done."
+@@IF HAS_BROWSER_TEST@@
+A code-review fix that changes a screen gets a new browser test of that screen.
+@@END@@
 Before answering a follow-up, re-read the run report, git and gh. Do not answer from this summary alone.
+A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".
 EOF
 }
 
@@ -507,10 +592,12 @@ start_session() {
       # stopping them 10 min after the last turn; that ended runs as "session exited"
       export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
       add_dir_args
+      deny_args
       nohup ${awake[@]+"${awake[@]}"} claude -p "$2" \
         --permission-mode acceptEdits \
         --settings "$5" \
         ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
+        ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
         --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
         --verbose \
         --output-format stream-json || rc=$?
@@ -534,6 +621,20 @@ case "${1:-}" in
   {"id":"commit","flag":"--full","label":"full — through local commit"},
   {"id":"pr","flag":"--to-pr","label":"to PR — push auto/* and open a draft PR"}]}
 JSON
+    exit 0 ;;
+  # The allow rules of a run's overlay, for the plans dashboard chat that continues the run.
+  # Printed from this script, not read from the run folder, which the run can write.
+  # Nothing is launched.
+  --chat-rules)
+    slug="${2:-}"
+    [[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+    [ -f "$RUNS_DIR/$slug.md" ] || exit 1
+    mode="$(report_mode "$RUNS_DIR/$slug.md")"
+    case "$mode" in verify|commit|pr) ;; *) exit 1 ;; esac
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    write_run_settings "$tmp" "$mode" "$(existing_worktree "$slug")" "$slug"
+    jq -r '.permissions.allow[]' "$tmp"
     exit 0 ;;
 esac
 
@@ -645,6 +746,7 @@ if [ "${1:-}" = "--resume" ]; then
   plan_base="$slug.md"
   [ -d "$wt" ] || { echo "No worktree at $wt — nothing to resume."; exit 1; }
   [ -f "$report" ] || { echo "No report for $slug — nothing to resume."; exit 1; }
+  need_tools
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A pipeline session for $slug is already running."; exit 1
@@ -660,7 +762,7 @@ if [ "${1:-}" = "--resume" ]; then
   fi
   # a worktree from an older script may have empty submodule folders: check them out
   [ ! -f "$wt/.gitmodules" ] || git -C "$wt" submodule update --init --recursive >> "$log" 2>&1 || true
-  write_run_settings "$run_settings" "$STOP_AFTER"
+  write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"
   write_related "$RUNS_DIR/$slug-related.json" "$report" resume
   related_arg=""
   [ ! -f "$RUNS_DIR/$slug-related.json" ] || related_arg=" --related=$RUNS_DIR/$slug-related.json"
@@ -727,8 +829,7 @@ if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
   cp "$HOME/.claude.json" "$HOME/.claude.json.bak-auto-pipeline"
 fi
 
-command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
-command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+need_tools
 # worktrees are created FROM the remote $BASE_BRANCH, so local unpushed commits stay out
 BASE_REF="origin/$BASE_BRANCH"
 echo "-> fetching $BASE_REF"
@@ -783,7 +884,7 @@ for plan in "${PLANS[@]}"; do
   # a missing env file is often a stale ENV_FILES path (the app moved): say it
   [ "${#env_missing[@]}" -eq 0 ] || echo "WARNING: not in the main checkout, not copied: ${env_missing[*]} (ENV_FILES in the CONFIG block)"
 
-  write_run_settings "$run_settings" "$STOP_AFTER"
+  write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"
   build_allow_rules "$run_settings"
 
   if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
