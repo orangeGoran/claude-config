@@ -70,6 +70,11 @@ const byId = (i) => document.getElementById(i);
  * A click on a button marks it for the rest of that turn (until `later` runs); each request started in that turn holds the button.
  * Returns the wrapped fetch.
  */
+/** Tells if a button shows only an icon: each child is an svg or text with no letters. Used by trackButtonFetches. */
+function iconOnly(b) {
+  return [...b.childNodes].some((n) => n.nodeName.toLowerCase() === 'svg')
+    && [...b.childNodes].every((n) => n.nodeName.toLowerCase() === 'svg' || !n.textContent.trim());
+}
 function trackButtonFetches(doc, realFetch, later) {
   let clicked = null;
   const held = new Map(); // button -> requests still open
@@ -84,12 +89,14 @@ function trackButtonFetches(doc, realFetch, later) {
     if (!b) return res;
     held.set(b, (held.get(b) || 0) + 1);
     b.classList.add('loading');
+    // a button that shows only an icon: the spinner takes the icon's place, so the button keeps its size
+    b.classList.toggle('iconload', iconOnly(b));
     b.setAttribute('aria-busy', 'true');
     const done = () => {
       const n = held.get(b) - 1;
       if (n > 0) { held.set(b, n); return; }
       held.delete(b);
-      b.classList.remove('loading');
+      b.classList.remove('loading', 'iconload');
       b.removeAttribute('aria-busy');
     };
     res.then(done, done);
@@ -153,6 +160,46 @@ function pinLastAsk(L) {
   new MutationObserver(update).observe(L, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(update).observe(L);
   update();
+}
+/** Gives the index of the first item whose bottom is below the top of the view (viewTop), or -1 when none is.
+ *  rect(item) gives the item's { top, bottom } in screen pixels; the items are in page order. */
+function firstInView(items, viewTop, rect) {
+  for (let n = 0; n < items.length; n++) if (rect(items[n]).bottom > viewTop) return n;
+  return -1;
+}
+// A list keeps the line you read when its box changes size (a window or pane resize, a taller composer). The text
+// wraps again and every line moves, so a kept scrollTop would show another part of the list. At the end, it stays at the end.
+function keepReadingPlace(L) {
+  let place = null;
+  const rect = (el) => el.getBoundingClientRect();
+  const remember = (force) => {
+    if (!L.clientHeight) return;   // a hidden list keeps the last place
+    // a scroll or repaint between the resize and its observer would record the place that already moved
+    if (!force && place && (place.w !== L.clientWidth || place.h !== L.clientHeight)) return;
+    const top = rect(L).top;
+    let el = L;
+    for (let depth = 0; depth < 8 && el.children.length; depth++) {   // down to the paragraph or table row at the top
+      const kids = el.children, at = firstInView(kids, top, rect);
+      if (at < 0) break;
+      el = kids[at];
+    }
+    place = { end: L.scrollHeight - L.scrollTop - L.clientHeight < 80, el, off: rect(el).top - top, w: L.clientWidth, h: L.clientHeight };
+  };
+  let queued = false;
+  const later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; remember(); });
+  };
+  L.addEventListener('scroll', () => remember(), { passive: true });
+  new MutationObserver(later).observe(L, { childList: true, subtree: true, characterData: true });
+  new ResizeObserver(() => {
+    if (!place || !L.clientHeight) return;
+    if (place.end) L.scrollTop = L.scrollHeight;
+    else if (place.el !== L && L.contains(place.el)) L.scrollTop += rect(place.el).top - rect(L).top - place.off;
+    remember(true);
+  }).observe(L);
+  remember();
 }
 // Every repaint assigns innerHTML, which replaces the nodes a selection is
 // anchored in and so silently drops whatever the user had highlighted. These
@@ -1616,6 +1663,7 @@ function chatBind(p) {
   L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad('old'); }, { passive: true });
   jumpToBottom(L);
   pinLastAsk(L);
+  keepReadingPlace(L);
   // a tool line keeps its open state when the list repaints
   L.addEventListener('toggle', (e) => {
     const i = e.target.dataset && e.target.dataset.i;

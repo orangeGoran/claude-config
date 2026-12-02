@@ -853,6 +853,9 @@
   button.loading { cursor:progress; opacity:.8; }
   button.loading::after { content:''; display:inline-block; width:.8em; height:.8em; margin-left:6px; vertical-align:-1px;
     border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:btnspin .7s linear infinite; }
+  button.loading.iconload { position:relative; }
+  button.loading.iconload > svg { visibility:hidden; }
+  button.loading.iconload::after { position:absolute; inset:0; margin:auto; }
   @keyframes btnspin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation-duration:2s; } }
   .prsum { margin:0 0 14px; max-width:calc(1000px * var(--fs)); }

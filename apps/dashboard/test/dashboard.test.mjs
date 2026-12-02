@@ -4443,6 +4443,25 @@ test('the page: the chat pins the last message that scrolled above the view', ()
   assert.match(css, /\.pinask > span \{[^}]*-webkit-line-clamp:2/);
 });
 
+test('the page: the chat keeps the line you read when its box changes size', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function firstInView\(items, viewTop, rect\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has firstInView');
+  const firstInView = new Function(m[0] + '\nreturn firstInView;')();
+  const id = (b) => b;
+  const items = [{ top: -400, bottom: -350 }, { top: -340, bottom: 20 }, { top: 30, bottom: 90 }];
+  assert.equal(firstInView(items, 0, id), 1, 'a message cut at the top of the view is the one being read');
+  assert.equal(firstInView(items, 25, id), 2);
+  assert.equal(firstInView(items, 100, id), -1, 'nothing when every item is above the view');
+  assert.equal(firstInView([], 0, id), -1);
+  // the chat panel calls it on its log, and a resize scrolls back to the remembered place (or to the end)
+  assert.match(src, /pinLastAsk\(L\);\n\s*keepReadingPlace\(L\);/);
+  const keep = src.match(/^function keepReadingPlace\(L\) \{[\s\S]*?\n\}$/m);
+  assert.ok(keep, 'app.js has keepReadingPlace');
+  assert.match(keep[0], /new ResizeObserver\([\s\S]*?if \(place\.end\) L\.scrollTop = L\.scrollHeight;/);
+  assert.match(keep[0], /L\.scrollTop \+= rect\(place\.el\)\.top - rect\(L\)\.top - place\.off;/);
+});
+
 test('the page: renderChecklist paints only the newest answer and never a removed group, in the right area or the drawer', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
@@ -4914,11 +4933,14 @@ test('the page: a clicked button that starts a request shows a spinner and takes
   const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has trackButtonFetches');
   assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
-  const track = new Function(m[0] + '\nreturn trackButtonFetches;')();
-  const makeBtn = () => {
+  const io = src.match(/^function iconOnly\(b\) \{[\s\S]*?\n\}$/m);
+  assert.ok(io, 'app.js has iconOnly');
+  const track = new Function(io[0] + '\n' + m[0] + '\nreturn trackButtonFetches;')();
+  const makeBtn = (childNodes = [{ nodeName: '#text', textContent: 'Save' }]) => {
     const cls = new Set(), attrs = {};
-    const b = { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), has: (c) => cls.has(c) },
-      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs };
+    const b = { classList: { add: (c) => cls.add(c), remove: (...cs) => cs.forEach((c) => cls.delete(c)), has: (c) => cls.has(c),
+      toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) },
+      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs, childNodes };
     b.closest = (sel) => (sel === 'button' ? b : null);
     return b;
   };
@@ -4964,4 +4986,16 @@ test('the page: a clicked button that starts a request shows a spinner and takes
   await flush();
   assert.ok(!d.classList.has('loading'), 'a failed request frees the button');
   assert.equal(click(d), true);
+  tick();
+  assert.ok(!b.classList.has('iconload'), 'a button with a label keeps its spinner after the label');
+
+  // a button with only an icon: the spinner takes the icon's place, and leaves with the request
+  const ic = makeBtn([{ nodeName: '#text', textContent: ' ' }, { nodeName: 'svg', textContent: '' }]);
+  click(ic); f('/api/pr-refresh'); tick();
+  assert.ok(ic.classList.has('loading') && ic.classList.has('iconload'));
+  answers[answers.length - 1]('ok'); await flush();
+  assert.ok(!ic.classList.has('loading') && !ic.classList.has('iconload'));
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /button\.loading\.iconload > svg \{ visibility:hidden; \}/);
+  assert.match(css, /button\.loading\.iconload::after \{ position:absolute; inset:0; margin:auto; \}/);
 });
