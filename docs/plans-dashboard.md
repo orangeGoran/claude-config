@@ -149,6 +149,28 @@ For a pipeline project without `--describe`, the setup guide shows a tip with a 
 
 Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses and tags are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
 
+## Launch queue
+
+▶ Launch and "▶ Launch queued" do not start the plans of a pipeline project at once. They put them in one line (the launch queue) for the whole computer. The dashboard starts the next plan in line only when the computer has room, so a batch of 20 plans does not fill the memory and the swap.
+
+A plan starts only when all four checks pass (the launch gate):
+
+- fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its process is live, when it is starting, or when its report says it is running and changed in the last minute. So a run that died together with its launcher (for example in a reboot) gives its place to the next plan after 1 minute. A live run of a plan that is in `done/` counts too, and so does a Claude session that works in a plan's worktree from a terminal. The chat panel of the dashboard does not count.
+- the 1-minute CPU load is below the number of CPU cores.
+- more than 20 % of the memory is free (`memory_pressure -Q`). A computer without `memory_pressure` (not macOS) has no memory check.
+- the last start was at least 30 s ago.
+
+Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts at once. The dashboard checks again every 30 s and starts one plan per check while the checks pass. When only the 30 s gap stops a check, the dashboard checks again when the gap ends. When the CPU load is 15.2 on 14 cores, the rest stay in line with the reason `CPU load 15.2/14`.
+
+- The row and the board card show `🚦 in line #n`; hover the chip to see why the plan waits. `#n` counts the plans of all projects, also those the project picker hides: the line is one for the computer. The board shows a plan in line under Running.
+- **✕ Remove from line** in the plan view takes the plan out.
+- The line starts the plans in the order you launched them. A plan that cannot start now (its chat works, has background tasks, or asks you for a permission) keeps its place, its row says "waits for its chat", and the next one starts.
+- A plan with no plan file (moved to `done/` or deleted) or no project leaves the line at the next check, with no message, also while the gate is closed. Any other plan that can never start leaves the line at the next check that finds the gate open: a plan that is proposed, has a live run, a running report or a worktree shows "⚠ didn't start" with the reason in its row.
+- ⟳ Resume and the launchers of generic projects start at once, but their runs count, and the next start from the line waits 30 s after them.
+- A `Waits for:` start and the line use the same gate; the first check that finds the gate open starts its plan. A plan in the line is started only from the line, also when its `Waits for:` lines become true.
+- The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
+- A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit) and `launch-last.json` (the time of the last start).
+
 ## Board
 
 **▦ Board** in the header's **⋯** menu shows every plan of the projects you picked in the [project picker](#project-picker) on one board, one column per stage. The sidebar hides while the board is open: the board has its own search box, filters and **▶ Launch queued**. Click a card to open its plan in a panel on the right; the board stays in view, the next card click switches the panel, and **✕ Close plan** or Esc closes it. **✕ Board** in the header leaves the board. The link is `?view=board` (with `&sel=<plan>` while a plan is open).
@@ -321,7 +343,7 @@ Everything goes through the `gh` CLI, so it must be installed and logged in. The
 
 When the bootstrap-project templates or a project's answers changed since the last apply, the project header of a GitHub repo shows **bootstrap update ▶** (a repo with no GitHub origin shows **bootstrap update**, which copies the `/bootstrap-project --upgrade` prompt). A click starts `skills/bootstrap-project/scripts/upgrade-run.mjs <repo>` in the background, with no chat. The chip then says **upgrading…**.
 
-The run makes the worktree `../worktrees/<repo>/bootstrap-upgrade-<hash>` on the branch `auto/bootstrap-upgrade-<hash>` from `origin/<base>`. A headless Claude session decides merge, keep or replace for each changed file, in a temp run folder only. The script runs the install step of the answers (`stack.installCmd`) in the worktree so the checks and the git hooks find their tools, runs the repo's own lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`), runs `verify.mjs`, writes the files, runs `verify.mjs` and the two checks again, makes one commit, pushes the branch and opens a draft PR. The chip then says **upgrade PR #n** and opens the PR. The PR body lists each file, and the items only you can decide as checkboxes.
+The run makes the worktree `../worktrees/<repo>/bootstrap-upgrade-<hash>` on the branch `auto/bootstrap-upgrade-<hash>` from `origin/<base>`. A headless Claude session decides merge, keep or replace for each changed file, in a temp run folder only. The script runs the install step of the answers (`stack.installCmd`) in the worktree so the checks and the git hooks find their tools, runs the repo's own lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`), runs `verify.mjs`, writes the files, runs `verify.mjs` and the two checks again, makes one commit, pushes the branch and opens a draft PR. The chip then says **upgrade PR #n**. A click opens the upgrade chat: the PR view (body, Files tab) beside the Claude session of the run, where you can ask for changes to the PR. When the run has no chat, the chip opens the PR on GitHub. The PR body lists each file, and the items only you can decide as checkboxes.
 
 A check that the upgrade breaks (it fails after the apply and did not fail before) does not stop the run. It shows at the top of the PR body under **❌ Checks that fail after the upgrade**, with the last 40 lines of its output (at most 4000 characters), and gets the checkbox "Fix the failing checks before the merge". Do not merge until it passes. The **Verify** section of the body names each check: passes, already failing, could not start, or skipped (no command).
 
@@ -357,6 +379,7 @@ A plan with a Claude session always has a chat panel on the right of Files chang
 - **Context size**: a meter beside the pickers shows how full the session's context is, for example `41% of 1M` (hover for the exact tokens). It turns yellow at 70% and red at 90%. **Compact** runs `/compact`: the earlier conversation is replaced with a summary. It is disabled while the agent works, and your draft and selected lines stay in the box.
 - **Fork** (the fork icon in the chat header): the next message continues in a copy of the session (`--fork-session`). The session the run wrote then keeps only what the run did.
 - **Session tabs**: when the chat has a copy, or its open session is not the run's latest, a row of tabs under the header shows `run <id>` (the run's latest session) and one `copy <id>` tab for each copy. Hover a tab to see its full id, your last message in it and when it last changed. Click a tab to switch the chat to that session; the next message continues it. While the tab row shows, a click on the open tab cancels a pending Fork. The tabs are disabled while the agent works. Older run sessions (from before a resume) get no tab; they stay in **AI session history**. When you continue a run session in VS Code, the chat opens the VS Code copy and gives it a `copy` tab; the `run` tab stays on the run session. A tab you click stays open until you continue its VS Code copy after the click.
+- **Updates from outside**: while a chat is open, the dashboard checks its transcript every 2 seconds (`DASH_CHAT_CHECK_MS`). When VS Code, a terminal session or a chat from before a restart writes it, the chat loads the new messages. After the page reconnects (sleep, restart) or the tab becomes visible again, the chat loads the newest messages. ⟳ still connects again by hand.
 
 The current chat's session is kept in `~/.claude/pipeline-dashboard/state/<project>/ask/<slug>.json`.
 
@@ -416,7 +439,8 @@ A `Waits for:` line is the owner's "go": when all its conditions are true, the d
 
 The dashboard does not start a plan by itself when:
 
-- 4 plans of the project run already. A plan runs when its run is live, when it is starting, or when its report says it is running and changed in the last 30 minutes. A manual ▶ Launch counts toward the 4, but the dashboard never refuses it.
+- the launch gate is closed (see [Launch queue](#launch-queue)): too many runs on the computer, high CPU load, low memory, or a start in the last 30 s. The runs are counted as in the launch queue. The plan starts at a later check.
+- the plan is in the launch line. The line starts it, not the watcher.
 - the plan's chat is working, or it asks you for a permission. The start comes when the chat stops.
 - its status is `parked` or `proposed`.
 - it has a run, a run report or a worktree already.
@@ -586,6 +610,9 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `QA_HOME` | where those reports live (default `~/.claude/browser-usability-test/projects`). Each project folder has `reports/` (the skill's report pages) and `artifacts/` (single-file pages written by `node scripts/artifact-copies.mjs --save <page.html>`, and Claude artifacts downloaded from claude.ai); `_other/artifacts/` holds pages of no project. Saving a page again keeps its link and moves the old page to `.versions/<page>/v<n>.html` in the same folder; a version menu on the page opens it (`?v=<n>`) |
 | `CLAUDE_TMP` | Claude Code's session temp folders (default `/private/tmp/claude-<uid>`); HTML in their scratchpads is listed as unpublished drafts |
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
+| `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
+| `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
+| `DASH_LOAD_FILE` | test hook: a JSON file `{ "load": 1, "cores": 8, "memFree": 80 }` that the launch gate reads instead of the real CPU load and free memory |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
