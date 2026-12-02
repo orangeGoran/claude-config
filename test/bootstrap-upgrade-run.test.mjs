@@ -434,6 +434,76 @@ test('the PR body with two broken checks: the plural TLDR line, both ids in the 
   assert.ok(!none.includes('The checks of this repo') && !none.includes('## ❌'), 'no checks given: no check lines');
 });
 
+// one owner value, as render.mjs --json gives it in `pending`
+const VALUE = { key: 'changelog.validateCmd', part: 'the PR body line', question: 'The changelog check command.', example: 'pnpm changelog:validate' };
+
+test('prBody: the 📝 section asks for each owner value, with the ways to answer that this run has', () => {
+  const base = { hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], decisions: { files: [], templateUpdates: [], questions: [] }, alreadyFailing: [] };
+  const plain = prBody(base);
+  assert.equal(prBody({ ...base, pending: [] }), plain, 'no pending value: the body is as before');
+  assert.ok(!plain.includes('📝') && !plain.includes('to give below'));
+  const one = prBody({ ...base, pending: [VALUE] });
+  assert.match(one, /No question for you\. 1 value for you to give below\./);
+  assert.ok(one.includes('- [ ] **the PR body line**: The changelog check command. Field `changelog.validateCmd`, for example `pnpm changelog:validate`. <!-- bootstrap-upgrade:value changelog.validateCmd -->'));
+  assert.ok(one.indexOf('## 📝 Values the upgrade needs from you') < one.indexOf('## ⚠️ What changes in your current setup'));
+  for (const want of ['/pr-feedback <PR number>', '💬', "render.mjs . --set '<key>=<value>'", 'PR author or a repo member']) assert.ok(one.includes(want), want);
+  const noFeedback = prBody({ ...base, pending: [VALUE], prFeedback: false });
+  assert.ok(!noFeedback.includes('/pr-feedback') && noFeedback.includes('render.mjs . --set'));
+  const noChat = prBody({ ...base, pending: [VALUE], chat: false });
+  assert.ok(!noChat.includes('💬') && noChat.includes('render.mjs . --set'));
+  const two = prBody({ ...base, pending: [VALUE, { ...VALUE, key: 'git.staging' }] });
+  assert.match(two, / 2 values for you to give below\./);
+  // a broken check: the ❌ section comes first, the 📝 section after it
+  const broken = prBody({ ...base, pending: [VALUE], checks: { before: [chk('lintCheck')], after: [chk('lintCheck', { ok: false, tail: 'error' })] } });
+  assert.ok(broken.indexOf('## ❌') < broken.indexOf('## 📝'));
+  assert.match(broken, /1 question for you below\. 1 value for you to give below\./);
+});
+
+test('a missing owner value does not stop the run: its part stays off, and the PR asks for the value', () => {
+  const t = setup({ edit: (p) => { p.git.base = 'main'; p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; } });
+  try {
+    assert.ok(read(path.join(t.repo, 'AGENTS.md')).includes('Changelog: none'), 'the first render wrote the body form');
+    const f = path.join(t.repo, '.claude/bootstrap.json');
+    const p = JSON.parse(readFileSync(f, 'utf8'));
+    delete p.changelog.validateCmd;
+    writeFileSync(f, JSON.stringify(p, null, 2) + '\n');
+    commitPush(t, 'acme: no validateCmd');
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    const body = read(n.body);
+    for (const want of ['## 📝 Values the upgrade needs from you', '<!-- bootstrap-upgrade:value changelog.validateCmd -->', '/pr-feedback', '1 value for you to give below.', '💬', "render.mjs . --set '<key>=<value>'"])
+      assert.ok(body.includes(want), want);
+    assert.ok(!body.includes('`bootstrap-json`'), 'verify does not count the missing value as a failed check');
+    const committed = JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`));
+    assert.equal(committed.changelog.noEntry, 'body', 'the answers keep the part asked for');
+    const agents = t.g(t.repo, 'show', `${n.branch}:AGENTS.md`);
+    assert.ok(agents.includes('carries the `no-changelog` label'));
+    assert.ok(!agents.includes('Changelog: none'));
+    assert.deepEqual(claudeLog(t)[0].task.pending.map((v) => v.key), ['changelog.validateCmd']);
+    assert.ok(claudeLog(t)[0].task.pending[0].part);
+  } finally { done(t); }
+});
+
+test('with the pr-feedback module off, the 📝 section of the run does not name /pr-feedback', () => {
+  const t = setup({ edit: (p) => { p.git.base = 'main'; p.modules['pr-feedback'] = false; p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; } });
+  try {
+    const f = path.join(t.repo, '.claude/bootstrap.json');
+    const p = JSON.parse(readFileSync(f, 'utf8'));
+    delete p.changelog.validateCmd;
+    writeFileSync(f, JSON.stringify(p, null, 2) + '\n');
+    commitPush(t, 'acme: no validateCmd');
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    const body = read(n.body);
+    assert.ok(body.includes('<!-- bootstrap-upgrade:value changelog.validateCmd -->'));
+    assert.ok(!body.includes('/pr-feedback'), 'no /pr-feedback line without the module');
+    assert.ok(body.includes("render.mjs . --set '<key>=<value>'"));
+  } finally { done(t); }
+});
+
 test('question() keeps a string, shapes an object, and turns an object with one option into a string', () => {
   assert.equal(question('  Keep it?  '), 'Keep it?');
   assert.equal(question(''), null);

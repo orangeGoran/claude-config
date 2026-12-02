@@ -10,13 +10,15 @@
 // skill names, deny vs the "to PR" overlay, .gitignore, executable bits, bash -n,
 // node --check, leftover placeholders, the "bare commands" rule in every skill, and
 // (tips) layout paths, env files and CONFIG blocks that no longer match bootstrap.json.
+// bootstrap.json is checked with each part off whose owner value is missing (render.mjs
+// partsOff()); the tip "owner-values" names those values.
 //
 // Exit code 0 when every required check passes, 1 otherwise. Tips never fail the run.
 import { readFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { checkParams, moduleOn, renderAll, configDiff, hasShim } from './render.mjs';
+import { checkParams, moduleOn, renderAll, configDiff, hasShim, ownerValues, partsOff } from './render.mjs';
 
 const argv = process.argv.slice(2);
 const opt = { json: false };
@@ -214,16 +216,21 @@ check('claudemd', 'dash-tip', 'CLAUDE.md', existsSync(R('CLAUDE.md')));
   const bad = agents.filter((a) => !shimmed(a)).map((f) => path.relative(root, f));
   check('instructions', 'required', 'Each AGENTS.md has a CLAUDE.md shim (@AGENTS.md, or @../AGENTS.md in .claude/CLAUDE.md)', agents.length && !bad.length, bad.length ? 'no shim: ' + bad.join(', ') : `${agents.length} AGENTS.md`);
 }
-// the answers file
+// the answers file, with each part off whose owner value is missing (as render.mjs --upgrade renders it):
+// a missing owner value is asked for in the upgrade PR, and is a tip, not a broken setup
+const answers = params ? partsOff(params) : null;
 {
-  const errs = params ? checkParams(params) : ['missing'];
+  const errs = answers ? checkParams(answers) : ['missing'];
   check('bootstrap-json', 'required', '.claude/bootstrap.json is valid', !errs.length, errs.join('; '));
+  const pending = ownerValues(params).map((v) => v.key);
+  check('owner-values', 'tip', 'bootstrap.json has every value the templates need', !pending.length,
+    pending.length ? `missing: ${pending.join(', ')} (the part stays off; render.mjs <repo> --set '<key>=<value>')` : '');
 }
 // tips: the paths in bootstrap.json exist, and the scripts' CONFIG blocks match it.
 // A layout change (an app moved to the repo root) otherwise breaks plan-lanes, the env
 // copy and the lint hook without an error.
-if (params && !checkParams(params).length) {
-  const ly = params.layout || {};
+if (answers && !checkParams(answers).length) {
+  const ly = answers.layout || {};
   const tracked = (run('git', ['ls-files']).out || '').split('\n').filter(Boolean);
   const known = (p) => {
     const rel = String(p).replace(/^\.\//, '');
@@ -237,7 +244,7 @@ if (params && !checkParams(params).length) {
   const noEnv = envs.filter((e) => !existsSync(R(e)));
   check('env-files', 'tip', 'The env files that runs copy exist in this checkout', !noEnv.length,
     noEnv.length ? 'missing: ' + noEnv.join(', ') + ' (a run starts without them)' : envs.join(', '));
-  const drift = renderAll(params, { upgrade: true, repo: root }).filter((f) => /^\.claude\/scripts\//.test(f.path) && f.kind === 'file' && existsSync(R(f.path)))
+  const drift = renderAll(answers, { upgrade: true, repo: root }).filter((f) => /^\.claude\/scripts\//.test(f.path) && f.kind === 'file' && existsSync(R(f.path)))
     .map((f) => ({ path: f.path, diff: configDiff(read(R(f.path)) || '', f.content) })).filter((x) => x.diff.length);
   check('config-drift', 'tip', 'The CONFIG blocks of .claude/scripts match bootstrap.json', !drift.length,
     drift.length ? drift.map((x) => `${x.path}: ${x.diff.length} line(s) differ`).join('; ') + ' (render.mjs --upgrade shows them; --reset-config --apply <path> takes the answers)' : '');
