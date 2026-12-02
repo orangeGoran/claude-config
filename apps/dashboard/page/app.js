@@ -335,6 +335,8 @@ function scopeOpenSwitch(scope, lastKey, key, project, projects) {
 // --- end project scope ---
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
+/** Gives true when the run stopped on owner questions (NEEDS DECISION): it waits on you, but after the answer it continues with Resume. */
+const waitsForAnswer = (p) => /^NEEDS DECISION/.test(String((p.run && p.run.status) || ''));
 const OUT_CLASS = { 'needs-you': 'ok', failed: 'bad', running: 'warn' };
 
 // --- tiny markdown renderer (headings, lists, tables, fences, links, #issues) ---
@@ -1244,6 +1246,8 @@ async function renderDetail(loadPlan) {
       btn('📋 Report', rep); btn('📄 Log', log); btn(VSC_OPEN, vsc);
     } else if (stt === 'review') {
       btn('📋 Report', rep); btn(VSC_OPEN, vsc);
+      // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
+      if (waitsForAnswer(p)) btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
       btn('📄 Log', log, null, moreWrap);
       btn('🗑 Clean up run', clean, 'danger', moreWrap);
     } else if (stt === 'stuck') {

@@ -3912,6 +3912,19 @@ test('POST /api/bootstrap-collect starts a run, refuses a bad hash, another site
   } finally { c.restore(); }
 });
 
+test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^const waitsForAnswer = .*$/m);
+  assert.ok(m, 'app.js has waitsForAnswer(p)');
+  const waits = new Function(m[0] + '\nreturn waitsForAnswer;')();
+  assert.equal(waits({ run: { outcome: 'needs-you', status: 'NEEDS DECISION — 1 questions' } }), true);
+  assert.equal(waits({ run: { outcome: 'needs-you', status: 'PR OPEN — https://example.test/pr/1' } }), false);
+  assert.equal(waits({ run: { outcome: 'needs-you', status: 'COMMITTED — READY TO PUSH' } }), false);
+  assert.equal(waits({ run: null }), false);
+  const review = src.slice(src.indexOf("} else if (stt === 'review') {"), src.indexOf("} else if (stt === 'stuck') {"));
+  assert.match(review, /if \(waitsForAnswer\(p\)\) btn\('⟳ Resume', \(\) => post\('\/api\/resume'/);
+});
+
 test('the page: openUpgradeReport fetches the report of its kind and names it in the pane title', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const m = src.match(/^async function openUpgradeReport\(project, hash, kind = 'bootstrap-upgrade'\) \{[\s\S]*?\n\}$/m);

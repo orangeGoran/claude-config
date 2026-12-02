@@ -1,8 +1,9 @@
 # .github/workflows/decision-sheet.yml
 # Fails a pull request while its decision sheet has a box that is not ticked.
 #
-# /skill-5-ship --unattended writes the sheet into the PR body between two
-# markers (format: .claude/skills/decision-sheet/SKILL.md). An open box is a
+# /skill-5-ship --unattended writes the sheet into the PR body in two parts,
+# each between a start and an end marker (format: .claude/skills/decision-sheet/SKILL.md
+# and skill-5-ship Step 5). The check reads every part. An open box is a
 # "Needs you" item, or a "Decided by policy" line the owner unticked; the run
 # ticks the policy lines itself. A PR without the markers skips the
 # job (a skipped job passes), so a PR written by hand is not affected.
