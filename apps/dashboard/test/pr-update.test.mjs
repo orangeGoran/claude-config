@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   parseVersion, stepKind, bumpVersion, targetVersion, versionFileOf, versionFields, conflictSides,
-  classifyConflicts, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint,
+  classifyConflicts, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView,
 } from '../pr-update.mjs';
 
 test('pr-update.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -194,7 +194,7 @@ test('prsToUpdate: only open same-repo auto/ PRs on the base, sorted, with their
 });
 
 test('stopHint: each kind, and the git text for an unknown kind', () => {
-  assert.match(stopHint('conflict'), /Fix conflicts/);
+  assert.match(stopHint('conflict'), /\/merge-parent/);
   assert.match(stopHint('version'), /Set the version by hand/);
   assert.match(stopHint('git'), /next merge tries again/);
   assert.equal(stopHint('other'), stopHint('git'));
@@ -213,4 +213,54 @@ test('worktreeVerdict: each skip reason, use, and no worktree', () => {
 test('updateMessage: with and without a version', () => {
   assert.equal(updateMessage('main', 'auto/pr-b', '1.6.0'), 'chore: merge main into auto/pr-b, version 1.6.0');
   assert.equal(updateMessage('main', 'auto/pr-b'), 'chore: merge main into auto/pr-b');
+});
+
+test('prUpdateView: running, then queued, then a stop at the same head; no open PR or a new head gives null', () => {
+  const pr = { state: 'OPEN', head: 'aaa' };
+  const stop = { at: '2026-12-02T10:00:00Z', head: 'aaa', kind: 'conflict', reason: 'merge conflict in README.md', files: ['README.md'] };
+  const queued = { at: '2026-12-02T09:59:00Z', lastReason: 'busy' };
+  assert.deepEqual(prUpdateView({ pr, held: true, queued, stop }), { state: 'running' });
+  assert.deepEqual(prUpdateView({ pr, held: false, queued, stop }), { state: 'queued', at: queued.at, reason: 'busy' });
+  assert.deepEqual(prUpdateView({ pr, held: false, queued: { at: queued.at }, stop: null }), { state: 'queued', at: queued.at, reason: null });
+  assert.deepEqual(prUpdateView({ pr, held: false, queued: null, stop }),
+    { state: 'stopped', at: stop.at, kind: 'conflict', reason: 'merge conflict in README.md', files: ['README.md'] });
+  assert.equal(prUpdateView({ pr: { ...pr, head: 'bbb' }, held: false, queued: null, stop }), null, 'a push hides the stop');
+  assert.equal(prUpdateView({ pr, held: false, queued: null, stop: { ...stop, head: null } }), null, 'a stop with no head');
+  assert.equal(prUpdateView({ pr: { ...pr, state: 'MERGED' }, held: true, queued, stop }), null, 'a merged PR');
+  assert.equal(prUpdateView({ pr: null, held: true, queued, stop }), null, 'no PR');
+  assert.equal(prUpdateView({ pr, held: false, queued: null, stop: null }), null, 'nothing to show');
+  const many = Array.from({ length: 30 }, (_, i) => 'f' + i);
+  assert.equal(prUpdateView({ pr, held: false, queued: null, stop: { ...stop, files: many } }).files.length, 20, 'at most 20 files');
+});
+
+// the page's syncView() from app.js: what the status line under the chat header shows
+const syncView = (() => {
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const m = src.match(/^function syncView\(u, d, base\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has syncView()');
+  return new Function(m[0] + '\nreturn syncView;')();
+})();
+
+test('the chat status line: the PR update states, behind and conflicts, and nothing when up to date', () => {
+  const open = { state: 'OPEN', mergeable: 'MERGEABLE', behindBy: 0 };
+  const run = syncView({ state: 'running' }, open, 'main');
+  assert.equal(run.text, 'Updating from main…');
+  assert.equal(run.button, false);
+  assert.equal(run.cls, 'live');
+  assert.equal(syncView({ state: 'queued', reason: 'busy' }, open, 'main').text, 'Update from main queued · waits until the run, the chat or a Push ends');
+  assert.equal(syncView({ state: 'queued', reason: 'held' }, open, 'main').text, 'Update from main queued · waits for another update');
+  assert.equal(syncView({ state: 'queued', reason: null }, undefined, 'main').text, 'Update from main queued', 'no PR loaded yet');
+  const stop = syncView({ state: 'stopped', reason: 'merge conflict in README.md' }, { ...open, mergeable: 'CONFLICTING' }, 'main');
+  assert.deepEqual([stop.cls, stop.ic, stop.text, stop.button], ['bad', '✕', 'The auto-update stopped: merge conflict in README.md', true]);
+  const behind = syncView(null, { ...open, behindBy: 21 }, 'main');
+  assert.deepEqual([behind.cls, behind.text, behind.button], ['warn', 'Not up to date with main · 21 commits behind', true]);
+  assert.match(behind.title, /main has 21 commits this branch does not have/);
+  assert.equal(syncView(null, { ...open, behindBy: 1 }, 'main').text, 'Not up to date with main · 1 commit behind');
+  const both = syncView(null, { ...open, behindBy: 3, mergeable: 'CONFLICTING' }, 'develop');
+  assert.deepEqual([both.cls, both.text], ['bad', 'Not up to date with develop · 3 commits behind · conflicts']);
+  assert.equal(syncView(null, open, 'main'), null, 'up to date');
+  assert.equal(syncView(null, { ...open, behindBy: null }, 'main'), null, 'the compare call failed and no conflict');
+  assert.equal(syncView(null, { ...open, behindBy: 5, state: 'MERGED' }, 'main'), null, 'merged');
+  assert.equal(syncView(null, { error: 'gh is not logged in' }, 'main'), null, 'a PR that did not load');
+  assert.equal(syncView(null, undefined, 'main'), null, 'not loaded yet');
 });

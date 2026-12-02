@@ -216,9 +216,9 @@ export function prsToUpdate(open, merged) {
 }
 
 const HINTS = {
-  conflict: 'Click Fix conflicts in the chat',
+  conflict: 'Click /merge-parent in the chat',
   version: 'Set the version by hand, then push',
-  git: 'The next merge tries again; to update now, click Fix conflicts in the chat',
+  git: 'The next merge tries again; to update now, click /merge-parent in the chat',
 };
 /** Gives the next step that a stop notification shows, for kind 'conflict', 'version' or 'git' (also any other kind). */
 export function stopHint(kind) {
@@ -241,4 +241,20 @@ export function worktreeVerdict({ exists, isDashRepo, branch, wanted, dirty, ahe
 /** Gives the commit message of the update merge: `chore: merge <base> into <branch>`, plus `, version <v>` when set. */
 export function updateMessage(base, branch, version) {
   return 'chore: merge ' + base + ' into ' + branch + (version ? ', version ' + version : '');
+}
+
+/**
+ * Gives what the chat shows about the PR update of one plan, or null. `pr` is the plan's PR row in /api/state (`state`,
+ * `head`); `held` is true when a PR update holds the plan; `queued` is its watch.json `prUpdates` entry;
+ * `stop` is its watch.json `prStops` entry. The order: 'running', then 'queued', then 'stopped'. A stop shows only
+ * while the PR head is the head that the update saw: a push (for example /merge-parent) hides it.
+ */
+export function prUpdateView({ pr, held, queued, stop }) {
+  if (!pr || pr.state !== 'OPEN') return null;
+  if (held) return { state: 'running' };
+  if (queued) return { state: 'queued', at: queued.at || null, reason: queued.lastReason || null };
+  if (stop && stop.head && stop.head === pr.head)
+    return { state: 'stopped', at: stop.at || null, kind: stop.kind || null, reason: stop.reason || null,
+      files: Array.isArray(stop.files) ? stop.files.slice(0, 20) : [] };
+  return null;
 }

@@ -40,7 +40,7 @@ import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from './watch.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
-import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint } from './pr-update.mjs';
+import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT,
@@ -604,6 +604,13 @@ const listPlans = async (proj) => {
   // the launch line of the whole computer: a plan in line shows as launch { state: 'queued' }
   let queue = [];
   if (queueOn()) try { queue = readQueue(); } catch {}
+  // the PR update of each plan for the chat's status line (queue and last stop from watch.json)
+  const watchNow = proj.hasPipeline && proj.autoUpdatePrs ? loadWatch(proj) : null;
+  const prUpdateOf = (slug, pr) => {
+    const branch = 'auto/' + slug;
+    if (!watchNow || !pr || pr.state !== 'OPEN') return null;
+    return prUpdateView({ pr, held: prUpdateHeld(proj, slug), queued: watchNow.prUpdates[branch], stop: watchNow.prStops[branch] });
+  };
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
@@ -638,6 +645,7 @@ const listPlans = async (proj) => {
         chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size),
         chatWaits: chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
+        prUpdate: prUpdateOf(slug, prOf(slug)),
       };
     }),
   );
@@ -2500,7 +2508,7 @@ const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
   const blank = { prs: null, outcomes: null, launched: {}, met: {}, errors: {}, subs: {}, triage: null,
-    prBases: {}, prUpdates: {}, since: new Date().toISOString(), checkedAt: null };
+    prBases: {}, prUpdates: {}, prStops: {}, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
 
@@ -3133,6 +3141,10 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
   let ran = 0, updated = false;
   const finish = (branch, e, r) => {
     delete next.prUpdates[branch];
+    // the chat shows the last stop of the branch while its head is still e.head; any other result clears it
+    if (r.result === 'stopped') next.prStops[branch] = { at: new Date().toISOString(), head: e.head || null, kind: r.kind || null,
+      reason: r.reason || null, files: Array.isArray(r.files) ? r.files.slice(0, 20) : [] };
+    else delete next.prStops[branch];
     saveWatch(proj, next);
     const { result, ...rest } = r;
     const ev = { type: 'pr-update', number: e.number, branch, base: e.base, after: e.after, result, ...rest };
@@ -3191,7 +3203,7 @@ const watchProject = async (proj, projects, cache) => {
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, errors: { ...saved.errors },
-    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates } };
+    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
@@ -3375,7 +3387,7 @@ const watchProject = async (proj, projects, cache) => {
   const queued = Object.keys(next.prBases).length || Object.keys(next.prUpdates).length;
   // off, or no auto-pipeline.sh any more: the queue is cleared, so it does not stay in watch.json for ever
   if (!proj.autoUpdatePrs || !proj.hasPipeline) {
-    if (queued) { next.prBases = {}; next.prUpdates = {}; saveWatch(proj, next); }
+    if (queued || Object.keys(next.prStops).length) { next.prBases = {}; next.prUpdates = {}; next.prStops = {}; saveWatch(proj, next); }
   } else if (queued) await updateQueuedPrs(proj, next, bySlug);
 };
 let watching = false, lockNoted = false;

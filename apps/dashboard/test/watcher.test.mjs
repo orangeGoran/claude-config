@@ -1877,7 +1877,7 @@ test('PR update: a dependency line next to the version line is a real conflict',
 });
 
 test('PR update: a real conflict stops, the branch stays and the owner gets one notification', async () => {
-  const w = prWorld('pu-conflict');
+  const w = prWorld('pu-conflict', { plans: { 'pr-d': '# Plan: pr-d\n' } });
   try {
     const a = prBranch(w, 'auto/pr-a', { version: '1.5.0', file: 'README.md', text: 'line one from A\nline two\n' });
     const d = prBranch(w, 'auto/pr-d', { version: '1.5.0', file: 'README.md', text: 'line one from D\nline two\n' });
@@ -1895,8 +1895,12 @@ test('PR update: a real conflict stops, the branch stays and the owner gets one 
     await ticks(2);
     const n = prNotes(w.name);
     assert.equal(n.length, 1, 'one notification');
-    assert.ok(n[0].includes('PR needs a merge') && n[0].includes('PR #43') && n[0].includes('Fix conflicts'), n[0]);
+    assert.ok(n[0].includes('PR needs a merge') && n[0].includes('PR #43') && n[0].includes('/merge-parent'), n[0]);
     assert.equal((await prUpdateEvents(w.name)).length, 1, 'one event');
+    // the chat's status line reads the stop from the plan row while the PR head is still d
+    assert.deepEqual(watchJson(w.name).prStops['auto/pr-d'].files, ['README.md']);
+    const row = await until(async () => (await plan(w.name, 'pr-d'))?.prUpdate, 'the stop on the plan row');
+    assert.deepEqual([row.state, row.kind, row.reason, row.files], ['stopped', 'conflict', 'merge conflict in README.md', ['README.md']]);
     const dirs = readdirSync(updateDir(w.name)).filter((x) => statSync(path.join(updateDir(w.name), x)).isDirectory());
     assert.deepEqual(dirs, [], 'no temporary worktree folder is left');
     assert.equal(git(w.root, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1,
