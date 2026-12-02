@@ -260,7 +260,7 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()` and `newSession()`.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()` and `appStatus()`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden.
 
 Known limits:
 
@@ -295,7 +295,9 @@ Known limits:
 
 Shipyard (`~/Applications/Shipyard.app`) is an optional Mac app: one window that shows the dashboard page, with the ⌘ keys that a browser keeps for itself. The code is in `apps/plans-mac/` (AppKit and WebKit, no Xcode project).
 
-Run `npm run build-app` to build and install it. It needs the Swift compiler of the Command Line Tools (`xcode-select --install`). `scripts/setup.sh` asks before it builds the app. To use a new build, quit Shipyard (⌘Q) and open it again.
+Run `npm run build-app` to build and install it. It needs the Swift compiler of the Command Line Tools (`xcode-select --install`). `scripts/setup.sh` asks before it builds the app.
+
+The build writes a hash of the app's source (`apps/plans-mac/src/*.swift` and `apps/plans-mac/build.mjs`) into the app (`ShellHash` in Info.plist). When the source on disk has another hash, a bar "New version ready" with a **Build and install** button shows at the bottom of the window. The click runs `npm run build-app` through the dashboard server (`POST /api/app/build`), and the bar shows the progress. When the build is done, Shipyard quits itself and opens the new build; it waits while the page holds text that you did not send (a chat box, a form). A failed build shows the error in the bar with **Try again**, and the old app keeps running. One build runs at a time, also across a server restart. The build refuses to install when the source changed while it compiled ("The source changed during the build. Build again.").
 
 The icon is `apps/dashboard/page/icon.svg`: the build makes the app icon from it (with `qlmanage`, `sips` and `iconutil`), and the dashboard uses it as the tab icon. While plans run or wait, the tab icon shows the status emoji instead. When the build cannot make the icon, it warns and the app gets the default icon.
 
@@ -329,7 +331,13 @@ Closing the window hides it. The app keeps running in the background, and it nev
 
 Links to other sites (GitHub, QA reports, `vscode:` links) open in the default browser or app. Links to the dashboard stay in the window. When the dashboard does not answer, the window shows "Waiting for the dashboard…" and loads the page again every 5 s.
 
-The app shows no notifications of its own. The page's 🔔 sound rings, and the server's notifications come as before.
+When a chat agent asks for permission, the dashboard server rings one notification. For `Bash`, when the notification can show the full command, the notification has **Allow** and **Deny** buttons. The target must be 1 to 120 plain characters, with no line break, no link and no secret. A button answers the ask, also while the window is hidden or Shipyard is not running. Allow asks you to unlock the Mac first. When the answer fails (for example, you answered in the page already), Shipyard opens the plan. A file tool ask (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) shows the tool and the file path, with no buttons: Allow would also approve the new content, which the notification cannot show. Other asks (for example `WebFetch`, AskUserQuestion, or a plan to approve) show only the tool name and have no buttons. A click opens the plan. Each ask rings once, also after a server restart. macOS hides the text on the lock screen when System Settings → Notifications → Show previews is "When unlocked".
+
+The Dock icon shows a badge with the number of plans that need you (the Board column "Needs you", and each chat that asks).
+
+Shipyard keeps the Mac awake (not the display) while a run or a chat works, and lets it sleep when nothing works. Pipeline runs keep the Mac awake already (`caffeinate -i`); Shipyard adds it for chats.
+
+After a dashboard server restart, Shipyard reloads the page by itself within about 10 s. It waits while the page holds text that you did not send.
 
 Known limits:
 
@@ -337,12 +345,17 @@ Known limits:
 - While the Files changed diff editor has the focus, it can take ⌘K, ⌘L and ⌘B before the menu.
 - On macOS 13 a hidden window can slow the page's timers, as a background browser tab does, so the 🔔 sound can be late.
 - ⇧⌘W hides the window, as the red button does.
+- The Allow and Deny buttons answer on the dashboard that the app opens. An ask of a test dashboard on another port also gets the buttons, but its answer fails there, so Shipyard opens the plan.
+- Build and install builds for the domain of the installed dashboard (`caddy-site.caddy`), else https://shipyard.test. An app that you built with `--url` for another domain opens that default after Build and install; build it again by hand with `--url`.
+- The watcher rings a run outcome only when it changed between two watcher ticks (one minute apart). A run that ends with the same outcome as before inside one minute (for example, a resumed run that fails again at once) rings no macOS notification; the page shows its card and plays its sound.
+- The Dock badge and keep awake count plans, their chats and the project chats. A conductor chat (a group's checklist) is not in them.
+- The server reports to the page which events it rings only for its own watcher. When a second server runs with the watcher off, its page rings the run outcomes itself, and the same outcome can ring twice.
 
 ## Alerts
 
 **🔕 Alerts off** in the header's **⋯** menu turns on a short sound when a run stops (needs you, failed or finished) the chat agent finishes an answer, or the chat agent asks for permission. When the dashboard tab is not in front, a desktop notification comes too; clicking it opens that plan. The browser asks once for permission to show notifications. The setting is remembered in this browser, and alerts need the dashboard open in a tab (a background tab can be up to a minute late).
 
-The dashboard server also sends macOS notifications, with no page open: when it starts a plan by itself, when such a start fails, when a `Waits for:` line has an error that you must fix, and when a run of a pipeline project (with `.claude/scripts/auto-pipeline.sh`) needs you or failed. A notification reads like a tab: the title has the project label, what happened and the PR number (`acme-web · your turn · PR #903`), the line under it has the plan title, and the text has the detail without links. When Shipyard is installed and its notifications are allowed, Shipyard sends the notification: it shows the Shipyard icon, and a click opens that plan in the Shipyard window. Else `terminal-notifier` (`brew install terminal-notifier`) sends it, and a click opens that plan in the browser. With neither, `osascript` sends it, and a click opens Script Editor. With 🔔 on and the page open, a run that stops gives two notifications: one from the page and one from the server. `DASH_NO_NOTIFY=1` turns the server's notifications off.
+The dashboard server also sends macOS notifications, with no page open: when it starts a plan by itself, when such a start fails, when a `Waits for:` line has an error that you must fix, and when a run of a pipeline project (with `.claude/scripts/auto-pipeline.sh`) needs you or failed. A notification reads like a tab: the title has the project label, what happened and the PR number (`acme-web · your turn · PR #903`), the line under it has the plan title, and the text has the detail without links. When Shipyard is installed and its notifications are allowed, Shipyard sends the notification: it shows the Shipyard icon, and a click opens that plan in the Shipyard window. Else `terminal-notifier` (`brew install terminal-notifier`) sends it, and a click opens that plan in the browser. With neither, `osascript` sends it, and a click opens Script Editor. The server also rings each permission ask of a chat (see [Mac app](#mac-app)). The page does not show its own desktop notification for an event that the server rings: a permission ask, and a failed run or a run that needs you of a pipeline project. The card and the sound stay. The page still shows its desktop notification for "Run finished", "The agent answered", the run outcomes of projects with a generic launcher, and every event when the server cannot ring (not macOS and no `DASH_NOTIFIER`, `DASH_NO_NOTIFY=1`, or the watcher off). `DASH_NO_NOTIFY=1` turns the server's notifications off.
 
 ## Sticky note
 
@@ -368,6 +381,8 @@ When the bootstrap-project templates or a project's answers changed since the la
 The run makes the worktree `../worktrees/<repo>/bootstrap-upgrade-<hash>` on the branch `auto/bootstrap-upgrade-<hash>` from `origin/<base>`. A headless Claude session decides merge, keep or replace for each changed file, in a temp run folder only. The script runs the install step of the answers (`stack.installCmd`) in the worktree so the checks and the git hooks find their tools, runs the repo's own lint check and type check (`stack.commands.lintCheck`, `stack.commands.typecheck`), runs `verify.mjs`, writes the files, runs `verify.mjs` and the two checks again, makes one commit, pushes the branch and opens a draft PR. The chip then says **upgrade PR #n**. A click opens the upgrade chat: the PR view (body, Files tab) beside the Claude session of the run, where you can ask for changes to the PR. When the run has no chat, the chip opens the PR on GitHub. The PR body lists each file, and the items only you can decide as checkboxes.
 
 A check that the upgrade breaks (it fails after the apply and did not fail before) does not stop the run. It shows at the top of the PR body under **❌ Checks that fail after the upgrade**, with the last 40 lines of its output (at most 4000 characters), and gets the checkbox "Fix the failing checks before the merge". Do not merge until it passes. The **Verify** section of the body names each check: passes, already failing, could not start, or skipped (no command).
+
+Some parts of the templates need a value that only you can give, for example `changelog.noEntry: "body"` needs `changelog.validateCmd`. When `.claude/bootstrap.json` lacks it, the upgrade does not stop: that part stays off, and the PR asks for the value under **📝 Values the upgrade needs from you**, with one checkbox for each value. To answer, reply on the PR with `<key>: <value>` and run `/pr-feedback <n>` in the upgrade worktree, or give the value in the 💬 chat of the run, or run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --set '<key>=<value>'` in the worktree and commit and push. The script writes the value and the files that it changes, and lists the files you must merge by hand; after those merges, run `render.mjs . --rehash` when its output says `"rehash": true`. A missing value does not show the bootstrap check as an error: the project shows **bootstrap update** until its upgrade PR is merged. After the merge, only the `verify.mjs` tip `owner-values` names a value that is still open.
 
 When a run ends (a PR, a local commit or a failure), a **📄** button shows on the project header, also after the project is up to date. It opens the run report `.plans/auto-runs/bootstrap-upgrade-<hash>.md`: the result, the branch, the worktree, the PR body, and a copy row with the command that continues the Claude session of the run in a terminal (`mkdir -p <run folder> && cd <run folder> && claude --resume <id>`).
 
@@ -643,11 +658,12 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
 | `DASH_LOAD_FILE` | test hook: a JSON file `{ "load": 1, "cores": 8, "memFree": 80 }` that the launch gate reads instead of the real CPU load and free memory |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
-| `DASH_NO_NOTIFY=1` | the watcher sends no macOS notifications |
+| `DASH_NO_NOTIFY=1` | the server sends no macOS notifications (watcher events and permission asks) |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
 | `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
 | `DASH_LOCAL_REPOS` | not a setting: the dashboard sets it for each pipeline launch, resume and chat-rules call, to the roots of the other projects of the group, one per line. `auto-pipeline.sh` gives the run read-only `git -C <root>` rules for them |
-| `DASH_NOTIFIER` | the notifier program the watcher calls with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`) |
+| `DASH_NOTIFIER` | the notifier program the watcher and the permission asks call with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`). Shipyard and a `DASH_NOTIFIER` also get `-askProject`, `-askSlug` and `-askId` for an ask with Allow and Deny |
+| `DASH_BUILD_APP` | the program that `POST /api/app/build` (Build and install in Shipyard) runs instead of `node apps/plans-mac/build.mjs`; for tests |
 
 > [!WARNING]
 > Summaries are produced by calling the `claude` CLI, which **sends plan text to the Anthropic API**. Set `DASH_NO_SUMMARY=1` for repos whose contents must not leave the machine.

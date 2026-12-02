@@ -12,4 +12,6 @@ Shipyard, the Mac app of the plans dashboard: a Swift window (`src/main.swift`) 
 - Links to other origins open in the default browser. The menu calls go only to a page of the app's origin, and only while the window is visible.
 - Closing the window hides it. It never stops a run or a chat. A page `alert()` or `confirm()` shows the hidden window first (`showForPanel()`), so the page never waits on a sheet that nobody sees.
 - An API newer than macOS 13 needs `#if compiler(…)` around its `if #available` block, so the app still builds with an older SDK.
-- The app and `build.mjs` never stop processes. A new build is used after the owner quits the app (⌘Q) and opens it again.
+- The app never stops another process. After a done Build and install, it quits itself and a helper opens the new build when the old PID is gone (`relaunch()`). `build.mjs` never stops processes.
+- The app calls the server natively only for `GET /api/app`, `POST /api/app/build` and `POST /api/chat/answer`, and only on `appURL`.
+- `appStatus()` is read every 5 s, also while the window is hidden; it must stay read-only.
