@@ -46,7 +46,7 @@ import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, createdTickets,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
@@ -4902,7 +4902,8 @@ const chatOnLine = (ch, j) => {
           // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
-            pending: leadPendingAdd(a, { type: 'lead-reply', ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000) }) });
+            pending: leadPendingAdd(a, { type: 'lead-reply', ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
+              ...leadTickets(proj.group, text) }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -4955,7 +4956,8 @@ const chatStart = (proj, slug, b) => {
     } catch { lines = []; }
   // the PR list is read only when there are rules to give: a group or root chat starts no gh call
   const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
-  const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run];
+  const lead = proj.isLead ? leadArgs(proj) : { settings: [], allow: [] };
+  const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run, ...lead.allow];
   const deny = proj.isGroup ? [] : repoAllowRules(dirs, 'deny');
   // the flags the VS Code extension starts its sessions with; --disallowedTools and
   // --allowedTools take every word after them, so they come last
@@ -4963,7 +4965,7 @@ const chatStart = (proj, slug, b) => {
   const { child, metaFile } = chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
     ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
-    ...permissionArgs({ allow, deny })], wtPath);
+    ...lead.settings, ...permissionArgs({ allow, deny })], wtPath);
   return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
 };
 // the chat's state around its claude. fresh: claude has just started; otherwise this is a
@@ -5576,7 +5578,36 @@ const NOT_OWNER = 'The conductor runs in the dashboard that runs the watcher.';
 /** The longest text of the conductor's owner message (D11). */
 const ASK_MAX = 8000;
 /** Gives the intro of a new lead chat session of the lead chat project `proj` (D9). */
-const leadIntro = (proj) => leadIntroText({ project: proj.project, group: proj.group });
+const leadIntro = (proj) => leadIntroText({ project: proj.project, group: proj.group, repos: groupRepos(proj.group) });
+/**
+ * Gives `{ tickets: [{ ref, project }] }` for the tickets that the lead reply `text` names on its `Tickets created:`
+ * line (`project`: the project of the group with that repo, else null), or `{}` when it names none.
+ */
+const leadTickets = (group, text) => {
+  const refs = createdTickets(text);
+  if (!refs.length) return {};
+  const repos = groupRepos(group);
+  return { tickets: refs.map((ref) => {
+    const repo = ref.slice(0, ref.lastIndexOf('#'));
+    return { ref, project: (repos.find((r) => r.repo.toLowerCase() === repo) || {}).project || null };
+  }) };
+};
+/** Gives the GitHub repos of the projects of `group`: `[{ project, repo }]` (`repo` as `owner/repo`), in registry order. */
+const groupRepos = (group) => allProjects().filter((p) => p.group === group)
+  .map((p) => ({ project: p.name, repo: repoOf(p.issuesUrl) })).filter((r) => r.repo);
+/**
+ * Gives the extra `claude` arguments of a lead chat: the `--settings` hook that refuses each file edit outside
+ * `<repo root>/.plans/` (lead-guard.mjs; the repo's own rules, for example `Edit(./**)`, still load), and the allow
+ * rules to create a ticket in each GitHub repo of the group (`gh issue create --repo <owner/repo> …`).
+ */
+const leadArgs = (proj) => {
+  const q = (x) => "'" + String(x).replace(/'/g, "'\\''") + "'";
+  const hook = { type: 'command', command: q(process.execPath) + ' ' + q(path.join(DASH_REPO, 'apps/dashboard/lead-guard.mjs')) + ' ' + q(proj.root) };
+  return {
+    settings: ['--settings', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [hook] }] } })],
+    allow: groupRepos(proj.group).map((r) => 'Bash(gh issue create --repo ' + r.repo + ' *)'),
+  };
+};
 /** Gives the path of the open owner message of `group` (D11). */
 const askFile = (group) => path.join(LEDGER_DIR, group, 'owner-ask.json');
 

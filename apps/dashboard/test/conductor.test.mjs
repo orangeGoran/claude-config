@@ -4,7 +4,7 @@
 //   node --test apps/dashboard/test/conductor.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import {
   readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch,
 } from 'node:fs';
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, eventLine, batchText, introText, leadIntroText, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
 } from '../conductor.mjs';
 
 // ---------- pure helpers ----------
@@ -151,6 +151,37 @@ test('leadIntroText: the project, the group, the Skill tool, the two plan sectio
   for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
     'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
     assert.ok(t.includes(s), s);
+});
+
+test('leadIntroText: the .plans/ limit, the ticket command with the group repos, and the Tickets created line', () => {
+  const t = leadIntroText({ project: 'acme-api', group: 'acme', repos: [{ project: 'acme-api', repo: 'example/acme-api' }, { project: 'acme-web', repo: 'example/acme-web' }] });
+  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE])
+    assert.ok(t.includes(s), s);
+  const none = leadIntroText({ project: 'acme-api', group: 'acme' });
+  assert.ok(none.includes('cannot create tickets') && !none.includes('gh issue create'), 'a group with no GitHub repo');
+});
+
+test('createdTickets: the refs of the last Tickets created line, lower case, once, at most 10', () => {
+  assert.deepEqual(createdTickets('Plan: .plans/x.md\nTickets created: example/acme-web#12, Example/Acme-API#7'), ['example/acme-web#12', 'example/acme-api#7']);
+  assert.deepEqual(createdTickets('- **Tickets created:** example/acme-web#12 and example/acme-web#12'), ['example/acme-web#12'], 'a bold list item, a repeat');
+  assert.deepEqual(createdTickets('tickets created: example/a#1\nlater\nTickets created: example/b#2'), ['example/b#2'], 'the last line counts');
+  assert.deepEqual(createdTickets('See example/acme-web#12.\nTickets created: none'), [], 'a ref on another line does not count');
+  assert.deepEqual(createdTickets('Tickets created: #12, acme-web#3'), [], 'only the owner/repo#n form');
+  assert.deepEqual(createdTickets(''), []);
+  assert.deepEqual(createdTickets(null), []);
+  const many = 'Tickets created: ' + Array.from({ length: 12 }, (_, i) => 'example/r#' + (i + 1)).join(', ');
+  assert.equal(createdTickets(many).length, 10);
+});
+
+test('eventLine: a lead reply names its tickets before the reply text; the conductor intro says how to route them', () => {
+  const l = eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'x'.repeat(300),
+    tickets: [{ ref: 'example/acme-web#12', project: 'acme-web' }, { ref: 'other/lib#3', project: null }] });
+  assert.ok(l.startsWith('09:05 acme-api lead chat done (tickets created: example/acme-web#12 for acme-web, other/lib#3 for no project of the group): '), l);
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'ok 1' }), '09:05 acme-api lead chat done: ok 1');
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: false, subtype: 'error_during_execution', text: 'no' }),
+    '09:05 acme-api lead chat failed (error_during_execution): no');
+  const i = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  assert.ok(i.includes('tickets created') && i.includes('Run /skill-1-plan for: <owner/repo#n>'), 'the routing rule');
 });
 
 test('ownerDecisions and ownerQuestions: bullets, joined lines, fences, section ends, cuts', () => {
@@ -357,6 +388,7 @@ else process.stdout.write('{}');
 //   ctx.txt        the totalTokens of get_context_usage (default 1000)
 //   ask-tool       each turn asks one can_use_tool permission for Write, and ends only after its answer
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
+//   reply.txt      the text of each result (default `ok <n>`)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
@@ -381,7 +413,7 @@ const endTurn = (ok) => {
   turn = null;
   let sub = ok ? 'success' : 'error_during_execution';
   if (has('fail-next')) { try { fs.unlinkSync(f('fail-next')); } catch {} sub = 'error_during_execution'; }
-  out({ type: 'result', subtype: sub, is_error: sub !== 'success', session_id: sid, total_cost_usd: 0, result: 'ok ' + seq, uuid: 'r-' + sid + '-' + seq });
+  out({ type: 'result', subtype: sub, is_error: sub !== 'success', session_id: sid, total_cost_usd: 0, result: has('reply.txt') ? fs.readFileSync(f('reply.txt'), 'utf8') : 'ok ' + seq, uuid: 'r-' + sid + '-' + seq });
   if (t.own && t.later) setTimeout(() => { if (!turn) startTurn(); }, 500);
 };
 const waiting = () => has('hold') || has('hold-own') || !!(turn && turn.ask);
@@ -538,13 +570,18 @@ const killRelay = (sock) => new Promise((resolve) => {
  * A made-up group `g` with two repos `<g>-api` and `<g>-web` in the HOME `h` of the server on port `p`.
  * `<g>-api` has the open PRs 1 to 30. merge(n, …) merges them in one write and waits for the events.
  */
-const world = async (g, { h = home, p = port, plans = {} } = {}) => {
+const world = async (g, { h = home, p = port, plans = {}, github = false } = {}) => {
   const api = g + '-api', web = g + '-web';
   const rows = Array.from({ length: 30 }, (_, i) => prRow(i + 1, 'OPEN'));
   for (const name of [api, web]) {
     const root = path.join(tmp, 'repos', name);
     mkdirSync(path.join(root, '.plans'), { recursive: true });
     if (name === api) for (const [slug, text] of Object.entries(plans)) writeFileSync(path.join(root, '.plans', slug + '.md'), text);
+    // github: the repo gets a GitHub origin (example/<name>), so the dashboard knows its repo
+    if (github) {
+      execFileSync('git', ['init', '-q', root]);
+      execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/example/' + name + '.git']);
+    }
     setPrs(name, name === api ? rows : []);
   }
   register([{ name: api, root: path.join(tmp, 'repos', api), group: g }, { name: web, root: path.join(tmp, 'repos', web), group: g }], h);
@@ -1421,6 +1458,35 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   assert.ok(st.own.includes('ses-1') && st.own.includes('ses-2'), JSON.stringify(st.own));
   assert.equal(existsSync(path.join(home, '.claude', 'pipeline-dashboard', 'state', w.api, 'ask', 'lead.json')), false, 'the plan chat state of lead.md is not written');
   await l.end();
+});
+
+test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group repos; its created tickets reach the conductor with their project', async () => {
+  const w = await world('cd-ltk', { github: true });
+  const l = leadOf(w);
+  await w.on(true);
+  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: none\nTickets created: example/' + w.web + '#12, other/lib#3');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
+  assert.deepEqual(ev.tickets, [{ ref: 'example/' + w.web + '#12', project: w.web }, { ref: 'other/lib#3', project: null }]);
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web + ', other/lib#3 for no project of the group)')),
+    'the conductor gets the tickets', 20000);
+  const [first] = l.starts();
+  const si = first.start.indexOf('--settings');
+  assert.ok(si >= 0, 'a lead chat gets the hook settings: ' + JSON.stringify(first.start));
+  const hook = JSON.parse(first.start[si + 1]).hooks.PreToolUse[0];
+  assert.equal(hook.matcher, 'Edit|Write|MultiEdit|NotebookEdit');
+  assert.ok(hook.hooks[0].command.includes('lead-guard.mjs') && hook.hooks[0].command.endsWith("'" + l.root + "'"), hook.hooks[0].command);
+  const allow = first.start.slice(first.start.indexOf('--allowedTools'));
+  for (const name of [w.api, w.web]) assert.ok(allow.includes('Bash(gh issue create --repo example/' + name + ' *)'), name);
+  assert.ok(l.users()[0].includes('example/' + w.web + ' (' + w.web + ')'), 'the intro names the group repos');
+  // the conductor chat gets no guard and no ticket rule
+  const cs = w.starts()[0].start;
+  assert.ok(!cs.includes('--settings') && !cs.some((x) => String(x).includes('gh issue create')), JSON.stringify(cs));
+  await l.idle();
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
 });
 
 test('e2e: the lead reply comes back as an event to the conductor, and dash lead prints it', async () => {

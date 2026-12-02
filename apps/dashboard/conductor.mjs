@@ -92,9 +92,14 @@ export function eventLine(e) {
     case 'auto-launch':
       t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')';
       break;
-    case 'lead-reply':
-      t = p + (x.ok ? ' lead chat done: ' : ' lead chat failed (' + val(x.subtype) + '): ') + val(x.text);
+    case 'lead-reply': {
+      // the tickets that the lead created come before the reply text, so a long reply never hides them
+      const made = (Array.isArray(x.tickets) ? x.tickets : []).slice(0, TICKETS_MAX)
+        .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
+      t = p + (x.ok ? ' lead chat done' : ' lead chat failed (' + val(x.subtype) + ')')
+        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '') + ': ' + val(x.text);
       break;
+    }
     case 'lead-asks': t = p + ' lead chat asks you: ' + val(x.tool); break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
@@ -158,6 +163,7 @@ export function introText({ group, projects, dashCmd }) {
     '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the plans to push with their validation status and git add lines, and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
     '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',
     'You act only with these dash commands. You never push, merge or change a repo yourself. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
+    'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
     'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',
     'An event line that you saw before is not a new event: a delivery can repeat lines.',
   ].join('\n');
@@ -167,9 +173,12 @@ export function introText({ group, projects, dashCmd }) {
  * Gives the intro of a new lead chat session (D9): it is the lead chat of `project` in group `group`; the conductor
  * sends it work; a request that names a skill runs with the Skill tool (with `--max-rounds <n>` in its arguments);
  * how it handles questions (safe ones under `## Decisions taken for the owner`, unsafe ones under
- * `## Questions for the owner`); it never commits, pushes, merges or launches; each turn ends with a short report.
+ * `## Questions for the owner`); it never commits, pushes, merges or launches, and writes only below `.plans/`; it creates
+ * a ticket (`gh issue create`) for work in another repo of the group, `repos` (`[{ project, repo }]`); each turn ends
+ * with a short report, with a `Tickets created:` line when it created tickets.
  */
-export function leadIntroText({ project, group }) {
+export function leadIntroText({ project, group, repos = [] }) {
+  const list = (Array.isArray(repos) ? repos : []).filter((r) => r && r.repo).map((r) => r.repo + ' (' + r.project + ')');
   return [
     'You are the lead chat of the project ' + project + ' in the project group ' + group + '. The conductor of the group sends you work.',
     'When a request names a skill (for example /skill-1-plan …), run that skill with the Skill tool, and give it the rest of the request as its arguments, --max-rounds <n> included.',
@@ -177,9 +186,34 @@ export function leadIntroText({ project, group }) {
     '- A safe engineering question: take your recommended option, and add a bullet under ## Decisions taken for the owner of the plan (the choice and a one-line reason).',
     '- A question that you may not decide (data loss, security or access, a breaking contract, production impact, or a fact that only the owner or the PO has): add a bullet under ## Questions for the owner of the plan (the question, the options, your recommendation), and name it in your report.',
     'When the conductor sends you an answer, move it to ## Decisions taken for the owner and remove its question bullet. Write ## Questions for the owner only when it has a question.',
-    'You never commit, push, merge or launch.',
-    'End each turn with a short report: the plan file, the validation status that /skill-auto-validate-plan gave, the decisions taken, and the questions for the owner (or none).',
+    'You never commit, push, merge or launch. You write only plan files below .plans/: a hook refuses every other file edit, so you never change code yourself.',
+    list.length
+      ? 'When work belongs to another repo of the group, or is outside the request, create a ticket for it with one command: gh issue create --repo <owner/repo> --title "<title>" --body "<one paragraph>". The repos of the group: ' + list.join(', ') + '. The conductor then gives each ticket to the lead chat of its repo, which plans it.'
+      : 'This group has no GitHub repo, so you cannot create tickets: name such work in your report.',
+    'End each turn with a short report: the plan file, the validation status that /skill-auto-validate-plan gave, the decisions taken, and the questions for the owner (or none). When you created tickets, the report has one line: ' + TICKETS_LINE + ' <owner/repo#n>, <owner/repo#n>.',
   ].join('\n');
+}
+
+/** The start of the report line of a lead chat that names the tickets it created (see createdTickets). */
+export const TICKETS_LINE = 'Tickets created:';
+/** The most tickets that one lead reply gives to the conductor. */
+export const TICKETS_MAX = 10;
+const TICKET_REF_RE = /\b([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#(\d{1,7})\b/g;
+
+/**
+ * Gives the tickets that the lead reply `text` names on its last `Tickets created:` line (any case, also as a list
+ * item or in bold): each `owner/repo#n` once, owner and repo in lower case, at most TICKETS_MAX. Example:
+ * `Tickets created: example/acme-web#12, example/acme-api#7` → ['example/acme-web#12', 'example/acme-api#7'].
+ */
+export function createdTickets(text) {
+  const lines = String(text || '').split('\n').filter((l) => /^[\s*_>+-]*tickets created\b/i.test(l.replace(/\*\*/g, '')));
+  if (!lines.length) return [];
+  const refs = [];
+  for (const m of lines.at(-1).matchAll(TICKET_REF_RE)) {
+    const ref = m[1].toLowerCase() + '#' + m[2];
+    if (!refs.includes(ref)) refs.push(ref);
+  }
+  return refs.slice(0, TICKETS_MAX);
 }
 
 // a top-level list item at column 0: `- `, `* `, `+ ` or `1. ` / `1) `; group 1 is its marker with the space
