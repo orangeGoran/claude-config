@@ -1669,7 +1669,13 @@ test('clear fixes outside the plan are fixed in the loop, also older defects', (
 test('the skill-5-ship browser-test rebuild of the sheet runs no second Codex review', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   try {
-    assert.match(skillOf(repo, 'skill-5-ship'), /build the sheet again first: read `\.claude\/skills\/decision-sheet\/SKILL\.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one/);
+    const ship = skillOf(repo, 'skill-5-ship');
+    assert.match(ship, /build the sheet again first: read `\.claude\/skills\/decision-sheet\/SKILL\.md` and follow it with the rebuild arguments of Step 2 \(`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`\), and copy the Codex line and the Codex questions from the old sheet into the new one/);
+    // the merge rebuild passes the plan and the report, so the policy sorts a merge side; it is not always a question
+    const merge = between(ship, '## Step 2', '## Step 3');
+    assert.ok(merge.includes('`--plan .plans/done/<plan-file>` (when the branch has a plan), `--report <path>` (unattended)'), 'the merge rebuild passes --plan and --report');
+    assert.ok(merge.includes('the policy table gives it its kind (`choice nobody planned`, or `no rule` when the side does not match the plan)'));
+    assert.ok(!merge.includes('becomes a question ("choice nobody planned")'), 'the old rule is gone');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
