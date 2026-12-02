@@ -179,14 +179,14 @@ For each ticket on the plan's **Tickets** line (skip this step when the plan has
 @@IF HAS_BROWSER_TEST@@
    When the plan has a **Browser test** section that is not `None`, add the before/after pictures of the browser test to the same comment, the way the `browser-usability-test` skill posts pictures on a ticket (its section "Upload evidence to GitHub"): copy the pictures next to `body.md` as `1-before.png`, `1-after.png`, and so on, and add for each pair a `**Before:** <what the user sees>` line with `![Before: <what the picture shows>](./1-before.png)`, then the same for After. Unattended: post them without asking.
 
-   Use the pairs that the browser test took (`/skill-3-test` Step 2.5 takes one `changeShot` pair, old code and new code, for each view the plan changes); take no new picture here. Note for each pair the **Done when** row it shows (a pair can show two rows). A row that no pair shows (for example an API field, or a view the test did not take) gets no pair: its "How it was checked" cell names the test, and Step 5 writes `No picture:` for it.
+   Use the pairs that the browser test took (`/skill-3-test` Step 2.5 takes one `changeShot` pair, old code and new code, for each view the plan changes); take no new picture here. A row that no pair shows (for example an API field, or a view the test did not take) gets no pair: its "How it was checked" cell names the test.
 @@END@@
 2. Post it: `gh issue comment <n> --body-file <abs path to body.md>`, with one `--attach <abs path>` for each picture (gh uploads it and rewrites its `./` reference).
 3. Read it back: `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`. Note the comment link.
 @@IF HAS_BROWSER_TEST@@
    With pictures: the body has one `https://github.com/user-attachments/` link per picture and no `./` left, and each link loads (`curl -s -o /dev/null -w %{http_code} <url>` prints 200 or 302).
 @@END@@
-4. Keep, for each ticket, the comment link and each picture line exactly as the comment has it (the `**Before:**` / `**After:**` caption line and the `![…](https://github.com/user-attachments/...)` image line), and, for each pair, the **Done when** row it shows. Step 5 copies them into the PR body.
+4. Keep, for each ticket, the comment link and the result of each **Done when** row. Step 5 links the comment in the PR body; it copies no picture.
 
 @@END@@
 ## Step 5 — PR body
@@ -237,15 +237,9 @@ Sections:
 Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
 
 ### <k>. <the Done when line, word for word> (#<ticket>)
-Result: <Met / Partly / Not met>. Evidence: <the comment link from Step 4>
+Result: <Met / Partly / Not met>, <how it was checked, from the Step 4 table>. Evidence: <the comment link from Step 4>
 
-**Before:** <the caption line, copied from the comment>
-![Before: <what the picture shows>](<the same https://github.com/user-attachments/... URL>)
-
-**After:** <the caption line, copied from the comment>
-![After: <what the picture shows>](<the same https://github.com/user-attachments/... URL>)
-
-<one `### <k>.` block for each row of the plan's **Done when** table, in its order, with the picture lines of each pair that Step 4 noted for that row. Copy the image lines; never upload a picture again. A row with no pair: `No picture: <how it was checked, from the Step 4 table>` in place of the picture lines. A pair that shows no row: one `### Other screens` block after the rows, with its picture lines. A plan without a **Tickets** line: only the rounds line and the report page line. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
+<one `### <k>.` block for each row of the plan's **Done when** table, in its order. The PR body shows no picture: the before/after pictures are on the ticket comment that the Evidence link opens, and on the report page. Never copy an image line into the PR body, and never upload a picture again. A plan without a **Tickets** line: only the rounds line and the report page line. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
 @@END@@
 @@IFNOT HAS_TICKETS@@
 Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
@@ -348,7 +342,7 @@ Run it when the plan has a **Browser test** section that is not `None — <reaso
 | --- | --- |
 | a | The browser test ran on this branch: the pipeline report or the `/skill-3-test` output has its rounds and a report page link. |
 | b | Each ticket on the plan's **Tickets** line has an evidence comment (read back in Step 4) with at least one Before and one After picture, and each picture link loads. |
-| c | The PR body's `## Screens` section has a `### <k>.` block for each row of the plan's **Done when** table, with its ticket's comment link and the picture lines of each pair that Step 4 noted for that row, as that comment has them (or a `No picture:` line). Separately, each picture of each comment is in at least one block (a `### Other screens` block counts). |
+| c | The PR body's `## Screens` section has a `### <k>.` block for each row of the plan's **Done when** table, with its result and its ticket's comment link, and the section has no image line (`![`). |
 | d | `## Screens` links the report page of the browser test, in its `Report page:` line under the rounds line. |
 
 A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and `## Screens` says so.

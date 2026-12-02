@@ -182,7 +182,7 @@ Untick a line that you do not agree with, comment why, then run `/pr-feedback <P
 - Each "Checked by machines" line states what really ran. A check that did not run is ⏭ with the reason, never ✅.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
-- The "Browser test" line is ✅ only when every ticket has pictures and the PR body shows them. Otherwise it is 🔴 with the real count ("4 of 6 tickets have pictures"): open findings are a `deferred finding` item; a test that did not run, or tickets without pictures, are a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
+- The "Browser test" line is ✅ only when every ticket has pictures and the PR body links each ticket's evidence comment. Otherwise it is 🔴 with the real count ("4 of 6 tickets have pictures"): open findings are a `deferred finding` item; a test that did not run, or tickets without pictures, are a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 - The "Browser test" line is ✅ only when the test ran, has no open finding, and the PR body links its report page. A required test that did not run, or open findings, make it 🔴 with the real counts: open findings are a `deferred finding` item; a test that did not run is a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.

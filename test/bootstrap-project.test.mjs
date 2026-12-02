@@ -2864,7 +2864,13 @@ test('the PR body has the owner order, with the sheet in two parts and the old s
     for (let i = 0; i < at.length; i++) assert.ok(at[i] >= 0, `missing ${BODY_ORDER[i]}`);
     for (let i = 1; i < at.length; i++) assert.ok(at[i - 1] < at[i], `${BODY_ORDER[i - 1]} before ${BODY_ORDER[i]}`);
     assert.ok(block.includes('### <k>. <the Done when line'), 'one block per Done when row');
-    assert.ok(block.includes('No picture:'));
+    // 1A: the Screens blocks link the ticket comment and copy no image line
+    const screens = between(block, '## Screens', '## Needs you');
+    assert.ok(screens.includes('Evidence: <the comment link from Step 4>'), 'each block links the ticket comment');
+    assert.ok(screens.includes('Report page:'), 'Screens links the report page');
+    assert.ok(!screens.includes('!['), 'no image line in Screens');
+    assert.ok(!screens.includes('user-attachments'), 'no uploaded picture URL in Screens');
+    assert.ok(screens.includes('Never copy an image line into the PR body'));
     const part1 = block.indexOf('<!-- decision-sheet:start v1 -->');
     const part2 = block.indexOf('<!-- decision-sheet:start v1 part=2 -->');
     assert.ok(part1 >= 0 && part1 < block.search(/^## Findings$/m), 'part 1 before Findings');
@@ -2969,8 +2975,9 @@ test('pr-feedback rebuilds an older body and the Architecture tree; commit mode 
       assert.ok(pf.includes(want), want);
     }
     assert.ok(!pf.includes('Replace only the part between the two markers'));
-    // an older body's flat pictures become one block per Done when row (codex F16)
-    assert.ok(pf.includes('The old `## Browser test` becomes `## Screens`: one `### <k>.` block per row'));
+    // an older body's Browser test becomes Screens with one linked block per Done when row, and its image lines go (1A)
+    assert.ok(pf.includes('The old `## Browser test` becomes `## Screens`: the report page line and one `### <k>.` block per row'));
+    assert.ok(pf.includes('Drop the old image lines'));
     const commit = between(skillOf(repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**');
     assert.ok(commit.includes('never write that a sheet checked it'));
     assert.ok(commit.includes('in the order of `skill-5-ship` Step 5'));
@@ -3010,10 +3017,10 @@ test('the gate rows, the decision sheet and AGENTS.md read the Screens name', ()
     const gate = between(ship, '## Step 5.5', '## Step 6');
     assert.ok(gate.includes('`## Screens` section has a `### <k>.` block for each row'));
     assert.ok(!gate.includes("PR body's **Browser test** section"));
-    // row c: a block holds only the pairs of its own row; every picture of a comment is in some block (codex F7)
-    assert.ok(gate.includes('the picture lines of each pair that Step 4 noted for that row'));
-    assert.ok(!gate.includes('the same picture lines as that comment'));
-    assert.ok(gate.includes('Separately, each picture of each comment is in at least one block'));
+    // row c: each block has its result and the ticket's comment link, and Screens has no image line (1A)
+    assert.ok(gate.includes("with its result and its ticket's comment link, and the section has no image line"));
+    assert.ok(!gate.includes('picture lines of each pair'));
+    assert.ok(!gate.includes('Other screens'));
     // a check that is "not available yet" is skipped on the visible Checks line, never hidden behind "all passed" (codex F8)
     assert.ok(bodyBlock(ship).includes('a ⏭ line and a `not available yet` row count as skipped'));
     // an owner's untick in the folded part 2 shows in the visible part 1, as a line the CI check does not count (F15)
@@ -3025,9 +3032,11 @@ test('the gate rows, the decision sheet and AGENTS.md read the Screens name', ()
     assert.ok(sheet.includes('read every part between a'));
     assert.ok(!ship.includes('becomes a question ("choice nobody planned")'));
     assert.ok(readF(repo, 'AGENTS.md').includes('(Summary, Screens, Needs you, Findings, Architecture, After merge'));
-    // each picture pair names the Done when row it shows
-    assert.ok(between(ship, '## Step 4', '## Step 5').includes('Note for each pair the **Done when** row it shows'));
-    assert.ok(between(ship, '## Step 4', '## Step 5').includes('and, for each pair, the **Done when** row it shows'), 'item 4 keeps the row (test review B16)');
+    // Step 4 keeps the comment link and the row results for the PR body, and no picture line (1A)
+    const step4 = between(ship, '## Step 4', '## Step 5');
+    assert.ok(step4.includes('Keep, for each ticket, the comment link and the result of each **Done when** row'));
+    assert.ok(step4.includes('it copies no picture'));
+    assert.ok(!step4.includes('Step 5 copies them into the PR body'));
     // pr-feedback reads both marked parts, so an untick in part 2 is not missed (test review B6)
     assert.ok(between(skillOf(repo, 'pr-feedback'), '## Step 1', '## Step 2').includes('every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
