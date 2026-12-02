@@ -1839,7 +1839,7 @@ test('the chat of an open "to PR" run in its worktree gets the run rules; a merg
   const slug = 'cr-plan';
   // a launcher with the --chat-rules case: it prints the exact push rule of the slug and a PR rule
   const rulesScript = `case "$1" in\n  --describe) echo '${JSON.stringify(MODES)}'; exit 0 ;;\n`
-    + `  --chat-rules) echo "Bash(git push -u origin auto/$2)"; echo "Bash(gh pr edit*)"; exit 0 ;;\nesac\n`
+    + `  --chat-rules) printf '%s\\n' "$(printf '%s' "$DASH_LOCAL_REPOS" | tr '\\n' '|')" >> "$(dirname "$0")/chat-local.log"; echo "Bash(git push -u origin auto/$2)"; echo "Bash(gh pr edit*)"; exit 0 ;;\nesac\n`
     + `echo "$*" >> "$(dirname "$0")/args.log"\n`;
   // cr-root: an open PR and the rules script, but a root chat (no worktree folder): it gets no run rules
   const names = ['cr-open', 'cr-merged', 'cr-old', 'cr-root'];
@@ -1867,7 +1867,8 @@ test('the chat of an open "to PR" run in its worktree gets the run rules; a merg
   const calls = () => { const f = path.join(ghDir, 'claude-calls.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n') : []; };
   const spawnOf = (name) => calls().find((l) => l.includes('--resume ses-' + name));
   try {
-    register(names.map((name) => ({ name, root: roots[name], autoUpdatePrs: false })));
+    // cr-open and cr-merged are one group: the --chat-rules call of cr-open gets the root of cr-merged
+    register(names.map((name) => ({ name, root: roots[name], autoUpdatePrs: false, ...(name === 'cr-open' || name === 'cr-merged' ? { group: 'crg' } : {}) })));
     for (const name of names)
       await until(async () => (await plan(name, slug))?.pr?.state === (name === 'cr-merged' ? 'MERGED' : 'OPEN'), 'the PR of ' + name);
     for (const name of names) {
@@ -1878,8 +1879,12 @@ test('the chat of an open "to PR" run in its worktree gets the run rules; a merg
     assert.ok(open.includes('--disallowedTools Bash(git *--ext*) --allowedTools'), open);
     assert.ok(open.indexOf('--allowedTools') > 0 && open.indexOf('Bash(gh pr edit*)') > open.indexOf('--allowedTools'), open);
     assert.ok(open.includes(`Bash(git push -u origin auto/${slug})`), open);
+    // the --chat-rules call gets the other roots of the group as DASH_LOCAL_REPOS, so its git -C rules match the run's
+    const chatLocal = readFileSync(path.join(roots['cr-open'], '.claude', 'scripts', 'chat-local.log'), 'utf8').trim().split('\n');
+    assert.deepEqual(chatLocal, [roots['cr-merged'].replace(/\/+$/, '')]);
     assert.ok(!spawnOf('cr-merged').includes('Bash(gh pr edit*)'), spawnOf('cr-merged'));
-    assert.ok(!spawnOf('cr-root').includes('Bash(gh pr edit*)'), 'a root chat gets no run rules: ' + spawnOf('cr-root'));    assert.ok(!argsOf(roots['cr-old']).some((l) => l.includes('--chat-rules')), 'an older script is never called with --chat-rules');
+    assert.ok(!spawnOf('cr-root').includes('Bash(gh pr edit*)'), 'a root chat gets no run rules: ' + spawnOf('cr-root'));
+    assert.ok(!argsOf(roots['cr-old']).some((l) => l.includes('--chat-rules')), 'an older script is never called with --chat-rules');
   } finally {
     for (const name of names) await post('/api/chat/stop', { project: name, slug });
     unregister(names);

@@ -2503,7 +2503,7 @@ test('the shared lists: git remote get-url and rev-list allowed, no git grep, an
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('local_git_rules gives exact-path rules: ref verbs for the checkouts and siblings, content verbs only for the run worktree', () => {
+test('local_git_rules gives exact-path rules: ref verbs for the checkouts and siblings, content verbs and rev-list only for the run worktree', () => {
   const { dir: bdir, repo } = bootstrapRepo();
   const { dir, w, web, api, wt } = permWork();
   try {
@@ -2512,10 +2512,10 @@ test('local_git_rules gives exact-path rules: ref verbs for the checkouts and si
     assert.equal(r.status, 0, r.stderr);
     const lines = r.stdout.trim().split('\n');
     for (const want of [`Bash(git -C ${api} merge-base*)`, `Bash(git -C ${api} branch --show-current)`, `Bash(git -C ${web} rev-parse*)`,
-      `Bash(git -C ${web}/contracts rev-list*)`, `Bash(git -C ${wt} log*)`, `Bash(git -C ${wt} diff*)`, `Bash(git -C ${wt} show*)`,
+      `Bash(git -C ${wt}/contracts rev-list*)`, `Bash(git -C ${wt} rev-list*)`, `Bash(git -C ${wt} log*)`, `Bash(git -C ${wt} diff*)`, `Bash(git -C ${wt} show*)`,
       `Bash(git -C ${wt} status*)`, `Bash(git -C ${wt}/contracts cat-file*)`]) assert.ok(lines.includes(want), want);
     for (const root of [web, `${web}/contracts`, api])
-      for (const v of ['log', 'show', 'cat-file', 'status', 'diff', 'ls-files'])
+      for (const v of ['rev-list', 'log', 'show', 'cat-file', 'status', 'diff', 'ls-files'])
         assert.ok(!lines.includes(`Bash(git -C ${root} ${v}*)`), `no ${v} for ${root}`);
     assert.ok(!lines.some((l) => /acme-other|has space|missing/.test(l)), r.stdout);
     assert.ok(!lines.some((l) => /grep|fetch|checkout|switch|commit|push|merge /.test(l)), r.stdout);
@@ -2530,7 +2530,7 @@ test('local_git_rules gives exact-path rules: ref verbs for the checkouts and si
       assert.equal(ruleMatch(repo, c, lines), 0, 'allowed: ' + c);
     for (const c of [`git -C ${api} log -p --all`, `git -C ${web} log --reflog -p`, `git -C ${api} diff`, `git -C ${api} show :src/a.ts`,
       `git -C ${web} cat-file -p :src/a.ts`, `git -C ${api} checkout develop`, `git -C ${api} push origin main`,
-      `git -C ${api} commit -m "fix log"`, `git -C ${api} grep -O vim x`, `git -C ${w}/acme-other log`])
+      `git -C ${api} commit -m "fix log"`, `git -C ${api} rev-list --format=%B --all`, `git -C ${api} grep -O vim x`, `git -C ${w}/acme-other log`])
       assert.equal(ruleMatch(repo, c, lines), 1, 'refused: ' + c);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -2660,7 +2660,7 @@ test('follow-up rule: a web project with tickets and the sheet gets every closin
   try {
     const rule = followUpRule(repo);
     const want = [
-      'and `git push`, in the order of the steps below',
+      'and `git push origin <branch>`, in the order of the steps below',
       '--body-file <file>',
       'This rule overrides',
       'outside `/pr-feedback`',
@@ -2699,7 +2699,7 @@ test('follow-up rule: a web project with tickets and the sheet gets every closin
     for (const w of want) assert.ok(rule.includes(w), w);
     assert.ok(rule.includes('the routes, the siblings and the findings follow this step, not the table or items 4 and 5'));
     // the steps are in the fixed order
-    const order = ['ends with these steps, in this order', '`/skill-3-test` Step 2.5', 'Commit by path.', '--jq .state', '- Push: `git push`', "each ticket of the plan's **Tickets** line", 'Read the live PR body', 'In that edit, tick', 'Update the run report', 'End with one short block'];
+    const order = ['ends with these steps, in this order', '`/skill-3-test` Step 2.5', 'Commit by path.', '--jq .state', '- Push: `git push origin <branch>`', "each ticket of the plan's **Tickets** line", 'Read the live PR body', 'In that edit, tick', 'Update the run report', 'End with one short block'];
     const idx = order.map((o) => rule.indexOf(o));
     for (let i = 0; i < idx.length; i++) assert.ok(idx[i] >= 0, order[i]);
     for (let i = 1; i < idx.length; i++) assert.ok(idx[i - 1] < idx[i], `${order[i - 1]} before ${order[i]}`);
@@ -2711,7 +2711,7 @@ test('follow-up rule: no browser test, no tickets and no sheet keep only the gen
   const { dir, repo } = bootstrapRepo((p) => { p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; p.modules['decision-sheet'] = false; return p; });
   try {
     const rule = followUpRule(repo);
-    for (const w of ['Run the scoped tests and the check-only lint for the touched files (above).', '--jq .state', '- Push: `git push`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
+    for (const w of ['Run the scoped tests and the check-only lint for the touched files (above).', '--jq .state', '- Push: `git push origin <branch>`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
     for (const w of ['Step 2.5', 'follow-up-evidence', 'In that edit, tick']) assert.ok(!rule.includes(w), w);
     assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
   } finally { rmSync(dir, { recursive: true, force: true }); }

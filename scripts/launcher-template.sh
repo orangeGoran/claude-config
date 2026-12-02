@@ -70,6 +70,16 @@ done < <(jq -r -s '[.[].permissions.allow // []] | add | unique | .[]' \
 
 [ ${#ALLOW_RULES[@]} -gt 0 ] || { echo "no allow rules — is .claude/settings.json valid JSON?" >&2; exit 1; }
 
+# the deny rules too, as --disallowedTools: an untrusted folder ignores the deny rules of a
+# settings file, and an allow rule such as git diff* would then also allow --output or --ext-diff
+DENY_ARGS=()
+while IFS= read -r rule; do
+  [ -n "$rule" ] && DENY_ARGS+=("$rule")
+done < <(jq -r -s '[.[].permissions.deny // []] | add | unique | .[]' \
+  .claude/settings.json \
+  "$( [ -f .claude/settings.local.json ] && echo .claude/settings.local.json || echo "$RUN_SETTINGS" )" 2>/dev/null)
+[ ${#DENY_ARGS[@]} -eq 0 ] || DENY_ARGS=(--disallowedTools "${DENY_ARGS[@]}")
+
 PROMPT="/$SKILL${PLAN:+ $PLAN}"
 
 if [ "$DRY_RUN" = true ]; then
@@ -83,6 +93,7 @@ fi
 # the session ids it carries are how a run's transcripts get tied to this plan.
 exec claude -p "$PROMPT" \
   --permission-mode acceptEdits \
+  ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
   --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
   --verbose \
   --output-format stream-json

@@ -263,12 +263,13 @@ local_git_rules() { # $1 = the run worktree (may be empty)
   fi
   for r in "${refs[@]}" ${content[@]+"${content[@]}"}; do
     [[ "$r" =~ ^[A-Za-z0-9_./-]+$ ]] || continue
-    for v in merge-base rev-parse rev-list ls-tree; do echo "Bash(git -C $r $v*)"; done
+    for v in merge-base rev-parse ls-tree; do echo "Bash(git -C $r $v*)"; done
     echo "Bash(git -C $r branch --show-current)"
   done
+  # rev-list only where the content verbs are allowed: its --format prints commit messages
   for r in ${content[@]+"${content[@]}"}; do
     [[ "$r" =~ ^[A-Za-z0-9_./-]+$ ]] || continue
-    for v in log show cat-file status diff ls-files; do echo "Bash(git -C $r $v*)"; done
+    for v in rev-list log show cat-file status diff ls-files; do echo "Bash(git -C $r $v*)"; done
   done
   return 0
 }
