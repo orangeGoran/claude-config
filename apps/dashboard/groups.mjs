@@ -110,6 +110,7 @@ export function triageEvents(savedNumbers, items) {
  * `waiting` or `planned`. The first rule that matches wins, in this order.
  * A `running` report counts as running only when it is newer than `staleMs`; an older one counts as failed.
  * A report whose status starts with CLEANED or unknown counts as no run.
+ * A plan that is starting or in the launch line (`launch.state` `starting` or `queued`) counts as running.
  */
 export function planStep(p, now, staleMs) {
   const run = p.run || null;
@@ -118,7 +119,7 @@ export function planStep(p, now, staleMs) {
   const fresh = runningReport && p.reportAt != null && now - p.reportAt < staleMs;
   const pr = p.pr && p.pr.state;
   if (p.archived || pr === 'MERGED') return 'done';
-  if (p.live || (p.launch && p.launch.state === 'starting') || fresh) return 'running';
+  if (p.live || (p.launch && (p.launch.state === 'starting' || p.launch.state === 'queued')) || fresh) return 'running';
   if (pr === 'CLOSED') return 'closed';
   if ((p.launch && p.launch.state === 'failed') || (!noRun && run.outcome === 'failed') || runningReport) return 'failed';
   if ((!noRun && run.outcome === 'needs-you') || (p.chatWaits || 0) > 0 || pr === 'OPEN') return 'needs-you';

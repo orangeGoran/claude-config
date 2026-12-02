@@ -187,7 +187,8 @@ const start = async () => {
   throw new Error('server never came up: ' + err);
 };
 const stop = async (child) => {
-  if (!child || child.exitCode != null) return;
+  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
@@ -702,7 +703,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
   assert.match(page, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
-  assert.match(page, /const savedRows = JSON\.stringify\(rows\);\s*settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows;/);
+  // the launch queue's "Runs at the same time" field counts as an edit too
+  assert.match(page, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved;/);
   assert.match(page, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
@@ -1595,6 +1597,33 @@ test('a new step refreshes the log, so a queued message the agent has read moves
   assert.match(afterStep(), /event: history/);
   const until = Date.now() + 5000;
   while (Date.now() < until && (await (await get('/api/chat?' + q)).json()).busy) await sleep(100);
+});
+
+test('an open chat gets a history event when another program writes its transcript', async () => {
+  const q = 'project=demo&slug=demo-plan';
+  await sleep(1500);   // the last turn's own late history events are over
+  const { session, busy } = await (await get('/api/chat?' + q)).json();
+  assert.equal(busy, false);
+  const file = path.join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), session + '.jsonl');
+  const ctl = new AbortController();
+  const ev = await fetch(`http://127.0.0.1:${port}/api/chat/events?${q}`, { signal: ctl.signal });
+  let text = '';
+  const read = (async () => { for await (const c of ev.body) text += Buffer.from(c).toString(); })().catch(() => {});
+  // no change: the check sends nothing
+  await sleep(2500);
+  const quiet = text;
+  assert.doesNotMatch(quiet, /event: history/, 'no history event without a change');
+  // a VS Code copy or a terminal session writes the transcript
+  appendFileSync(file, JSON.stringify({ type: 'user', message: { content: 'typed in VS Code' }, timestamp: new Date().toISOString() }) + '\n');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !text.slice(quiet.length).includes('event: history')) await sleep(50);
+  ctl.abort();
+  await read;
+  const after = text.slice(quiet.length);
+  assert.match(after, /event: history/);
+  assert.match(after, /event: state/, 'the header and tabs get the new state too');
+  const h = await (await get('/api/chat/history?' + q)).json();
+  assert.ok(h.items.some((it) => it.text === 'typed in VS Code'));
 });
 
 test("the chat shows a subagent's report as one folded row, whichever way it arrived", async () => {
@@ -2490,7 +2519,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     mkdirSync(path.join(insPlans, 'done'), { recursive: true });
     writeFileSync(path.join(insPlans, 'a.md'), '# Plan: A\n\n- **Parent**: .plans/b-parent.md\n\n## Goal\n');
     writeFileSync(path.join(insPlans, 'b-parent.md'), '# Demo work\n\n> **Master plan.** No steps.\n\n## Plans\n');
-    writeFileSync(path.join(insPlans, 'done', 'c.md'), '# Plan: C\n');
+    writeFileSync(path.join(insPlans, 'done', '20261120-101500-c.md'), '# Plan: C\n');
     writeFileSync(path.join(insHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
       projects: [{ name: 'insights-demo', client: 'Test', root: insRepo, plansDir: insPlans, launchers: [] }],
     }));
@@ -2521,7 +2550,8 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     // an empty run log: no runs, the plan counts of the registry entry, no local paths
     const empty = await read();
     assert.deepEqual(empty.runs, []);
-    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 } }]);
+    // created: the stamps of the plan file names; prs: [] (the demo repo has no GitHub remote)
+    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
     assert.ok(Number.isInteger(empty.build));
     assert.doesNotMatch(empty.text, /plansDir|"src"/);
     assert.ok(!empty.text.includes(insHome) && !empty.text.includes(box), 'the body has no local path');
@@ -2540,7 +2570,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     assert.equal(full.runs.find((r) => r.slug === 'run-one').cost, 2, 'the last line of the pair');
     assert.ok(full.runs.some((r) => r.project === 'gone-demo'));
     assert.ok(full.build > empty.build, 'a new build');
-    assert.doesNotMatch(full.text, /"src"|"tokens"|"costSource"|"status"/);
+    assert.doesNotMatch(full.text, /"src"|"costSource"|"status"/);
 
     // the cache: a new plan file does not show; a new run-log line clears it
     writeFileSync(path.join(insPlans, 'd.md'), '# Plan: D\n');
@@ -2601,7 +2631,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES };')();
+    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -2665,6 +2695,31 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
   assert.deepEqual(m.insPeriodText(c('2025-12-20', '2026-01-04'), INS_NOW), { label: '20 Dec 2025 – 4 Jan', sub: '' }, 'another year shows its year');
   assert.deepEqual(m.insPeriodText(c('2026-11-03', 'bad'), INS_NOW), { label: 'All time', sub: '' });
   assert.equal(m.insDayStart('2026-03-31', 1), new Date(2026, 3, 1).getTime(), 'the next day crosses the month');
+  // the week presets: a week starts on Monday (INS_NOW is Thursday 26 Nov)
+  assert.deepEqual(span({ days: 'week' }), { from: new Date(2026, 10, 23).getTime(), to: INS_NOW });
+  assert.deepEqual(span({ days: 'lastweek' }), { from: new Date(2026, 10, 16).getTime(), to: new Date(2026, 10, 23).getTime() });
+  assert.deepEqual(m.insPeriodText({ days: 'lastweek' }, INS_NOW), { label: 'Last week', sub: '16 Nov – 22 Nov' });
+  // the ‹ › steps: a week, a month, a year or the own length; a preset period gives its preset; no step past today
+  const sh = (f, dir) => m.insShift({ off: [], ...f }, dir, INS_NOW);
+  assert.deepEqual(sh({ days: 'week' }, -1), { days: 'lastweek' });
+  assert.deepEqual(sh({ days: 'lastweek' }, -1), c('2026-11-09', '2026-11-15'));
+  assert.deepEqual(sh({ days: 'lastweek' }, 1), { days: 'week' });
+  assert.equal(sh({ days: 'week' }, 1), null, 'next week starts after today');
+  assert.deepEqual(sh({ days: 'month' }, -1), { days: 'lastmonth' });
+  assert.deepEqual(sh({ days: 'lastmonth' }, -1), c('2026-09-01', '2026-09-30'));
+  assert.deepEqual(sh(c('2026-09-01', '2026-09-30'), 1), { days: 'lastmonth' }, 'a custom whole month steps by a month');
+  assert.deepEqual(sh({ days: 'year' }, -1), c('2025-01-01', '2025-12-31'));
+  assert.deepEqual(sh(c('2025-01-01', '2025-12-31'), 1), { days: 'year' });
+  assert.deepEqual(sh({ days: 7 }, -1), c('2026-11-13', '2026-11-19'));
+  assert.deepEqual(sh(c('2026-11-13', '2026-11-19'), 1), { days: 7 }, 'the next 7 days are the Last 7 days preset');
+  assert.equal(sh({ days: 7 }, 1), null);
+  assert.deepEqual(sh(c('2026-11-03', '2026-11-14'), 1), c('2026-11-15', '2026-11-26'), 'own length; the last day stops at today');
+  assert.equal(sh({ days: 0 }, -1), null, 'all time has no step');
+  // Today: from 00:00 today to now; ‹ gives yesterday, and › from yesterday gives Today again
+  assert.deepEqual(span({ days: 1 }), { from: new Date(2026, 10, 26).getTime(), to: INS_NOW });
+  assert.deepEqual(sh({ days: 1 }, -1), c('2026-11-25', '2026-11-25'));
+  assert.deepEqual(sh(c('2026-11-25', '2026-11-25'), 1), { days: 1 });
+  assert.equal(sh({ days: 1 }, 1), null);
 
   const rs = [
     insRun({ cost: 3.75, minutes: 30, pr: { number: 7, url: 'https://github.test/o/r/pull/7' } }),
@@ -2686,6 +2741,69 @@ test('the page: insPick, insPrevious and insKpis sum the runs of the period', as
   const none = k(m.insKpis([], null, 0));
   assert.equal(none['Median cost per run'].v, '–');
   assert.equal(none.Spend.v, '$0.00');
+});
+
+test('the page: the Tokens metric sums input, cache and output tokens in the KPIs, the buckets and the projects', async () => {
+  const m = await insMath();
+  const tk = (n) => ({ input: n, cacheWrite: n, cacheRead: 8 * n, output: n });   // 11 × n tokens
+  const rs = [
+    insRun({ slug: 'a', launched: new Date(2026, 10, 24, 9).toISOString(), cost: 2, tokens: tk(100000) }),
+    insRun({ slug: 'b', project: 'demo-web', launched: new Date(2026, 10, 25, 9).toISOString(), cost: 4, tokens: tk(1000000) }),
+    insRun({ slug: 'c', launched: new Date(2026, 10, 25, 10).toISOString(), cost: 1, tokens: null }),
+  ];
+  const k = (tiles) => Object.fromEntries(tiles.map((t) => [t.k, t]));
+  const tok = k(m.insKpis(rs, [insRun({ tokens: tk(1000000) })], 7, 'tokens'));
+  assert.equal(tok.Tokens.v, '12.1M', '1.1M + 11M; a run with no token data counts 0');
+  assert.equal(tok.Tokens.s, '+10% vs the 7 days before');
+  assert.equal(tok['Median tokens per run'].v, '6M', 'the median of 1.1M and 11M');
+  assert.equal(tok['Median tokens per run'].s, '2 with token data');
+  assert.equal(k(m.insKpis(rs, null, 0)).Spend.v, '$7.00', 'the default metric stays dollars');
+  const days = m.insBuckets(rs, 'day', new Date(2026, 10, 24).getTime(), INS_NOW, 'tokens');
+  assert.deepEqual(days.map((d) => d.total), [1100000, 11000000, 0]);
+  assert.deepEqual(days[1].by, { 'demo-web': 11000000, 'demo-api': 0 });
+  const pj = m.insProjects(rs, ['demo-api', 'demo-web'], 'tokens');
+  assert.deepEqual(pj.map((p) => [p.name, p.spend, p.median]), [['demo-web', 11000000, 11000000], ['demo-api', 1100000, 1100000]]);
+  assert.deepEqual([950, 12345, 106300000, 1.2e9, 1000, null].map(m.insTok), ['950', '12.3K', '106.3M', '1.2B', '1K', '–']);
+});
+
+test('the page: the Plans view counts the plans created and the PR flow of the period', async () => {
+  const m = await insMath();
+  const at = (d, h = 10) => new Date(2026, 10, d, h).toISOString();
+  const projects = [
+    { name: 'demo-api', created: ['20261124-090000', '20261125-120000', '20261102-080000', 'bad'], prs: [
+      { state: 'MERGED', createdAt: at(24, 9), closedAt: at(24, 15) },    // opened and merged in the period, 6 h
+      { state: 'OPEN', createdAt: at(25), closedAt: null },
+      { state: 'CLOSED', createdAt: at(10), closedAt: at(25) },           // opened before, closed without merge in the period
+    ] },
+    { name: 'demo-web', created: ['20261126-080000'], prs: [{ state: 'MERGED', createdAt: at(23, 0), closedAt: at(26, 0) }] },   // 72 h
+  ];
+  assert.equal(m.insStampTime('20261124-090000'), new Date(2026, 10, 24, 9).getTime());
+  assert.ok(Number.isNaN(m.insStampTime('bad')));
+  const span = m.insSpan({ days: 7 }, INS_NOW);   // 20–26 Nov
+  const items = m.insPlanItems(projects, { span, off: [] });
+  assert.deepEqual(items.map((i) => i.project), ['demo-api', 'demo-api', 'demo-web'], 'the plan of 2 Nov and the bad stamp are out');
+  assert.equal(m.insPlanItems(projects, { span, off: ['demo-web'] }).length, 2, 'a hidden project is left out');
+  assert.equal(m.insPlanItems(projects, { span: null, off: [] }).length, 4, 'all time');
+  const rows = m.insPrRows(projects, []);
+  const f = m.insPrFlow(rows, span);
+  assert.deepEqual({ ...f, mergeHours: undefined }, { opened: 3, openedMerged: 2, stillOpen: 1, openedClosed: 0, merged: 2, closed: 1, mergeHours: undefined });
+  assert.equal(f.mergeHours, 39, 'the median of 6 h and 72 h');
+  const days = m.insPrBuckets(rows, 'day', new Date(2026, 10, 23).getTime(), INS_NOW);
+  assert.deepEqual(days.map((d) => [d.opened, d.merged, d.closed]), [[1, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 0]]);
+  assert.deepEqual(m.insBuckets(items, 'day', new Date(2026, 10, 24).getTime(), INS_NOW, 'plans').map((d) => d.total), [1, 1, 1]);
+  const k = Object.fromEntries(m.insPlanKpis(items, [{ project: 'demo-api' }], f, 1, 7).map((t) => [t.k, t]));
+  assert.equal(k['Plans created'].v, '3');
+  assert.equal(k['Plans created'].s, '+200% vs the 7 days before');
+  assert.equal(k['PRs opened'].s, '1 of them still open');
+  assert.equal(k['PRs merged'].s, '67% of the closed PRs');
+  assert.equal(k['Closed without merge'].v, '1');
+  assert.equal(k['Median time to merge'].v, '39 h');
+  assert.equal(k['PRs open now'].v, '1');
+  assert.equal(Object.fromEntries(m.insPlanKpis(items, null, f, 1, 0).map((t) => [t.k, t]))['Plans created'].s, 'all time');
+  assert.deepEqual(m.insPlanProjects(['demo-api', 'demo-web'], items, rows, span),
+    [{ name: 'demo-api', plans: 2, opened: 2, merged: 1, closed: 1 }, { name: 'demo-web', plans: 1, opened: 1, merged: 1, closed: 0 }]);
+  assert.deepEqual([null, 0.5, 5, 47.6, 60].map(m.insHours), ['–', '<1 h', '5 h', '48 h', '2.5 d']);
+  assert.equal(m.insCount(2.4), '2');
 });
 
 test('the page: insWeekStart and insBuckets give local days, Monday weeks and months, empty ones too', async () => {
@@ -2768,7 +2886,7 @@ test('the page: the saved filter and the project chips (insFilter, insOff, insTo
   assert.deepEqual(m.insFilter('{"days":"custom","from":"2026-11-01"}'), { days: 30, off: [] }, 'a custom period needs both dates');
   assert.deepEqual(m.insFilter('{"days":"custom","from":"1 Nov","to":"2026-11-20"}'), { days: 30, off: [] });
   for (const v of ['month', 'lastmonth', 'year']) assert.deepEqual(m.insFilter(JSON.stringify({ days: v })), { days: v, off: [] }, v);
-  assert.deepEqual(m.INS_PRESETS.map(([, n]) => n), ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'This year', 'All time']);
+  assert.deepEqual(m.INS_PRESETS.map(([, n]) => n), ['Today', 'Last 7 days', 'Last 30 days', 'This week', 'Last week', 'This month', 'Last month', 'This year', 'All time']);
   const names = ['demo-api', 'demo-web', 'gone-demo'];
   assert.deepEqual(m.insOff(['demo-web', 'removed-demo'], names), ['demo-web'], 'a name that is not a chip is ignored');
   assert.deepEqual(m.insOff(names, names), [], 'every chip off: all turn on');
@@ -3466,6 +3584,13 @@ test('the page: the upgrade chip shows the run state, and only an open PR for th
   assert.ok(!/data-bsupgrade/.test(upgradeChip('acme', sp({ state: 'running' }))), 'a live run has no click');
   const open = upgradeChip('acme', sp(pr()));
   assert.match(open, /href="https:\/\/github\.com\/o\/r\/pull\/41"[^>]*>upgrade PR #41</);
+  // with a chat of the same run, the chip opens that chat (its PR view and the Claude session), not GitHub
+  const up = { slug: 'bootstrap-upgrade-abc', hash: 'abc' };
+  const withChat = upgradeChip('acme', { ...sp(pr()), upgradeChat: up });
+  assert.match(withChat, /data-upchat="acme\/bootstrap-upgrade-abc"[^>]*>upgrade PR #41</);
+  assert.ok(!/href=/.test(withChat), 'no GitHub link when the chat exists');
+  for (const other of [{ ...up, archived: true }, { ...up, hash: 'old' }])
+    assert.match(upgradeChip('acme', { ...sp(pr()), upgradeChat: other }), /href="https:\/\/github\.com\/o\/r\/pull\/41"/, JSON.stringify(other));
   for (const other of [pr({ prState: 'CLOSED' }), pr({ hash: 'old' }), pr({ hash: 'old', prState: 'MERGED' })])
     assert.match(upgradeChip('acme', sp(other)), />bootstrap update ▶</, JSON.stringify(other));
   // merged on GitHub but not pulled yet: no click, a run would fail at the answers check
@@ -3600,11 +3725,12 @@ test('the page: a tab shows a readable title and a status word', () => {
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [pick(/^function tabStatus\(p\) \{[\s\S]*?\n\}$/m), pick(/^const tabTitle = .*$/m)].join('\n');
   const answered = new Set(['acme/b']);
-  const { tabStatus, tabTitle } = new Function('starting', 'notStarted', 'outOf', 'chatAnswered', body + '\nreturn { tabStatus, tabTitle };')(
-    (p) => !!p.starting, (p) => !!p.failedLaunch, (p) => (p.run ? p.run.outcome : null), answered);
+  const { tabStatus, tabTitle } = new Function('starting', 'inLine', 'notStarted', 'outOf', 'chatAnswered', body + '\nreturn { tabStatus, tabTitle };')(
+    (p) => !!p.starting, (p) => !!p.inLine, (p) => !!p.failedLaunch, (p) => (p.run ? p.run.outcome : null), answered);
   const word = (p) => tabStatus({ key: 'acme/a', ...p })[1];
   assert.equal(word({ chatWaits: 1, live: true }), 'asks you', 'a question beats a live run');
   assert.equal(word({ chatting: true }), 'working');
+  assert.equal(word({ inLine: true }), 'working', 'a plan in the launch line counts as working, as a starting one does');
   assert.equal(word({ run: { outcome: 'running' } }), 'working');
   assert.equal(word({ failedLaunch: true }), 'failed');
   assert.equal(word({ run: { outcome: 'needs-you' } }), 'your turn');
@@ -3615,6 +3741,23 @@ test('the page: a tab shows a readable title and a status word', () => {
   assert.equal(word({ kind: 'wt', agent: 'idle' }), 'idle');
   assert.equal(tabTitle({ title: 'Contracts: cancelled D3 state', slug: '20261123-120428-contracts' }), 'Contracts: cancelled D3 state');
   assert.equal(tabTitle({ title: '20261123-120428-contracts', slug: '20261123-120428-contracts' }), 'contracts', 'no title: the slug without its date');
+});
+
+test('the page: the run strip shows starting plans first, then the plans in the launch line by their place', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = [pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const launching = .*$/m)].join('\n');
+  const starting = (p) => p.launch && p.launch.state === 'starting';
+  const inLine = (p) => p.launch && p.launch.state === 'queued';
+  const inPick = [
+    { key: 'demo/one', launch: { state: 'queued', position: 1 } },
+    { key: 'demo/three', launch: { state: 'queued', position: 3 } },
+    { key: 'demo/idle', launch: null },
+    { key: 'demo/two', launch: { state: 'queued', position: 2 } },
+    { key: 'demo/go', launch: { state: 'starting' } },
+  ];
+  const launching = new Function('starting', 'inLine', 'inPick', body + '\nreturn launching;')(starting, inLine, inPick);
+  assert.deepEqual(launching.map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
 });
 
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {

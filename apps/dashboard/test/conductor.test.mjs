@@ -271,6 +271,9 @@ const SCRIPT = path.join(APP, 'server.mjs'), DASH = path.join(APP, 'dash.mjs');
 const DASH_REPO = path.resolve(APP, '..', '..');
 const DASH_RULE = 'Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the most a test waits for a server or a state: a busy machine (several runs of npm test at once) can take
+// more than 15 s; a wait ends as soon as its condition is true, so a passing test does not wait longer
+const WAIT_MS = 60000;
 const TICK = 1000;
 const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer();
@@ -386,7 +389,7 @@ const startServer = async (env) => {
   child.stderr.on('data', (c) => (text += c));
   child.out = () => text;
   servers.push(child);
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     if (child.exitCode != null) throw new Error('server exited: ' + text);
     try { if ((await fetch(`http://127.0.0.1:${env.DASH_PORT}/api/state`)).ok) return child; } catch {}
@@ -401,7 +404,7 @@ const stop = async (child) => {
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
-const until = async (fn, what, ms = 15000) => {
+const until = async (fn, what, ms = WAIT_MS) => {
   const deadline = Date.now() + ms;
   let last;
   while (Date.now() < deadline) {
@@ -669,7 +672,7 @@ test('e2e: 3 failed deliveries pause the conductor until the owner sends a messa
   for (let i = 1; i <= 3; i++) {
     w.mark('fail-next');
     if (i === 1) await w.merge(9);
-    await until(() => w.ask().fails === i, 'failure ' + i, 15000);
+    await until(() => w.ask().fails === i, 'failure ' + i, WAIT_MS);
   }
   assert.equal(w.ask().paused, true);
   assert.equal((await w.cond()).paused, true);
@@ -798,11 +801,11 @@ test('e2e: a throw in the chat start during a delivery counts as a failed delive
     const w = await world('cd-nostart', { h, p });
     await w.on(true);
     await w.merge(9);
-    await until(() => w.ask().fails === 1, 'one failed delivery', 15000);
+    await until(() => w.ask().fails === 1, 'one failed delivery', WAIT_MS);
     const c = await w.cond();
     assert.deepEqual({ queued: c.queued, sending: c.sending }, { queued: 1, sending: 0 });
     assert.match(alone.out(), /conductor cd-nostart: cannot send \(.*EEXIST/);
-    await until(() => w.ask().paused === true, 'the pause after 3 failed deliveries', 15000);
+    await until(() => w.ask().paused === true, 'the pause after 3 failed deliveries', WAIT_MS);
     assert.equal(w.log().length, 0, 'no claude started');
   } finally { await stop(alone); rmSync(path.join(chatsDir, String(p)), { force: true }); }
 });
@@ -850,7 +853,7 @@ test('e2e: the switch off and on during the context refresh: that delivery sends
   // during the 2 s of the answer: off and on (the running delivery holds the group, so no tick clears the queue)
   await w.on(false);
   await w.on(true);
-  await until(() => w.batches(18).length === 1, 'the batch of the next delivery', 15000);
+  await until(() => w.batches(18).length === 1, 'the batch of the next delivery', WAIT_MS);
   // the delivery whose gen changed sent nothing: the batch came after a second refresh
   const log = w.log().slice(n0), at = log.findIndex((x) => x.user && x.user.includes('PR #18'));
   assert.ok(log.slice(0, at).filter((x) => x.control === 'get_context_usage').length >= 2, 'the batch came from a later delivery');
@@ -881,7 +884,7 @@ test('e2e: a claude that ends at start puts the batch back, and the next tick de
   await until(() => w.starts().length === 1, 'the failed start');
   w.mark('exit-at-start', false);
   await until(() => server.out().includes('conductor cd-exit: delivery failed (claude ended)'), 'the log line', 10000);
-  await until(() => w.batches(11).length === 1, 'the delivery after the failed start', 15000);
+  await until(() => w.batches(11).length === 1, 'the delivery after the failed start', WAIT_MS);
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
 });
 
@@ -897,7 +900,7 @@ test('e2e: a fresh session: a notes turn at the limit, then a new session with t
   await sleep(3500);
   await w.merge(12);
   await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn', 10000);
-  await until(() => w.batches(12).length === 1, 'the batch in the new session', 15000);
+  await until(() => w.batches(12).length === 1, 'the batch in the new session', WAIT_MS);
   const batch = w.batches(12)[0];
   assert.match(batch, /^You are the conductor/);
   const last = w.starts().at(-1).start;
@@ -933,7 +936,7 @@ test('e2e: Stop during the notes turn pauses the delivery; it is no failed notes
   // the owner goes on; the context is small again, so the batch goes to the same session
   w.mark('ctx.txt', true, '1000');
   await w.send('go on');
-  await until(() => w.batches(14).length === 1, 'the batch after the owner message', 15000);
+  await until(() => w.batches(14).length === 1, 'the batch after the owner message', WAIT_MS);
   assert.equal(w.ask().current.id, first);
 });
 
@@ -966,7 +969,7 @@ test('e2e: the first measure of a session is taken when it starts, so a session 
   await sleep(3500);
   await w.merge(28);
   await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn', 10000);
-  await until(() => w.batches(28).length === 1, 'the batch in a fresh session', 15000);
+  await until(() => w.batches(28).length === 1, 'the batch in a fresh session', WAIT_MS);
   assert.match(w.batches(28)[0], /^You are the conductor/);
   w.mark('ctx.txt', true, '1000');
 });
@@ -984,8 +987,8 @@ test('e2e: a notes turn that fails twice: the fresh session starts anyway, with 
   await w.merge(27);
   await until(() => w.ask().notesFails === 1, 'the first failed notes turn', 10000);
   w.mark('fail-next');
-  await until(() => w.ask().notesFails === 0 && w.users().filter((u) => u === SAVE_NOTES_TEXT).length === 2, 'the second notes turn and the reset', 15000);
-  await until(() => w.batches(27).length === 1, 'the batch in a fresh session', 15000);
+  await until(() => w.ask().notesFails === 0 && w.users().filter((u) => u === SAVE_NOTES_TEXT).length === 2, 'the second notes turn and the reset', WAIT_MS);
+  await until(() => w.batches(27).length === 1, 'the batch in a fresh session', WAIT_MS);
   assert.match(w.batches(27)[0], /^You are the conductor/);
   assert.ok(!w.starts().at(-1).start.includes('--resume'), 'a new session');
   assert.equal(server.out().split('conductor cd-notesfail: the notes turn failed twice').length - 1, 1);
@@ -1187,7 +1190,7 @@ test('e2e: a restart with a carried batch: the relay comes back, the batch goes 
   await until(async () => { const c = await w.chat(); return c.live && c.busy; }, 'the reconnected busy chat');
   await until(async () => { const c = await w.cond(); return c.queued === 1 && c.sending === 0; }, 'the batch back in the queue');
   w.mark('hold', false);
-  await until(() => w.batches(23).length === 2, 'the second send', 15000);
+  await until(() => w.batches(23).length === 2, 'the second send', WAIT_MS);
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
 });
 
@@ -1203,7 +1206,7 @@ test('e2e: a restart with no relay: the batch goes back and is sent in a resumed
   for (const s of relaySocks(home, port, w.g)) await killRelay(s);
   w.mark('hold', false);
   server = await startServer(envFor(home, port));
-  await until(() => w.batches(24).length === 2, 'the second send', 15000);
+  await until(() => w.batches(24).length === 2, 'the second send', WAIT_MS);
   const last = w.starts().at(-1).start;
   assert.equal(last[last.indexOf('--resume') + 1], 'ses-1');
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');

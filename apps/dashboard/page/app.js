@@ -177,6 +177,25 @@ document.addEventListener('click', (e) => {
   byId('seldlgbody').textContent = chip.dataset.seltext;
   D.showModal();
 });
+// A click on the file name in the detail head copies it. The name stays; a small
+// tooltip above it says the result for 2 s, and a live region tells screen readers.
+// A drag-select keeps the normal browser selection and copies nothing.
+let fnameTipT = 0;
+document.addEventListener('click', async (e) => {
+  const h = e.target.closest && e.target.closest('#detail h2.fname');
+  if (!h || selectionIn(h)) return;
+  const ok = await copyText(h.textContent);
+  h.dataset.tip = ok ? 'Copied!' : 'Copy failed';
+  let live = byId('copylive');
+  if (!live) {
+    live = document.createElement('span');
+    live.id = 'copylive'; live.className = 'srOnly'; live.setAttribute('aria-live', 'polite');
+    document.body.appendChild(live);
+  }
+  live.textContent = h.dataset.tip;
+  clearTimeout(fnameTipT);
+  fnameTipT = setTimeout(() => { delete h.dataset.tip; live.textContent = ''; }, 2000);
+});
 byId('seldlgx').addEventListener('click', () => byId('seldlg').close());
 byId('seldlg').addEventListener('click', (e) => { if (e.target.id === 'seldlg') e.currentTarget.close(); });
 byId('seldlgcopy').addEventListener('click', async (e) => {
@@ -354,8 +373,11 @@ function mdLive(src) {
 // --- rendering ---
 const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
+// in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
+const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
+const lineWhy = (p) => (p.launch && p.launch.reason) || 'starts at the next check';
 const dotClass = (p) => p.live ? 'live'
-  : starting(p) ? 'warn' : notStarted(p) ? 'bad'
+  : starting(p) || inLine(p) ? 'warn' : notStarted(p) ? 'bad'
   : !p.run ? '' : OUT_CLASS[outOf(p)];
 
 // chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
@@ -375,6 +397,7 @@ const autoChips = (p) => {
   let c = chatChip(p);
   if (p.live) c += '<span class="chip live">● running</span>';
   else if (starting(p)) c += '<span class="chip warn">⏳ starting…</span>';
+  else if (inLine(p)) c += '<span class="chip warn" title="' + escA(lineWhy(p)) + '">🚦 in line #' + esc(String(p.launch.position || '?')) + '</span>';
   else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
   else if (p.run) c += '<span class="chip ' + OUT_CLASS[outOf(p)] +
     '">' + esc(String(p.run.status || outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
@@ -558,7 +581,7 @@ let lastItemClick = {};
 const itemHtml = (p, withProject, row = ROW0) => `
     <div class="item ${selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${selected === p.key ? ' aria-current="true"' : ''}>${treeGuides(row)}
       <input type="checkbox" aria-label="queue this plan" data-check="${p.key}" ${picked.has(p.key) ? 'checked' : ''}
-             ${p.live || starting(p) || p.worktree || p.archived ? 'disabled' : ''}>
+             ${p.live || starting(p) || inLine(p) || p.worktree || p.archived ? 'disabled' : ''}>
       <div class="t">
         <div class="name">${p.pr ? prNumChip(p.pr) : ''}${selected === p.key ? openMark : ''}${withProject ? projPill(p.project) : ''}${p.file}</div>
         <div class="chiprow">
@@ -660,7 +683,9 @@ function renderList() {
   const live = inPick.filter((p) => p.live);
   const inflight = inPick.filter(isInflight);
   const ready = inPick.filter(isReady);
-  const launching = inPick.filter(starting);
+  // starting plans first, then the plans in the launch line by their place in it
+  const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
+  const launching = inPick.filter((p) => starting(p) || inLine(p)).sort((a, b) => linePos(a) - linePos(b));
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -710,7 +735,7 @@ function renderList() {
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p) : 'setting up…', ''));
   sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'), uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
@@ -1095,6 +1120,7 @@ async function renderDetail(loadPlan) {
   };
   const stt = p.live ? 'live'
     : starting(p) ? 'starting'
+    : inLine(p) ? 'inline'
     : p.run ? (outOf(p) === 'needs-you' ? 'review' : 'stuck')
     : 'fresh';
   const rep = () => openLog(p.key, 'report');
@@ -1115,6 +1141,9 @@ async function renderDetail(loadPlan) {
     btn(VSC_OPEN, vsc, null, moreWrap);
   } else if (stt === 'starting') {
     btn('⏳ Starting… setting up the worktree', () => {}).disabled = true;
+  } else if (stt === 'inline') {
+    btn('🚦 In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p), () => {}).disabled = true;
+    btn('✕ Remove from line', () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
   } else if (p.archived) {
     btn('↩ Unarchive plan', () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
     btn(VSC_OPEN, vsc, null, moreWrap);
@@ -1131,10 +1160,10 @@ async function renderDetail(loadPlan) {
       btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
       btn(VSC_OPEN, vsc, null, moreWrap);
       btn('🗑 Clean up run', clean, 'danger', moreWrap);
-    } else { // fresh: launch this one now, or queue it with others via the checkbox
+    } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
       if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
       else {
-        btn('▶ Launch now', () => {
+        btn('▶ Launch', () => {
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
@@ -1550,6 +1579,8 @@ function chatBind(p) {
   chatLoad('init');
   chatMetaLoad(p);
   c.es = new EventSource('/api/chat/events?' + chatQs(p));
+  // after a reconnect (sleep, dashboard restart) the events of the gap are lost: load the end of the log again
+  c.es.addEventListener('open', () => { if (c.opened && ch === c) chatLoad('new'); c.opened = true; });
   c.es.addEventListener('state', (e) => { if (ch === c) { chatState(JSON.parse(e.data)); localSoon(); } });
   c.es.addEventListener('history', () => { if (ch === c) { chatLoad('new'); localSoon(); } });
   c.es.addEventListener('delta', (e) => {
@@ -1612,6 +1643,8 @@ function paintIdle() {
   E.setAttribute('aria-label', E.title);
 }
 setInterval(paintIdle, 30000);
+// a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
 // "Fix conflicts" in the chat row: shown when the PR's base has commits the PR lacks, or GitHub
 // reports conflicts. It sends /merge-parent <base>: merge the base in, fix, check, push.
 function paintSync() {
@@ -3932,9 +3965,16 @@ function upgradeStripOf(sp) {
 function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'running')
     return '<span class="chip warn" title="the upgrade runs in a worktree (step ' + escA(run.step || '') + ')">upgrading…</span>';
-  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED' && run.prState !== 'MERGED')
+  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED' && run.prState !== 'MERGED') {
+    // the run's chat shows the PR (body, Files tab) beside its Claude session: the chip opens it there;
+    // with no chat for this run, the chip opens the PR on GitHub
+    const up = sp.upgradeChat;
+    if (up && !up.archived && up.hash === run.hash)
+      return '<span class="chip warn x" data-upchat="' + escA(project + '/' + up.slug) + '" title="open the upgrade: its PR and the chat with its Claude session">upgrade PR #' +
+        esc(String(run.pr.number)) + '</span>';
     return '<a class="chip warn x" data-bspr="1" href="' + escA(run.pr.url) + '" target="_blank" rel="noopener" title="open the draft PR of the upgrade">upgrade PR #' +
       esc(String(run.pr.number)) + '</a>';
+  }
   // merged on GitHub, not pulled yet: a new run would fail ("push or pull .claude/bootstrap.json first")
   if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
     return '<span class="chip warn" title="upgrade PR #' + escA(String(run.pr.number)) +
@@ -4008,15 +4048,29 @@ async function openSettings() {
   byId('logtitle').textContent = '⚙ settings — projects';
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const reg = await (await fetch('/api/registry')).json();
+  const [reg, gi] = await Promise.all([
+    fetch('/api/registry').then((r) => r.json()),
+    // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
+    fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
   const savedRows = JSON.stringify(rows);
-  settingsDirty = () => JSON.stringify(rows) !== savedRows;
+  // kept outside render(), which runs again on edits
+  let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
+  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved;
+  const gateHint = () => !gi ? 'The launch gate cannot be read now.'
+    : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
+    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
+      ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
   const render = () => {
     let h = '<div class="setup">';
     h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
       'changes appear in the list within seconds.</p>';
+    if (gi) h += '<div class="pcard"><div class="pcard-body">' +
+      '<span class="flabel">Runs at the same time (all projects)</span>' +
+      '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
+      '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
       'that project\u2019s plans through it (⚡ the script\u2019s own modes, worktrees, reports) — nothing to ' +
@@ -4090,7 +4144,14 @@ async function openSettings() {
     });
     byId('logbody').querySelectorAll('[data-lset]').forEach((el) =>
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
+    const gm = byId('gateMax');
+    if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
     byId('saveReg').addEventListener('click', async () => {
+      if (gi && gateMax !== gateSaved) {
+        const g = await post('/api/launch-gate', { maxRuns: gateMax });
+        if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
+        gateSaved = gateMax;
+      }
       const r = await post('/api/registry', { projects: rows });
       if (r.ok) { closeLog(); refresh(); }
     });
@@ -5117,7 +5178,7 @@ function tabStatus(p) {
   if (p.chatWaits) return ['bad', 'asks you'];
   if (p.kind === 'wt') return p.agent === 'working' ? ['live', 'working'] : ['', 'idle'];
   if (p.kind === 'upgrade') return p.chatting ? ['live', 'working'] : ['', 'idle'];
-  if (p.chatting || p.live || starting(p) || outOf(p) === 'running') return ['live', 'working'];
+  if (p.chatting || p.live || starting(p) || inLine(p) || outOf(p) === 'running') return ['live', 'working'];
   if (notStarted(p) || outOf(p) === 'failed') return ['bad', 'failed'];
   if (outOf(p) === 'needs-you') return ['ok', 'your turn'];
   if (chatAnswered.has(p.key)) return ['ok', 'answered'];
@@ -5455,14 +5516,17 @@ function insDayText(t) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 /** The period presets of the period button, in menu order: [days value, name]. 'custom' is the range picked in the calendar. */
-const INS_PRESETS = [[7, 'Last 7 days'], [30, 'Last 30 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], [0, 'All time']];
+const INS_PRESETS = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], ['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], [0, 'All time']];
 /**
  * Gives the period { from, to } in ms of the filter `f`, or null for all time (days 0, or a custom period with a bad date).
- * days 7 or 30: the last days to `now`, today included, from local 00:00 of the first day. 'month', 'year': from local 00:00 of the first day to `now`. 'lastmonth': the whole
- * month before. 'custom': local 00:00 of `f.from` to the end of the day `f.to`; a reversed pair is swapped.
+ * days 1, 7 or 30: the last days to `now`, today included, from local 00:00 of the first day. 'week', 'month', 'year': from local 00:00 of the first day (a week starts on
+ * Monday) to `now`. 'lastweek', 'lastmonth': the whole week or month before. 'custom': local 00:00 of `f.from` to the end of the day `f.to`; a reversed pair is swapped.
  */
 function insSpan(f, now) {
   const d = new Date(now), y = d.getFullYear(), mo = d.getMonth();
+  const mon = d.getDate() - (d.getDay() + 6) % 7;   // the day of the month of this Monday
+  if (f.days === 'week') return { from: new Date(y, mo, mon).getTime(), to: now };
+  if (f.days === 'lastweek') return { from: new Date(y, mo, mon - 7).getTime(), to: new Date(y, mo, mon).getTime() };
   if (f.days === 'month') return { from: new Date(y, mo, 1).getTime(), to: now };
   if (f.days === 'lastmonth') return { from: new Date(y, mo - 1, 1).getTime(), to: new Date(y, mo, 1).getTime() };
   if (f.days === 'year') return { from: new Date(y, 0, 1).getTime(), to: now };
@@ -5484,6 +5548,35 @@ function insPeriodText(f, now) {
   if (preset) return { label: preset[1], sub: days };
   return { label: days || 'All time', sub: '' };
 }
+/**
+ * Gives the period one step before (dir -1) or after (dir 1) the filter `f`, or null when there is none (all time, or a step that starts after today).
+ * A week preset steps by a Monday-to-Sunday week, a month preset (or a custom whole month) by a month, 'year' (or a custom whole year) by a year,
+ * any other period by its own length in days. The last day stops at today. A result that is a preset period gives that preset, else { days: 'custom', from, to }.
+ */
+function insShift(f, dir, now) {
+  const span = insSpan(f, now);
+  if (!span) return null;
+  const today = insDayText(now), a = new Date(span.from), last = new Date(insDayStart(insDayText(Math.min(span.to, now) - 1)));
+  const y = a.getFullYear(), mo = a.getMonth(), da = a.getDate();
+  const endOfMonth = new Date(last.getFullYear(), last.getMonth() + 1, 0).getDate();
+  const wholeMonth = da === 1 && last.getFullYear() === y && last.getMonth() === mo && (last.getDate() === endOfMonth || insDayText(last) === today);
+  const wholeYear = da === 1 && mo === 0 && last.getFullYear() === y && ((last.getMonth() === 11 && last.getDate() === 31) || insDayText(last) === today);
+  let from, to;
+  if (f.days === 'week' || f.days === 'lastweek') { from = new Date(y, mo, da + 7 * dir); to = new Date(y, mo, da + 7 * dir + 6); }
+  else if (f.days === 'year' || (f.days === 'custom' && wholeYear)) { from = new Date(y + dir, 0, 1); to = new Date(y + dir, 11, 31); }
+  else if (f.days === 'month' || f.days === 'lastmonth' || (f.days === 'custom' && wholeMonth)) { from = new Date(y, mo + dir, 1); to = new Date(y, mo + dir + 1, 0); }
+  else {
+    const n = Math.round((last.getTime() - span.from) / INS_DAY) + 1;
+    from = new Date(y, mo, da + n * dir); to = new Date(y, mo, da + n * dir + n - 1);
+  }
+  const ft = insDayText(from.getTime()), tt = insDayText(to.getTime()) > today ? today : insDayText(to.getTime());
+  if (ft > today) return null;
+  const preset = INS_PRESETS.find(([v]) => v && (() => {
+    const s = insSpan({ days: v }, now);
+    return insDayText(s.from) === ft && insDayText(Math.min(s.to, now) - 1) === tt;
+  })());
+  return preset ? { days: preset[0] } : { days: 'custom', from: ft, to: tt };
+}
 /** Gives the whole days of a period (the length that the KPI sub lines name), or 0 for all time. */
 const insSpanDays = (span) => (span ? Math.round((span.to - span.from) / INS_DAY) : 0);
 /** Gives the runs of the period `span` (null is all time) whose project is not in `off`. */
@@ -5503,30 +5596,39 @@ function insMedian(values) {
   const m = v.length >> 1;
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
-const insSum = (rs) => rs.reduce((s, r) => s + (r.cost || 0), 0);
+/** Gives the token count of a run: input, cache write, cache read and output together, or null when the run has no token data. */
+const insTokens = (r) => (r.tokens ? (r.tokens.input || 0) + (r.tokens.cacheWrite || 0) + (r.tokens.cacheRead || 0) + (r.tokens.output || 0) : null);
+/** Gives the value of an entry in the metric 'usd' (the cost of a run), 'tokens' (insTokens) or 'plans' (1: one plan item of insPlanItems); null when there is no data. */
+const insVal = (r, metric) => (metric === 'plans' ? 1 : metric === 'tokens' ? insTokens(r) : r.cost ?? null);
+/** Gives a whole-number text, or '–' for null. */
+const insCount = (v) => (v == null ? '–' : String(Math.round(v)));
+/** Gives the number text of the metric: insTok for 'tokens', insCount for 'plans', else insUsd. */
+const insFmt = (metric) => (metric === 'tokens' ? insTok : metric === 'plans' ? insCount : insUsd);
+const insSum = (rs, metric = 'usd') => rs.reduce((s, r) => s + (insVal(r, metric) || 0), 0);
 const insPct = (n, d) => (d ? Math.round((n / d) * 100) + '% of the runs' : '');
-/** Gives the KPI tiles [{ k, v, s }] of the runs `rs`, with `prev` (the period before, or null) for the Spend and Runs sub lines. */
-function insKpis(rs, prev, days) {
-  const spend = insSum(rs);
+/** Gives the KPI tiles [{ k, v, s }] of the runs `rs` in the metric 'usd' or 'tokens', with `prev` (the period before, or null) for the Spend and Runs sub lines. */
+function insKpis(rs, prev, days, metric = 'usd') {
+  const fmt = insFmt(metric), tok = metric === 'tokens';
+  const spend = insSum(rs, metric);
   let spendSub = 'all time', runsSub = 'all time';
   if (prev) {
     const before = 'the ' + days + ' days before';
     if (!prev.length) spendSub = runsSub = 'no earlier period';
     else {
-      const p = insSum(prev);
-      spendSub = p ? (spend >= p ? '+' : '-') + Math.abs(Math.round(((spend - p) / p) * 100)) + '% vs ' + before : insUsd(0) + ' ' + before;
+      const p = insSum(prev, metric);
+      spendSub = p ? (spend >= p ? '+' : '-') + Math.abs(Math.round(((spend - p) / p) * 100)) + '% vs ' + before : fmt(0) + ' ' + before;
       runsSub = prev.length + ' ' + before;
     }
   }
-  const costs = rs.map((r) => r.cost), mins = rs.map((r) => r.minutes);
+  const costs = rs.map((r) => insVal(r, metric)), mins = rs.map((r) => r.minutes);
   const withCost = costs.filter((c) => c != null).length, withMin = mins.filter((m) => m != null).length;
   const mc = insMedian(costs), mm = insMedian(mins);
   const prs = rs.filter((r) => r.pr).length, failed = rs.filter((r) => r.outcome === 'failed').length;
   const open = rs.filter((r) => r.outcome === 'running').length;
   return [
-    { k: 'Spend', v: insUsd(spend), s: spendSub },
+    { k: tok ? 'Tokens' : 'Spend', v: fmt(spend), s: spendSub },
     { k: 'Runs', v: String(rs.length), s: runsSub },
-    { k: 'Median cost per run', v: mc == null ? '–' : insUsd(mc), s: withCost + ' with cost data' },
+    { k: tok ? 'Median tokens per run' : 'Median cost per run', v: mc == null ? '–' : fmt(mc), s: withCost + (tok ? ' with token data' : ' with cost data') },
     { k: 'Median run time', v: mm == null ? '–' : insMin(mm), s: withMin + ' with time data' },
     { k: 'Draft PRs opened', v: String(prs), s: insPct(prs, rs.length) },
     { k: 'Failed runs', v: String(failed), s: [insPct(failed, rs.length), open ? open + ' ended without a result' : ''].filter(Boolean).join(' · ') },
@@ -5548,10 +5650,10 @@ function insStep(t, unit, add = 0) {
 /** Gives the chart step of a period of `days` whole days: a day up to 31, a week up to 183, else a month (the bars stay between about 7 and 31). */
 const insUnit = (days) => (days <= 31 ? 'day' : days <= 183 ? 'week' : 'month');
 /**
- * Gives one entry per day, week or month [{ start, by: { project: cost }, total, runs }], empty ones too, from the step of `from`
+ * Gives one entry per day, week or month [{ start, by: { project: value }, total, runs }] (value: the cost, or the tokens for metric 'tokens'), empty ones too, from the step of `from`
  * (null: of the first run) to the step of `end`. No run and no `from` gives [].
  */
-function insBuckets(rs, unit, from, end) {
+function insBuckets(rs, unit, from, end, metric = 'usd') {
   const ts = rs.map(insDate).filter((t) => !Number.isNaN(t));
   if (from == null) { if (!ts.length) return []; from = Math.min(...ts); }
   const out = [], at = new Map(), last = insStep(end, unit);
@@ -5562,8 +5664,9 @@ function insBuckets(rs, unit, from, end) {
   for (const r of rs) {
     const e = at.get(insStep(insDate(r), unit));
     if (!e) continue;
-    e.by[r.project] = (e.by[r.project] || 0) + (r.cost || 0);
-    e.total += r.cost || 0;
+    const v = insVal(r, metric) || 0;
+    e.by[r.project] = (e.by[r.project] || 0) + v;
+    e.total += v;
     e.runs++;
   }
   return out;
@@ -5578,11 +5681,11 @@ function insPhases(rs) {
   const total = Object.values(sum).reduce((a, b) => a + b, 0);
   return Object.entries(sum).map(([name, cost]) => ({ name, cost, share: total ? cost / total : 0 })).sort((a, b) => b.cost - a.cost);
 }
-/** Gives one row per project name [{ name, runs, spend, median, prs, failed }] of the runs `rs`, largest spend first. */
-function insProjects(rs, names) {
+/** Gives one row per project name [{ name, runs, spend, median, prs, failed }] of the runs `rs`, largest spend first; spend and median are in the metric 'usd' or 'tokens'. */
+function insProjects(rs, names, metric = 'usd') {
   return names.map((name) => {
     const own = rs.filter((r) => r.project === name);
-    return { name, runs: own.length, spend: insSum(own), median: insMedian(own.map((r) => r.cost)),
+    return { name, runs: own.length, spend: insSum(own, metric), median: insMedian(own.map((r) => insVal(r, metric))),
       prs: own.filter((r) => r.pr).length, failed: own.filter((r) => r.outcome === 'failed').length };
   }).sort((a, b) => b.spend - a.spend);
 }
@@ -5597,6 +5700,13 @@ function insFunnel(projects, runs, off) {
 function insUsd(v) {
   if (v == null) return '–';
   return Math.abs(v) < 10 ? '$' + v.toFixed(2) : '$' + Math.round(v).toLocaleString('en-US');
+}
+/** Gives a token count text: "950", "12.3K", "106.3M" or "1.2B". */
+function insTok(v) {
+  if (v == null) return '–';
+  const a = Math.abs(v);
+  for (const [n, u] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (a >= n) return (v / n).toFixed(1).replace(/\.0$/, '') + u;
+  return String(Math.round(v));
 }
 /** Gives a minutes text: "<1 min", "21 min" or "1 h 15 min" (the whole minutes are rounded before the hours split). */
 function insMin(m) {
@@ -5649,6 +5759,85 @@ function insFreeHue(used, k) {
   const list = free.length ? free : INS_EXTRA_HUES;
   return list[k % list.length];
 }
+/** Gives local ms of a plan file stamp 'YYYYMMDD-HHMMSS', or NaN for another text. */
+function insStampTime(s) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(s || '');
+  return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : NaN;
+}
+/** Tells if the time `t` is in the period `span` (null: all time); NaN is never in it. The same rule as insPick: after `from`, up to `to`. */
+const insIn = (t, span) => !Number.isNaN(t) && (!span || (t > span.from && t <= span.to));
+/** Gives one item { project, launched } per plan created in the period `span` (null: all time) of the projects not in `off`; insBuckets counts them with the metric 'plans'. */
+function insPlanItems(projects, { span, off }) {
+  const out = [];
+  for (const p of projects) if (!off.includes(p.name)) for (const st of p.created || []) {
+    const t = insStampTime(st);
+    if (insIn(t, span)) out.push({ project: p.name, launched: new Date(t).toISOString() });
+  }
+  return out;
+}
+/** Gives the PR rows [{ project, state, open, close }] of the projects not in `off`: open and close in ms (close is NaN while the PR is open). */
+function insPrRows(projects, off) {
+  const out = [];
+  for (const p of projects) if (!off.includes(p.name)) for (const r of p.prs || [])
+    out.push({ project: p.name, state: r.state, open: Date.parse(r.createdAt), close: Date.parse(r.closedAt) });
+  return out;
+}
+/**
+ * Gives the PR flow of the period `span` (null: all time). opened: the PRs created in it, and of those openedMerged, stillOpen and openedClosed
+ * (their state now). merged and closed: the PRs closed in it, with and without a merge. mergeHours: the median hours from open to merge of `merged`, or null.
+ */
+function insPrFlow(rows, span) {
+  const opened = rows.filter((r) => insIn(r.open, span)), shut = rows.filter((r) => insIn(r.close, span));
+  const merged = shut.filter((r) => r.state === 'MERGED');
+  return { opened: opened.length, openedMerged: opened.filter((r) => r.state === 'MERGED').length,
+    stillOpen: opened.filter((r) => r.state === 'OPEN').length, openedClosed: opened.filter((r) => r.state === 'CLOSED').length,
+    merged: merged.length, closed: shut.length - merged.length, mergeHours: insMedian(merged.map((r) => (r.close - r.open) / 36e5)) };
+}
+/** Gives one entry per day, week or month [{ start, opened, merged, closed }] from the step of `from` to the step of `end`: a PR counts as opened in the step of its open time, as merged or closed in the step of its close time. */
+function insPrBuckets(rows, unit, from, end) {
+  const out = [], at = new Map(), last = insStep(end, unit);
+  for (let s = insStep(from, unit); s <= last; s = insStep(s, unit, 1)) {
+    const e = { start: s, opened: 0, merged: 0, closed: 0 };
+    out.push(e); at.set(s, e);
+  }
+  for (const r of rows) {
+    const o = Number.isNaN(r.open) ? null : at.get(insStep(r.open, unit));
+    if (o) o.opened++;
+    const c = Number.isNaN(r.close) ? null : at.get(insStep(r.close, unit));
+    if (c) c[r.state === 'MERGED' ? 'merged' : 'closed']++;
+  }
+  return out;
+}
+/** Gives an hours text: "<1 h", "5 h" (under 48 hours) or "2.5 d"; null gives '–'. */
+function insHours(h) {
+  if (h == null) return '–';
+  if (h < 1) return '<1 h';
+  return h < 48 ? Math.round(h) + ' h' : (h / 24).toFixed(1).replace(/\.0$/, '') + ' d';
+}
+/** Gives the KPI tiles [{ k, v, s }] of the Plans view: the plans of the period, `prevPlans` (the period before, or null: all time), the PR flow `f`, the PRs open now and the days of the period. */
+function insPlanKpis(plans, prevPlans, f, openNow, days) {
+  let sub = 'all time';
+  if (prevPlans) {
+    const p = prevPlans.length, before = 'the ' + days + ' days before';
+    sub = p ? (plans.length >= p ? '+' : '-') + Math.abs(Math.round(((plans.length - p) / p) * 100)) + '% vs ' + before : '0 ' + before;
+  }
+  const ended = f.merged + f.closed;
+  return [
+    { k: 'Plans created', v: String(plans.length), s: sub },
+    { k: 'PRs opened', v: String(f.opened), s: f.opened ? f.stillOpen + ' of them still open' : '' },
+    { k: 'PRs merged', v: String(f.merged), s: ended ? Math.round((f.merged / ended) * 100) + '% of the closed PRs' : '' },
+    { k: 'Closed without merge', v: String(f.closed), s: ended ? Math.round((f.closed / ended) * 100) + '% of the closed PRs' : '' },
+    { k: 'Median time to merge', v: insHours(f.mergeHours), s: f.merged ? 'from open to merge' : '' },
+    { k: 'PRs open now', v: String(openNow), s: 'all periods' },
+  ];
+}
+/** Gives one row per project name [{ name, plans, opened, merged, closed }] of the Plans view, most plans first. */
+function insPlanProjects(names, plans, rows, span) {
+  return names.map((name) => {
+    const f = insPrFlow(rows.filter((r) => r.project === name), span);
+    return { name, plans: plans.filter((p) => p.project === name).length, opened: f.opened, merged: f.merged, closed: f.closed };
+  }).sort((a, b) => b.plans - a.plans || b.opened - a.opened);
+}
 // --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
@@ -5684,8 +5873,8 @@ const slugDate = (slug) => { const m = /^(\d{4})(\d{2})(\d{2})-/.exec(slug); ret
 const doneAt = (p) => (p.pr && p.pr.mergedAt && Date.parse(p.pr.mergedAt)) || (slugDate(p.slug) || 0).valueOf();
 // first match wins: a merged plan is done even if its old run report still says "waiting on you"
 const boardCol = (p) => p.archived || (p.pr && p.pr.state === 'MERGED') ? 'done'
-  : p.status === 'proposed' && !p.live && !starting(p) && !p.run ? 'proposed'
-  : p.live || starting(p) || outOf(p) === 'running' ? 'running'
+  : p.status === 'proposed' && !p.live && !starting(p) && !inLine(p) && !p.run ? 'proposed'
+  : p.live || starting(p) || inLine(p) || outOf(p) === 'running' ? 'running'
   : notStarted(p) || outOf(p) === 'failed' ? 'failed'
   : outOf(p) === 'needs-you' || p.chatWaits ? 'needs'
   : !NOT_READY.has(p.status) && (p.status === 'ready' || p.validations) ? 'ready' : 'backlog';
@@ -5748,7 +5937,7 @@ function openFromBoard(key) {
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
 }
 const boardCard = (p, col) => {
-  const noQueue = p.live || starting(p) || p.worktree;
+  const noQueue = p.live || starting(p) || inLine(p) || p.worktree;
   const own = STATUSES.includes(p.status) && p.status !== 'ready' ? '<span class="chip st">' + esc(p.status) + '</span>' : '';
   const unval = (col === 'backlog' || col === 'ready') && !p.validations ? '<span class="chip" title="No validation round in .validations yet">not validated</span>' : '';
   const d = slugDate(p.slug);
@@ -6907,6 +7096,10 @@ let insLookDrawn = null;   // the projLook() key of the last drawing with data; 
 let insF = { days: 30, off: [] };
 try { insF = insFilter(localStorage.getItem('dash-insights')); } catch {}
 const saveInsF = () => { try { localStorage.setItem('dash-insights', JSON.stringify(insF)); } catch {} };
+// the view of Insights: 'usd' (the cost), 'tokens' or 'plans' (plans created and the PR flow); saved apart from the filter
+let insMetric = 'usd';
+const INS_METRICS = [['usd', '$'], ['tokens', 'Tokens'], ['plans', 'Plans']];
+try { const v = localStorage.getItem('dash-insights-metric'); if (INS_METRICS.some(([k]) => k === v)) insMetric = v; } catch {}
 /**
  * Loads GET /api/insights and draws it. An answer of an older request is dropped; an answer while Insights does not show is kept, not drawn.
  * A failed load shows its error only while no data came yet: a failed 60-second reload keeps the numbers on the page.
@@ -6956,23 +7149,25 @@ const insStepName = (t, unit, now) => unit !== 'month' ? insDay(t)
 // Spend per day, week or month: stacked bars (one colour per project) or the same numbers as a table
 function insWeekPanel(weeks, shown, look, unit = 'week') {
   if (!weeks.length) return insEmpty;
+  const fmt = insFmt(insMetric);   // the numbers follow the $ / Tokens switch
   const now = Date.now(), name = (t) => insStepName(t, unit, now), Unit = unit[0].toUpperCase() + unit.slice(1);
   if (insTable) {
-    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>Runs</th>' +
+    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insMetric === 'plans' ? 'Plans' : 'Runs') + '</th>' +
       shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
       weeks.map((w) => '<tr><td>' + esc(name(w.start)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
-        shown.map((n) => '<td>' + esc(insUsd(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(insUsd(w.total)) + '</b></td></tr>').join('') +
+        shown.map((n) => '<td>' + esc(fmt(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(fmt(w.total)) + '</b></td></tr>').join('') +
       '</table></div>';
   }
-  const W = 640, H = 190, L = 44, B = 22, T = 8, top = Math.max(...weeks.map((w) => w.total), 0), max = top || 0.01;
+  const W = 640, H = 190, L = 44, B = 22, T = 8, top = Math.max(...weeks.map((w) => w.total), 0);
+  const max = insMetric === 'plans' ? Math.max(2, Math.ceil(top / 2) * 2) : top || 0.01;   // counts: whole numbers on the axis
   const bw = (W - L) / weeks.length, gap = Math.min(6, bw * 0.25), y = (v) => H - B - (v / max) * (H - B - T);
   const every = Math.ceil(weeks.length / 8);
   let svg = '';
-  // no spend at all (every cost null or 0): only the $0.00 line, not a made-up $0.01 scale
+  // no spend at all (every value null or 0): only the 0 line, not a made-up $0.01 scale
   for (const f of top ? [0, 0.5, 1] : [0]) {
     const yy = y(max * f).toFixed(1);
     svg += '<line class="insgl" x1="' + L + '" x2="' + W + '" y1="' + yy + '" y2="' + yy + '"/>' +
-      '<text class="insax" x="' + (L - 6) + '" y="' + yy + '" text-anchor="end" dominant-baseline="middle">' + esc(insUsd(max * f)) + '</text>';
+      '<text class="insax" x="' + (L - 6) + '" y="' + yy + '" text-anchor="end" dominant-baseline="middle">' + esc(fmt(max * f)) + '</text>';
   }
   weeks.forEach((w, i) => {
     const x = L + i * bw + gap / 2, bwid = Math.max(1, bw - gap);
@@ -6985,13 +7180,14 @@ function insWeekPanel(weeks, shown, look, unit = 'week') {
         '" width="' + bwid.toFixed(1) + '" height="' + Math.max(0, y0 - y1).toFixed(1) + '"/>';
       acc += v;
     }
-    const tip = [(unit === 'week' ? 'Week of ' : '') + name(w.start), w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + insUsd(w.total),
-      ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + insUsd(w.by[n]))].join('\n');
+    const tip = [(unit === 'week' ? 'Week of ' : '') + name(w.start), insMetric === 'plans' ? w.total + (w.total === 1 ? ' plan' : ' plans')
+      : w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + fmt(w.total),
+      ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + fmt(w.by[n]))].join('\n');
     svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (L + i * bw).toFixed(1) + '" y="0" width="' +
       bw.toFixed(1) + '" height="' + (H - B) + '"/>' + segs + '</g>';
     if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(name(w.start)) + '</text>';
   });
-  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Spend per ' + unit + '">' + svg + '</svg>';
+  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + insChartName() + ' per ' + unit + '">' + svg + '</svg>';
 }
 // Cost by phase: one horizontal bar per phase, with its cost and share
 function insPhasePanel(ph) {
@@ -7004,10 +7200,52 @@ function insPhasePanel(ph) {
 // Projects: one row per project that is on
 function insProjPanel(rows, look) {
   if (!rows.some((r) => r.runs)) return insEmpty;
-  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Runs</th><th>Spend</th><th>Median / run</th><th>PRs</th><th>Failed</th></tr>' +
+  const fmt = insFmt(insMetric);   // the numbers follow the $ / Tokens switch
+  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Runs</th><th>' + (insMetric === 'tokens' ? 'Tokens' : 'Spend') + '</th><th>Median / run</th><th>PRs</th><th>Failed</th></tr>' +
     rows.map((r) => '<tr><td><span class="pcx insdot" style="' + escA(look(r.name)) + '"></span>' + esc(r.name) + '</td><td>' +
-      esc(String(r.runs)) + '</td><td>' + esc(insUsd(r.spend)) + '</td><td>' + esc(insUsd(r.median)) + '</td><td>' +
+      esc(String(r.runs)) + '</td><td>' + esc(fmt(r.spend)) + '</td><td>' + esc(fmt(r.median)) + '</td><td>' +
       esc(String(r.prs)) + '</td><td' + (r.failed ? ' class="bad"' : '') + '>' + esc(String(r.failed)) + '</td></tr>').join('') +
+    '</table></div>';
+}
+/** Gives the name of the main chart of the view: Spend, Tokens or Plans created. */
+const insChartName = () => (insMetric === 'tokens' ? 'Tokens' : insMetric === 'plans' ? 'Plans created' : 'Spend');
+/**
+ * PR flow: an outcome bar of the PRs opened in the period (merged, open, closed without merge, as on GitHub Pulse), then one
+ * diverging bar per step: the PRs opened go up, the PRs merged and closed go down.
+ */
+function insPrPanel(f, steps, unit) {
+  if (!f.opened && !f.merged && !f.closed) return '<p class="dim insnone">No PR activity in this period.</p>';
+  const seg = (v, c, t) => (v ? '<i style="flex:' + v + ';background:var(' + c + ')" title="' + escA(v + ' ' + t) + '"></i>' : '');
+  const key = (c, t, v) => '<span><i style="background:var(' + c + ')"></i>' + esc(t) + ' <b>' + v + '</b></span>';
+  let out = '';
+  if (f.opened) out += '<div class="insout" role="img" aria-label="' + escA(f.opened + ' PRs opened: ' + f.openedMerged + ' merged, ' +
+    f.stillOpen + ' open, ' + f.openedClosed + ' closed without merge') + '">' + seg(f.openedMerged, '--merge', 'merged') +
+    seg(f.stillOpen, '--ok', 'still open') + seg(f.openedClosed, '--bad', 'closed without merge') + '</div>' +
+    '<div class="inskey dim">' + key('--merge', 'Merged', f.openedMerged) + key('--ok', 'Open', f.stillOpen) +
+    key('--bad', 'Closed', f.openedClosed) + '<span>of ' + f.opened + ' opened</span></div>';
+  const now = Date.now(), W = 320, H = 130, mid = H / 2, half = mid - 6;
+  const top = Math.max(1, ...steps.map((e) => Math.max(e.opened, e.merged + e.closed)));
+  const bw = W / Math.max(1, steps.length), gap = Math.min(4, bw * 0.25), h = (v) => (v / top) * half;
+  let svg = '<line class="insgl" x1="0" x2="' + W + '" y1="' + mid + '" y2="' + mid + '"/>';
+  steps.forEach((e, i) => {
+    const x = (i * bw + gap / 2).toFixed(1), w = Math.max(1, bw - gap).toFixed(1);
+    const name = insStepName(e.start, unit, now), tip = [(unit === 'week' ? 'Week of ' : '') + name, 'Opened ' + e.opened, 'Merged ' + e.merged, 'Closed without merge ' + e.closed].join('\n');
+    svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (i * bw).toFixed(1) + '" y="0" width="' + bw.toFixed(1) + '" height="' + H + '"/>' +
+      (e.opened ? '<rect x="' + x + '" y="' + (mid - h(e.opened)).toFixed(1) + '" width="' + w + '" height="' + h(e.opened).toFixed(1) + '" style="fill:var(--ok)"/>' : '') +
+      (e.merged ? '<rect x="' + x + '" y="' + mid + '" width="' + w + '" height="' + h(e.merged).toFixed(1) + '" style="fill:var(--merge)"/>' : '') +
+      (e.closed ? '<rect x="' + x + '" y="' + (mid + h(e.merged)).toFixed(1) + '" width="' + w + '" height="' + h(e.closed).toFixed(1) + '" style="fill:var(--bad)"/>' : '') + '</g>';
+  });
+  return out + '<svg class="insweeks insflow" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="PRs opened and closed per ' + unit + '">' + svg + '</svg>' +
+    '<div class="inskey dim"><span>▲ opened</span><span>▼ merged / closed</span><span>per ' + esc(unit) + '</span></div>';
+}
+// Projects in the Plans view: plans created, PRs opened, merged and closed, and the merge rate (merged of the closed PRs)
+function insPlanProjPanel(rows, look) {
+  if (!rows.some((r) => r.plans || r.opened || r.merged || r.closed)) return '<p class="dim insnone">No plans or PRs in this period.</p>';
+  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Plans</th><th>PRs opened</th><th>Merged</th><th>Closed</th><th>Merge rate</th></tr>' +
+    rows.map((r) => { const ended = r.merged + r.closed, rate = ended ? r.merged / ended : null;
+      return '<tr><td><span class="pcx insdot" style="' + escA(look(r.name)) + '"></span>' + esc(r.name) + '</td><td>' + r.plans + '</td><td>' +
+        r.opened + '</td><td>' + r.merged + '</td><td' + (r.closed ? ' class="bad"' : '') + '>' + r.closed + '</td><td>' +
+        (rate == null ? '–' : '<span class="insrate"><i style="width:' + (rate * 100).toFixed(0) + '%"></i></span>' + Math.round(rate * 100) + '%') + '</td></tr>'; }).join('') +
     '</table></div>';
 }
 // the Plans pipeline: plan files now and all runs (it ignores the period)
@@ -7031,6 +7269,8 @@ function renderInsights() {
   const focusSel = !fa ? null : fa.dataset.days != null ? '[data-days="' + fa.dataset.days + '"]'
     : fa.dataset.proj != null ? '[data-proj="' + CSS.escape(fa.dataset.proj) + '"]'
     : fa.dataset.group != null ? '[data-group="' + CSS.escape(fa.dataset.group) + '"]'
+    : fa.dataset.insmetric != null ? '[data-insmetric="' + fa.dataset.insmetric + '"]'
+    : fa.dataset.insstep != null ? '[data-insstep="' + fa.dataset.insstep + '"]'
     : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
   projLook(''); insLookDrawn = projLookKey;
   const names = insNames();
@@ -7040,8 +7280,11 @@ function renderInsights() {
   const rs = insPick(runs, { span, off }), prev = insPrevious(runs, { span, off });
   // the period button: the preset name and its days; it opens #insperpop (the presets and the range calendar)
   const pt = insPeriodText(insF, now);
-  const per = '<button id="insPerBtn" class="insperbtn" popovertarget="insperpop" aria-haspopup="true" title="Pick the period">' +
-    '<b>' + esc(pt.label) + '</b>' + (pt.sub ? '<span class="dim">' + esc(pt.sub) + '</span>' : '') + '<span class="dim">▾</span></button>';
+  const step = (dir) => { const nx = insShift(insF, dir, now);
+    return '<button class="insarrow" data-insstep="' + dir + '" aria-label="' + (dir < 0 ? 'Previous period' : 'Next period') + '"' +
+      (nx ? ' title="' + escA(Object.values(insPeriodText(nx, now)).filter(Boolean).join(': ')) + '"' : ' disabled') + '>' + (dir < 0 ? '‹' : '›') + '</button>'; };
+  const per = step(-1) + '<button id="insPerBtn" class="insperbtn" popovertarget="insperpop" aria-haspopup="true" title="Pick the period">' +
+    '<b>' + esc(pt.label) + '</b>' + (pt.sub ? '<span class="dim">' + esc(pt.sub) + '</span>' : '') + '<span class="dim">▾</span></button>' + step(1);
   // the group chips: a click shows only the projects of the group, a second click shows all projects again
   const grps = insGroups(names).map(([g, members]) => { const on = insGroupOn(off, names, members);
     return '<button class="insgrp' + (on ? ' on' : '') + '" data-group="' + escA(g) + '" aria-pressed="' + on + '" title="' +
@@ -7051,26 +7294,52 @@ function renderInsights() {
   // the chart step follows the length of the period (all time: from the first run of the period to now)
   const end = span ? Math.min(span.to, now) - 1 : now, firstRun = Math.min(...rs.map(insDate).filter((t) => !Number.isNaN(t)), end);
   const unit = insUnit(Math.round((end - (span ? span.from : firstRun)) / INS_DAY));   // whole days: a daylight-saving hour does not count
-  const kpis = insKpis(rs, prev, insSpanDays(span)).map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
+  // the Plans view: the plans created and the PR flow of the period, from the plan file names and the PR lists
+  const projs = insData.projects || [], plansView = insMetric === 'plans';
+  const pitems = plansView ? insPlanItems(projs, { span, off }) : [], prRows = plansView ? insPrRows(projs, off) : [];
+  const pstart = span ? span.from : Math.min(...pitems.map(insDate), ...prRows.map((r) => r.open).filter((t) => !Number.isNaN(t)), end);
+  const punit = plansView && !span ? insUnit(Math.round((end - pstart) / INS_DAY)) : unit;
+  const flow = plansView ? insPrFlow(prRows, span) : null;
+  const tiles = plansView
+    ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off }) : null,
+      flow, prRows.filter((r) => r.state === 'OPEN').length, insSpanDays(span))
+    : insKpis(rs, prev, insSpanDays(span), insMetric);
+  const kpis = tiles.map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
     esc(t.v) + '</div><div class="s dim">' + esc(t.s) + '</div></div>').join('');
   const panel = (cls, title, body, extra = '') => '<section class="inspanel ' + cls + '"><div class="insph"><h2>' + esc(title) +
     '</h2>' + extra + '</div>' + body + '</section>';
   const tbl = '<button class="insmini" data-instable aria-pressed="' + insTable + '">' + (insTable ? 'Chart' : 'Table') + '</button>';
-  el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div>' +
+  // the $ / Tokens / Plans switch (Cost by phase stays in dollars: the run log has no tokens per phase)
+  const met = '<div class="insmet" role="group" aria-label="Show">' + INS_METRICS.map(([v, n]) =>
+    '<button data-insmetric="' + v + '" aria-pressed="' + (insMetric === v) + '"' + (insMetric === v ? ' class="on"' : '') + '>' + n + '</button>').join('') + '</div>';
+  el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div>' + met +
     (grps ? '<div class="inschips" role="group" aria-label="Groups">' + grps + '</div>' : '') +
     '<div class="inschips" role="group" aria-label="Projects">' + chips + '</div></div>' +
     (runs.length ? '' : '<p class="insmsg">The run log is empty. Run <code>node apps/dashboard/insights.mjs --migrate</code> once to add the old runs.</p>') +
     '<div class="inskpis">' + kpis + '</div><div class="insgrid">' +
-    panel('w8', 'Spend per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end) : [], shown, look, unit), tbl) +
-    panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
-    panel('w7', 'Projects', insProjPanel(insProjects(rs, shown), look)) +
+    (plansView
+      ? panel('w8', 'Plans created per ' + punit, pitems.length ? insWeekPanel(insBuckets(pitems, punit, pstart, end, 'plans'), shown, look, punit)
+        : '<p class="dim insnone">No plans created in this period.</p>', tbl) +
+        panel('w4', 'PR flow', insPrPanel(flow, insPrBuckets(prRows, punit, pstart, end), punit)) +
+        panel('w7', 'Projects', insPlanProjPanel(insPlanProjects(shown, pitems, prRows, span), look))
+      : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
+        panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
+        panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
     panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, off))) +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }
 byId('insights').addEventListener('click', (e) => {
   const c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]'), g = e.target.closest('[data-group]');
-  if (g && insData) {
+  const st = e.target.closest('[data-insstep]'), mt = e.target.closest('[data-insmetric]');
+  if (mt) {
+    insMetric = INS_METRICS.some(([k]) => k === mt.dataset.insmetric) ? mt.dataset.insmetric : 'usd';
+    try { localStorage.setItem('dash-insights-metric', insMetric); } catch {}
+    renderInsights();
+  } else if (st) {
+    const nx = insShift(insF, +st.dataset.insstep, Date.now());
+    if (nx) { insF = { ...insF, ...nx }; if (insF.days !== 'custom') { delete insF.from; delete insF.to; } saveInsF(); renderInsights(); }
+  } else if (g && insData) {
     const names = insNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
     insF.off = insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members);
     saveInsF(); renderInsights();

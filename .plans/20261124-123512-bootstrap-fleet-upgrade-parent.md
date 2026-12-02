@@ -44,6 +44,26 @@ Three runs on 2026-11-29 each needed several owner follow-ups. Owner decisions: 
 - b. **The run checks lint** — `.plans/20261130-120100-bootstrap-upgrade-ends-clean.md`: the run checks the repo's lint and type check before and after the apply, and a new failure shows at the top of the PR. (Saving the kept CONFIG values into `bootstrap.json` was dropped: no exact reverse map; a CONFIG difference is never a question.)
 - c. **Template updates from the end-to-end test repo** — `.plans/done/20261130-120200-bootstrap-e2e-template-updates.md`: the 12 features and the new answer fields.
 
+## Fixes after the wave of 2026-12-01 (not planned yet)
+
+Four upgrade PRs on 2026-12-01 needed owner follow-ups in a chat outside the dashboard. Each item below gets a child plan (one plan can carry d–h).
+
+- d. **A ticked answer is not applied.** The PR body says "The recommended answer is ticked" (`upgrade-run.mjs`), but no step applies it: two PRs shipped option B while A was ticked. The text must say that a tick is the recommendation only, and the owner's answer must ship to the PR (upgrade chat or `/pr-feedback`).
+- e. **The run misses the repo's own checks.** `verify.mjs` runs only `lintCheck` and `typecheck`. It missed an unused constant in `plan-lanes.mjs` (the repo's `pnpm lint` failed; `lintCheck` was empty) and a root `AGENTS.md` over its 30,000-byte limit (the repo's instruction-file test failed). The run must also run the full lint script when `lintCheck` is empty, and the repo's instruction-file test when it has one.
+- f. **An edit of `bootstrap.json` needs `--rehash`.** A follow-up that changes an answer (for example `testScoped`) changes the render hash, and the dashboard shows "bootstrap update" again for a project that is up to date. Every step that edits `bootstrap.json` (`/pr-feedback`, the upgrade chat) runs `render.mjs . --rehash` after the edit.
+- g. **The collector error says too little.** A failed check shows only the last assertion line (`expected: true … diff: 'simple'`), with no test name. The chip must name the failing test and say in plain words what the collector does.
+- h. **The dashboard repo shows no upgrade state.** `server.mjs` gives no bootstrap status for its own repo (`root === DASH_REPO`), so an outdated claude-config looks up to date. Show a hint chip: "upgrade by hand: `/bootstrap-project --upgrade`, after the collector PR".
+- Done 2026-12-01: the **upgrade PR #n** chip opens the upgrade chat (PR view beside the run's Claude session) instead of GitHub, when the run has a chat.
+
+## Owner wishes for phase 3 (2026-12-01)
+
+- **Upgrade all or selected projects.** The Fleet drawer lets the owner pick projects, not only "all outdated, canary first".
+- **The conductor tracks the upgrades.** Upgrade events (run started, PR opened, PR has N questions, check failed) go to the conductor chat. The conductor tells the owner, takes the answer (A or B) and sends it to the upgrade chat with `dash send` (conductor plan 3b), which applies it, checks it and pushes. The owner talks only to the conductor in Shipyard.
+
+## Related, outside this parent
+
+- **Test slot instead of one run at a time.** A repo whose runs share one app, one database and one rate limit (the end-to-end test repo) locks the whole pipeline run. Lock only the steps that run the end-to-end tests against the app (the test step, the repeat runs in verify, the ship gates), so implement and review run in parallel. Probably a template change for every project with a shared local app.
+
 ## Open decisions
 
 - Phase 3: which project is the canary — decided (2026-11-30, phase 3 plan): the project with the fewest changed files, no setting.

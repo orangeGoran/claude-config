@@ -18,6 +18,9 @@ import { jumpSlug, planStamp } from '../contracts-jump.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the most a test waits for a server or a state: a busy machine (several runs of npm test at once) can take
+// more than 15 s; a wait ends as soon as its condition is true, so a passing test does not wait longer
+const WAIT_MS = 60000;
 const TICK = 300;
 const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer();
@@ -92,7 +95,9 @@ const envFor = (h, p, q, extra = {}) => ({
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, DASH_WATCH_MS: String(TICK),
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', CODE_LOG: path.join(tmp, 'code.log'),
   // each test reads the files it just wrote; the result cache has its own test
-  DASH_STATE_CACHE_MS: '0', ...extra,
+  DASH_STATE_CACHE_MS: '0',
+  // the launch gate reads a made-up machine (calm unless a test changes it), with no gap and a check per tick
+  DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK), ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env, script = SCRIPT) => {
@@ -101,7 +106,7 @@ const startServer = async (env, script = SCRIPT) => {
   child.stdout.on('data', (c) => (text += c));
   child.stderr.on('data', (c) => (text += c));
   child.out = () => text;
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     if (child.exitCode != null) throw new Error('server exited: ' + text);
     try { if ((await fetch(`http://127.0.0.1:${env.DASH_PORT}/api/state`)).ok) return child; } catch {}
@@ -111,13 +116,14 @@ const startServer = async (env, script = SCRIPT) => {
   throw new Error('server never came up: ' + text);
 };
 const stop = async (child) => {
-  if (!child || child.exitCode != null) return;
+  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   child.kill('SIGKILL');
   await new Promise((r) => child.once('exit', r));
 };
 const mainEnv = () => envFor(home, port, qaPort, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog });
 
-const until = async (fn, what, ms = 15000) => {
+const until = async (fn, what, ms = WAIT_MS) => {
   const deadline = Date.now() + ms;
   let last;
   while (Date.now() < deadline) {
@@ -177,9 +183,22 @@ const ofType = (list, type) => list.filter((e) => e.type === type);
 const plan = async (name, slug, p = port) =>
   (await (await fetch(`http://127.0.0.1:${p}/api/state`)).json()).find((x) => x.name === name).plans.find((x) => x.slug === slug);
 const notes = () => (existsSync(notifyLog) ? readFileSync(notifyLog, 'utf8').trim().split('\n').filter(Boolean) : []);
-const post = (p, data) => fetch(`http://127.0.0.1:${port}${p}`, {
+const postTo = (srv, p, data) => fetch(`http://127.0.0.1:${srv}${p}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
 }).then((r) => r.json());
+const post = (p, data) => postTo(port, p, data);
+// the launch gate: a made-up machine load and the cap of runs (each test that changes them puts them back)
+const CALM = { load: 1, cores: 8, memFree: 80 };
+const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
+const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
+const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate`)).json();
+// the runs that the projects of earlier tests still count: a cap test adds its own runs on top
+const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
+const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');
+const itemPath = (name, slug, h = home) => path.join(queueDir(h), name, slug + '.json');
+const readItemFile = (name, slug, h = home) => JSON.parse(readFileSync(itemPath(name, slug, h), 'utf8'));
+// every queue test ends with an empty line, the calm load and the default cap
+const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: true }); setLoad(CALM); await setCap(6); };
 const ticks = (n) => sleep(n * TICK + 400);
 
 before(async () => {
@@ -196,6 +215,7 @@ before(async () => {
   // a stand-in for VS Code's code: it only logs what it would open
   writeFileSync(path.join(bin, 'code'), '#!/bin/sh\necho "$*" >> "$CODE_LOG"\n', { mode: 0o755 });
   register([]);
+  setLoad(CALM);
   port = await freePort();
   qaPort = await freePort();
   server = await startServer(mainEnv());
@@ -398,21 +418,36 @@ test('plan … merged with a slug that has no plan file and no PR is an error th
   unregister(['api10t', 'web10t']);
 });
 
-test('the 4-run limit: a met plan waits while 4 runs run, and a CLEANED report does not count', async () => {
+test('the launch gate: a met plan waits while the cap of runs on the computer is full, across projects; a CLEANED report does not count', async () => {
   const api = makeRepo('api11', { pipeline: false });
   setPrs('api11', [prRow(1, 'MERGED')]);
-  const plans = { fifth: planText(['api11 PR #1 merged']), cleaned: '# Plan: cleaned\n' };
-  for (const s of ['r1', 'r2', 'r3', 'r4']) plans[s] = '# Plan: ' + s + '\n';
+  const other = makeRepo('a11', { plans: { r1: '# Plan: r1\n', r2: '# Plan: r2\n' } });
+  const plans = { fifth: planText(['api11 PR #1 merged']), cleaned: '# Plan: cleaned\n', r3: '# Plan: r3\n', r4: '# Plan: r4\n' };
   const web = makeRepo('web11', { plans });
-  for (const s of ['r1', 'r2', 'r3', 'r4']) report(web, s, 'RUNNING');
+  for (const s of ['r1', 'r2']) report(other, s, 'RUNNING');
+  for (const s of ['r3', 'r4']) report(web, s, 'RUNNING');
   report(web, 'cleaned', 'CLEANED — worktree removed');
-  register([{ name: 'api11', root: api }, { name: 'web11', root: web }]);
-  await until(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
-  await ticks(3);
-  assert.deepEqual(argsOf(web), [], 'four runs run');
-  report(web, 'r2', 'PR OPEN — https://example.test/pr/1');
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
-  unregister(['api11', 'web11']);
+  const base = await runningNow();
+  try {
+    // 2 runs in a11 and 2 in web11 fill the cap: only the sum of both projects closes the gate
+    await setCap(base + 4);
+    register([{ name: 'api11', root: api }, { name: 'a11', root: other }, { name: 'web11', root: web }]);
+    await until(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
+    await ticks(3);
+    assert.deepEqual(argsOf(web), [], 'four runs run in two projects');
+    assert.equal(await runningNow(), base + 4, 'the CLEANED report does not count');
+    report(other, 'r2', 'PR OPEN — https://example.test/pr/1');
+    const beforeStart = Date.now();
+    assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
+    // the watcher's start writes the last start too, so the line waits the gap after it
+    const last = JSON.parse(readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'launch-last.json'), 'utf8')).at;
+    assert.ok(last >= beforeStart, 'the auto-start wrote launch-last.json');
+    await ticks(3);
+    assert.deepEqual(argsOf(web), ['--to-pr fifth.md'], 'started once');
+  } finally {
+    unregister(['api11', 'a11', 'web11']);
+    await resetGate();
+  }
 });
 
 test('a busy chat delays the start until the chat ends', async () => {
@@ -1974,4 +2009,516 @@ test('cross-repo tickets: a project with no group makes no triage call', async (
     assert.ok(!ghCalls('ct-solo').includes('/issues?'), ghCalls('ct-solo'));
     assert.equal(watchJson('ct-solo').triage, null);
   } finally { unregister(['ct-solo']); }
+});
+
+// ---- the launch queue (docs/plans-dashboard.md, "Launch queue") ----
+// like PIPE_SCRIPT, and each started plan gets a RUNNING report at once, so it counts toward the cap
+const RUNNING_SCRIPT = PIPE_SCRIPT +
+  `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a" ;; esac; done\n`;
+const HIGH = { load: 20, cores: 8, memFree: 80 };
+const launchOf = async (name, slug, p = port) => (await plan(name, slug, p)).launch;
+const inLineWith = (name, slug, test, p = port) => until(async () => {
+  const l = await launchOf(name, slug, p);
+  return l && l.state === 'queued' && test(l) && l;
+}, name + '/' + slug + ' in line');
+const queuePlans = (...slugs) => Object.fromEntries(slugs.map((s) => [s, '# Plan: ' + s + '\n']));
+const launchIn = (name, slugs, mode = 'pr', p = port) =>
+  postTo(p, '/api/launch', { project: name, items: slugs.map((slug) => ({ slug, mode })) });
+
+test('launch queue: a batch goes in line and starts one by one, in the order of the batch', async () => {
+  const root = makeRepo('q-batch', { plans: queuePlans('one', 'two', 'three'), script: RUNNING_SCRIPT });
+  try {
+    const base = await runningNow();
+    await setCap(base + 2);
+    register([{ name: 'q-batch', root }]);
+    // the batch order is one, two, three; the slug order would be one, three, two
+    assert.deepEqual(await launchIn('q-batch', ['one', 'two', 'three']), { ok: true });
+    await until(() => argsOf(root).length === 2, 'two starts');
+    assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md']);
+    const l = await inLineWith('q-batch', 'three', (x) => x.reason);
+    assert.equal(l.position, 1);
+    assert.equal(l.reason, `runs ${base + 2}/${base + 2}`);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md'], 'the cap holds three');
+    assert.equal((await launchOf('q-batch', 'three')).state, 'queued');
+    report(root, 'one', 'PR OPEN — https://example.test/pr/1');
+    await until(() => argsOf(root).length === 3, 'three starts');
+    assert.equal(argsOf(root)[2], '--to-pr three.md');
+    assert.equal(existsSync(itemPath('q-batch', 'three')), false, 'the item file is gone');
+  } finally { unregister(['q-batch']); await resetGate(); }
+});
+
+test('launch queue: an eligible item starts at once, and its item file is gone', async () => {
+  const root = makeRepo('q-start', { plans: queuePlans('solo') });
+  try {
+    register([{ name: 'q-start', root }]);
+    assert.deepEqual(await launchIn('q-start', ['solo']), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start', 2 * TICK + 3000);
+    assert.deepEqual(argsOf(root), ['--to-pr solo.md']);
+    await until(() => !existsSync(itemPath('q-start', 'solo')), 'the item removed');
+  } finally { unregister(['q-start']); await resetGate(); }
+});
+
+test('launch queue: a high CPU load and low memory hold the line; a calm machine starts it', async () => {
+  const root = makeRepo('q-load', { plans: queuePlans('held') });
+  try {
+    register([{ name: 'q-load', root }]);
+    setLoad(HIGH);
+    await launchIn('q-load', ['held']);
+    await inLineWith('q-load', 'held', (l) => l.reason === 'CPU load 20.0/8');
+    setLoad({ load: 1, cores: 8, memFree: 10 });
+    await inLineWith('q-load', 'held', (l) => l.reason === 'memory 10% free');
+    assert.deepEqual(argsOf(root), []);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr held.md']);
+  } finally { unregister(['q-load']); await resetGate(); }
+});
+
+test('launch queue: a plan moved to done/ leaves the line while the gate is closed, and the next plan moves up', async () => {
+  const root = makeRepo('q-gone', { plans: queuePlans('first', 'second') });
+  try {
+    register([{ name: 'q-gone', root }]);
+    setLoad(HIGH);
+    await launchIn('q-gone', ['first', 'second']);
+    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/8');
+    mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
+    renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
+    await until(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
+    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/8');
+    assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
+  } finally { unregister(['q-gone']); await resetGate(); }
+});
+
+test('launch queue: the gap between two starts, and a resume closes the gap too', async () => {
+  const h2 = path.join(tmp, 'home-gap');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-gap', { plans: queuePlans('g1', 'g2', 'r', 'n') });
+  register([{ name: 'q-gap', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '3000' }));
+  extraServers.push(s2);
+  try {
+    assert.deepEqual(await launchIn('q-gap', ['g1', 'g2'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the first start');
+    const t1 = Date.now();
+    await inLineWith('q-gap', 'g2', (l) => /^next start in \d+ s$/.test(l.reason || ''), p2);
+    await until(() => argsOf(root).length === 2, 'the second start', 3000 + 2 * TICK + 5000);
+    assert.ok(Date.now() - t1 >= 2000, 'the second start waited the gap');
+    assert.deepEqual(argsOf(root), ['--to-pr g1.md', '--to-pr g2.md']);
+    // a resume starts at once and writes the last start, so the next plan from the line waits the gap again
+    await sleep(3200);
+    const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    const before = JSON.parse(readFileSync(lastFile, 'utf8')).at;
+    assert.deepEqual(await postTo(p2, '/api/resume', { project: 'q-gap', slug: 'r' }), { ok: true });
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > before, 'the resume wrote launch-last.json');
+    const tr = Date.now();
+    await launchIn('q-gap', ['n'], 'pr', p2);
+    await until(() => argsOf(root).some((a) => a.startsWith('--resume r')), 'the resume');
+    await inLineWith('q-gap', 'n', (l) => /^next start in/.test(l.reason || ''), p2);
+    await until(() => argsOf(root).includes('--to-pr n.md'), 'the start after the gap', 3000 + 2 * TICK + 5000);
+    assert.ok(Date.now() - tr >= 2000, 'n waited the gap after the resume');
+  } finally { await stop(s2); }
+});
+
+test('launch queue: a check that only the gap holds checks again when the gap ends, not one queue interval later', async () => {
+  const h2 = path.join(tmp, 'home-gap-timer');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-gap-timer', { plans: queuePlans('a1', 'a2') });
+  register([{ name: 'q-gap-timer', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  // the queue interval is 60 s: only the check of ▶ Launch and the gap timer can start a2 in this test
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '1500', DASH_QUEUE_MS: '60000' }));
+  extraServers.push(s2);
+  try {
+    assert.deepEqual(await launchIn('q-gap-timer', ['a1'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the first start');
+    const t1 = Date.now();
+    assert.deepEqual(await launchIn('q-gap-timer', ['a2'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 2, 'the start when the gap ends', 10000);
+    assert.ok(Date.now() - t1 >= 1000, 'a2 waited the gap');
+    assert.deepEqual(argsOf(root), ['--to-pr a1.md', '--to-pr a2.md']);
+  } finally { await stop(s2); }
+});
+
+test('launch queue: DASH_QUEUE_MS=0 starts a launch at once, and the launch still writes the last start for the watcher gap', async () => {
+  const h2 = path.join(tmp, 'home-noqueue');
+  mkdirSync(path.join(h2, '.claude'), { recursive: true });
+  const root = makeRepo('q-off', { plans: queuePlans('now') });
+  register([{ name: 'q-off', root }], h2);
+  const [p2, q2] = [await freePort(), await freePort()];
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_QUEUE_MS: '0' }));
+  extraServers.push(s2);
+  try {
+    const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    assert.equal(existsSync(lastFile), false);
+    assert.deepEqual(await launchIn('q-off', ['now'], 'pr', p2), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr now.md']);
+    assert.equal(existsSync(path.join(h2, '.claude', 'pipeline-dashboard', 'launch-queue', 'q-off', 'now.json')), false, 'no item in line');
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > 0, 'the launch wrote launch-last.json');
+  } finally { await stop(s2); }
+});
+
+test('launch queue: a re-launch after "didn\'t start" goes in line again and starts', async () => {
+  const skip = PIPE_SCRIPT + 'echo "SKIP: again.md has a worktree"\n';
+  const root = makeRepo('q-again', { plans: queuePlans('again'), script: skip });
+  try {
+    register([{ name: 'q-again', root }]);
+    await launchIn('q-again', ['again']);
+    await until(async () => (await launchOf('q-again', 'again'))?.state === 'failed', 'the failed launch');
+    writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), PIPE_SCRIPT);
+    setLoad(HIGH);
+    await launchIn('q-again', ['again']);
+    assert.equal((await launchOf('q-again', 'again')).state, 'queued', 'the old failure does not hide the line');
+    await ticks(2);
+    assert.equal((await launchOf('q-again', 'again')).state, 'queued');
+    // the re-launch cleared the old "didn't start": out of the line again, the plan has no launch state
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-again', slug: 'again' }), { ok: true, removed: true });
+    assert.equal(await launchOf('q-again', 'again'), null, 'the old failure is gone');
+    await launchIn('q-again', ['again']);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 2, 'the second start');
+    assert.equal(existsSync(itemPath('q-again', 'again')), false);
+  } finally { unregister(['q-again']); await resetGate(); }
+});
+
+test('launch queue: an old mark with no launcher goes back in line and starts', async () => {
+  const root = makeRepo('q-retry', { plans: queuePlans('stale') });
+  try {
+    register([{ name: 'q-retry', root }]);
+    mkdirSync(path.join(queueDir(), 'q-retry'), { recursive: true });
+    // a mark of 11 minutes ago, no report, no worktree, no launcher process: the start never happened
+    writeFileSync(itemPath('q-retry', 'stale'), JSON.stringify({
+      id: 'feedbeef00112233', project: 'q-retry', slug: 'stale', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
+    }));
+    await until(() => argsOf(root).length === 1, 'the start after the retry');
+    assert.deepEqual(argsOf(root), ['--to-pr stale.md']);
+    assert.equal(existsSync(itemPath('q-retry', 'stale')), false);
+  } finally { unregister(['q-retry']); await resetGate(); }
+});
+
+test('launch queue: a launch that throws keeps the plan in line at its place, with no mark', async () => {
+  const root = makeRepo('q-throw', { plans: queuePlans('boom') });
+  const runs = path.join(root, '.plans', 'auto-runs');
+  try {
+    // the launcher log cannot be opened: launchPipeline() throws
+    rmSync(runs, { recursive: true, force: true });
+    writeFileSync(runs, 'not a folder');
+    register([{ name: 'q-throw', root }]);
+    await launchIn('q-throw', ['boom']);
+    await until(() => /launch queue: q-throw\/boom did not launch/.test(server.out()), 'the log line of the failed launch');
+    const item = readItemFile('q-throw', 'boom');
+    assert.equal(item.startedAt, undefined, 'the mark is removed');
+    assert.deepEqual(argsOf(root), []);
+    rmSync(runs, { force: true });
+    mkdirSync(runs, { recursive: true });
+    await until(() => argsOf(root).length === 1, 'the start once the log can be written');
+    assert.equal(readFileSync(path.join(root, '.claude', 'scripts', 'args.log'), 'utf8').trim(), '--to-pr boom.md');
+  } finally { unregister(['q-throw']); await resetGate(); }
+});
+
+test('launch queue: a generic launch writes the last start, and a live run of a done plan counts toward the cap', async () => {
+  const root = makeRepo('q-gen', { pipeline: false, plans: queuePlans('gen') });
+  try {
+    register([{ name: 'q-gen', root, launchers: [{ label: 'noop', cmd: 'true' }] }]);
+    const base = await runningNow();
+    const lastFile = path.join(home, '.claude', 'pipeline-dashboard', 'launch-last.json');
+    const before = Date.now();
+    assert.equal((await post('/api/launch-generic', { project: 'q-gen', slug: 'gen', launcher: 0 })).ok, true);
+    assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at >= before, 'the generic launch wrote launch-last.json');
+    await until(async () => (await runningNow()) === base, 'the end of the generic run');
+    // a plan moved to done/ whose generic run is still live (its pid is this test process)
+    mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
+    writeFileSync(path.join(root, '.plans', 'done', 'old-gen.md'), '# Plan: old-gen\n');
+    mkdirSync(stateDir('q-gen'), { recursive: true });
+    const runsFile = path.join(stateDir('q-gen'), 'runs.json');
+    const runsNow = JSON.parse(readFileSync(runsFile, 'utf8'));
+    writeFileSync(runsFile, JSON.stringify({ ...runsNow, 'old-gen': { pid: process.pid, label: 'noop', cmd: 'true', startedAt: new Date().toISOString(), exitCode: null } }));
+    await until(async () => (await runningNow()) === base + 1, 'the live run of the done plan counted');
+  } finally { unregister(['q-gen']); await resetGate(); }
+});
+
+test('launch queue: the same slug removed and added again with another mode gets a new id and runs the new mode', async () => {
+  const root = makeRepo('q-mode', { plans: queuePlans('swap') });
+  try {
+    register([{ name: 'q-mode', root }]);
+    setLoad(HIGH);
+    await launchIn('q-mode', ['swap'], 'verify');
+    const first = readItemFile('q-mode', 'swap');
+    assert.equal(first.mode, 'verify');
+    assert.match(first.id, /^[0-9a-f]{16}$/);
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-mode', slug: 'swap' }), { ok: true, removed: true });
+    await launchIn('q-mode', ['swap'], 'pr');
+    const second = readItemFile('q-mode', 'swap');
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.mode, 'pr');
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr swap.md']);
+  } finally { unregister(['q-mode']); await resetGate(); }
+});
+
+test('launch queue: an item marked by a crash is not started twice, and is dropped when its worktree shows', async () => {
+  const root = makeRepo('q-crash', { plans: queuePlans('marked') });
+  try {
+    register([{ name: 'q-crash', root }]);
+    const base = await runningNow();
+    mkdirSync(path.join(queueDir(), 'q-crash'), { recursive: true });
+    writeFileSync(itemPath('q-crash', 'marked'), JSON.stringify({
+      id: 'abcdef0123456789', project: 'q-crash', slug: 'marked', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now(),
+    }));
+    // its launcher may still be in its preflight: the fresh mark counts as a run, so it holds a full cap
+    assert.equal(await runningNow(), base + 1, 'a fresh mark counts toward the cap');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), [], 'a fresh mark waits');
+    assert.ok(existsSync(itemPath('q-crash', 'marked')), 'the item stays');
+    mkdirSync(path.join(tmp, 'worktrees', 'q-crash', 'marked'), { recursive: true });
+    await until(() => !existsSync(itemPath('q-crash', 'marked')), 'the drop');
+    assert.deepEqual(argsOf(root), []);
+    assert.notEqual((await launchOf('q-crash', 'marked'))?.state, 'failed', 'a marked item that got a worktree did start');
+    // a start whose run ended (report, no worktree) before the server came back: an old mark is dropped, not retried
+    writeFileSync(path.join(root, '.plans', 'done-run.md'), '# Plan: done-run\n');
+    writeFileSync(itemPath('q-crash', 'done-run'), JSON.stringify({
+      id: '0123abcd0123abcd', project: 'q-crash', slug: 'done-run', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
+    }));
+    report(root, 'done-run', 'PR OPEN — https://example.test/pr/9');
+    await until(() => !existsSync(itemPath('q-crash', 'done-run')), 'the drop of the finished start');
+    await ticks(2);
+    assert.deepEqual(argsOf(root), [], 'the finished start is not launched again');
+    assert.notEqual((await launchOf('q-crash', 'done-run'))?.state, 'failed');
+  } finally { unregister(['q-crash']); await resetGate(); }
+});
+
+test('launch queue: Remove from line, and the bad requests of /api/unqueue', async () => {
+  const root = makeRepo('q-rm', { plans: queuePlans('gone') });
+  try {
+    register([{ name: 'q-rm', root }]);
+    setLoad(HIGH);
+    await launchIn('q-rm', ['gone']);
+    assert.equal((await launchOf('q-rm', 'gone')).state, 'queued');
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-rm', slug: 'gone' }), { ok: true, removed: true });
+    assert.equal(await launchOf('q-rm', 'gone'), null);
+    setLoad(CALM);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), []);
+    assert.deepEqual(await post('/api/unqueue', { project: 'q-rm', slug: 'gone' }), { ok: true, removed: false });
+    const raw = (data, headers = {}) => fetch(`http://127.0.0.1:${port}/api/unqueue`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+    const bad = await raw({ project: 'q-rm', slug: '../x' });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await bad.json(), { error: 'bad request' });
+    assert.equal((await raw({ project: 'nope-q', slug: 'gone' })).status, 400);
+    assert.equal((await raw({ project: 'q-rm', slug: 'gone' }, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/unqueue`)).status, 404);
+  } finally { unregister(['q-rm']); await resetGate(); }
+});
+
+test('launch queue: off when the watcher is off — /api/launch-gate says so, /api/unqueue answers 409', async () => {
+  const h = path.join(tmp, 'home-qoff');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const root = makeRepo('q-off', { plans: queuePlans('now') });
+  register([{ name: 'q-off', root }], h);
+  const [p, q] = [await freePort(), await freePort()];
+  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0' }));
+  extraServers.push(s);
+  try {
+    const g = await gateInfo(p);
+    assert.equal(g.on, false);
+    assert.equal(g.gate, null);
+    const r = await fetch(`http://127.0.0.1:${p}/api/unqueue`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'q-off', slug: 'now' }) });
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'the launch queue is off' });
+    // the queue is off: ▶ Launch starts at once, as before
+    assert.deepEqual(await launchIn('q-off', ['now'], 'pr', p), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.equal(existsSync(queueDir(h)), false, 'no line written');
+  } finally { await stop(s); }
+});
+
+test('launch queue: the line owns a plan in line — the watcher does not start it when its Waits for line becomes true', async () => {
+  const api = makeRepo('api-qown', { pipeline: false });
+  setPrs('api-qown', [prRow(1, 'OPEN')]);
+  // a started plan gets its report at once, as a real launcher writes one: a plan with no trace of its start
+  // (no report, no worktree, no launch) would look new to the watcher, with or without the line
+  const root = makeRepo('q-own', { plans: { owned: planText(['api-qown PR #1 merged']), met: planText(['api-qown PR #2 merged']) }, script: RUNNING_SCRIPT });
+  setPrs('api-qown', [prRow(1, 'OPEN'), prRow(2, 'MERGED')]);
+  try {
+    setLoad(HIGH);
+    register([{ name: 'api-qown', root: api }, { name: 'q-own', root }]);
+    await until(async () => ofType(await events('q-own'), 'wait-met').length, 'the wait-met of met');
+    // "met" is met already, the gate is closed; it is put in line by hand before the gate opens
+    await launchIn('q-own', ['owned', 'met']);
+    setPrs('api-qown', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+    await until(async () => ofType(await events('q-own'), 'wait-met').length === 2, 'the wait-met of owned');
+    await ticks(2);
+    assert.deepEqual(argsOf(root), []);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 2, 'both start from the line');
+    await ticks(3);
+    assert.deepEqual(argsOf(root).sort(), ['--to-pr met.md', '--to-pr owned.md'], 'each started once');
+    assert.deepEqual(ofType(await events('q-own'), 'auto-launch'), [], 'no auto-start of a plan in line');
+  } finally { unregister(['api-qown', 'q-own']); await resetGate(); }
+});
+
+test('launch queue: a busy chat holds its plan in line, and the chat is not ended', async () => {
+  const root = makeRepo('q-chat', { plans: queuePlans('talk') });
+  mkdirSync(path.join(stateDir('q-chat'), 'ask'), { recursive: true });
+  writeFileSync(path.join(stateDir('q-chat'), 'ask', 'talk.json'), JSON.stringify({ root: true }));
+  try {
+    register([{ name: 'q-chat', root }]);
+    assert.deepEqual(await post('/api/chat/send', { project: 'q-chat', slug: 'talk', text: 'hold on' }), { ok: true });
+    await until(async () => (await plan('q-chat', 'talk')).chatting, 'the chat to be busy');
+    await launchIn('q-chat', ['talk']);
+    await ticks(3);
+    assert.deepEqual(argsOf(root), [], 'no start while the chat works');
+    const held = await launchOf('q-chat', 'talk');
+    assert.equal(held.state, 'queued');
+    assert.equal(held.reason, 'waits for its chat', 'the row says why, also with an open gate');
+    assert.equal((await plan('q-chat', 'talk')).chatting, true, 'the chat still works');
+    assert.deepEqual(await post('/api/chat/stop', { project: 'q-chat', slug: 'talk' }), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start after the chat');
+  } finally { unregister(['q-chat']); await resetGate(); }
+});
+
+test('launch queue: a parked plan and a cleaned plan start; a plan with a worktree is removed with a reason', async () => {
+  const root = makeRepo('q-kinds', { plans: queuePlans('parkd', 'clnd', 'wtree') });
+  report(root, 'clnd', 'CLEANED — worktree removed');
+  mkdirSync(path.join(tmp, 'worktrees', 'q-kinds', 'wtree'), { recursive: true });
+  try {
+    register([{ name: 'q-kinds', root }]);
+    assert.deepEqual(await post('/api/meta', { project: 'q-kinds', slug: 'parkd', status: 'parked' }), { ok: true });
+    await launchIn('q-kinds', ['parkd', 'clnd', 'wtree']);
+    await until(() => argsOf(root).length === 2, 'two starts');
+    assert.deepEqual(argsOf(root).sort(), ['--to-pr clnd.md', '--to-pr parkd.md']);
+    const l = await until(async () => { const x = await launchOf('q-kinds', 'wtree'); return x?.state === 'failed' && x; }, 'the removed item');
+    assert.match(l.output, /^removed from the launch line: /);
+    assert.equal(existsSync(itemPath('q-kinds', 'wtree')), false);
+  } finally { unregister(['q-kinds']); await resetGate(); }
+});
+
+test('launch queue: Settings — the cap is checked, saved and read back; cross-site posts are refused', async () => {
+  try {
+    const raw = (data, headers = {}) => fetch(`http://127.0.0.1:${port}/api/launch-gate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+    for (const maxRuns of [0, 'x', 51, 2.5]) {
+      const r = await raw({ maxRuns });
+      assert.equal(r.status, 400);
+      assert.deepEqual(await r.json(), { error: 'maxRuns must be 1 to 50' });
+    }
+    await setCap(3);
+    const g = await gateInfo();
+    assert.equal(g.maxRuns, 3);
+    assert.equal(g.on, true);
+    assert.deepEqual(Object.keys(g.gate).sort(), ['cores', 'load', 'memFree', 'open', 'reason', 'running']);
+    assert.equal(g.minFreePct, 20);
+    assert.equal((await raw({ maxRuns: 4 }, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await gateInfo()).maxRuns, 3);
+  } finally { await resetGate(); }
+});
+
+test('launch queue: a second server on the same HOME adds a plan; only the lock holder starts it, once', async () => {
+  const root = makeRepo('q-two', { plans: queuePlans('shared') });
+  const [p3, q3] = [await freePort(), await freePort()];
+  let s3;
+  try {
+    register([{ name: 'q-two', root }]);
+    s3 = await startServer(envFor(home, p3, q3));
+    extraServers.push(s3);
+    assert.deepEqual(await launchIn('q-two', ['shared'], 'pr', p3), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr shared.md'], 'started once');
+    // the lock holder keeps a "didn't start" in memory; a re-launch through the second server shows in line there too
+    const skipRoot = makeRepo('q-two-skip', { plans: queuePlans('again2'), script: PIPE_SCRIPT + 'echo "SKIP: again2.md has a worktree"\n' });
+    register([{ name: 'q-two-skip', root: skipRoot }]);
+    await launchIn('q-two-skip', ['again2']);
+    await until(async () => (await launchOf('q-two-skip', 'again2'))?.state === 'failed', 'the failed launch in the holder');
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('q-two-skip', ['again2'], 'pr', p3), { ok: true });
+    assert.equal((await launchOf('q-two-skip', 'again2')).state, 'queued', 'the holder shows the shared line, not its old failure');
+  } finally { await stop(s3); unregister(['q-two', 'q-two-skip']); await resetGate(); }
+});
+
+test('launch queue: a restart keeps the line and its place', async () => {
+  const root = makeRepo('q-rest', { plans: queuePlans('kept') });
+  try {
+    register([{ name: 'q-rest', root }]);
+    setLoad(HIGH);
+    await launchIn('q-rest', ['kept']);
+    const before = await inLineWith('q-rest', 'kept', (l) => l.reason);
+    await stop(server);
+    server = await startServer(mainEnv());
+    const after = await inLineWith('q-rest', 'kept', () => true);
+    assert.equal(after.position, before.position);
+    assert.equal(after.at, before.at);
+    setLoad(CALM);
+    await until(() => argsOf(root).length === 1, 'the start');
+    await ticks(3);
+    assert.deepEqual(argsOf(root), ['--to-pr kept.md']);
+  } finally { unregister(['q-rest']); await resetGate(); }
+});
+
+test('launch queue: a bad queue file is skipped and kept; a drop leaves a log line', async () => {
+  const root = makeRepo('q-bad', { plans: queuePlans('good') });
+  const badFile = path.join(queueDir(), 'q-bad', 'bad.json');
+  try {
+    register([{ name: 'q-bad', root }]);
+    mkdirSync(path.dirname(badFile), { recursive: true });
+    writeFileSync(badFile, '{');
+    // an item of a project that is not registered
+    mkdirSync(path.join(queueDir(), 'ghost-q'), { recursive: true });
+    writeFileSync(itemPath('ghost-q', 'lost'), JSON.stringify({ id: '0011223344556677', project: 'ghost-q', slug: 'lost', mode: 'pr', at: new Date().toISOString() }));
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200);
+    await launchIn('q-bad', ['good']);
+    await until(() => argsOf(root).length === 1, 'the good item starts');
+    assert.ok(existsSync(badFile), 'the bad file stays');
+    await until(() => !existsSync(itemPath('ghost-q', 'lost')), 'the drop of the unknown project');
+    assert.match(server.out(), /launch queue: removed ghost-q\/lost: no project/);
+  } finally { unregister(['q-bad']); await resetGate(); }
+});
+
+test('launch queue: a queue error gives a fixed 500 with no path', async () => {
+  const root = makeRepo('q-err', { plans: queuePlans('err') });
+  try {
+    register([{ name: 'q-err', root }]);
+    rmSync(queueDir(), { recursive: true, force: true });
+    writeFileSync(queueDir(), 'not a folder');
+    const r = await fetch(`http://127.0.0.1:${port}/api/launch`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'q-err', items: [{ slug: 'err', mode: 'pr' }] }) });
+    assert.equal(r.status, 500);
+    assert.deepEqual(await r.json(), { error: 'launch queue error' });
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200, 'the state still answers');
+  } finally { rmSync(queueDir(), { force: true }); unregister(['q-err']); await resetGate(); }
+});
+
+test('launch queue: a "running" report with no process holds its place one minute, then the next plan takes it', async () => {
+  const root = makeRepo('q-dead', { plans: queuePlans('dead', 'next') });
+  report(root, 'dead', 'RUNNING');
+  try {
+    register([{ name: 'q-dead', root }]);
+    const base = await runningNow();
+    await setCap(base);
+    await launchIn('q-dead', ['next']);
+    await inLineWith('q-dead', 'next', (l) => l.reason === `runs ${base}/${base}`);
+    assert.deepEqual(argsOf(root), [], 'a fresh "running" report still counts');
+    // the run died two minutes ago: its report was not written since, and no process runs it
+    const old = (Date.now() - 2 * 60 * 1000) / 1000;
+    utimesSync(path.join(root, '.plans', 'auto-runs', 'dead.md'), old, old);
+    await until(() => argsOf(root).length === 1, 'the next plan to take the place');
+    assert.deepEqual(argsOf(root), ['--to-pr next.md']);
+  } finally { unregister(['q-dead']); await resetGate(); }
+});
+
+test('launch queue: a resume is not held by a full cap', async () => {
+  const root = makeRepo('q-res', { plans: queuePlans('busy', 'back') });
+  report(root, 'busy', 'RUNNING');
+  try {
+    register([{ name: 'q-res', root }]);
+    await setCap(Math.max(1, await runningNow()));
+    assert.equal((await gateInfo()).gate.open, false);
+    assert.deepEqual(await post('/api/resume', { project: 'q-res', slug: 'back' }), { ok: true });
+    await until(() => argsOf(root).some((a) => a.startsWith('--resume back')), 'the resume');
+  } finally { unregister(['q-res']); await resetGate(); }
 });
