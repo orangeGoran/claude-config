@@ -1360,7 +1360,11 @@
   .pali .dim { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .pali .dot { margin-top:0; }
   .pali kbd { margin-left:auto; }
-  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); min-width:4.6em; flex-shrink:0; }
+  .palsec { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px; padding:8px 12px 4px; background:var(--panel); color:var(--dim); font-size:calc(10.5px * var(--fs)); font-weight:700; text-transform:uppercase; letter-spacing:.06em; border-top:1px solid var(--line); }
+  .palsec:first-child { border-top:0; }
+  .palsec .cnt { font-weight:500; opacity:.8; }
+  #chatsN { margin-left:4px; padding:0 5px; font-size:calc(10px * var(--fs)); }
   .pali.on, .pali:hover { background:var(--sel); }
   .pali.none { cursor:default; color:var(--dim); } .pali.none:hover { background:none; }
   #stabs[hidden], #palette[hidden] { display:none; }

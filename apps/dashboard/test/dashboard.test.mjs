@@ -684,6 +684,44 @@ test('the palette finds actions and plans, open tabs first, archived last, at mo
   assert.equal(found.filter((r) => r.kind === 'action').length, 1);
 });
 
+test('the palette tells chats from plans: chat words, the 💬 Chats list and the sections', async () => {
+  const page = await (await get('/')).text();
+  const [match, sections] = new Function('const projLook = () => ({ short: "" });\n' +
+    pageBlock(page, 'const squash =', 'function visiblePlans() {') +
+    pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return [paletteMatch, paletteSections];')();
+  const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
+    client: 'Example Co', slug, tags: [], archived: false, ...more });
+  const chat = (stamp, more = {}) => ({ key: 'demo/chat-' + stamp, kind: 'chat', file: 'chat-' + stamp, slug: 'chat-' + stamp,
+    title: 'Where do the invoice fonts come from?', type: 'ask', project: 'demo', client: 'Example Co', tags: [], archived: false, ...more });
+  const items = [plan('20260101-000000-invoice-fonts'), chat('20260102-000000'), chat('20260101-000000', { type: 'plan', title: 'Plan the invoice export' }),
+    chat('20251201-000000', { archived: true, title: 'Old question' }),
+    { key: 'demo/wt.side-fix', kind: 'wt', file: 'side-fix', title: 'side branch', project: 'demo', client: 'Example Co', slug: 'wt.side-fix', tags: [], pr: null }];
+  const keys = (rows) => rows.map((r) => r.kind === 'plan' ? r.key : '!' + r.id);
+  const actions = [{ id: 'board', label: 'Board' }];
+  // a chat matches the word "chat" and its type; a plan does not
+  assert.deepEqual(keys(match('chat', items, actions, [])), ['demo/chat-20260102-000000', 'demo/chat-20260101-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('question', items, actions, [])), ['demo/chat-20260102-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('new plan', items, actions, [])), ['demo/chat-20260101-000000']);
+  // the 💬 Chats list: an empty query gives every chat, not archived first, and no actions
+  const chats = items.filter((p) => p.kind === 'chat');
+  assert.deepEqual(keys(match('', chats, [], [], 'chat')), ['demo/chat-20260102-000000', 'demo/chat-20260101-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('', chats, [], [])), [], 'without the chat mode an empty query lists only open tabs and actions');
+  // sections: a typed query groups the rows by kind, archived last, the actions first
+  const byKey = new Map(items.map((p) => [p.key, p]));
+  const secs = (q, tabs) => sections(match(q, items, actions, tabs), byKey, tabs, q).map((x) => [x.title, keys(x.rows)]);
+  assert.deepEqual(secs('o', ['demo/chat-20260101-000000']), [
+    ['Actions', ['!board']],
+    ['Open tabs', ['demo/chat-20260101-000000']],
+    ['Plans', ['demo/20260101-000000-invoice-fonts']],
+    ['Chats', ['demo/chat-20260102-000000']],
+    ['Worktrees', ['demo/wt.side-fix']],
+    ['Archived', ['demo/chat-20251201-000000']],
+  ]);
+  assert.deepEqual(secs('side', []), [['Worktrees', ['demo/wt.side-fix']]]);
+  // an empty query: the open tabs, then the actions
+  assert.deepEqual(secs('', ['demo/20260101-000000-invoice-fonts']), [['Open tabs', ['demo/20260101-000000-invoice-fonts']], ['Actions', ['!board']]]);
+});
+
 test('the page has the tab strip, the palette and the window.dashboard hooks', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
@@ -777,7 +815,15 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const find = [^;]*pcs\.find\(/);
   assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
   assert.match(page, /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
-  assert.match(page, /paletteMatch\(inp\.value\.toLowerCase\(\), \[\.\.\.plans, \.\.\.wts, \.\.\.pcs\]/);
+  assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
+  assert.match(page, /paletteSections\(paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\)/);
+  // the 💬 Chats header button opens the palette with only the chats
+  assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
+  assert.match(page, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
+  assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
+  assert.match(page, /const acts = onlyChats \? \[\] :/);
+  // every palette row starts with its kind
+  assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
   assert.match(page, /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
   assert.match(page, /return \[\.\.\.plans, \.\.\.ups, \.\.\.pcs\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens

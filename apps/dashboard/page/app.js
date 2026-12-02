@@ -656,6 +656,16 @@ const pchatSectionHtml = (proj, list) => {
     (working ? '<span class="chip live">● ' + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map((c) => pchatItemHtml(c, false)).join(''));
 };
+/** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
+function drawChatsBtn() {
+  const live = pcs.filter((c) => !c.archived);
+  const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
+  const n = asks || working;
+  byId('chatsN').textContent = n ? String(n) : '';
+  byId('chatsN').className = 'chip ' + (asks ? 'bad' : 'live');
+  byId('chatsN').hidden = !n;
+  byId('chatsBtn').title = 'All chats (' + live.length + ')' + (asks ? ', ' + asks + ' ask you' : '') + (working ? ', ' + working + ' working' : '');
+}
 // ---- favicon mood ring ----
 // the 16px tab should answer "is the fleet working, or does it want me?" on its own.
 // running/waiting = machine's turn; dead/done = your turn, most urgent first.
@@ -5197,6 +5207,7 @@ async function refreshOnce() {
     const typing = byId('detail').contains(document.activeElement)
       && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
     drawScopeBtn();   // the picker label and the ⚡ button follow the state
+    drawChatsBtn();
     if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();   // an open picker list keeps its counts current
     checkAlerts();
     // a link with ?sel= opens a plan that may sit in a folded project or far down the list
@@ -5452,15 +5463,21 @@ function nextSession(d) {
 /**
  * Gives the palette rows for the query q: the matching actions, then at most 50 matching plans
  * (open tabs first, in tab order, then not archived, then archived newest first). An empty q gives
- * the open tabs, then all actions.
+ * the open tabs, then all actions. In mode 'chat' (the 💬 Chats button) an empty q gives every item,
+ * not archived first, then archived; the caller gives only the chats and no actions.
+ * A chat also matches the words "chat" and its type ("question" or "new plan").
  */
-function paletteMatch(q, plans, actions, tabs) {
+function paletteMatch(q, plans, actions, tabs, mode) {
   const byKey = new Map(plans.map((p) => [p.key, p]));
   const inTabs = tabs.filter((k) => byKey.has(k));
+  if (!q.trim() && mode === 'chat')
+    return [...plans.filter((p) => !p.archived), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
   if (!q.trim()) return [...inTabs.slice(0, 50).map((key) => ({ kind: 'plan', key })), ...actions.map((a) => ({ kind: 'action', id: a.id }))];
   const acts = actions.filter((a) => matchesFields([a.label], q)).map((a) => ({ kind: 'action', id: a.id }));
   // a worktree item matches by its branch too, as in the sidebar
-  const hit = (p) => p.kind === 'wt' && p.branch ? matchesQ({ ...p, tags: [...(p.tags || []), p.branch] }, q) : matchesQ(p, q);
+  const hit = (p) => p.kind === 'wt' && p.branch ? matchesQ({ ...p, tags: [...(p.tags || []), p.branch] }, q)
+    : p.kind === 'chat' ? matchesQ({ ...p, tags: [...(p.tags || []), 'chat', p.type === 'plan' ? 'new plan' : 'question'] }, q)
+    : matchesQ(p, q);
   const tabbed = inTabs.filter((k) => hit(byKey.get(k)));
   const rest = plans.filter((p) => !tabs.includes(p.key) && hit(p));
   const live = rest.filter((p) => !p.archived);
@@ -5475,25 +5492,48 @@ function paletteMatch(q, plans, actions, tabs) {
   keys = keys.slice(0, 50);
   return [...acts, ...keys.map((key) => ({ kind: 'plan', key }))];
 }
+/**
+ * Splits the palette rows into titled sections, in a fixed order, and keeps the row order inside each section.
+ * Typed query: Actions, Open tabs, Plans, Chats, Worktrees, Upgrades, Archived. Empty query: Open tabs, then
+ * Actions (the 💬 Chats list: Chats, then Archived). `items` finds a row's item by key; empty sections are left out.
+ */
+function paletteSections(rows, items, tabs, q) {
+  const KIND = { wt: 'Worktrees', upgrade: 'Upgrades', chat: 'Chats' };
+  const order = q.trim() ? ['Actions', 'Open tabs', 'Plans', 'Chats', 'Worktrees', 'Upgrades', 'Archived']
+    : ['Open tabs', 'Chats', 'Archived', 'Actions'];
+  const of = (r) => {
+    if (r.kind === 'action') return 'Actions';
+    const p = items.get(r.key);
+    return tabs.includes(r.key) ? 'Open tabs' : p && p.archived ? 'Archived' : KIND[p && p.kind] || 'Plans';
+  };
+  const out = order.map((title) => ({ title, rows: [] }));
+  for (const r of rows) { const sec = out.find((x) => x.title === of(r)); (sec || out[out.length - 1]).rows.push(r); }
+  return out.filter((x) => x.rows.length);
+}
 // --- end palette match ---
-/** Gives the inside of a palette row for plan p: the PR number (big), project pill, title and status word,
- *  then a small line with the last run status (no links), the file name and the tags. */
+/** Gives the inside of a palette row for item p: its kind (Plan, Chat, Worktree, Upgrade), the PR number (big),
+ *  project pill, title and status word, then a small line with the last run status (no links), the file name
+ *  and the tags. A chat shows 💬 and, on the small line, its type and age in place of its file name. */
 function paletteRowHtml(p) {
   const [stc, stw] = tabStatus(p);
   const run = p.run && p.run.status ? String(p.run.status).replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim() : '';
-  const facts = [run, p.file, ...(p.tags || [])].filter(Boolean);
-  // the PR number comes first and big: people look a PR up by its number
-  return '<div class="palp"><div class="pal1">' +
+  const chat = p.kind === 'chat';
+  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', p.createdAt ? ago(p.createdAt) : '']
+    : [run, p.file, ...(p.tags || [])].filter(Boolean);
+  // the kind comes first, as "Action" on the action rows: a chat and a plan can have the same words
+  // the PR number comes next and big: people look a PR up by its number
+  return '<span class="palk">' + kindName(p) + '</span><div class="palp"><div class="pal1">' +
     (p.pr ? prNumChip(p.pr) : '') +
-    projPill(p.project) + '<b>' + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
+    projPill(p.project) + '<b>' + (chat ? '💬 ' : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
     (p.archived ? '<span class="chip">📦 archived</span>' : '') + '</div>' +
-    '<div class="pal2 dim">' + facts.map(esc).join(' · ') + '</div></div>';
+    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>';
 }
 // the open plan's PR view switch, as the Plan · PR / Files changed buttons do
 const palettePrTab = (tab) => { prTab[selected] = tab; lastPrDraw = null; renderDetail(false); };
 const openHasPr = () => { const p = find(selected); return !!(p && p.pr); };
 const PALETTE_ACTIONS = [
   { id: 'new', label: 'New session: ask, plan or launch', keys: IS_MAC ? '⌃N' : 'Alt+N', run: () => openNewSession() },
+  { id: 'chats', label: 'Chats: show all', run: () => openSearch('chat') },
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
@@ -5511,15 +5551,22 @@ const PALETTE_ACTIONS = [
   { id: 'alerts', label: 'Alerts on/off', run: () => byId('alertBtn').click() },
 ];
 // paletteBackTab: the tab button paletteBack is, so the focus finds it again after a strip redraw
-let paletteRows = [], palettePick = 0, paletteBack = null, paletteBackTab = null;
+// paletteMode: '' finds everything, 'chat' finds only the project chats (the 💬 Chats button)
+let paletteRows = [], palettePick = 0, paletteBack = null, paletteBackTab = null, paletteMode = '';
 const paletteOpen = () => !byId('palette').hidden;
-/** Opens the palette with an empty query. When it is open already, selects the query text. */
-function openSearch() {
+/** Opens the palette with an empty query; mode 'chat' lists only the project chats. When it is open already
+ *  in the same mode, selects the query text. */
+function openSearch(mode = '') {
   const inp = byId('palq');
-  if (paletteOpen()) { inp.select(); return; }
-  paletteBack = document.activeElement;
-  paletteBackTab = tabControlOf(paletteBack);
-  byId('palette').hidden = false;
+  if (paletteOpen() && mode === paletteMode) { inp.select(); return; }
+  const label = mode === 'chat' ? 'Search chats' : 'Search plans, chats and actions';
+  inp.placeholder = label + '…'; inp.setAttribute('aria-label', label);
+  paletteMode = mode;
+  if (!paletteOpen()) {
+    paletteBack = document.activeElement;
+    paletteBackTab = tabControlOf(paletteBack);
+    byId('palette').hidden = false;
+  }
   inp.value = ''; palettePick = 0;
   inp.focus();
   paletteDraw();
@@ -5537,28 +5584,39 @@ function closeSearch(back) {
 /** Fills the palette list from the query. With keep, the picked row stays picked when it is still in the list. */
 function paletteDraw(keep) {
   const inp = byId('palq'), L = byId('pall');
-  const acts = PALETTE_ACTIONS.filter((a) => !a.when || a.when());
+  const onlyChats = paletteMode === 'chat';
+  const acts = onlyChats ? [] : PALETTE_ACTIONS.filter((a) => !a.when || a.when());
   const was = keep ? paletteRows[palettePick] : null;
-  paletteRows = paletteMatch(inp.value.toLowerCase(), [...plans, ...wts, ...pcs], acts, shownTabs());
+  // the chats first: they are few, and the 50-row cap must not cut them behind many plans
+  const items = onlyChats ? pcs : [...pcs, ...plans, ...wts];
+  // the 💬 Chats list shows every chat in its section, also the chats in open tabs
+  const tabs = onlyChats ? [] : shownTabs();
+  const secs = paletteSections(paletteMatch(inp.value.toLowerCase(), items, acts, tabs, paletteMode),
+    new Map(items.map((p) => [p.key, p])), tabs, inp.value);
+  paletteRows = secs.flatMap((x) => x.rows);
   if (was) {
     const n = paletteRows.findIndex((r) => r.kind === was.kind && r.key === was.key && r.id === was.id);
     if (n >= 0) palettePick = n;
   }
   inp.setAttribute('aria-controls', 'pall');
   if (!paletteRows.length) {
-    L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">No matches</div>';
+    L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">' +
+      (onlyChats && !pcs.length ? 'No chats yet. Press ＋ (' + (IS_MAC ? '⌃N' : 'Alt+N') + ') to ask about a project.' : 'No matches') + '</div>';
     inp.removeAttribute('aria-activedescendant');
     return;
   }
   palettePick = Math.min(palettePick, paletteRows.length - 1);
+  const firstOf = new Map(secs.map((x) => [x.rows[0], x]));
   L.innerHTML = paletteRows.map((r, n) => {
+    const sec = firstOf.get(r);
+    const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
     const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'action') {
       const a = acts.find((x) => x.id === r.id);
-      return head + '<span class="palk">Action</span><b>' + esc(a.label) + '</b>' + (a.keys ? '<kbd>' + esc(a.keys) + '</kbd>' : '') + '</div>';
+      return hd + head + '<span class="palk">Action</span><b>' + esc(a.label) + '</b>' + (a.keys ? '<kbd>' + esc(a.keys) + '</kbd>' : '') + '</div>';
     }
-    return head + paletteRowHtml(find(r.key)) + '</div>';
+    return hd + head + paletteRowHtml(find(r.key)) + '</div>';
   }).join('');
   inp.setAttribute('aria-activedescendant', 'pali-' + palettePick);
   L.querySelectorAll('[data-n]').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); }));
@@ -7004,6 +7062,7 @@ let newDownOut = false;
 const outsideOf = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
 byId('newdlg').addEventListener('mousedown', (e) => { newDownOut = e.target === e.currentTarget && outsideOf(e.currentTarget, e); });
 byId('newBtn').addEventListener('click', () => openNewSession());
+byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
 /** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
 const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
 /**
