@@ -1991,7 +1991,9 @@ const projectChatsOf = (proj) => {
 const projectChatStart = async (proj, b) => {
   const type = b.type;
   let text = String(b.text || '').trim();
-  if (!text) return { ok: false, output: 'Type a message first.' };
+  // a question can be only a pasted picture; a new plan needs words for /skill-1-plan
+  const pics = Array.isArray(b.images) && b.images.length > 0;
+  if (!text && (type === 'plan' || !pics)) return { ok: false, output: 'Type a message first.' };
   if (type === 'plan') {
     if (!hasPlanSkill(proj)) return { ok: false, output: NO_PLAN_SKILL };
     // the owner may type the command out of habit: it is sent once (only the whole command, so /skill-1-planner stays)
@@ -1999,7 +2001,7 @@ const projectChatStart = async (proj, b) => {
     if (!text) return { ok: false, output: 'Type a message first.' };
   }
   const slug = 'chat-' + planStamp(new Date());
-  const title = text.split('\n').find((l) => l.trim()).trim().slice(0, 80);
+  const title = text ? text.split('\n').find((l) => l.trim()).trim().slice(0, 80) : 'Question about an image';
   const file = chatFile(proj, slug);
   try {
     mkdirSync(path.dirname(file), { recursive: true });
@@ -2011,7 +2013,7 @@ const projectChatStart = async (proj, b) => {
   let r;
   try {
     // the chat starts in the mode the page last used; chatMessage makes an unknown mode "Ask before edits"
-    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, mode: b.mode, model: b.model });
+    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, images: b.images, mode: b.mode, model: b.model });
   } catch (e) {
     try { rmSync(file, { force: true }); } catch (e2) { console.log('project chat ' + proj.name + ': cannot remove ' + redact(String(e2.code || e2))); }
     console.log('project chat ' + proj.name + ': ' + redact(String(e.message || e)));

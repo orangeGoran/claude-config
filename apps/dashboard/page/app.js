@@ -5568,14 +5568,16 @@ function paletteMatch(q, plans, actions, tabs, mode) {
 }
 /**
  * Splits the palette rows into titled sections, in a fixed order, and keeps the row order inside each section.
- * Typed query: Actions, Open tabs, Plans, Chats, Worktrees, Upgrades, Archived. Empty query: Open tabs, then
- * Actions (the 💬 Chats list: Chats, then Archived). `items` finds a row's item by key; empty sections are left out.
+ * Typed query: Actions, Open tabs, Plans, Chats, Worktrees, Upgrades, Archived, New chat. Empty query: New chat,
+ * Open tabs, then Actions (the 💬 Chats list: New chat, Chats, then Archived). `items` finds a row's item by key;
+ * empty sections are left out. The row { kind: 'new' } starts a new chat.
  */
 function paletteSections(rows, items, tabs, q) {
   const KIND = { wt: 'Worktrees', upgrade: 'Upgrades', chat: 'Chats' };
-  const order = q.trim() ? ['Actions', 'Open tabs', 'Plans', 'Chats', 'Worktrees', 'Upgrades', 'Archived']
-    : ['Open tabs', 'Chats', 'Archived', 'Actions'];
+  const order = q.trim() ? ['Actions', 'Open tabs', 'Plans', 'Chats', 'Worktrees', 'Upgrades', 'Archived', 'New chat']
+    : ['New chat', 'Open tabs', 'Chats', 'Archived', 'Actions'];
   const of = (r) => {
+    if (r.kind === 'new') return 'New chat';
     if (r.kind === 'action') return 'Actions';
     const p = items.get(r.key);
     return tabs.includes(r.key) ? 'Open tabs' : p && p.archived ? 'Archived' : KIND[p && p.kind] || 'Plans';
@@ -5665,8 +5667,10 @@ function paletteDraw(keep) {
   const items = onlyChats ? pcs : [...pcs, ...plans, ...wts];
   // the 💬 Chats list shows every chat in its section, also the chats in open tabs
   const tabs = onlyChats ? [] : shownTabs();
-  const secs = paletteSections(paletteMatch(inp.value.toLowerCase(), items, acts, tabs, paletteMode),
-    new Map(items.map((p) => [p.key, p])), tabs, inp.value);
+  const rows = paletteMatch(inp.value.toLowerCase(), items, acts, tabs, paletteMode);
+  // the 💬 Chats list, or any typed query: one row starts a new chat with the typed words
+  if (onlyChats || inp.value.trim()) rows.push({ kind: 'new' });
+  const secs = paletteSections(rows, new Map(items.map((p) => [p.key, p])), tabs, inp.value);
   paletteRows = secs.flatMap((x) => x.rows);
   if (was) {
     const n = paletteRows.findIndex((r) => r.kind === was.kind && r.key === was.key && r.id === was.id);
@@ -5686,6 +5690,10 @@ function paletteDraw(keep) {
     const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
     const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
+    if (r.kind === 'new') {
+      const q = inp.value.trim();
+      return hd + head + '<span class="palk">New</span><b>＋ ' + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
+    }
     if (r.kind === 'action') {
       const a = acts.find((x) => x.id === r.id);
       return hd + head + '<span class="palk">Action</span><b>' + esc(a.label) + '</b>' + (a.keys ? '<kbd>' + esc(a.keys) + '</kbd>' : '') + '</div>';
@@ -5697,11 +5705,12 @@ function paletteDraw(keep) {
   const on = L.querySelector('.on');
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
-/** Runs row n: a plan row opens the plan, an action row runs its handler. The palette closes first. */
+/** Runs row n: a plan row opens the plan, an action row runs its handler, the New chat row opens the sheet with the typed words. The palette closes first. */
 function paletteUse(n) {
-  const r = paletteRows[n];
+  const r = paletteRows[n], q = byId('palq').value.trim();
   if (!r) return;
   closeSearch(false);
+  if (r.kind === 'new') return openNewSession('ask', q);
   if (r.kind === 'plan') return openSession(r.key);
   const a = PALETTE_ACTIONS.find((x) => x.id === r.id);
   if (a) a.run();
@@ -7032,15 +7041,18 @@ async function waitForItem(key, refresh, find, wait) {
 // --- end new session sheet ---
 const NEW_CHOICES = [['ask', 'Ask about the project'], ['plan', 'New plan'], ['launch', 'Launch a ready plan']];
 let sheetBusy = false;
-// the typed text and the picked project of the open sheet: a switch to another choice keeps them; a new open starts empty
-let sheetDraft = { text: '', proj: '' };
+// the typed text, the picked project and the pasted images of the open sheet: a switch to another choice keeps them; a new open starts empty
+let sheetDraft = { text: '', proj: '', imgs: [] };
 // goes up at each new open of the sheet: a start that answers after the sheet was closed and opened again leaves the new sheet alone
 let sheetGen = 0;
-/** Opens the new-session sheet (＋, ⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser. */
-function openNewSession(choice) {
+/**
+ * Opens the new-session sheet (＋, ⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser.
+ * With text (the palette's "New chat" row), a new open starts with that text in the box.
+ */
+function openNewSession(choice, text) {
   if (paletteOpen()) closeSearch(false);
   const D = byId('newdlg');
-  if (!D.open) { sheetDraft = { text: '', proj: '' }; sheetGen++; }
+  if (!D.open) { sheetDraft = { text: '', proj: '', imgs: [] }; sheetGen++; if (text) sheetDraft.text = text; }
   let pick = choice;
   if (!pick) { try { pick = localStorage.getItem('dash-new-choice'); } catch {} }
   if (!NEW_CHOICES.some(([id]) => id === pick)) pick = 'ask';
@@ -7067,7 +7079,8 @@ function openNewSession(choice) {
           (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
       }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
       '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
-        (plan ? 'What should the plan do?' : 'Ask about the project…') + '"></textarea>' +
+        (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
+      '<div id="newimgs" class="cimgs"></div>' +
       '<p class="bad" id="newerr" hidden></p>' +
       '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
       '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
@@ -7084,22 +7097,61 @@ function openNewSession(choice) {
     ta.value = sheetDraft.text;
     ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
     byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick); });
+    // a pasted or dropped picture goes with the first message, as in the chat box
+    ta.addEventListener('paste', (e) => {
+      const d = e.clipboardData, fs = [...(d ? d.files : [])].filter((f) => f.type.startsWith('image/'));
+      if (!fs.length) return;
+      if (!d.types.includes('text/plain')) e.preventDefault();
+      sheetAddImgs(fs);
+    });
+    const form = byId('newform');
+    form.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+    form.addEventListener('drop', (e) => {
+      const fs = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
+      if (!fs.length) return;
+      e.preventDefault();
+      sheetAddImgs(fs);
+    });
+    paintSheetImgs();
     // its own listener: the global keydown listener returns while the sheet owns the keys
     ta.addEventListener('keydown', (e) => { if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); } });
   }
   if (!D.open) D.showModal();
   (ta || D.querySelector('[data-launch]') || byId('newcancel')).focus();
 }
+/** Adds the image files `files` to the sheet's draft, scaled as in the chat box; a sheet opened again meanwhile keeps its own. */
+async function sheetAddImgs(files) {
+  const gen = sheetGen;
+  const got = await Promise.all(files.map(chatImgLoad));
+  if (gen !== sheetGen) return;
+  if (got.includes(null)) alert('⚠️ An image could not be read, or it is larger than 5 MB. It is not attached.');
+  const list = sheetDraft.imgs = [...sheetDraft.imgs, ...got.filter(Boolean)];
+  if (list.length > 10) { list.length = 10; alert('⚠️ One message takes at most 10 images. The rest are not attached.'); }
+  paintSheetImgs();
+}
+/** Draws the sheet's pasted images, each with a ✕ that takes it out. */
+function paintSheetImgs() {
+  const S = byId('newimgs');
+  if (!S) return;
+  S.innerHTML = sheetDraft.imgs.map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the first message.">' +
+    '<button type="button" data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">✕</button></span>').join('');
+  S.querySelectorAll('[data-imgx]').forEach((b) => b.addEventListener('click', () => {
+    sheetDraft.imgs.splice(+b.dataset.imgx, 1);
+    paintSheetImgs();
+    byId('newtext').focus();
+  }));
+}
 /** Starts the project chat of the sheet; a second click or ⌘Enter while a start runs does nothing. */
 async function sheetStart(type) {
   if (sheetBusy) return;
   const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;
   const project = byId('newproj')?.value, text = byId('newtext').value;
+  const images = sheetDraft.imgs.map((x) => ({ media_type: x.media_type, data: x.data }));
   if (!project) return;
   sheetBusy = true; go.disabled = true; errEl.hidden = true;
   let r;
   try {
-    r = await post('/api/project-chat', { project, type, text, mode: chatMode, model: chatModel || 'default' });
+    r = await post('/api/project-chat', { project, type, text, images, mode: chatMode, model: chatModel || 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
   } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }
@@ -7114,7 +7166,7 @@ async function sheetStart(type) {
   }
   if (!same) { refresh(); return; }   // the chat shows in the Chats section; the open sheet stays as it is
   // empty, so no typed text stays in a closed text box
-  D.close(); D.innerHTML = ''; sheetDraft = { text: '', proj: '' };
+  D.close(); D.innerHTML = ''; sheetDraft = { text: '', proj: '', imgs: [] };
   const key = project + '/' + r.slug;
   if (!await waitForItem(key, refresh, find, (ms) => new Promise((res) => setTimeout(res, ms))))
     return alert('The chat started. Open it from the Chats section of ' + project + ' when it shows.');

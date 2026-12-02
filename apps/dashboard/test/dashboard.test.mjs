@@ -738,6 +738,11 @@ test('the palette tells chats from plans: chat words, the 💬 Chats list and th
   assert.deepEqual(secs('side', []), [['Worktrees', ['demo/wt.side-fix']]]);
   // an empty query: the open tabs, then the actions
   assert.deepEqual(secs('', ['demo/20260101-000000-invoice-fonts']), [['Open tabs', ['demo/20260101-000000-invoice-fonts']], ['Actions', ['!board']]]);
+  // the New chat row: first in the 💬 Chats list, last after a typed query
+  const withNew = (q, mode) => sections([...match(q, mode ? chats : items, mode ? [] : actions, [], mode), { kind: 'new' }], byKey, [], q).map((x) => x.title);
+  assert.deepEqual(withNew('', 'chat'), ['New chat', 'Chats', 'Archived']);
+  assert.deepEqual(withNew('side'), ['Worktrees', 'New chat']);
+  assert.deepEqual(withNew('zzz'), ['New chat'], 'no match leaves only the New chat row');
 });
 
 test('the page has the tab strip, the palette and the window.dashboard hooks', async () => {
@@ -745,6 +750,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
   assert.match(page, /id="palette"[^>]* hidden/);
   assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
+  // the window never scrolls sideways: each pane scrolls inside itself
+  assert.match(page, /html, body \{ overflow:hidden; \}/);
   assert.match(page, /body\.review #stabs \{ display:none; \}/);
   const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page);
   assert.ok(hooks, 'window.dashboard = { … }');
@@ -837,7 +844,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
   assert.match(page, /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
-  assert.match(page, /paletteSections\(paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\)/);
+  assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the 💬 Chats header button opens the palette with only the chats
   assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
   assert.match(page, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
@@ -851,11 +858,11 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
   assert.match(start, /if \(sheetBusy\) return;/);
   // a start that answers after the sheet was closed and opened again does not close or empty the new sheet
-  assert.match(page, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '' \}; sheetGen\+\+; \}/);
+  assert.match(page, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '', imgs: \[\] \}; sheetGen\+\+; if \(text\) sheetDraft\.text = text; \}/);
   assert.match(start, /gen = sheetGen;/);
   assert.ok(start.indexOf('if (!same) { refresh(); return; }') >= 0 && start.indexOf('if (!same) { refresh(); return; }') < start.indexOf("D.close(); D.innerHTML = '';"),
     'a stale start returns before it closes and empties the sheet');
-  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, mode: chatMode, model: chatModel \|\| 'default' \}\)/, 'a project chat starts in the mode the page last used');
+  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, images, mode: chatMode, model: chatModel \|\| 'default' \}\)/, 'a project chat starts in the mode the page last used');
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
@@ -886,9 +893,16 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /\(s\.chats \|\| \[\]\)\.some\(\(c\) => s\.name \+ '\/' \+ c\.slug === selected\)/, 'the pick follows an open project chat');
   // a switch of the choice keeps the typed text and the picked project; a new open starts empty
   const open = page.slice(page.indexOf('function openNewSession('), page.indexOf('async function sheetStart('));
-  assert.match(open, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '' \}; sheetGen\+\+; \}/);
+  assert.match(open, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '', imgs: \[\] \}; sheetGen\+\+; if \(text\) sheetDraft\.text = text; \}/);
   assert.match(open, /ta\.value = sheetDraft\.text;/);
   assert.match(open, /ta\.addEventListener\('input', \(\) => \{ sheetDraft\.text = ta\.value; \}\);/);
+  // a pasted or dropped picture goes into the sheet's draft and with the start
+  assert.match(open, /ta\.addEventListener\('paste', [\s\S]*?sheetAddImgs\(fs\);/);
+  assert.match(open, /form\.addEventListener\('drop', [\s\S]*?sheetAddImgs\(fs\);/);
+  assert.match(start, /const images = sheetDraft\.imgs\.map\(\(x\) => \(\{ media_type: x\.media_type, data: x\.data \}\)\);/);
+  // the palette's New chat row opens the sheet on Ask with the typed words
+  assert.match(page, /if \(onlyChats \|\| inp\.value\.trim\(\)\) rows\.push\(\{ kind: 'new' \}\);/);
+  assert.match(page, /if \(r\.kind === 'new'\) return openNewSession\('ask', q\);/);
   // the sheet closes only on a click that starts and ends on the backdrop, not in its padding or after a drag
   assert.match(page, /const out = e\.target === e\.currentTarget && newDownOut && outsideOf\(e\.currentTarget, e\);/);
   assert.match(page, /byId\('newdlg'\)\.addEventListener\('mousedown', \(e\) => \{ newDownOut = e\.target === e\.currentTarget && outsideOf\(e\.currentTarget, e\); \}\);/);
@@ -2888,6 +2902,30 @@ test('a project chat: New plan sends /skill-1-plan once, starts in the picked mo
   } finally {
     if (slug2) { await pcClose(slug2); rmSync(path.join(pcAskDir(), slug2 + '.json'), { force: true }); }
     rmSync(path.dirname(skill), { recursive: true, force: true });
+  }
+});
+
+test('a project chat: a pasted image goes with the first message; a question can be only an image, a new plan cannot', async () => {
+  const transcript = path.join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), 'ses-probe.jsonl');
+  const linesBefore = existsSync(transcript) ? readFileSync(transcript, 'utf8') : '';
+  const filesBefore = pcChatFiles();
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  // a new plan needs words; a bad image is refused; neither leaves a chat file
+  assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'plan', text: ' ', images: [{ media_type: 'image/png', data: png }] }),
+    { ok: false, output: 'Type a message first.' });
+  assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'ask', text: 'x', images: [{ media_type: 'text/html', data: png }] }),
+    { ok: false, output: 'An image is not a PNG, JPEG, GIF or WebP picture.' });
+  assert.deepEqual(pcChatFiles(), filesBefore);
+  const r = await post('/api/project-chat', { project: 'demo', type: 'ask', text: '', images: [{ media_type: 'image/png', data: png }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  try {
+    assert.equal(JSON.parse(readFileSync(path.join(pcAskDir(), r.slug + '.json'), 'utf8')).title, 'Question about an image');
+    // the image block reached claude in the first message
+    await pcUntil(() => existsSync(transcript) && readFileSync(transcript, 'utf8').slice(linesBefore.length).includes(png), 'the image in the transcript');
+    await pcUntil(async () => !(await pcChat(r.slug)).busy, 'the end of the turn');
+  } finally {
+    await pcClose(r.slug);
+    rmSync(path.join(pcAskDir(), r.slug + '.json'), { force: true });
   }
 });
 

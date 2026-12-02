@@ -23,6 +23,8 @@
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); height:100vh; display:flex;
          flex-direction:column; font:calc(14px * var(--fs))/1.55 -apple-system,"Segoe UI",sans-serif; }
+  /* the page is one screen: each pane scrolls inside itself, so the window never scrolls (a wide row once let a trackpad swipe show the empty space beside the page) */
+  html, body { overflow:hidden; }
   header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
