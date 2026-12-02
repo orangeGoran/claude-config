@@ -7092,7 +7092,7 @@ async function sheetStart(type) {
   sheetBusy = true; go.disabled = true; errEl.hidden = true;
   let r;
   try {
-    r = await post('/api/project-chat', { project, type, text, model: chatModel || 'default' });
+    r = await post('/api/project-chat', { project, type, text, mode: chatMode, model: chatModel || 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
   } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }

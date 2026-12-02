@@ -855,8 +855,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(start, /gen = sheetGen;/);
   assert.ok(start.indexOf('if (!same) { refresh(); return; }') >= 0 && start.indexOf('if (!same) { refresh(); return; }') < start.indexOf("D.close(); D.innerHTML = '';"),
     'a stale start returns before it closes and empties the sheet');
-  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, model: chatModel \|\| 'default' \}\)/);
-  assert.doesNotMatch(start, /mode:/, 'the server starts a project chat in "Ask before edits"');
+  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, mode: chatMode, model: chatModel \|\| 'default' \}\)/, 'a project chat starts in the mode the page last used');
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
@@ -2833,7 +2832,7 @@ test('a project chat: Ask starts a chat in the repo root, the chat routes work f
   assert.deepEqual((await pcDemo()).plans.map((p) => p.slug), plansBefore);
 });
 
-test('a project chat: New plan sends /skill-1-plan once, starts in "Ask before edits", and needs the skill', async () => {
+test('a project chat: New plan sends /skill-1-plan once, starts in the picked mode, and needs the skill', async () => {
   const skill = path.join(repo, '.claude', 'skills', 'skill-1-plan', 'SKILL.md');
   // without the skill: refused, and no chat file
   assert.equal((await pcDemo()).hasPlanSkill, false);
@@ -2848,12 +2847,12 @@ test('a project chat: New plan sends /skill-1-plan once, starts in "Ask before e
   try {
     assert.equal((await pcDemo()).hasPlanSkill, true);
     const before = pcCalls().length;
-    // the owner typed the command out of habit, and the page's last mode was acceptEdits: both are ignored
+    // the owner typed the command out of habit (it is sent once), and the page's last mode was acceptEdits (the chat starts in it)
     const r = await post('/api/project-chat', { project: 'demo', type: 'plan', text: '/skill-1-plan Add a CSV export', mode: 'acceptEdits' });
     assert.equal(r.ok, true, JSON.stringify(r));
     slug = r.slug;
     const startLine = await pcUntil(() => pcCalls().slice(before).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the chat to start');
-    assert.match(startLine, /--permission-mode default/, 'a project chat starts in "Ask before edits"');
+    assert.match(startLine, /--permission-mode acceptEdits( |$)/, 'a project chat starts in the mode the page last used');
     const st = await pcUntil(async () => { const c = await pcChat(slug); return c.waits && c.waits.length && c; }, 'the plan card');
     assert.equal(st.waits[0].id, 'perm-3');
     // the state tells the page that the chat asks (the sidebar 🔐, the tab dot and the alert read it)
@@ -2873,9 +2872,13 @@ test('a project chat: New plan sends /skill-1-plan once, starts in "Ask before e
   try {
     await sleep(1100);   // the next second: a new name
     const text = '/skill-1-planner ' + 'A'.repeat(100);
-    const r = await post('/api/project-chat', { project: 'demo', type: 'plan', text });
+    const before = pcCalls().length;
+    // an unknown mode gives "Ask before edits"
+    const r = await post('/api/project-chat', { project: 'demo', type: 'plan', text, mode: 'bypassPermissions' });
     assert.equal(r.ok, true, JSON.stringify(r));
     slug2 = r.slug;
+    const startLine = await pcUntil(() => pcCalls().slice(before).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the chat to start');
+    assert.match(startLine, /--permission-mode default( |$)/, 'an unknown mode starts in "Ask before edits"');
     const file = JSON.parse(readFileSync(path.join(pcAskDir(), slug2 + '.json'), 'utf8'));
     assert.equal(file.title, text.slice(0, 80));
     assert.equal(file.title.length, 80);
