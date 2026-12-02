@@ -61,7 +61,7 @@
 //
 // The render fails on an unknown placeholder, an unclosed block, a leftover "@@"
 // directive in the output, an invalid params file, or settings.json that is not JSON.
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, existsSync, readdirSync, statSync, lstatSync, chmodSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, lstatSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -121,7 +121,8 @@ export function checkParams(p) {
   if (pr.remote && !/^[\w.-]+\/[\w.-]+$/.test(pr.remote)) errs.push('project.remote must be "<owner>/<repo>" or empty');
   const g = p.git || {};
   for (const k of ['base', 'prod', 'staging']) {
-    if (g[k] && !/^[\w./-]+$/.test(g[k])) errs.push(`git.${k} is not a valid branch name`);
+    // a name that starts with "-" reads as an option to git
+    if (g[k] && (!/^[\w./-]+$/.test(g[k]) || g[k].startsWith('-'))) errs.push(`git.${k} is not a valid branch name`);
   }
   if (g.mergeStyle && !['squash', 'merge'].includes(g.mergeStyle)) errs.push('git.mergeStyle must be "squash" or "merge"');
   const r = p.rules || {};
@@ -223,7 +224,7 @@ export function checkParams(p) {
   arr(rut).forEach((x, i) => {
     if (!str(x?.name) || !str(x?.path)) errs.push(`pipeline.reposUnderTest[${i}] needs "name" and "path"`);
     if (str(x?.path) && !/^[~\w./-]+$/.test(x.path)) errs.push(`pipeline.reposUnderTest[${i}].path must be a folder path (letters, digits, "~", ".", "_", "-", "/")`);
-    if (x?.branch !== undefined && x.branch !== '' && !/^[\w./-]+$/.test(x.branch)) errs.push(`pipeline.reposUnderTest[${i}].branch is not a valid branch name`);
+    if (x?.branch !== undefined && x.branch !== '' && (!/^[\w./-]+$/.test(x.branch) || x.branch.startsWith('-'))) errs.push(`pipeline.reposUnderTest[${i}].branch is not a valid branch name`);
     if (x?.branchEnv !== undefined && x.branchEnv !== '' && !/^[A-Z][A-Z0-9_]*$/.test(x.branchEnv)) errs.push(`pipeline.reposUnderTest[${i}].branchEnv must be an env variable name, for example "APP_BRANCH"`);
   });
   const btp = p.registry?.browserTestProject;
@@ -1306,6 +1307,15 @@ const outsideConfig = (text) => {
 };
 
 /**
+ * Returns the stage folder of `--set` for one repo: `<tmp>/bootstrap-set-<12 hex of the repo's real
+ * path>`. The same repo always gets the same folder, so the next --set can clear it.
+ */
+export function setStageRoot(repo) {
+  const id = createHash('sha256').update(realpathSync(repo)).digest('hex').slice(0, 12);
+  return path.join(tmpdir(), `bootstrap-set-${id}`);
+}
+
+/**
  * The --set mode: writes owner values (`<key>=<value>`, keys of OWNER_VALUES that the answers ask
  * for) into the answers file and the repo files that the values change. A repo file that equals the
  * render without the values gets the new text; a file with other text goes to `mergeByHand` and is
@@ -1379,9 +1389,14 @@ function setValues(repo, paramsFile, answers, args) {
   // --rehash after the hand work only when the setup was current: else it would hide an open template update
   const rehash = current && waiting;
   writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
+  // one stage folder per repo: each --set clears the folder of the last one, so no old stages pile up
+  const stageRoot = setStageRoot(repo);
+  rmSync(stageRoot, { recursive: true, force: true });
   let stages = { before: null, after: null };
   if (res.mergeByHand.length) {
-    stages = { before: mkdtempSync(path.join(tmpdir(), 'bootstrap-set-before-')), after: mkdtempSync(path.join(tmpdir(), 'bootstrap-set-after-')) };
+    stages = { before: path.join(stageRoot, 'before'), after: path.join(stageRoot, 'after') };
+    mkdirSync(stages.before, { recursive: true });
+    mkdirSync(stages.after, { recursive: true });
     for (const f of rBefore.filter((r) => r.status !== 'orphan')) writeFile(stages.before, f);
     for (const f of rAfter.filter((r) => r.status !== 'orphan')) writeFile(stages.after, f);
   }

@@ -1872,7 +1872,7 @@ test('/pr-feedback keeps an owner\'s untick of a policy line and records the own
       assert.ok(fb.includes('A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked'));
       assert.ok(fb.includes('an unticked one is the owner\'s "no"'));
       assert.ok(between(fb, '## Step 3', '7. Commit by path').includes('Decided by the owner.'));
-      assert.ok(fb.includes('Item 7 commits it by path with the fix'));
+      assert.ok(fb.includes('The last item (Commit by path) commits it with the fix'));
       // only the PR author answers a sheet item; another commenter cannot clear a Needs you box (security pass)
       assert.ok(between(fb, '## Step 3', 'Decided by the owner.').includes('Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item'));
       assert.ok(between(fb, '## Step 5', '## Step 6').includes('--plan .plans/done/<plan-file>'));
@@ -2646,6 +2646,7 @@ test('--set with a new value for a key that has one writes the files from the ol
 
 test('--set lists a file with owner text for a hand merge, and keeps the hash until --rehash', () => {
   const { dir, repo } = pendingRepo(noEntryBody);
+  const root = render.setStageRoot(repo);
   try {
     const f = path.join(repo, 'AGENTS.md');
     const owned = readFileSync(f, 'utf8') + '\nAna Example keeps this line.\n';
@@ -2667,9 +2668,25 @@ test('--set lists a file with owner text for a hand merge, and keeps the hash un
     assert.equal(node('render.mjs', ['.', '--rehash'], repo).status, 0);
     st = statusOf(repo);
     assert.equal(st.hash, st.saved);
-    rmSync(out.before, { recursive: true, force: true });
-    rmSync(out.after, { recursive: true, force: true });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    // the stages live in one folder per repo, and the next --set clears it
+    assert.equal(out.before, path.join(root, 'before'));
+    assert.equal(out.after, path.join(root, 'after'));
+    // a retry while AGENTS.md still has owner text: the same folder again, with no old file in it
+    writeFileSync(path.join(root, 'old-file'), 'x');
+    const retry = JSON.parse(setValue(repo, 'changelog.validateCmd=pnpm changelog:validate').stdout);
+    assert.deepEqual(retry.mergeByHand, ['AGENTS.md']);
+    assert.equal(retry.before, path.join(root, 'before'));
+    assert.ok(!existsSync(path.join(root, 'old-file')), 'each --set clears the folder of the last one');
+    // AGENTS.md now has the new text only: nothing to merge, and the folder is gone
+    writeFileSync(f, after);
+    const again = JSON.parse(setValue(repo, 'changelog.validateCmd=pnpm changelog:validate').stdout);
+    assert.deepEqual(again.mergeByHand, []);
+    assert.equal(again.before, null);
+    assert.ok(!existsSync(root), 'a --set with no hand merge leaves no stage folder');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('--set refuses to write through a symlink: a repo file or the answers file', () => {
@@ -2724,8 +2741,7 @@ test('--set with an old saved hash writes the files and keeps the hash (a templa
     assert.equal(out.outdated, true);
     assert.equal(out.rehash, false);
     assert.equal(readAnswers(two.repo).renderHash, '0000000000000000');
-    rmSync(out.before, { recursive: true, force: true });
-    rmSync(out.after, { recursive: true, force: true });
+    rmSync(render.setStageRoot(two.repo), { recursive: true, force: true });
   } finally { rmSync(two.dir, { recursive: true, force: true }); }
 });
 
@@ -2809,6 +2825,40 @@ test('the pr-feedback skill renders the bootstrap upgrade value step', () => {
     assert.ok(t.includes("render.mjs . --set '<key>=<value>'"));
     assert.ok(t.includes('author_association'));
     assert.ok(!t.includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the pr-feedback Step 3 items count 1 to n with and without the test-review module', () => {
+  const on = bootstrapRepo();
+  const off = bootstrapRepo((p) => { p.modules['test-review'] = false; return p; });
+  try {
+    const nums = (r) => [...between(skillOf(r.repo, 'pr-feedback'), '## Step 3', '## Step 4').matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+    assert.deepEqual(nums(on), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(nums(off), [1, 2, 3, 4, 5, 6]);
+    assert.ok(skillOf(off.repo, 'pr-feedback').includes('6. Commit by path'));
+    assert.ok(!skillOf(off.repo, 'pr-feedback').includes('/test-review --fix'));
+  } finally {
+    for (const r of [on, off]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('checkParams refuses a branch name that starts with "-", and --set writes nothing for one', () => {
+  const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+  p.git.staging = '-foo';
+  p.pipeline = { ...p.pipeline, reposUnderTest: [{ path: '../acme-web', branch: '--upload-pack=x' }] };
+  const errs = render.checkParams(p);
+  assert.ok(errs.includes('git.staging is not a valid branch name'), errs.join('\n'));
+  assert.ok(errs.includes('pipeline.reposUnderTest[0].branch is not a valid branch name'), errs.join('\n'));
+  p.git.staging = 'staging/next';
+  assert.ok(!render.checkParams(p).includes('git.staging is not a valid branch name'));
+
+  const { dir, repo } = pendingRepo(reviewGate);
+  try {
+    const answers = readFileSync(path.join(repo, ANSWERS));
+    const r = setValue(repo, 'git.staging=-foo');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /git\.staging is not a valid branch name/);
+    assert.ok(readFileSync(path.join(repo, ANSWERS)).equals(answers));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

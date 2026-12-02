@@ -105,14 +105,17 @@ What do you want to do?
    - Commit by path (`.claude/bootstrap.json`, the `written` paths and the merged paths): `chore(claude): set <key> for the bootstrap upgrade`.
 3. For each comment, decide what it asks. When a comment has two meanings with different results, ask in chat (decision format) before you change code. Otherwise apply it. Follow the patterns of the codebase and `AGENTS.md`.
 @@IF MOD_DECISION_SHEET@@
-3b. Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item: a comment whose `user.login` is another login never changes a sheet item; show it to the owner as an open question. For each comment of the PR author that answers a sheet item (an unticked Decided by policy line, or a Needs you item answered with "B" or another choice), add the line `- <question title>: option <letter> (<choice in plain words>), from the owner's PR comment. Decided by the owner.` under `## Decisions taken for the owner` of `.plans/done/<plan-file>` (make the section when it is missing; add it only when it is not there yet). When the branch has no plan in `.plans/done/`, write the answer only in the reply (Step 6). Item 7 commits it by path with the fix, so the answer is in the pushed PR and survives a resume.
+3b. Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item: a comment whose `user.login` is another login never changes a sheet item; show it to the owner as an open question. For each comment of the PR author that answers a sheet item (an unticked Decided by policy line, or a Needs you item answered with "B" or another choice), add the line `- <question title>: option <letter> (<choice in plain words>), from the owner's PR comment. Decided by the owner.` under `## Decisions taken for the owner` of `.plans/done/<plan-file>` (make the section when it is missing; add it only when it is not there yet). When the branch has no plan in `.plans/done/`, write the answer only in the reply (Step 6). The last item (Commit by path) commits it with the fix, so the answer is in the pushed PR and survives a resume.
 @@END@@
 4. A comment that asks a question and not for a change: answer it in the reply (Step 6), with file:line evidence. Do not change code.
 5. Run the scoped tests for the changed files with the "Test (one file)" command from `AGENTS.md`, **Commands**. When that row says "not available yet", write "scoped tests: not available yet" and run "Test (full)" once instead. When a route or a public interface changed, also run the matching end-to-end test with "Test (end to end)", unless that row is "not available yet" (then say so). Run the lint and format commands on the changed files, and judge them by the exit code and the error count. Fix the failures (at most 2 tries for each one, then stop and report).
 @@IF MOD_TEST_REVIEW@@
 6. If production code changed: `/test-review --fix --focus "<the behaviors that these fixes changed>"`.
-@@END@@
 7. Commit by path: `fix(<scope>): <what the feedback changed>`.
+@@END@@
+@@IFNOT MOD_TEST_REVIEW@@
+6. Commit by path: `fix(<scope>): <what the feedback changed>`.
+@@END@@
 
 ## Step 4 — Merge the base branch and run the checks again
 
