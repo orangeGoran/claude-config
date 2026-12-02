@@ -6,8 +6,9 @@
 //
 // The app opens the domain that scripts/setup-macos.sh serves (~/.claude/pipeline-dashboard/caddy-site.caddy),
 // else https://shipyard.test; --url overrides it. It compiles src/*.swift with swiftc (macOS only) and signs ad hoc.
-// It never stops the running app: quit Shipyard (⌘Q) and open it again to use the new build.
+// It never stops the running app: quit Shipyard (⌘Q) and open it again, or click Build and install in its update bar.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,8 +78,30 @@ const writeIcon = (svg, resources, tmpDir) => {
 
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** Gives the Info.plist XML of the app, with the dashboard URL as PlansURL. Each value is XML-escaped. */
-export const infoPlist = ({ url, version }) => {
+/**
+ * Gives the hash of the shell source in `dir` (apps/plans-mac): SHA-256 over each src/*.swift file and build.mjs,
+ * in name order, as the name, a NUL, the content and a NUL. Gives the hex digest, or null when src/ cannot be read.
+ * The app keeps the hash of its build (Info.plist ShellHash); the server gives the hash of the source on disk.
+ */
+export const shellHash = (dir) => {
+  let names;
+  try { names = readdirSync(path.join(dir, 'src')).filter((f) => f.endsWith('.swift')).map((f) => 'src/' + f); }
+  catch { return null; }
+  names.push('build.mjs');
+  names.sort();
+  const h = createHash('sha256');
+  try {
+    for (const n of names) {
+      h.update(n + '\0');
+      h.update(readFileSync(path.join(dir, n)));
+      h.update('\0');
+    }
+  } catch { return null; }
+  return h.digest('hex');
+};
+
+/** Gives the Info.plist XML of the app, with the dashboard URL as PlansURL and the source hash as ShellHash. Each value is XML-escaped. */
+export const infoPlist = ({ url, version, hash }) => {
   const entries = [
     ['CFBundleIdentifier', 'com.plans-dashboard.mac'],
     ['CFBundleName', APP_NAME],
@@ -88,6 +111,7 @@ export const infoPlist = ({ url, version }) => {
     ['CFBundleIconFile', ICON_NAME],
     ['LSMinimumSystemVersion', '13.0'],
     ['PlansURL', url],
+    ['ShellHash', hash || ''],
   ];
   return '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
@@ -167,7 +191,9 @@ if (IS_MAIN) {
   const dropOut = () => { if (tmpOut) rmSync(out, { recursive: true, force: true }); };
   const APP = path.join(out, APP_NAME + '.app');
   mkdirSync(path.join(APP, 'Contents', 'MacOS'), { recursive: true });
-  writeFileSync(path.join(APP, 'Contents', 'Info.plist'), infoPlist({ url, version }));
+  // the hash of the source this build compiles; the app compares it with the server's hash of the source on disk
+  const hash = shellHash(HERE);
+  writeFileSync(path.join(APP, 'Contents', 'Info.plist'), infoPlist({ url, version, hash }));
   writeIcon(path.join(HERE, '..', 'dashboard', 'page', 'icon.svg'), path.join(APP, 'Contents', 'Resources'),
     mkdtempSync(path.join(os.tmpdir(), 'plans-icon-')));
   const SRC = path.join(HERE, 'src');
@@ -179,6 +205,12 @@ if (IS_MAIN) {
       '-o', path.join(APP, 'Contents', 'MacOS', APP_NAME), ...sources], { stdio: 'inherit' });
     execFileSync('codesign', ['--force', '--sign', '-', APP], { stdio: 'inherit' });
   } catch { dropOut(); console.error('The build failed (see the output above).'); process.exit(1); }
+  // the ShellHash of an installed app must name the source it was built from
+  if (shellHash(HERE) !== hash) {
+    dropOut();
+    console.error('The source changed during the build. Build again.');
+    process.exit(1);
+  }
 
   if (args.includes('--no-install')) {
     console.log('Built ' + APP);
@@ -188,6 +220,6 @@ if (IS_MAIN) {
     catch (e) { dropOut(); console.error('Could not install ' + dest + ': ' + e.message); process.exit(1); }
     dropOut();
     console.log('Installed ' + dest + ' (opens ' + url + ').');
-    console.log('Quit ' + APP_NAME + ' (⌘Q) and open it again to use the new build.');
+    console.log('Quit ' + APP_NAME + ' (⌘Q) and open it again to use the new build, or click Build and install in its update bar next time.');
   }
 }
