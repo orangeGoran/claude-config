@@ -121,6 +121,7 @@ The run report is in the main checkout: `git rev-parse --path-format=absolute --
 
 - **Keep the owner's ticks:** a Needs you item whose text did not change keeps its `[x]`. Remove an item that a fix answered. A new Needs you item starts with no tick. A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked (the sheet keeps that one unticked). An item whose owner answer Step 3 recorded in the plan (`Decided by the owner.`) shows as a Decided in the plan note, not as the old item.
 - Replace only the part between the two markers in the PR body. Keep the rest of the body. Add one line under "Checked by machines" in the sheet: `🔁 Feedback round <n>: <k> comments applied (<short sha>)`.
+- **Exception to the remove rule above: boxes a chat follow-up ticked** (with `fixed in <sha>` or `answered: …`) stay ticked, with their note. Do not remove them. Match such a box by its text without the note.
 
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
@@ -131,8 +132,8 @@ Add one line under `## Open points` in the PR body: `Feedback round <n>: <k> com
 @@END@@
 ## Step 6 — Push, reply, update the PR
 
-1. `git push origin <headRefName>` (never `--force`).
-2. Write the new body with the Write tool to the scratchpad. Then run `gh pr edit <PR#> --body-file <path>`.
+1. `gh pr view <PR#> --json state --jq .state`; not `OPEN`, or the command fails → stop, push nothing, and say so. Then `git push origin <headRefName>` (never `--force`); a failed push → stop before item 2, and say so.
+2. Read the live body again (`gh pr view <PR#> --json body --jq .body`) and keep each tick that it has and your new body lacks. Write the new body with the Write tool to the scratchpad. Then run `gh pr edit <PR#> --body-file <path>`.
 3. Reply to each handled comment. Every reply ends with `<!-- pr-feedback:done <comment-id> -->`. Write each reply to a file with the Write tool first.
    - Inline review comment: `gh api -X POST repos/{owner}/{repo}/pulls/<PR#>/comments/<id>/replies -F body=@<file>`
    - PR conversation or review summary: one PR comment that quotes the first line of each comment and answers it, with one marker for each comment id: `gh pr comment <PR#> --body-file <file>`.

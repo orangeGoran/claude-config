@@ -1,0 +1,24 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A chat turn that continues a pipeline session after the draft PR opened now ends with fixed
+  steps: tests and lint, a browser test of the changed screens, the commit, a PR state check
+  right before the push, the ticket pictures, the PR body with the closed boxes ticked, the run
+  report, and a short Done / Open / Who acts block. A turn never pushes to a merged PR. The plan
+  step also checks for a sibling feature to reuse, live events of the data a screen shows, and
+  old data that a fix-up must handle. Projects get this with their next upgrade.
+internal: |
+  Templates only. `AGENTS.md.tmpl`, Git, "Follow-ups on an open PR": new indented closing steps
+  (browser test only with `HAS_BROWSER_TEST`, ticket evidence only with `HAS_TICKETS` too, box
+  ticks only with `MOD_DECISION_SHEET`); state check `gh pr view <number> --json state --jq .state`
+  before the first remote write (a retry runs it again), then a push step; a failed remote step
+  leaves the Timeline line `follow-up pending: <short sha> — <steps left>` (`no commit` for a turn
+  that only answers); evidence comments end with
+  `<!-- follow-up-evidence plan=<slug> sha=<short sha> ticket=<n> -->`. `auto-pipeline.sh`
+  `compact_instructions()`: a closing-steps line, and a browser-test line only with
+  `HAS_BROWSER_TEST`. skill-5-ship `## After the ship` and the after-PR partial point to the rule;
+  a sheet rebuild keeps a box ticked with `fixed in <sha>` or `answered: …`. pr-feedback: Step 6
+  item 1 checks the state before the push and stops after a failed push; a Step 5 exception bullet
+  keeps ticked boxes. skill-1-plan: Step 1 bullets "Reuse a sibling", "Live data", "Old data" (it
+  names the project's Context heading) and three self-check items.

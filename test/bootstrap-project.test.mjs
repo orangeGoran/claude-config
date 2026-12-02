@@ -2447,6 +2447,190 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
   }
 });
 
+// ---- a follow-up turn on an open PR ends clean ----
+// the "Follow-ups on an open PR" rule of the rendered AGENTS.md, up to the next Git bullet
+const followUpRule = (repo) => {
+  const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
+  const start = agents.indexOf('- **Follow-ups on an open PR');
+  assert.ok(start >= 0, 'the follow-up rule is missing');
+  return agents.slice(start, agents.indexOf('\n- Merge style', start));
+};
+
+test('follow-up rule: a web project with tickets and the sheet gets every closing step, in order', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const rule = followUpRule(repo);
+    const want = [
+      'and `git push`, in the order of the steps below',
+      '--body-file <file>',
+      'This rule overrides',
+      'outside `/pr-feedback`',
+      'it still runs the state check before its PR body edit',
+      'two tabs',
+      'no browser test: no screen changed',
+      '`/skill-3-test` Step 2.5',
+      "also when the plan's Browser test section is `None` or names other screens",
+      'the siblings are the other screens that use the same changed component',
+      '`gh pr view <number> --json state --jq .state`',
+      'Not `OPEN`, or the command fails: push nothing, post nothing, edit no PR body',
+      'A failed push, post or body edit stops the remote steps after it',
+      '`follow-up pending: <short sha>',
+      'reuses that commit',
+      'writes `no commit` in place of the sha',
+      'is a code change: build and check that option first, then tick its box',
+      "each ticket of the plan's **Tickets** line",
+      "the way `/skill-5-ship` Step 4 does, also when the plan's Browser test section is `None`",
+      'answers an open question of the PR (for example a decision box)',
+      'No Tickets line',
+      '<!-- follow-up-evidence plan=',
+      'Before a retry',
+      'when the read fails, post nothing, stop the remote steps after it and keep the pending line',
+      'runs this state check again before its first remote write',
+      'keep every other line and every tick',
+      'put back a tick',
+      'cannot be seen',
+      'Never untick',
+      '(append `fixed in <short sha>`)',
+      '(append `answered: <the answer>`)',
+      'Change no other box.',
+      'never tick a box that still needs the owner',
+      'Update the run report',
+      '`Done:`', '`Open:`', '`Who acts:`',
+    ];
+    for (const w of want) assert.ok(rule.includes(w), w);
+    assert.ok(rule.includes('the routes, the siblings and the findings follow this step, not the table or items 4 and 5'));
+    // the steps are in the fixed order
+    const order = ['ends with these steps, in this order', '`/skill-3-test` Step 2.5', 'Commit by path.', '--jq .state', '- Push: `git push`', "each ticket of the plan's **Tickets** line", 'Read the live PR body', 'In that edit, tick', 'Update the run report', 'End with one short block'];
+    const idx = order.map((o) => rule.indexOf(o));
+    for (let i = 0; i < idx.length; i++) assert.ok(idx[i] >= 0, order[i]);
+    for (let i = 1; i < idx.length; i++) assert.ok(idx[i - 1] < idx[i], `${order[i - 1]} before ${order[i]}`);
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: no browser test, no tickets and no sheet keep only the generic steps', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; p.modules['decision-sheet'] = false; return p; });
+  try {
+    const rule = followUpRule(repo);
+    for (const w of ['Run the scoped tests and the check-only lint for the touched files (above).', '--jq .state', '- Push: `git push`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
+    for (const w of ['Step 2.5', 'follow-up-evidence', 'In that edit, tick']) assert.ok(!rule.includes(w), w);
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: the compaction text names the closing steps and the script still parses', () => {
+  const web = bootstrapRepo(webUi);
+  const plain = bootstrapRepo();
+  try {
+    for (const { repo } of [web, plain]) {
+      const file = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+      const src = readFileSync(file, 'utf8');
+      assert.ok(src.includes('A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".'));
+      assert.ok(!src.includes('\\"Follow-ups on an open PR\\"'));
+      assert.ok(!src.includes('@@IF'));
+      const r = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+    // the browser-test line only for a project with a browser test
+    const read = (repo) => readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    assert.ok(read(web.repo).includes('A code-review fix that changes a screen gets a new browser test'));
+    assert.ok(!read(plain.repo).includes('A code-review fix that changes a screen gets a new browser test'));
+  } finally {
+    rmSync(web.dir, { recursive: true, force: true });
+    rmSync(plain.dir, { recursive: true, force: true });
+  }
+});
+
+test('follow-up rule: tickets and the sheet without a browser test drop the browser and ticket steps and keep the tick step', () => {
+  // the default example: tickets.evidence true, the sheet module on, appUrl empty (no browser test)
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const rule = followUpRule(repo);
+    assert.ok(!rule.includes('Step 2.5'));
+    assert.ok(!rule.includes('follow-up-evidence'));
+    assert.ok(rule.includes('In that edit, tick'));
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: a browser test without tickets keeps the browser step and drops the ticket step', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p = webUi(p); p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; return p; });
+  try {
+    const rule = followUpRule(repo);
+    assert.ok(rule.includes('`/skill-3-test` Step 2.5'));
+    assert.ok(!rule.includes('follow-up-evidence'));
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: skill-5-ship and the after-PR rule keep ticked boxes and update the run report', () => {
+  const on = bootstrapRepo();
+  const off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const ship = readFileSync(path.join(on.repo, '.claude/skills/skill-5-ship/SKILL.md'), 'utf8');
+    const after = ship.slice(ship.indexOf('## After the ship'));
+    assert.ok(after.includes('closing steps of that rule'));
+    assert.ok(ship.includes('update the PR body and the run report'));
+    assert.ok(ship.includes('A rebuild keeps each box that a chat follow-up ticked'));
+    assert.ok(ship.includes('read those boxes from the live PR body (`gh pr view <number> --json body --jq .body`), not from the sheet file'));
+    const shipOff = readFileSync(path.join(off.repo, '.claude/skills/skill-5-ship/SKILL.md'), 'utf8');
+    assert.ok(shipOff.includes('so they show the current state'));
+    assert.ok(!shipOff.includes('A rebuild keeps each box'));
+  } finally {
+    rmSync(on.dir, { recursive: true, force: true });
+    rmSync(off.dir, { recursive: true, force: true });
+  }
+});
+
+test('follow-up rule: pr-feedback checks the PR state before its push and keeps ticked boxes', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const skill = readFileSync(path.join(repo, '.claude/skills/pr-feedback/SKILL.md'), 'utf8');
+    const step6 = skill.slice(skill.indexOf('## Step 6'));
+    const item1 = step6.split('\n').find((l) => l.startsWith('1. '));
+    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') >= 0);
+    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') < item1.indexOf('git push origin <headRefName>'));
+    assert.ok(item1.includes('a failed push → stop before item 2'));
+    assert.ok(item1.includes('not `OPEN`, or the command fails → stop, push nothing'));
+    assert.match(step6, /^2\. Read the live body again \(`gh pr view <PR#> --json body --jq \.body`\) and keep each tick/m);
+    assert.match(step6, /^3\. /m);
+    const step5 = skill.slice(skill.indexOf('## Step 5'), skill.indexOf('## Step 6'));
+    const bullets = step5.split('\n').filter((l) => l.startsWith('- '));
+    const keep = bullets.findIndex((l) => l.startsWith("- **Keep the owner's ticks:**"));
+    const exc = bullets.findIndex((l) => l.includes('Exception to the remove rule above'));
+    assert.ok(keep >= 0 && exc > keep, 'the exception comes after the ticks bullet');
+    assert.equal(exc, bullets.length - 1, 'the exception is the last bullet of Step 5');
+    assert.ok(bullets[exc].includes('Match such a box by its text without the note'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: skill-1-plan checks a sibling, live data and old data', () => {
+  const web = bootstrapRepo(webUi);
+  const plain = bootstrapRepo();
+  try {
+    const read = (repo) => readFileSync(path.join(repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    for (const s of [read(web.repo), read(plain.repo)]) {
+      for (const w of ['**Reuse a sibling.**', '**Live data.**', '**Old data.**', 'ask the owner in the Question queue', 'rewrites no data',
+        '- [ ] A sibling that already solves this is made shared, not copied',
+        '- [ ] Data with events on a changed screen has a listener step',
+        '- [ ] Each fix-up for old data has evidence that production has such data, and an unknown is an owner question']) assert.ok(s.includes(w), w);
+      assert.equal(s.split('**Live data.**').length, 2, 'one Live data bullet');
+    }
+    assert.ok(read(web.repo).includes('checks the update in a second tab'));
+    assert.ok(!read(plain.repo).includes('checks the update in a second tab'));
+    assert.ok(read(plain.repo).includes("say why in the plan's **Context** section"));
+  } finally {
+    rmSync(web.dir, { recursive: true, force: true });
+    rmSync(plain.dir, { recursive: true, force: true });
+  }
+  // a renamed Context section is named in the Old data bullet
+  const renamed = bootstrapRepo((p) => ({ ...p, rules: { ...p.rules, planSections: { context: 'Background' } } }));
+  try {
+    const s = readFileSync(path.join(renamed.repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    assert.ok(s.includes("say why in the plan's **Background** section"));
+  } finally { rmSync(renamed.dir, { recursive: true, force: true }); }
+});
+
 test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent, reads the flow library and has the fallback', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   try {
