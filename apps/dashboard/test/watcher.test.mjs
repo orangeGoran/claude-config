@@ -3427,6 +3427,31 @@ test('dash launch: a plan changed after the go does not start until it is pushed
   } finally { unregister(['go4']); setLoad(CALM); }
 });
 
+test('dash launch: the cached go list still shows a local edit, its undo and a new push at once', async () => {
+  const r = goRepo('go7', 'go7g', { cached: goPlan() });
+  try {
+    await seen('go7');
+    r.push('cached'); r.validate('cached');
+    setLoad(HIGH);
+    assert.equal((await launchGo('go7', 'cached')).status, 200);
+    // past the racy window of statMemo, so the answers are cached
+    await new Promise((res) => setTimeout(res, 2200));
+    assert.deepEqual((await goList('go7g')).map((g) => g.held), [null]);
+    assert.deepEqual((await goList('go7g')).map((g) => g.held), [null], 'the cached answer');
+    r.edit('cached', goPlan() + '\nlocal edit\n');
+    assert.deepEqual((await goList('go7g')).map((g) => g.held), ['changed after dash launch'], 'a local edit shows at the next read');
+    git(r.root, 'checkout', '--', '.plans/cached.md');
+    assert.deepEqual((await goList('go7g')).map((g) => g.held), [null], 'the undo shows at the next read');
+    await new Promise((res) => setTimeout(res, 2200));
+    await goList('go7g');
+    // a new version on origin (the push rewrites the ref origin/main), then the local file back to the launched text
+    r.edit('cached', goPlan() + '\npushed\n'); r.push('cached');
+    r.edit('cached', goPlan());
+    assert.deepEqual((await goList('go7g')).map((g) => g.held), ['changed after dash launch'], 'a new origin version shows at the next read');
+    assert.deepEqual(argsOf(r.root), [], 'the gate held the plan');
+  } finally { unregister(['go7']); setLoad(CALM); }
+});
+
 test('dash launch: the held reasons of the go list, a worktree refusal, and the cleanup of old go files', async () => {
   const r = goRepo('go6', 'go6g', { waitslater: goPlan(), asklater: goPlan(), wtlater: goPlan(), gone: goPlan(), wtonly: goPlan(), next: goPlan() });
   try {

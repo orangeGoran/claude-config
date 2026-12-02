@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
@@ -5737,11 +5737,34 @@ const localBlob = async (proj, rel) => {
   const r = await gitIn(proj.root, ['hash-object', rel]);
   return r.ok && r.out ? r.out : null;
 };
-/** Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`. */
-const goSame = async (proj, file, blob) => {
+// The checklist reads the go list every 5 s per open tab. Its two git calls per go plan run again only when their
+// inputs change (statMemo): the local blob when the plan file or the root .gitattributes changes, the origin blob when
+// the loose ref or packed-refs of origin/<base> changes (each fetch, pull or push rewrites one). A repo with neither
+// file (for example the reftable format) is not cached. The watcher's start and dash launch never use the cache.
+const goMemo = statMemo({ stat: (f) => { try { return statSync(f); } catch { return null; } }, now: () => Date.now() });
+/** The git common folder of each repo root, once found (null is not kept, so a later git init counts). */
+const commonDirs = new Map();
+const commonDirOf = (root) => {
+  if (!commonDirs.has(root)) { const c = gitCommonDir(root); if (!c) return null; commonDirs.set(root, c); }
+  return commonDirs.get(root);
+};
+/**
+ * Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`.
+ * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
+ */
+const goSame = async (proj, file, blob, { cached = false } = {}) => {
   if (!blob) return false;
   const rel = path.relative(proj.root, file);
-  const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
+  if (!cached) {
+    const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
+    return origin === blob && local === blob;
+  }
+  const base = pipelineBase(proj), common = commonDirOf(proj.root);
+  const refFiles = common ? [path.join(common, 'refs', 'remotes', 'origin', base), path.join(common, 'packed-refs')] : [];
+  const [origin, local] = await Promise.all([
+    goMemo('origin\0' + proj.root + '\0' + base + '\0' + rel, refFiles, () => goBlob(proj, rel)),
+    goMemo('local\0' + proj.root + '\0' + rel, [file, path.join(proj.root, '.gitattributes')], () => localBlob(proj, rel)),
+  ]);
   return origin === blob && local === blob;
 };
 /**
@@ -5761,7 +5784,7 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : !(await goSame(proj, file, r.blob)) ? 'changed after dash launch' : null;
+          : !(await goSame(proj, file, r.blob, { cached: true })) ? 'changed after dash launch' : null;
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;
