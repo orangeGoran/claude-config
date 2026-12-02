@@ -129,9 +129,9 @@ function pinnedAsk(boxes, viewTop) {
 function pinLastAsk(L) {
   const wrap = document.createElement('div');
   wrap.className = 'pinwrap';
-  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"></button>';
+  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"><span></span></button>';
   L.before(wrap);
-  const b = wrap.firstChild;
+  const b = wrap.firstChild, label = b.firstChild;
   let queued = false, target = null;
   const update = () => {
     if (queued) return;
@@ -139,12 +139,13 @@ function pinLastAsk(L) {
     requestAnimationFrame(() => {
       queued = false;
       const asks = [...L.querySelectorAll('.cyou')];
-      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + 4);
+      // a message under the pin is hidden too: it counts as scrolled out, so the pin never covers a newer message
+      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + (b.hidden ? 0 : b.offsetHeight) + 4);
       target = at < 0 ? null : asks[at];
       b.hidden = !target;
       if (!target) return;
       const msg = target.querySelector('.amsg.you'), text = (msg ? msg.textContent : '').replace(/\s+/g, ' ').trim();
-      b.textContent = text || 'Your message (image)';
+      label.textContent = text || 'Your message (image)';
     });
   };
   b.addEventListener('click', () => { if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
@@ -4320,6 +4321,10 @@ function laneRowHtml(projName, b, run) {
       : (v.claude || v.codex)
         ? '<span class="chip ok">✓ validated ' + (v.claude || 0) + '× claude · ' + (v.codex || 0) + '× codex</span>'
         : '<span class="chip warn copycmd" data-copy="' + escA(vcmd) + '" title="click to copy: ' + escA(vcmd) + '">not validated · copy command</span>') +
+    // the watcher can start a waiting plan by itself while this plan runs on the same files
+    (b.sharesWithWaiting || []).map((w) => '<span class="chip warn" title="' +
+      escA((w.files || []).join(', ') + '; starts by itself when: ' + (w.conditions || []).join('; ')) + '">!! shares ' +
+      (w.files || []).length + ' file(s) with waiting ' + esc(w.slug) + '</span>').join('') +
     '<span class="lareas" title="' + escA(areas.join(', ')) + '">' +
     esc(areas.slice(0, 3).join(' · ') || 'no areas') + (areas.length > 3 ? ' +' + (areas.length - 3) + ' more' : '') + '</span>' +
     '</div></div></div>';
@@ -4336,7 +4341,8 @@ function laneCardHtml(p, run) {
   let h = '<div class="lcard pcx" style="' + look + '"><div class="lhead">' +
     (batch.length ? '<input type="checkbox" aria-label="select all plans of ' + escA(p.name) + '" data-ball="' + escA(p.name) + '">' : '') +
     '<div class="lhtx"><b>' + esc(p.name) + '</b><span class="lstat">' + p.schedulableCount + ' ready · ' + p.laneCount +
-    ' lanes · up to ' + p.maxParallel + ' in parallel</span></div></div>';
+    ' lanes · up to ' + p.maxParallel + ' in parallel' + (p.waitingCount > 0 ? ' · ' + esc(String(p.waitingCount)) + ' waiting' : '') +
+    '</span></div></div>';
   h += batch.length ? batch.map((b) => laneRowHtml(p.name, b, run)).join('') : '<div class="lnote">Nothing to start right now.</div>';
   if (multi.length)
     h += '<details class="lmore" open><summary>One at a time — same files (' + multi.length + ')</summary><ul>' +
@@ -4346,6 +4352,12 @@ function laneCardHtml(p, run) {
     h += '<details class="lmore"><summary>In flight / awaiting review (' + fl.length + ')</summary><ul>' +
       fl.map((f) => '<li>' + link(f.slug) + ' <span class="dim">— ' +
         esc((f.autoRunStatus || '').split(/[.—]/)[0].trim()) + '</span></li>').join('') + '</ul></details>';
+  // plans with a Waits for line the watcher has not seen met: never in the batch, the watcher starts them
+  const wt = p.waiting || [];
+  if (wt.length)
+    h += '<details class="lmore"><summary>Waiting for a condition (' + wt.length + ')</summary><ul>' +
+      wt.map((w) => '<li>' + link(w.slug) + ' <span class="dim">— ' + esc((w.conditions || []).join('; ')) + '</span>' +
+        (w.note ? '<div class="dim">' + esc(w.note) + '</div>' : '') + '</li>').join('') + '</ul></details>';
   return h + '</div>';
 }
 function renderLanes(scope) {
@@ -4353,7 +4365,7 @@ function renderLanes(scope) {
   const idle = [];
   let cards = '';
   for (const p of run.projects) {
-    const empty = !p.error && !(p.recommendedBatch || []).length && !(p.inFlight || []).length &&
+    const empty = !p.error && !(p.recommendedBatch || []).length && !(p.inFlight || []).length && !(p.waiting || []).length &&
       !(p.lanes || []).some((l) => (l.members || []).length > 1);
     if (empty && scope === '*') idle.push(p.name);
     else cards += laneCardHtml(p, run);

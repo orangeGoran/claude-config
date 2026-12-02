@@ -652,7 +652,7 @@ test('plan-lanes reads met and checkedAt of the watcher: met is met at any age, 
     let out = watchWith({ met: { 'ana-plan': true }, checkedAt: now });
     assert.ok(inBatch(out, 'ana-plan'));
     assert.deepEqual(out.waiting, []);
-    assert.deepEqual(planOf(out, 'ana-plan').waits, { conditions: ['acme-web PR #12 merged'], met: true, checkedAt: now, stale: false, note: null });
+    assert.deepEqual(planOf(out, 'ana-plan').waits, { conditions: ['acme-web PR #12 merged'], met: true, checkedAt: now, stale: false, note: null, results: null });
 
     // met stays met when the check is old or missing (1A+)
     for (const data of [{ met: { 'ana-plan': true }, checkedAt: ago(2 * 3600e3) }, { met: { 'ana-plan': true } }]) {
@@ -687,6 +687,48 @@ test('plan-lanes reads met and checkedAt of the watcher: met is met at any age, 
       if (note) { assert.match(w.note, note, msg); assert.doesNotMatch(w.note, /NaN|no watcher state/, msg); }
       else assert.equal(w.note, null, msg);
     }
+  } finally { rmSync(c.dir, { recursive: true, force: true }); }
+});
+
+test("plan-lanes reads the watcher's result per condition: changed lines are not met, errors are in the note", () => {
+  const c = bootstrapRepo();
+  try {
+    writePlans(c.repo, { 'ana-plan': waitPlan('ana-plan', { header: [WAITS_PR12] }), 'bea-plan': waitPlan('bea-plan') });
+    const now = new Date().toISOString();
+    const watchWith = (data) => { writeState(c.dir, 'acme-api', 'watch.json', data); return runLanes(c); };
+
+    // the same texts and met → in the batch, results = the saved list
+    const saved = [{ text: 'acme-web PR #12 merged', met: true, error: null }];
+    let out = watchWith({ met: { 'ana-plan': true }, waits: { 'ana-plan': saved }, checkedAt: now });
+    assert.ok(inBatch(out, 'ana-plan'));
+    assert.deepEqual(planOf(out, 'ana-plan').waits.results, saved);
+
+    // other texts and met → the owner changed the lines: not met, the changed-lines note, no results
+    out = watchWith({ met: { 'ana-plan': true }, waits: { 'ana-plan': [{ text: 'acme-web PR #11 merged', met: true, error: null }] }, checkedAt: now });
+    assert.ok(!inBatch(out, 'ana-plan'));
+    const w = out.waiting.find((x) => x.slug === 'ana-plan');
+    assert.ok(w);
+    assert.equal(planOf(out, 'ana-plan').waits.met, false);
+    assert.equal(w.note, "the Waits for lines changed after the watcher's last check: it checks them again on its next tick");
+    assert.equal(w.results, null);
+
+    // other texts on a plan the watcher started before (a failed start): the watcher never checks it again, so the note says to launch by hand
+    out = watchWith({ met: { 'ana-plan': true }, launched: { 'ana-plan': { at: now, mode: 'pr', state: 'failed' } },
+      waits: { 'ana-plan': [{ text: 'acme-web PR #11 merged', met: true, error: null }] }, checkedAt: now });
+    assert.ok(!inBatch(out, 'ana-plan'));
+    assert.equal(out.waiting.find((x) => x.slug === 'ana-plan').note,
+      'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met');
+
+    // not met, a fresh check, a saved error → the error is in the note
+    out = watchWith({ met: {}, waits: { 'ana-plan': [{ text: 'acme-web PR #12 merged', met: false, error: 'unknown project' }] }, checkedAt: now });
+    const e = out.waiting.find((x) => x.slug === 'ana-plan');
+    assert.equal(e.note, 'cannot check: acme-web PR #12 merged (unknown project)');
+    assert.deepEqual(e.results, [{ text: 'acme-web PR #12 merged', met: false, error: 'unknown project' }]);
+
+    // a watch.json from before (no waits key) and met → in the batch, no results
+    out = watchWith({ met: { 'ana-plan': true }, checkedAt: now });
+    assert.ok(inBatch(out, 'ana-plan'));
+    assert.equal(planOf(out, 'ana-plan').waits.results, null);
   } finally { rmSync(c.dir, { recursive: true, force: true }); }
 });
 
