@@ -3,8 +3,9 @@
 //
 //   node render.mjs <repo> [--params <file>] [--stage <dir>] [--upgrade] [--json]
 //   node render.mjs <repo> --apply new|all|<path,path,...> [--params <file>] [--upgrade]
-//   node render.mjs <repo> --status   print {hash, saved, counts} as JSON; writes nothing
+//   node render.mjs <repo> --status   print {hash, saved, counts, pending} as JSON; writes nothing
 //   node render.mjs <repo> --rehash   store the hash of the answers now in bootstrap.json; writes no other file
+//   node render.mjs <repo> --set <key>=<value> [--set …]   write an owner value and the files it changes
 //   node render.mjs --vars            list every placeholder name and exit
 //
 // <repo>        the target repo. The answers are in <repo>/.claude/bootstrap.json
@@ -31,6 +32,19 @@
 // --rehash      after a hand edit of bootstrap.json whose effect is already in the repo files
 //               (for example an allow-list entry removed from settings.json too): store the
 //               new hash as "saved", so the dashboard stops showing "bootstrap update".
+// owner values  a part the answers ask for can need a second value that the file lacks (OWNER_VALUES,
+//               for example changelog.noEntry "body" needs changelog.validateCmd). --upgrade,
+//               --status, --rehash and --set render with that part off (partsOff()) and go on;
+//               the answers file keeps the part asked for. --json and --status give "pending",
+//               and the text output prints one "owner value missing" line per value. Every other
+//               mode stops on the missing value.
+// --set <key>=<value>  write an owner value the answers ask for, then the repo files it changes:
+//               a file that equals the render without the value gets the new text ("written"),
+//               a file with other text is listed in "mergeByHand" (with "before"/"after" stages),
+//               a CONFIG-only change of a script in "config". The hash is stored only when no
+//               file waits and the setup was current. "rehash": run --rehash after the hand work
+//               (only when the setup was current); "outdated": a template update is still open.
+//               Prints JSON. Refuses a symlink on a write path, and a value checkParams() refuses.
 // --unused      print the parts these answers leave out (modules off, registrations off,
 //               missing commands, empty settings, things the skill never makes), numbered,
 //               each with the bootstrap.json change that turns it on. Writes nothing.
@@ -47,7 +61,7 @@
 //
 // The render fails on an unknown placeholder, an unclosed block, a leftover "@@"
 // directive in the output, an invalid params file, or settings.json that is not JSON.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, chmodSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, lstatSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -107,7 +121,8 @@ export function checkParams(p) {
   if (pr.remote && !/^[\w.-]+\/[\w.-]+$/.test(pr.remote)) errs.push('project.remote must be "<owner>/<repo>" or empty');
   const g = p.git || {};
   for (const k of ['base', 'prod', 'staging']) {
-    if (g[k] && !/^[\w./-]+$/.test(g[k])) errs.push(`git.${k} is not a valid branch name`);
+    // a name that starts with "-" reads as an option to git
+    if (g[k] && (!/^[\w./-]+$/.test(g[k]) || g[k].startsWith('-'))) errs.push(`git.${k} is not a valid branch name`);
   }
   if (g.mergeStyle && !['squash', 'merge'].includes(g.mergeStyle)) errs.push('git.mergeStyle must be "squash" or "merge"');
   const r = p.rules || {};
@@ -148,7 +163,8 @@ export function checkParams(p) {
     ...arr(p.stack?.extraCommands).filter((x) => x?.run === true).map((x) => x.cmd)];
   for (const c of cmds) {
     // "<file>" is a placeholder, not a redirection
-    if (c && /[;&|<>`$"'\\]/.test(String(c).replace(/<[a-z-]+>/g, ''))) errs.push(`command "${c}" has a shell operator, a quote or a "$"; give one bare command`);
+    // a line break ends a command too (a CI `run:` line, a settings.json rule)
+    if (c && /[;&|<>`$"'\\\n\r]/.test(String(c).replace(/<[a-z-]+>/g, ''))) errs.push(`command "${c}" has a shell operator, a quote or a "$"; give one bare command`);
   }
   if (p.firstPlanTs !== undefined && !/^\d{8}-\d{6}$/.test(p.firstPlanTs)) errs.push('firstPlanTs must look like 20261111-150200');
   const services = p.pipeline?.services;
@@ -172,8 +188,6 @@ export function checkParams(p) {
         errs.push(`changelog.extraLists must be a list of field names in lower case (letters and "_"), other than ${CHANGELOG_KEYS.join(', ')}`);
       }
       if (cl.noEntry !== undefined && !CHANGELOG_NO_ENTRY.includes(cl.noEntry)) errs.push(`changelog.noEntry must be one of ${CHANGELOG_NO_ENTRY.join(', ')}`);
-      // the rendered gate reads only the no-changelog label: the body line needs the project's own gate
-      else if (cl.noEntry === 'body' && !str(cl.validateCmd)) errs.push('changelog.noEntry "body" needs changelog.validateCmd: the rendered Changelog Gate reads only the no-changelog label');
     }
   }
   const extra = p.stack?.extraCommands;
@@ -210,7 +224,7 @@ export function checkParams(p) {
   arr(rut).forEach((x, i) => {
     if (!str(x?.name) || !str(x?.path)) errs.push(`pipeline.reposUnderTest[${i}] needs "name" and "path"`);
     if (str(x?.path) && !/^[~\w./-]+$/.test(x.path)) errs.push(`pipeline.reposUnderTest[${i}].path must be a folder path (letters, digits, "~", ".", "_", "-", "/")`);
-    if (x?.branch !== undefined && x.branch !== '' && !/^[\w./-]+$/.test(x.branch)) errs.push(`pipeline.reposUnderTest[${i}].branch is not a valid branch name`);
+    if (x?.branch !== undefined && x.branch !== '' && (!/^[\w./-]+$/.test(x.branch) || x.branch.startsWith('-'))) errs.push(`pipeline.reposUnderTest[${i}].branch is not a valid branch name`);
     if (x?.branchEnv !== undefined && x.branchEnv !== '' && !/^[A-Z][A-Z0-9_]*$/.test(x.branchEnv)) errs.push(`pipeline.reposUnderTest[${i}].branchEnv must be an env variable name, for example "APP_BRANCH"`);
   });
   const btp = p.registry?.browserTestProject;
@@ -226,9 +240,9 @@ export function checkParams(p) {
   if (board !== undefined && board.reviewStatus !== undefined) {
     if (!str(board.reviewStatus)) errs.push('git.tickets.board.reviewStatus must be a column name, for example "In review"');
     else if (str(board.reviewStatus) === str(board.status)) errs.push('git.tickets.board.reviewStatus must differ from "status" (for example "Next review" and "In review")');
-    if (!str(p.git?.staging)) errs.push('git.tickets.board.reviewStatus needs git.staging: a ticket moves to it only when its work is on staging');
-    if (!str(p.project?.remote)) errs.push('git.tickets.board.reviewStatus needs project.remote (owner/repo): /staging-review reads the PRs on GitHub');
   }
+  // a part the answers ask for, with a value missing (OWNER_VALUES): partsOff() turns it off in an upgrade
+  for (const e of OWNER_VALUES) if (e.when(p)) errs.push(e.error);
   // the decision policy: the PO login and where a backend gap goes (all optional)
   const login = (v) => v === undefined || v === '' || (typeof v === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(v));
   const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -265,6 +279,88 @@ export function checkParams(p) {
     }
   }
   return errs;
+}
+
+// a dotted answers path (`changelog.validateCmd`): read, set and remove
+const getPath = (o, key) => key.split('.').reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o);
+const setPath = (o, key, value) => {
+  const ks = key.split('.');
+  let x = o;
+  for (const k of ks.slice(0, -1)) {
+    if (!x[k] || typeof x[k] !== 'object' || Array.isArray(x[k])) x[k] = {};
+    x = x[k];
+  }
+  x[ks.at(-1)] = value;
+};
+const delPath = (o, key) => {
+  const ks = key.split('.');
+  const x = getPath(o, ks.slice(0, -1).join('.'));
+  if (x && typeof x === 'object') delete x[ks.at(-1)];
+};
+// the staging review gate is asked for: a reviewStatus that differs from status (an equal one stays a hard error)
+const reviewAsked = (p) => {
+  const b = p?.git?.tickets?.board;
+  return Boolean(b && typeof b === 'object' && str(b.reviewStatus) && str(b.reviewStatus) !== str(b.status));
+};
+const REVIEW_PART = 'the staging review gate and /staging-review (git.tickets.board.reviewStatus)';
+
+/**
+ * The values that a part of the templates needs and that only the owner can give. Each entry:
+ * `key` (the missing answers field), `asked(p)` (the answers ask for the part), `when(p)` (asked,
+ * and the field is empty), `part`, `question`, `example`, `error` (the checkParams() text) and
+ * `off(p)` (turns the part off in the given answers object). Every `key` has a checkParams() rule
+ * that refuses quotes and shell characters. A template update that needs a new value adds one entry.
+ */
+export const OWNER_VALUES = [
+  {
+    key: 'changelog.validateCmd',
+    asked: (p) => p?.changelog?.noEntry === 'body',
+    when: (p) => p?.changelog?.noEntry === 'body' && !str(p?.changelog?.validateCmd),
+    part: 'the `Changelog: none — <reason>` line in the PR body (changelog.noEntry "body"); until then the PRs use the no-changelog label',
+    question: 'The command that checks the changelog entries of a PR and reads the `Changelog: none — <reason>` line in its body (the rendered gate reads only the no-changelog label).',
+    example: 'pnpm changelog:validate',
+    error: 'changelog.noEntry "body" needs changelog.validateCmd: the rendered Changelog Gate reads only the no-changelog label',
+    off: (p) => { p.changelog.noEntry = 'label'; },
+  },
+  {
+    key: 'git.staging',
+    asked: reviewAsked,
+    when: (p) => reviewAsked(p) && !str(p?.git?.staging),
+    part: REVIEW_PART,
+    question: 'The staging branch: a ticket moves to the review column only when its work is on this branch.',
+    example: 'staging',
+    error: 'git.tickets.board.reviewStatus needs git.staging: a ticket moves to it only when its work is on staging',
+    off: (p) => { delete p.git.tickets.board.reviewStatus; },
+  },
+  {
+    key: 'project.remote',
+    asked: reviewAsked,
+    when: (p) => reviewAsked(p) && !str(p?.project?.remote),
+    part: REVIEW_PART,
+    question: 'The GitHub repo as `<owner>/<repo>`: /staging-review reads the PRs there.',
+    example: 'acme-co/acme-api',
+    error: 'git.tickets.board.reviewStatus needs project.remote (owner/repo): /staging-review reads the PRs on GitHub',
+    off: (p) => { delete p.git.tickets.board.reviewStatus; },
+  },
+];
+
+const isAnswers = (p) => Boolean(p) && typeof p === 'object' && !Array.isArray(p);
+
+/** Gives the owner values that the answers ask for and do not have: `[{ key, part, question, example }]`. Empty for a non-object. */
+export function ownerValues(p) {
+  if (!isAnswers(p)) return [];
+  return OWNER_VALUES.filter((e) => e.when(p)).map(({ key, part, question, example }) => ({ key, part, question, example }));
+}
+
+/**
+ * Gives a copy of the answers with each part off whose owner value is missing (OWNER_VALUES), so the
+ * render of an existing setup goes on. The given object does not change. A non-object comes back unchanged.
+ */
+export function partsOff(p) {
+  if (!isAnswers(p)) return p;
+  const c = structuredClone(p);
+  for (const e of OWNER_VALUES) if (e.when(p)) e.off(c);
+  return c;
 }
 
 /**
@@ -1188,16 +1284,137 @@ function writeFile(root, f) {
   if (isExecutable(f.path)) chmodSync(abs, 0o755);
 }
 
+/**
+ * Gives the first repo path that a write would reach through a symlink (the file itself, or a folder
+ * above it inside the repo), or null. upgrade-run.mjs and collect-run.mjs use it too.
+ */
+export function symlinkedPath(root, paths) {
+  for (const p of paths) {
+    const parts = p.split('/');
+    for (let i = parts.length; i > 0; i--) {
+      let st = null;
+      try { st = lstatSync(path.join(root, ...parts.slice(0, i))); } catch {}
+      if (st && st.isSymbolicLink()) return p;
+    }
+  }
+  return null;
+}
+
+// the text of a file without its CONFIG block, or null when it has none
+const outsideConfig = (text) => {
+  const l = String(text).replace(/\n?$/, '\n').split('\n'), b = configBlock(l);
+  return b ? [...l.slice(0, b[0]), ...l.slice(b[1] + 1)].join('\n') : null;
+};
+
+/**
+ * Returns the stage folder of `--set` for one repo: `<tmp>/bootstrap-set-<12 hex of the repo's real
+ * path>`. The same repo always gets the same folder, so the next --set can clear it.
+ */
+export function setStageRoot(repo) {
+  const id = createHash('sha256').update(realpathSync(repo)).digest('hex').slice(0, 12);
+  return path.join(tmpdir(), `bootstrap-set-${id}`);
+}
+
+/**
+ * The --set mode: writes owner values (`<key>=<value>`, keys of OWNER_VALUES that the answers ask
+ * for) into the answers file and the repo files that the values change. A repo file that equals the
+ * render without the values gets the new text; a file with other text goes to `mergeByHand` and is
+ * not written; a CONFIG-only change of a script goes to `config`. The hash is stored only when no
+ * file waits for a hand merge and the setup was current. Prints the JSON result. It stops (exit 1)
+ * with no write on a bad argument, a value that checkParams() refuses, or a symlink on a write path.
+ */
+function setValues(repo, paramsFile, answers, args) {
+  const pairs = [];
+  for (const a of args) {
+    const i = a.indexOf('=');
+    if (i < 0) die(`--set needs <key>=<value>, got "${a}"`);
+    const key = a.slice(0, i).trim(), value = a.slice(i + 1).trim();
+    if (!value) die(`--set ${key}: the value is empty`);
+    if (pairs.some((p) => p.key === key)) die(`--set names ${key} twice`);
+    pairs.push({ key, value });
+  }
+  const asked = OWNER_VALUES.filter((e) => e.asked(answers)).map((e) => e.key);
+  for (const { key } of pairs) if (!asked.includes(key)) die(`not a value the upgrade asks for: ${key} (asked: ${asked.join(', ') || 'none'})`);
+  const prev = structuredClone(answers), next = structuredClone(answers);
+  for (const { key, value } of pairs) {
+    // "before" is the render the repo files have now: without the value when it is missing, or on a
+    // retry (the same value, so the files that are not done show again); with the old value when it changes
+    const old = str(getPath(answers, key));
+    if (!old || old === value) delPath(prev, key);
+    setPath(next, key, value);
+  }
+  const nOff = partsOff(next), pOff = partsOff(prev);
+  const errs = checkParams(nOff);
+  if (errs.length) die('the values have problems:\n  - ' + errs.join('\n  - '));
+
+  // one date for both renders, so only the values make a difference
+  const now = new Date();
+  const tBefore = renderAll(pOff, { upgrade: true, now, repo }), tAfter = renderAll(nOff, { upgrade: true, now, repo });
+  const rBefore = plan(repo, tBefore), rAfter = plan(repo, tAfter);
+  const tmap = (xs) => new Map(xs.map((f) => [f.path, f]));
+  const tb = tmap(tBefore), ta = tmap(tAfter), rb = tmap(rBefore), ra = tmap(rAfter);
+  const res = { written: [], done: [], mergeByHand: [], config: [], orphans: [] };
+  const writes = [];
+  for (const p of [...new Set([...tb.keys(), ...ta.keys()])].sort()) {
+    const b = tb.get(p), a = ta.get(p);
+    if (b && a && b.kind === a.kind && b.content === a.content) continue;
+    const abs = path.join(repo, p);
+    const cur = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+    if (!a || a.kind === 'orphan') { if (cur !== null) res.orphans.push(p); continue; }
+    const after = ra.get(p);
+    // the repo keeps this file as it is (a parent plan that exists, a root CLAUDE.md with another job)
+    if (!after) continue;
+    const before = rb.get(p)?.status === 'orphan' ? null : rb.get(p);
+    if (cur === null) { res.written.push(p); writes.push(after); continue; }
+    // the change lies only in the CONFIG block of a script: the repo keeps its block, as plan() does
+    if (/^\.claude\/scripts\//.test(p) && b && b.kind !== 'orphan') {
+      const ob = outsideConfig(b.content), oa = outsideConfig(a.content);
+      if (ob !== null && ob === oa) { res.config.push(p); continue; }
+    }
+    if (cur === after.content) res.done.push(p);
+    else if (before && cur === before.content) { res.written.push(p); writes.push(after); }
+    else res.mergeByHand.push(p);
+  }
+  const relParams = path.relative(repo, paramsFile);
+  const inside = relParams && !relParams.startsWith('..') && !path.isAbsolute(relParams);
+  const linked = symlinkedPath(repo, [...res.written, ...(inside ? [relParams.split(path.sep).join('/')] : [])])
+    || (!inside && lstatSync(paramsFile).isSymbolicLink() ? paramsFile : null);
+  if (linked) die(`${linked} is a symlink or lies under one: --set does not write through a symlink`);
+
+  for (const f of writes) writeFile(repo, f);
+  const saved = answers.renderHash || null;
+  const current = saved !== null && (saved === renderHash(pOff, repo) || saved === renderHash(nOff, repo));
+  const waiting = res.mergeByHand.length > 0 || res.config.length > 0;
+  if (current && !waiting) next.renderHash = renderHash(nOff, repo);
+  // --rehash after the hand work only when the setup was current: else it would hide an open template update
+  const rehash = current && waiting;
+  writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
+  // one stage folder per repo: each --set clears the folder of the last one, so no old stages pile up
+  const stageRoot = setStageRoot(repo);
+  rmSync(stageRoot, { recursive: true, force: true });
+  let stages = { before: null, after: null };
+  if (res.mergeByHand.length) {
+    stages = { before: path.join(stageRoot, 'before'), after: path.join(stageRoot, 'after') };
+    mkdirSync(stages.before, { recursive: true });
+    mkdirSync(stages.after, { recursive: true });
+    for (const f of rBefore.filter((r) => r.status !== 'orphan')) writeFile(stages.before, f);
+    for (const f of rAfter.filter((r) => r.status !== 'orphan')) writeFile(stages.after, f);
+  }
+  console.log(JSON.stringify({ set: pairs.map((p) => p.key), ...res, pending: ownerValues(next).map((v) => v.key),
+    rehash, outdated: !current, ...stages }, null, 2));
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
 function main(argv) {
-  const opt = { apply: null, stage: null, params: null, upgrade: false, json: false };
+  const opt = { apply: null, stage: null, params: null, upgrade: false, json: false, set: [] };
   const pos = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') opt.apply = argv[++i];
+    else if (a === '--set') opt.set.push(argv[++i] ?? '');
     else if (a === '--stage') opt.stage = argv[++i];
     else if (a === '--params') opt.params = argv[++i];
     else if (a === '--upgrade') opt.upgrade = true;
@@ -1219,10 +1436,19 @@ function main(argv) {
   if (!existsSync(path.join(repo, '.git'))) die(`${repo} is not a git repository`);
   const paramsFile = opt.params ? path.resolve(opt.params) : path.join(repo, '.claude', 'bootstrap.json');
   if (!existsSync(paramsFile)) die(`no answers file at ${paramsFile}; run the interview first`);
-  let params;
-  try { params = JSON.parse(readFileSync(paramsFile, 'utf8')); } catch (e) { die(`${paramsFile}: ${e.message}`); }
+  // `answers` is the file as written; `params` is what the templates render. The modes of an existing
+  // setup render with a part off when its owner value is missing (partsOff()); the file never changes for it
+  let answers;
+  try { answers = JSON.parse(readFileSync(paramsFile, 'utf8')); } catch (e) { die(`${paramsFile}: ${e.message}`); }
+  const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0;
+  const params = lenient ? partsOff(answers) : answers;
   const errs = checkParams(params);
   if (errs.length) die('the answers file has problems:\n  - ' + errs.join('\n  - '));
+  const writeAnswers = (obj) => writeFileSync(paramsFile, JSON.stringify(obj, null, 2) + '\n');
+
+  // an unquoted value with a space splits into a second argument: the value would be cut at the space
+  if (opt.set.length && pos.length > 1) die(`--set: unexpected argument "${pos[1]}"; quote each pair: --set '<key>=<value>'`);
+  if (opt.set.length) return setValues(repo, paramsFile, answers, opt.set);
 
   if (opt.unused) {
     const items = unusedParts(params, repo);
@@ -1241,20 +1467,22 @@ function main(argv) {
   if (opt.status) {
     const counts = {};
     for (const f of plan(repo, renderAll(params, { upgrade: true, repo }))) counts[f.status] = (counts[f.status] || 0) + 1;
-    console.log(JSON.stringify({ hash: renderHash(params, repo), saved: params.renderHash || null, counts }));
+    console.log(JSON.stringify({ hash: renderHash(params, repo), saved: answers.renderHash || null, counts,
+      pending: ownerValues(answers).map((v) => v.key) }));
     return;
   }
   if (opt.rehash) {
     // the owner already put the effect of the answers into the repo files: only the hash changes
-    params.renderHash = renderHash(params, repo);
-    writeFileSync(paramsFile, JSON.stringify(params, null, 2) + '\n');
-    console.log(`renderHash ${params.renderHash} stored in ${path.relative(repo, paramsFile) || paramsFile}`);
+    answers.renderHash = renderHash(params, repo);
+    writeAnswers(answers);
+    console.log(`renderHash ${answers.renderHash} stored in ${path.relative(repo, paramsFile) || paramsFile}`);
     return;
   }
-  if (!params.firstPlanTs && !opt.upgrade) {
+  if (!answers.firstPlanTs && !opt.upgrade) {
     // record the timestamp once, so the preview and --apply name the first plan the same
-    params.firstPlanTs = stamp(new Date());
-    writeFileSync(paramsFile, JSON.stringify(params, null, 2) + '\n');
+    // (only a non-lenient mode gets here: params is the answers object itself)
+    answers.firstPlanTs = params.firstPlanTs = stamp(new Date());
+    writeAnswers(answers);
   }
   const rows = plan(repo, renderAll(params, { upgrade: opt.upgrade, repo }), { resetConfig: opt.resetConfig });
   // a fresh stage each time, so files of a module that was turned off do not linger
@@ -1282,14 +1510,18 @@ function main(argv) {
     applied = pick.map((f) => f.path);
     // the owner has decided about this render (files not taken are kept on purpose), so the
     // dashboard stops showing "update available" until the templates or the answers change
-    params.renderHash = renderHash(params, repo);
-    writeFileSync(paramsFile, JSON.stringify(params, null, 2) + '\n');
+    // the hash of the render (parts off), the file as read (a part that is off stays asked for)
+    answers.renderHash = renderHash(params, repo);
+    writeAnswers(answers);
   }
 
+  const pending = ownerValues(answers);
   if (opt.json) {
-    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff }) => ({ path: p, status, kind, note, diff })), applied }, null, 2));
+    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff }) => ({ path: p, status, kind, note, diff })), applied, pending }, null, 2));
     return;
   }
+  // quoted: a value with a space (a command) must stay one --set argument
+  for (const v of pending) console.log(`owner value missing: ${v.key}: ${v.part} (off until set: render.mjs "${repo}" --set '${v.key}=<value>')`);
   const order = { changed: 0, config: 1, orphan: 2, merge: 3, new: 4, same: 5 };
   for (const f of [...rows].sort((a, b) => order[a.status] - order[b.status] || a.path.localeCompare(b.path))) {
     console.log(`${f.status.padEnd(8)} ${f.path}${f.note ? `   (${f.note})` : ''}${applied.includes(f.path) ? '   (written)' : ''}`);

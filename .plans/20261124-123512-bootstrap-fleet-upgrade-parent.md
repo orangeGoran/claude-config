@@ -55,6 +55,14 @@ Four upgrade PRs on 2026-12-01 needed owner follow-ups in a chat outside the das
 - h. **The dashboard repo shows no upgrade state.** `server.mjs` gives no bootstrap status for its own repo (`root === DASH_REPO`), so an outdated claude-config looks up to date. Show a hint chip: "upgrade by hand: `/bootstrap-project --upgrade`, after the collector PR".
 - Done 2026-12-01: the **upgrade PR #n** chip opens the upgrade chat (PR view beside the run's Claude session) instead of GitHub, when the run has a chat.
 
+## Follow-ups of phase 4 (owner decisions 2026-12-02, on PR #36)
+
+Two child plans, not written yet:
+
+- i. **`--set` edge cases** (decision 3A, one plan). (1) A retry of a changed value after a stop: when `AGENTS.md` waits for a hand merge and the session stops, the same `--set` again says `outdated: true` and `rehash: false`, so nobody runs `--rehash` and the dashboard shows "bootstrap update" (F15, `render.mjs` `setValues()`). The script cannot see that the setup was current before the first `--set`: store that fact in `bootstrap.json` (a format change). (2) A test for the `config` result of `--set` (a CONFIG-only change of a `.claude/scripts/` file), with a test template that uses an owner value in a CONFIG block (B11).
+- j. **The dashboard shows missing owner values** (decision 4A). A project whose templates are current but whose answers lack a value ends "nothing to upgrade", so no PR asks for it (F16). `bootstrapStatus()` in `apps/dashboard/server.mjs` already runs `render.mjs --status`, which returns `pending`. Show it on the project: "1 value missing: `changelog.validateCmd`", with the `render.mjs . --set '<key>=<value>'` command.
+- Decided on PR #36: F12 stays (the "before" render of `--set` keeps the old value of a key that has one, against plan D6; decision 1A). F8, F17 and F18 are fixed in PR #36 (decision 2A).
+
 ## Owner wishes for phase 3 (2026-12-01)
 
 - **Upgrade all or selected projects.** The Fleet drawer lets the owner pick projects, not only "all outdated, canary first".

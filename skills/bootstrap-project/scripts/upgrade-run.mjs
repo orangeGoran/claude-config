@@ -8,7 +8,8 @@
 //   prepare  take the lock, fetch origin/<base>, find the template hash, make the worktree
 //            <parent of repo>/worktrees/<repo name>/bootstrap-upgrade-<hash> on the branch
 //            auto/bootstrap-upgrade-<hash>, or continue a branch that an earlier run left
-//   render   render.mjs --upgrade into a private work folder
+//   render   render.mjs --upgrade into a private work folder; a part whose owner value is missing
+//            renders off, and the PR asks for the value ("📝 Values the upgrade needs from you")
 //   claude   copy each changed file (the repo version and the rendered version) into a run
 //            folder as numbered files, and run a headless Claude session there:
 //            /bootstrap-project --upgrade --unattended <run folder>/task.json
@@ -46,7 +47,7 @@ import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isExecutable, moduleOn, baseBranch, templatesHash } from './render.mjs';
+import { isExecutable, moduleOn, baseBranch, templatesHash, symlinkedPath } from './render.mjs';
 import { appendUpdates, waveIds } from './waves.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -335,21 +336,8 @@ export function question(q) {
   return s || null;
 }
 
-/**
- * Gives the first repo path that the apply would write through a symlink (the file itself, or a
- * folder above it inside the worktree), or null. A write through a symlink can land outside the worktree.
- */
-export function symlinkedPath(wt, paths) {
-  for (const p of paths) {
-    const parts = p.split('/');
-    for (let i = parts.length; i > 0; i--) {
-      let st = null;
-      try { st = lstatSync(path.join(wt, ...parts.slice(0, i))); } catch {}
-      if (st && st.isSymbolicLink()) return p;
-    }
-  }
-  return null;
-}
+// symlinkedPath() (render.mjs): a write through a symlink can land outside the worktree
+export { symlinkedPath };
 
 /** Runs verify.mjs --json and gives the ids of the required checks that fail. */
 function verifyFailed(wt) {
@@ -508,8 +496,12 @@ const checkLine = (c, kind) => {
 /**
  * Builds the PR body. The text that Claude wrote goes through redactText(). `checks` is
  * `{ before, after }` from repoChecks(), or null when the run did not run the repo checks.
+ * `pending` is the `pending` list of render.mjs --json (`[{ key, part, question, example }]`): each
+ * value gets a box in the section "📝 Values the upgrade needs from you". `prFeedback` (the repo has
+ * /pr-feedback) and `chat` (a Claude session ran, so the upgrade chat exists) choose the ways to answer it.
  */
-export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null, checks: checkRuns = null }) {
+export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null, checks: checkRuns = null,
+  pending = [], prFeedback = true, chat = true }) {
   const cmp = checkRuns ? compareChecks(checkRuns.before, checkRuns.after) : null;
   const broken = cmp ? cmp.newFailing : [];
   const dec = new Map(decisions.files.map((f) => [f.path, f]));
@@ -535,7 +527,7 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   ];
   const nQ = grouped.length + checks.length;
   const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}`, '',
+    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}${pending.length ? ` ${pending.length === 1 ? '1 value' : `${pending.length} values`} for you to give below.` : ''}`, '',
     ...(broken.length ? [`**${broken.length === 1 ? 'A check of this repo fails' : `${broken.length} checks of this repo fail`} after the upgrade** and did not fail before it: do not merge until ${broken.length === 1 ? 'it passes' : 'they pass'}.`, ''] : []),
     ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
   if (broken.length) {
@@ -544,6 +536,16 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
       L.push(`\`${c.id}\` (\`${redactText(c.cmd).replace(/`/g, "'")}\`) did not fail before the upgrade and fails after it${c.timedOut ? ' (timed out)' : ''}. The last lines of its output:`, '',
         ...fenced(c.tail), '');
     }
+  }
+  if (pending.length) {
+    // a free-text value, not a choice: not in the questions (nQ); the marker lets /pr-feedback find the key
+    L.push('## 📝 Values the upgrade needs from you', '',
+      'The templates need a value that `.claude/bootstrap.json` does not have. The part that needs it stays off in this PR until the value is set. Give the value in one of these ways:', '',
+      ...(prFeedback ? ['- Reply on this PR with `<key>: <value>`, then run `/pr-feedback <PR number>` in the upgrade worktree. `/pr-feedback` takes a value only from the PR author or a repo member, and asks you before it writes it.'] : []),
+      ...(chat ? ['- Give the value in the upgrade chat (💬 on the dashboard).'] : []),
+      "- In the upgrade worktree, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --set '<key>=<value>'`. Merge each `mergeByHand` file of its output by hand (from its `before` and `after` stage files), run `render.mjs . --rehash` when it says `\"rehash\": true`, then commit and push.", '',
+      'The values:', '',
+      ...pending.map((v) => `- [ ] **${flat(v.part)}**: ${flat(v.question)} Field \`${v.key}\`, for example \`${flat(v.example)}\`. <!-- bootstrap-upgrade:value ${v.key} -->`), '');
   }
   L.push('## ⚠️ What changes in your current setup', '', ...bullets(impact.changes));
   // the setup changes always show ("None." is news too); the other lists only when they have items
@@ -752,7 +754,10 @@ async function upgradeInWorktree(ctx, opt) {
     workDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-work-')));
     runDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-run-')));
     writeStatus(repo, { runDir });
-    const files = JSON.parse(must(process.execPath, [RENDER, wt, '--upgrade', '--json', '--stage', path.join(workDir, 'stage')], wt)).files;
+    const rendered = JSON.parse(must(process.execPath, [RENDER, wt, '--upgrade', '--json', '--stage', path.join(workDir, 'stage')], wt));
+    const files = rendered.files;
+    // owner values the answers lack: their part renders off, and the PR asks for them
+    const pending = Array.isArray(rendered.pending) ? rendered.pending : [];
     const changed = files.filter((f) => f.status === 'changed').map((f, i) => ({ ...f, n: i + 1 }));
     const todo = files.filter((f) => ['changed', 'new', 'merge'].includes(f.status));
     if (!todo.length && ctx.saved === hash) {
@@ -781,6 +786,8 @@ async function upgradeInWorktree(ctx, opt) {
         repo, status: statusFile(repo),
         changed: changed.map((c) => ({ n: c.n, path: c.path, current: `current/${c.n}`, stage: `stage/${c.n}`, merged: `merged/${c.n}`, note: c.note || '', diff: c.diff || [] })),
         orphans: files.filter((f) => f.status === 'orphan').map((f) => f.path),
+        // the PR asks for these values itself: the session keeps their part off (unattended.md)
+        pending: pending.map(({ key, part }) => ({ key, part })),
       };
       writeFileSync(path.join(runDir, 'task.json'), JSON.stringify(task, null, 2) + '\n');
       const before = must('git', ['-C', wt, 'status', '--porcelain', '--ignored'], wt);
@@ -846,7 +853,7 @@ async function upgradeInWorktree(ctx, opt) {
     writeStatus(repo, { step: 'checks' });
     const checksAfter = await repoChecks(wt, ctx.params);
     writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs,
-      checks: { before: checksBefore, after: checksAfter } }));
+      checks: { before: checksBefore, after: checksAfter }, pending, prFeedback: moduleOn(ctx.params, 'pr-feedback'), chat: claudeRan }));
     writeStatus(repo, { step: 'commit' });
     // the wave lines wait in the saved file until the commit exists (flushWave())
     const runAt = now();
