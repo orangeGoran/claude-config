@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact } from '../watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from '../watch.mjs';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -177,6 +177,17 @@ test('canAutoLaunch: true only when all conditions hold', () => {
   for (const [why, [p, w, l, r]] of Object.entries(no)) assert.equal(canAutoLaunch(p, w, l, r, 4), false, why);
 });
 
+test('sameConditions: the same texts in the same order only', () => {
+  assert.equal(sameConditions(['a', 'b'], ['a', 'b']), true);
+  assert.equal(sameConditions([{ text: 'a', met: true }, 'b'], ['a', { text: 'b' }]), true);
+  assert.equal(sameConditions([], []), true);
+  assert.equal(sameConditions(['a', 'b'], ['b', 'a']), false, 'another order');
+  assert.equal(sameConditions(['a'], ['a', 'b']), false, 'another count');
+  assert.equal(sameConditions(['a', 'b'], ['a', 'c']), false, 'one other text');
+  assert.equal(sameConditions(null, ['a']), false, 'not an array');
+  assert.equal(sameConditions(['a'], { text: 'a' }), false, 'not an array');
+});
+
 // the page's autoChips() from app.js, with its helpers: the sidebar rows and the board cards use it
 const autoChips = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
@@ -184,6 +195,7 @@ const autoChips = (() => {
   const body = [
     pick(/^const esc = .*$/m), pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^const inLine = .*$/m), pick(/^const lineWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
   return new Function('chatChip', 'prChip', body + '\nreturn autoChips;')(() => '', () => '');
@@ -203,7 +215,68 @@ test('the page: no waits chip without waits, when all are met, or once the plan 
     'a run': chipPlan({ run: { outcome: 'running', status: 'RUNNING' } }),
     live: chipPlan({ live: true }),
     starting: chipPlan({ launch: { state: 'starting' } }),
+    'in the launch line': chipPlan({ launch: { state: 'queued', position: 2, reason: 'runs 6/6' } }),
   })) assert.doesNotMatch(autoChips(p), /⏳ waits/, why);
+});
+
+// the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers
+const drawer = (() => {
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = [
+    pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+    pick(/^function laneRowHtml\([\s\S]*?\n\}$/m), pick(/^function laneCardHtml\([\s\S]*?\n\}$/m),
+  ].join('\n');
+  return new Function('find', 'inline', 'noLinks', 'projLook', body + '\nreturn { laneRowHtml, laneCardHtml };')(
+    () => ({ key: 'acme-web/x', title: '', summary: '' }), (s) => s, (s) => s, () => ({ style: '' }));
+})();
+
+test('the drawer: a batch plan that shares files with a waiting plan shows one !! chip per entry', () => {
+  const b = { slug: 'bea-plan', validation: {}, areas: [],
+    sharesWithWaiting: [{ slug: 'ana-plan', conditions: ['acme-api PR #12 merged'], files: ['src/a"b.ts'] }] };
+  const html = drawer.laneRowHtml('acme-web', b, { on: [] });
+  assert.match(html, /!! shares 1 file\(s\) with waiting ana-plan/);
+  assert.match(html, /title="src\/a&quot;b\.ts; starts by itself when: acme-api PR #12 merged"/);
+  assert.doesNotMatch(drawer.laneRowHtml('acme-web', { ...b, sharesWithWaiting: [] }, { on: [] }), /!!/);
+  assert.doesNotMatch(drawer.laneRowHtml('acme-web', { slug: 'bea-plan', validation: {}, areas: [] }, { on: [] }), /!!/, 'no field');
+});
+
+test('the drawer: the card counts the waiting plans and lists them with the conditions and the note, escaped', () => {
+  const p = { name: 'acme-web', schedulableCount: 1, laneCount: 1, maxParallel: 1, recommendedBatch: [], lanes: [], inFlight: [],
+    waitingCount: 1, waiting: [{ slug: 'ana-plan', conditions: ['<b>x</b>', 'acme-api PR #12 merged'], note: 'cannot check: "a" <i>' }] };
+  const html = drawer.laneCardHtml(p, { on: [] });
+  assert.match(html, /1 ready · 1 lanes · up to 1 in parallel · 1 waiting/);
+  assert.match(html, /<summary>Waiting for a condition \(1\)<\/summary>/);
+  assert.match(html, /data-open="acme-web\/ana-plan">ana-plan</);
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;; acme-api PR #12 merged/);
+  assert.match(html, /<div class="dim">cannot check: "a" &lt;i&gt;<\/div>/);
+  assert.doesNotMatch(html, /<b>x<\/b>|<i>/);
+  const none = drawer.laneCardHtml({ ...p, waitingCount: 0, waiting: [] }, { on: [] });
+  assert.doesNotMatch(none, /waiting|Waiting for a condition/);
+});
+
+test('the drawer: a project with only waiting plans is not idle in the all-projects view', () => {
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const m = src.match(/^function renderLanes\(scope\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has renderLanes');
+  const box = { innerHTML: '' };
+  const renderLanes = new Function('lanesRuns', 'laneCardHtml', 'byId', 'wireLanes', 'ago', 'esc', m[0] + '\nreturn renderLanes;')(
+    { '*': { at: 0, projects: [
+      { name: 'acme-api', recommendedBatch: [], inFlight: [], lanes: [], waiting: [] },
+      { name: 'acme-web', recommendedBatch: [], inFlight: [], lanes: [], waiting: [{ slug: 'ana-plan', conditions: ['acme-api PR #12 merged'] }] },
+    ] } },
+    (p) => '<div class="lcard">' + p.name + '</div>', () => box, () => {}, () => 'now', (x) => x);
+  renderLanes('*');
+  assert.match(box.innerHTML, /<div class="lcard">acme-web<\/div>/, 'the project with a waiting plan gets its card');
+  assert.match(box.innerHTML, /Nothing to start in acme-api\./);
+  assert.doesNotMatch(box.innerHTML, /Nothing to start in [^<]*acme-web/);
+});
+
+test('the page: a plan in the launch line shows 🚦 in line #n with the reason in the title', () => {
+  const html = autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 2, reason: 'CPU load <15.2>/14' } }));
+  assert.match(html, /<span class="chip warn" title="CPU load &lt;15\.2&gt;\/14">🚦 in line #2<\/span>/);
+  assert.match(autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 1, reason: null } })), /title="starts at the next check">🚦 in line #1</);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, live: true, launch: { state: 'queued', position: 1 } })), /in line/, 'a live run wins');
 });
 
 test('capLines: keeps the last max lines', () => {

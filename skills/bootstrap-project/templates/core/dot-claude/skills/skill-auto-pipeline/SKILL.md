@@ -38,6 +38,10 @@ You run **unattended** (headless `claude -p`, nobody watching) inside a dedicate
 - Before you end a turn to wait for helpers, name each helper you wait for. Wait only for a helper whose "finished" notice has not arrived.
 
 **Owner decisions.** (1) Do what the plan says. (2) If the plan is silent and the choice is minor and conventional, follow the codebase and record the choice in the Timeline. (3) If the choice is significant (behavior, schema, an open decision in `@@PARENT_PLAN@@`, anything an external spec should define), do not guess: `/skill-2-implement` writes the question down and skips the dependent steps. See "Needs decision" below.
+@@IF MOD_DECISION_SHEET@@
+
+**Decision policy.** `.claude/decision-policy.md` holds the owner's standing answers per kind of decision. A question of a "Decided by policy" kind does not stop the run: "Needs decision" below applies the policy first. Only a question of a "Needs you" kind stops it (in `--stop-after=pr` mode, only one from the Implement phase: see "Needs decision", item 1). Rule (3) above still holds through the policy: a behavior or product question is decided only by a policy row; an open decision of `@@PARENT_PLAN@@` or a value that an external spec must define, when the plan does not answer it, is the Needs you kind `open decision`.
+@@END@@
 
 ## Step 0 — Parse arguments and preflight
 
@@ -74,8 +78,14 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 ## Phases
 
 1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
+@@IF MOD_DECISION_SHEET@@
+   - If it reports open questions, apply the policy now (**Needs decision**, item 1), before the Test phase, so test and verify check the steps of option A. Go to **Needs decision** only for the questions that are left.
+2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (it applies the policy first, item 1).
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
    - If it reports open questions, go to **Needs decision**.
 2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision**.
+@@END@@
 @@IF HAS_BROWSER_TEST@@
    - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR as open points.
    - When the plan has a **Browser test** section that is not `None — <reason>`, "skipped" is not a valid result. The browser test did not run, or has no report page link → status `BLOCKED — browser test (<reason>)`, the reason under `## Diagnosis`, and end the session. Do not commit or ship without it.
@@ -88,15 +98,31 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
    - It also runs `/test-review --fix`. Copy its `## Summary for the PR` under `## Test review`.
    - A `POSSIBLE PRODUCTION BUG` from the test review does not stop the run. A revert check that did not put a file back byte for byte (its `git hash-object` before and after differ) does: set `FAILED: test-review`, name the file under `## Diagnosis`, and end the session.
 @@END@@
-   - If its review loop (with the lint run after it) or its test review changed a file, run the full test command once (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") as a regression gate. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "@@PLAN_VERIFY@@" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: run it again after that round.
+   - If its review loop (with the lint run after it) or its test review changed a file, run the full test command once (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") as a regression gate. Start it in the background with a 2-hour limit, as `/skill-3-test` Step 3 says. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "@@PLAN_VERIFY@@" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: run it again after that round.
    - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree).
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
    - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see that section). It is not an open item and not a "deferred" item.
+@@IF MOD_DECISION_SHEET@@
+   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (it applies the policy first, item 1). Otherwise status `VERIFIED`.
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
    - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision**. Otherwise status `VERIFIED`.
+@@END@@
 
 **Failure budget:** each phase gets at most 2 fix-and-retry rounds beyond the skills' own loops. Then set `FAILED: <phase>` with a diagnosis and end the session.
 
 ## Needs decision
+
+@@IF MOD_DECISION_SHEET@@
+1. **Apply the policy first.** Read `.claude/decision-policy.md`. When it is missing, write the Timeline line `policy: file missing (.claude/decision-policy.md)` and keep every question for item 2. For each open question, find its kind: the first row of its table that matches. The Owner decisions rule (3) stays: an open decision of `@@PARENT_PLAN@@`, or a value that an external spec must define, when the plan does not answer it, is the Needs you kind `open decision`.
+   - `decided in the plan` from the Implement phase: do what the plan says (also when that is not option A), and do the steps that `/skill-2-implement` skipped for it, with its rules (a scoped test after each step). Write the Timeline line `policy: decided in the plan: <question title>`.
+   - Another "Decided by policy" kind from the Implement phase: take option A (recommended) of the question, and do the skipped steps in the same way. Add one line under `## Decisions taken for the owner` in the plan (make the section after the `## @@PLAN_CONTEXT@@` section when it is missing; add the line only when it is not there yet, so a resume does not add it twice): `- <question title>: option A (<choice in plain words>). Decided by policy: <kind>.`. Write the Timeline line `policy: <kind>: A (<question title>)`.
+   - A "Decided by policy" kind from the Test or Verify phase: change no code. Write the Timeline line `policy: <kind>: <question title>`. The decision sheet lists it.
+   - A "Needs you" kind from the Test or Verify phase in `--stop-after=pr` mode: do not stop for it. Write the Timeline line `needs you: <kind>: <question title>`, keep the question text under `## Questions` in the report, and continue: the decision sheet shows it unticked and the status 🔴.
+   - Any other "Needs you" kind (from the Implement phase, or in another mode): keep the question for item 2.
+   When no question is left for item 2, continue with the next phase in the same turn.
+2. **The questions that are left:**
+@@END@@
 
 When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`. Add a `## Questions` section with each question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
 
@@ -153,6 +179,7 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 @@IF MOD_DECISION_SHEET@@
 5. **Decision sheet** — `--stop-after=pr` only.
    The sub-items are 5.1 to 5.7; "item 6" and "item 7" alone are the Commit and Ship items.
+   The **sheet check**: the `--out` file exists and holds both markers and the `## Needs you` and `## Decided by policy` headings. So that an old file cannot pass it, write the `--out` file empty with the Write tool each time before you follow the sheet (items 5.3 and 5.6); the sheet reads the owner's old ticks from the PR body, and before a PR exists, the file has no tick of the owner. On every path that can write `decision sheet: done`, run the sheet check first. A failed check writes `decision sheet: failed (<reason>; tree: <mark>)`, sets status `BLOCKED: decision sheet (<reason>)`, puts the reason under `## Diagnosis`, and ends the session: the sheet carries the Needs you items to the PR. A resume finds no `decision sheet: done` entry and builds the sheet again.
    1. **Tree mark.** The tree mark follows the contents of every changed file. Run `git status --porcelain --untracked-files=all` (without it, a new folder shows as one `?? <folder>/` line, and `git hash-object` cannot hash a folder), then `git hash-object -- <path> <path> …` for each listed path that exists (a deleted path has no hash; for a rename line `R  <old> -> <new>`, use `<new>`). Write the status lines and the hashes with the Write tool to `<report dir>/<slug>-tree.txt`, then run `git hash-object <report dir>/<slug>-tree.txt`: its output is the mark. An edit inside a tracked or an untracked file changes the mark. Each `decision sheet: done` entry ends with `tree: <mark>`, the mark of the tree when you write the entry.
    2. **Which case.** Decide from facts that survive a resume (the preflight sets the Status to `RUNNING`, so a Status such as `DOCUMENTED`, `COMMITTED — READY TO PUSH` or `FAILED: decision sheet` does not tell). In this order:
       - `git log --format=%s <base>..HEAD` lists the plan's commit, and a Timeline entry, after its `- HH:MM:SS — ` prefix, starts with `decision sheet: done` → done; go to the Ship item (the sheet ran before the commit, or after it in an earlier resume).
@@ -168,9 +195,9 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
       When the Verify phase ran Codex (row 1 says `Codex ON`), add `--codex-report <path>` with the Codex report that row 1 names (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`, which holds the last round), so Codex does not review the same code twice.
 @@END@@
       Then take the tree mark again.
-   4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → write `decision sheet: done (<status>, <n> questions, <path>; tree: <mark>)`, or `decision sheet: done (failed: <reason>; tree: <mark>)`. A sheet failure without a changed file never blocks the run. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
-   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it) and write `decision sheet: done (<status>, <n> questions, <n> fixed, <path>; tree: <mark>)`.
-   6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), and write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
+   4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → run the sheet check (above), then write `decision sheet: done (<status>, <n> questions (the Needs you items), <path>; tree: <mark>)`. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
+   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it), run the sheet check, then write `decision sheet: done (<status>, <n> questions (the Needs you items), <n> fixed, <path>; tree: <mark>)`.
+   6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), run the sheet check, then write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
    7. **After a failed gate.** Do not run the sheet again (its sheet file and its fixes are there). Run item 5.5 (Test gate) again on the files that `decision sheet: gate failed` names.
 @@END@@
 6. **Commit** — one commit for the whole plan:

@@ -78,7 +78,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 
 ## Commands
 
-The stack: Node.js 18+ ES-module scripts with no dependencies, Bash, and a plain JS/CSS browser page. Package manager: npm.
+The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs Node 20.11+ for `--test-timeout`), Bash, and a plain JS/CSS browser page. Package manager: npm.
 
 | What | Command |
 | --- | --- |

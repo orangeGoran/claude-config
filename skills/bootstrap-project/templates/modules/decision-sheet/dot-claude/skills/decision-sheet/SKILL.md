@@ -1,7 +1,7 @@
 ---
 name: decision-sheet
 @@IF MOD_CODEX@@
-description: Build the PR decision sheet — at most 5 yes/no questions that only a person can answer (behavior changes, breaking changes, production impact, access changes, choices nobody planned), plus one block of what machines already checked. Optionally runs the Codex implementation review first, and skips it when Codex is missing or out of quota. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
+description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. Optionally runs the Codex implementation review first, and skips it when Codex is missing or out of quota. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
 @@IF CODEX_IN_VERIFY@@
 argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--test-review <report>] [--out <path>] [--no-codex] [--codex-report <path>] [--fix]"
 @@END@@
@@ -10,7 +10,7 @@ argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--t
 @@END@@
 @@END@@
 @@IFNOT MOD_CODEX@@
-description: Build the PR decision sheet — at most 5 yes/no questions that only a person can answer (behavior changes, breaking changes, production impact, access changes, choices nobody planned), plus one block of what machines already checked. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
+description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
 argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--test-review <report>] [--out <path>]"
 @@END@@
 ---
@@ -48,6 +48,8 @@ Read, do not guess. Each number in a question must come from one of these facts.
 - `git log --format=%s <mb>..HEAD`
 
 Also read: the plan; the `changelog.d/` entry of this branch, if the project has `changelog.d/`; the contract changes (contract source: @@CONTRACT_SOURCE@@); the `## Timeline`, `## Code review` and `## Verification` sections of the pipeline report; the `## Summary for the PR` section of the test-review report, if there is one.
+
+Also read `.claude/decision-policy.md` (the kinds of Step 3), the plan's `## Decisions taken for the owner` section, the Timeline entries whose text starts with `policy: ` (after the time prefix of the entry), the text of each ticket of the plan's `- **Tickets**:` line (`gh issue view <n>`, with `--repo <owner>/<repo>` when the line names the ticket as `<owner>/<repo>#<n>`, for `ticket against plan`; a ticket that cannot be read is a `no rule` Needs you item "ticket <ref> could not be read", never an agreement), the `needs you: ` and `policy: ` Timeline entries, the `## Questions` section of the pipeline report, and the open questions in its `## Tests` and `## Verification` sections, the `## Code review` section of the pipeline report (an escalated round, an oscillation, "Stop at once", for `oscillating loop`), its **Security: needs validation** block (each item is an `access or security` item), the decisions on the plan's `@@PLAN_CONTEXT@@` line "Decisions taken for this plan", and the old sheet: the sheet in the PR body when a PR is open for this branch (`gh pr view --json body`), else the `--out` file when it exists. When a PR is open, its body wins over the file: the owner ticks and unticks on GitHub. The old sheet tells which Decided by policy lines the owner unticked (Step 5).
 @@IF HAS_BROWSER_TEST@@
 
 @@IF HAS_TICKETS@@
@@ -64,7 +66,7 @@ Browser test: read the plan's **Browser test** section, the `## Browser test` se
 Skip it with `--no-codex`. Otherwise:
 
 @@IF CODEX_IN_VERIFY@@
-0. **Verify already ran Codex** (`--codex-report <path>`, and the file exists and is not empty): do not run Codex again. Verify checked and fixed its findings; take their status from the verify findings (the `F<n> … (codex)` lines in the `## Code review` section of the pipeline report). A deferred one is a kind-6 item, as any deferred verify finding. The report's "Present but not planned" list feeds kind 5. Write the sheet's Codex line as `✅ Codex: ran in verify, <n> fixed, <n> open`. Then go to Step 3.
+0. **Verify already ran Codex** (`--codex-report <path>`, and the file exists and is not empty): do not run Codex again. Verify checked and fixed its findings; take their status from the verify findings (the `F<n> … (codex)` lines in the `## Code review` section of the pipeline report). A deferred one is a `deferred finding` item (Step 3), as any deferred verify finding. The report's "Present but not planned" list feeds Step 3 (code that the plan does not name is a place where the plan and the code do not match, so the policy table gives it its kind). Write the sheet's Codex line as `✅ Codex: ran in verify, <n> fixed, <n> open`. Then go to Step 3.
 @@END@@
 1. Find the CLI: `command -v codex`, else `test -x ~/.local/bin/codex` (the Bash tool does not load `~/.zshrc`). Use the one you found as `<codex>`. Write the path exactly as `codex` or `~/.local/bin/codex` (with the `~`, not the expanded home folder): the allow rules match that text. Then run `<codex> login status`. Missing or not logged in → **Codex OFF** ("Codex not available"). A command that the session refuses ("requires approval") is not a missing CLI. Record it as `permission denied: <command>`, so that the allow rule is easy to fix.
 2. Run it (background Bash, 10-minute timeout) with the repo's Codex skill as it is:
@@ -73,57 +75,82 @@ Skip it with `--no-codex`. Otherwise:
    ```
    Keep `</dev/null` (without it, `codex exec` waits for input forever). A non-zero exit, a timeout, an empty `-o` file, or output that mentions a quota, a usage limit, a rate limit or billing → **Codex OFF** with that reason in a few words (`quota: usage limit until 14:00`).
 3. **Codex OFF never fails this skill.** Record the reason and continue.
-4. Codex ON: check each finding against the code as `/apply-validation` does (VALID / PARTIALLY VALID / INVALID with evidence). With `--fix`, fix the VALID findings (max 1 round), then run the scoped tests and lint for the touched files again (AGENTS.md, Commands; a missing command is "not available yet"). A fixed finding is not a question: it is listed on the Codex line with its `file:line`, so the reviewer sees it without a checkbox. Name the files your fixes touched at the end of your output for this skill (the caller reads it; when the pipeline follows this file, continue with its next item), and say whether their scoped tests and lint passed. A VALID finding that you did not fix becomes an open item (Step 3, kind 6). Its "Present but not planned" list feeds kind 5. With `--fix`, never fix a VALID finding whose cause is in another repo: write it under `## Defects in other repos` of the report (when `--report` is given) as `skill-auto-pipeline` says, else list it on the `Defects in other repos` line (Step 5).
+4. Codex ON: check each finding against the code as `/apply-validation` does (VALID / PARTIALLY VALID / INVALID with evidence). With `--fix`, fix the VALID findings (max 1 round), then run the scoped tests and lint for the touched files again (AGENTS.md, Commands; a missing command is "not available yet"). A fixed finding is not a question: it is listed on the Codex line with its `file:line`, so the reviewer sees it without a checkbox. Name the files your fixes touched at the end of your output for this skill (the caller reads it; when the pipeline follows this file, continue with its next item), and say whether their scoped tests and lint passed. A VALID finding that you did not fix becomes a `deferred finding` item (Step 3). Its "Present but not planned" list feeds Step 3 (code that the plan does not name is a place where the plan and the code do not match, so the policy table gives it its kind). With `--fix`, never fix a VALID finding whose cause is in another repo: write it under `## Defects in other repos` of the report (when `--report` is given) as `skill-auto-pipeline` says, else list it on the `Defects in other repos` line (Step 5).
 @@END@@
 
-## Step 3 — Pick the questions
+## Step 3: Sort the items by the policy
 
-**The plan is already decided.** The owner approved it before the run. Do not ask about anything that the plan states and the tests prove.
+**The plan is already decided.** The owner approved it before the run. A choice that the plan answers is a ticked note, not a question, unless an earlier row of the policy table matches it (for example `ticket against plan`).
 
 **Do not ask about other teams or apps that consume a contract change.** Put each contract change (a new or changed status code, field, route, event or payload) on the `Contract changes` line in "Checked by machines" (Step 5).
 
-Ask only about these six kinds, and only when the facts show one:
+Collect the items from the facts: each change of behavior for existing users, each breaking change for a customer, each production impact (read each migration statement), each access change, each Timeline choice where the plan was silent, each merge side the run picked, each `policy: ` Timeline line (not `policy: file missing`, which is a note on the "Checked by machines" block), each `needs you: ` Timeline line and each question under `## Questions`, `## Tests` or `## Verification` of the report, each open finding (verify, test review, Codex, browser test), each place where a ticket's text and the plan say different things, each oscillation in the `## Code review` section, and each bullet of the plan's `## Decisions taken for the owner` section. A bullet that ends with `Decided by policy: <kind>.` is not a separate item: it is the item of its `policy: ` Timeline line, with that kind. Then give each item its kind: the first row of the table in `.claude/decision-policy.md` that matches. A defect of another repo is not an item (it is on the `Defects in other repos` line). When `.claude/decision-policy.md` is missing, every item except a `Decided in the plan` note is a Needs you item (the safe default), and the "Checked by machines" block gets the line `⏭ Decision policy: file missing; run /bootstrap-project --upgrade`. When the sheet is built again and the plan or the report cannot be read now, keep each old-sheet item whose source is missing as it was, with its tick.
 
-1. **Behavior change for existing users.** Something that worked one way before this branch and works another way now (a list that now shows or hides rows, a rule that now refuses an action). Not a new feature that the plan asked for.
-2. **Breaking change for a customer.** A change that breaks a customer's own integration or stored data, for example a script that calls the API.
-3. **Production impact.** A migration (read each statement: `NOT NULL` on an existing column, an `UPDATE` backfill, a type change, an index on a large table), a manual deploy step, a new key in `.env.example`, a changed default in a seed or a configuration.
-4. **Access change.** Who can now do something that they could not do before, or the reverse: a new or changed access check, permission or role, a public endpoint, a rate limit.
-5. **Choice nobody planned.** A Timeline entry where the pipeline chose a convention because the plan was silent, a merge conflict where the run picked one side, or an unplanned change that a review judged VALID.
-6. **Open finding.** A test-review `POSSIBLE PRODUCTION BUG`, or a SURVIVED or MISSING item that its `--fix` did not fix; a verify finding marked deferred; a VALID review finding that is not fixed; a fact that a security check needs (ask for the missing fact). A defect of another repo is not a question.
-@@IF HAS_BROWSER_TEST@@
-   A browser test that the plan requires but that did not run, or that has open findings, is a kind-6 item too.
-@@END@@
+- A kind with the section **Needs you** → a Needs you item (Step 5). Order them by risk, highest first.
+- A kind with the section **Decided by policy** → a ticked Decided by policy item (Step 5), with the rule of its row and the state of its action.
+- A bullet of `## Decisions taken for the owner` (not one that ends with `Decided by policy: <kind>.`), a decision of the `@@PLAN_CONTEXT@@` line "Decisions taken for this plan", and a change that the plan names, → a ticked `Decided in the plan: <choice>` item, one line each (the bullet's bold title, or its first sentence). More than 5 such notes → put them into one `<details><summary>Decided in the plan: <n> notes</summary>` block, with a blank line before and after the list.
+- One item per question title: a title that two Timeline lines name (for example after a resume) gives one item.
+- A plan line that ends with `Decided by the owner.` (written by `/pr-feedback`) replaces the item of the same title (a Decided by policy item, or a Needs you item from a `needs you:` line or `## Questions`): it is a `Decided in the plan` note.
+- A `product choice` with no ticket on the plan's `- **Tickets**:` line, or with no PO: the sheet item is the record; it ends with `action: done (no ticket or no PO; this sheet is the record)`.
 
-Order the questions by risk, highest first. **More than 5 → the PR is too big for a two-minute read.** Keep all of them (to hide one is worse), and set the status to 🔴 with "split suggested".
+**More than 5 Needs you items → the PR is too big for a two-minute read.** Keep all of them (to hide one is worse), and set the status to 🔴 with "split suggested". Decided by policy items do not count.
 
-### How to write one question
+### How to write a Needs you item
 
-- One checkbox line, then at most 3 indented lines.
-- Plain words. A real role and real values, **before → after**. Example: `@@QUESTION_ACTOR@@ sends PUT /api/v1/items/X, where X belongs to another user. Before: 200 and the item changes. Now: 404.`
-- End with a question that a "yes" accepts: `Keep it?`, `OK?`
-- A number that you could not get from the facts stays out. Write `row count in production: unknown` and not a guess.
-- Add the evidence at the end: `(src/…/items.service.ts:88)`.
+Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
-## Step 4 — Status
+- The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. OK?`. A tick means "yes, keep option A".
+- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). In this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`).
+- One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
+- Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
-- 🟢 every check ran and there is no kind-6 item;
-- 🟡 a check was OFF or skipped and there is no kind-6 item;
-- 🔴 any kind-6 item, or more than 5 questions.
+### How to write a Decided by policy item
 
-## Step 5 — Write the sheet
+- One ticked line: `- [x] <n>. <Kind>: <what, in plain words>. Rule: <the action of its row, short>. <link, or action: done (<what>), or action: open (<what>)>`.
+- A `Decided in the plan` item has no rule part: `- [x] <n>. Decided in the plan: <choice>.`
+- Add the evidence when there is one (`F3`, `src/…:40`, the Timeline time).
+
+## Step 4: Status
+
+Only the Needs you items count:
+
+- 🟢 no Needs you item, and every check ran;
+- 🟡 no Needs you item, and a check was OFF or skipped;
+- 🔴 one or more Needs you items (and "split suggested" with more than 5), or a Decided by policy line that the owner unticked (Step 5).
+
+## Step 5: Write the sheet
 
 Write `--out` with the Write tool, in exactly this shape. The markers and the checkbox format are a contract: the "Decision Sheet" CI check and `/pr-feedback` read them.
 
 ```markdown
 <!-- decision-sheet:start v1 -->
-## Your decisions — tick each box you agree with
-Status: 🟡 1 check skipped (<check>: <reason>)
+## Needs you
+Status: 🔴 1 item needs you
 
-- [ ] 1. Behavior. <actor> …. Before: …. Now: …. OK?
-      (src/…:88)
-- [ ] 2. …
+- [ ] 1. Production data: the run drops the column `invoices.legacy_total`. OK?
 
-Disagree? Untick or comment, then run `/pr-feedback <PR#>`.
+  **The facts.** <2 to 4 sentences>
+
+  **Example, step by step:**
+  1. <actor and real values>
+  2. <the event the decision affects, before → after>
+
+  **Option A: <name> (recommended)** <what happens at each step; this is what the run built>
+
+  **Option B: <name>** <what happens at each step>
+
+  **Why I recommend A:** <2 or 3 short reasons>
+
+  (src/…:88)
+
+Tick a box to keep option A. For option B, comment on the PR, then run `/pr-feedback <PR#>`.
+
+## Decided by policy
+- [x] 2. Decided in the plan: <choice>.
+- [x] 3. Deferred finding F3 (src/…:40): <gist>. Rule: fix it in one more round. action: open (fix in one more round)
+- [x] 4. Product choice: <what>. Rule: ship A, ask the PO on the ticket. action: open (comment on #<n>)
+
+Untick a line that you do not agree with, comment why, then run `/pr-feedback <PR#>`.
 
 ## Checked by machines
 ✅ Local gates: <each check that ran, with its counts>
@@ -151,16 +178,17 @@ Disagree? Untick or comment, then run `/pr-feedback <PR#>`.
 <!-- decision-sheet:end -->
 ```
 
-- No questions → put `No decisions needed.` in place of the list, and keep the rest. The CI check passes with zero boxes.
+- No Needs you item → put `Needs you: none.` in place of its list, and keep the rest. No Decided by policy item → put `Nothing decided by policy.` in place of its list. The CI check passes when every box is ticked.
 - Each "Checked by machines" line states what really ran. A check that did not run is ⏭ with the reason, never ✅.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
-- The "Browser test" line is ✅ only when every ticket has pictures and the PR body shows them. Otherwise it is 🔴 with the real count ("4 of 6 tickets have pictures"), and that is a kind-6 item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
+- The "Browser test" line is ✅ only when every ticket has pictures and the PR body shows them. Otherwise it is 🔴 with the real count ("4 of 6 tickets have pictures"): open findings are a `deferred finding` item; a test that did not run, or tickets without pictures, are a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
 @@END@@
 @@IFNOT HAS_TICKETS@@
-- The "Browser test" line is ✅ only when the test ran, has no open finding, and the PR body links its report page. A required test that did not run, or open findings, make it 🔴 with the real counts, and that is a kind-6 item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
+- The "Browser test" line is ✅ only when the test ran, has no open finding, and the PR body links its report page. A required test that did not run, or open findings, make it 🔴 with the real counts: open findings are a `deferred finding` item; a test that did not run is a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
 @@END@@
 @@END@@
-- Numbers start at 1 each time you build the sheet again. `/pr-feedback` matches boxes by their text, not their number.
+- Numbers start at 1 each time you build the sheet again, and run across both sections (Needs you first). `/pr-feedback` matches boxes by their text, not their number.
+- When the old sheet (Step 1) has an unticked Decided by policy line of the same kind and the same subject (the text before "Rule:"), keep the new line unticked, also when its action text changed: the owner said "no".
 
-Then tell the owner in 3 lines: the status, the number of questions, and the path.
+Then tell the owner in 3 lines: the status, the number of Needs you items and of Decided by policy items, and the path.
