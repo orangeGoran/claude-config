@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { planStamp } from '../contracts-jump.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -683,6 +684,44 @@ test('the palette finds actions and plans, open tabs first, archived last, at mo
   assert.equal(found.filter((r) => r.kind === 'action').length, 1);
 });
 
+test('the palette tells chats from plans: chat words, the 💬 Chats list and the sections', async () => {
+  const page = await (await get('/')).text();
+  const [match, sections] = new Function('const projLook = () => ({ short: "" });\n' +
+    pageBlock(page, 'const squash =', 'function visiblePlans() {') +
+    pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return [paletteMatch, paletteSections];')();
+  const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
+    client: 'Example Co', slug, tags: [], archived: false, ...more });
+  const chat = (stamp, more = {}) => ({ key: 'demo/chat-' + stamp, kind: 'chat', file: 'chat-' + stamp, slug: 'chat-' + stamp,
+    title: 'Where do the invoice fonts come from?', type: 'ask', project: 'demo', client: 'Example Co', tags: [], archived: false, ...more });
+  const items = [plan('20260101-000000-invoice-fonts'), chat('20260102-000000'), chat('20260101-000000', { type: 'plan', title: 'Plan the invoice export' }),
+    chat('20251201-000000', { archived: true, title: 'Old question' }),
+    { key: 'demo/wt.side-fix', kind: 'wt', file: 'side-fix', title: 'side branch', project: 'demo', client: 'Example Co', slug: 'wt.side-fix', tags: [], pr: null }];
+  const keys = (rows) => rows.map((r) => r.kind === 'plan' ? r.key : '!' + r.id);
+  const actions = [{ id: 'board', label: 'Board' }];
+  // a chat matches the word "chat" and its type; a plan does not
+  assert.deepEqual(keys(match('chat', items, actions, [])), ['demo/chat-20260102-000000', 'demo/chat-20260101-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('question', items, actions, [])), ['demo/chat-20260102-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('new plan', items, actions, [])), ['demo/chat-20260101-000000']);
+  // the 💬 Chats list: an empty query gives every chat, not archived first, and no actions
+  const chats = items.filter((p) => p.kind === 'chat');
+  assert.deepEqual(keys(match('', chats, [], [], 'chat')), ['demo/chat-20260102-000000', 'demo/chat-20260101-000000', 'demo/chat-20251201-000000']);
+  assert.deepEqual(keys(match('', chats, [], [])), [], 'without the chat mode an empty query lists only open tabs and actions');
+  // sections: a typed query groups the rows by kind, archived last, the actions first
+  const byKey = new Map(items.map((p) => [p.key, p]));
+  const secs = (q, tabs) => sections(match(q, items, actions, tabs), byKey, tabs, q).map((x) => [x.title, keys(x.rows)]);
+  assert.deepEqual(secs('o', ['demo/chat-20260101-000000']), [
+    ['Actions', ['!board']],
+    ['Open tabs', ['demo/chat-20260101-000000']],
+    ['Plans', ['demo/20260101-000000-invoice-fonts']],
+    ['Chats', ['demo/chat-20260102-000000']],
+    ['Worktrees', ['demo/wt.side-fix']],
+    ['Archived', ['demo/chat-20251201-000000']],
+  ]);
+  assert.deepEqual(secs('side', []), [['Worktrees', ['demo/wt.side-fix']]]);
+  // an empty query: the open tabs, then the actions
+  assert.deepEqual(secs('', ['demo/20260101-000000-invoice-fonts']), [['Open tabs', ['demo/20260101-000000-invoice-fonts']], ['Actions', ['!board']]]);
+});
+
 test('the page has the tab strip, the palette and the window.dashboard hooks', async () => {
   const page = await (await get('/')).text();
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
@@ -713,6 +752,140 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return nextSession\(e\.shiftKey \? -1 : 1\); \}/);
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
+});
+
+test('the page: the new-session sheet functions (sheetProjects, readyToLaunch, newKeyOf, submitKeyOf, waitForItem)', async () => {
+  const page = await (await get('/')).text();
+  const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
+    '; return { sheetProjects, readyToLaunch, newKeyOf, submitKeyOf, waitForItem };')();
+  // sheetProjects: the projects of the pick, the open project first when it is in the pick
+  const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
+  const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
+  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'acme-web', has), ['acme-web', 'acme-api']);
+  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'solo', has), ['acme-api', 'acme-web'], 'an open project outside the pick is not added');
+  assert.deepEqual(t.sheetProjects(st, '', null, has), ['acme-api', 'solo', 'acme-web'], 'all projects keep the state order');
+  // readyToLaunch: the Ready column, and nothing that makes the launch fail or wait
+  const ready = () => 'ready', ok = { hasPipeline: true };
+  assert.equal(t.readyToLaunch(ok, ready), true);
+  assert.equal(t.readyToLaunch({ ...ok, worktree: true }, ready), false);
+  assert.equal(t.readyToLaunch({ ...ok, chatting: true }, ready), false, 'a launch would cut the chat that still answers');
+  assert.equal(t.readyToLaunch({ ...ok, archived: true }, ready), false);
+  assert.equal(t.readyToLaunch({ ...ok, waits: [{ met: false }] }, ready), false);
+  assert.equal(t.readyToLaunch({ ...ok, waits: [{ met: true }] }, ready), true);
+  assert.equal(t.readyToLaunch(ok, () => 'backlog'), false);
+  assert.equal(t.readyToLaunch({ hasPipeline: false, launchers: [] }, ready), false);
+  assert.equal(t.readyToLaunch({ hasPipeline: false, launchers: [{ cmd: 'x' }] }, ready), true);
+  // newKeyOf: ⌃N on macOS, Alt+N elsewhere
+  const k = (o) => ({ code: 'KeyN', key: 'n', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
+  assert.equal(t.newKeyOf(k({ ctrlKey: true }), true), true);
+  assert.equal(t.newKeyOf(k({ metaKey: true }), true), false);
+  assert.equal(t.newKeyOf(k({ ctrlKey: true, shiftKey: true }), true), false);
+  assert.equal(t.newKeyOf(k({ altKey: true }), true), false);
+  assert.equal(t.newKeyOf(k({ altKey: true }), false), true);
+  assert.equal(t.newKeyOf(k({ ctrlKey: true }), false), false);
+  assert.equal(t.newKeyOf(k({ ctrlKey: true, code: 'KeyM' }), true), false);
+  assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), true), false, 'Ctrl+Alt+N is not ⌃N');
+  assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), false), false, 'Ctrl+Alt+N is not Alt+N');
+  // submitKeyOf: ⌘Enter on macOS, Ctrl+Enter elsewhere, never while an input method builds a word
+  const e = (o) => ({ key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...o });
+  assert.equal(t.submitKeyOf(e({ metaKey: true }), true), true);
+  assert.equal(t.submitKeyOf(e({ ctrlKey: true }), true), false);
+  assert.equal(t.submitKeyOf(e({ metaKey: true, isComposing: true }), true), false);
+  assert.equal(t.submitKeyOf(e({ metaKey: true, shiftKey: true }), true), false);
+  assert.equal(t.submitKeyOf(e({ ctrlKey: true }), false), true);
+  assert.equal(t.submitKeyOf(e({ metaKey: true }), false), false);
+  assert.equal(t.submitKeyOf(e({}), true), false, 'a plain Enter is a new line');
+  // waitForItem: one refresh is not trusted
+  let n = 0;
+  assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => n >= 3, async () => {}), true);
+  assert.equal(n, 3);
+  n = 0;
+  assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => false, async () => {}), false);
+  assert.equal(n, 21);
+});
+
+test('the page: the new-session sheet wiring (keys, hook, palette, project chat items, start and launch)', async () => {
+  const page = await (await get('/')).text();
+  const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page)[1].replace(/\s+/g, ' ');
+  assert.ok(hooks.includes('newSession: newHook'), 'window.dashboard.newSession');
+  assert.match(page, /const newHook = \(\) => \{ if \(!keysOwned\(\)\) openNewSession\(\); \};/);
+  assert.match(page, /const keysOwned = [^;]*byId\('newdlg'\)\.open/);
+  assert.match(page, /if \(newKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); return openNewSession\(\); \}/);
+  assert.match(page, /const PALETTE_ACTIONS = \[\s*\{ id: 'new', /);
+  assert.match(page, /const find = [^;]*pcs\.find\(/);
+  assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
+  assert.match(page, /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
+  assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
+  assert.match(page, /paletteSections\(paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\)/);
+  // the 💬 Chats header button opens the palette with only the chats
+  assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
+  assert.match(page, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
+  assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
+  assert.match(page, /const acts = onlyChats \? \[\] :/);
+  // every palette row starts with its kind
+  assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
+  assert.match(page, /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
+  assert.match(page, /return \[\.\.\.plans, \.\.\.ups, \.\.\.pcs\]\.filter\(\(p\) => p\.archived/);
+  // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
+  const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
+  assert.match(start, /if \(sheetBusy\) return;/);
+  // a start that answers after the sheet was closed and opened again does not close or empty the new sheet
+  assert.match(page, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '' \}; sheetGen\+\+; \}/);
+  assert.match(start, /gen = sheetGen;/);
+  assert.ok(start.indexOf('if (!same) { refresh(); return; }') >= 0 && start.indexOf('if (!same) { refresh(); return; }') < start.indexOf("D.close(); D.innerHTML = '';"),
+    'a stale start returns before it closes and empties the sheet');
+  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, model: chatModel \|\| 'default' \}\)/);
+  assert.doesNotMatch(start, /mode:/, 'the server starts a project chat in "Ask before edits"');
+  assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
+  assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
+  // the textarea has its own key listener: the global one returns while the sheet owns the keys
+  assert.match(page, /ta\.addEventListener\('keydown', \(e\) => \{ if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \} \}\);/);
+  // the launch: afterLaunch() only when the server accepted it
+  const launch = page.slice(page.indexOf('async function sheetLaunch('), page.indexOf("byId('newdlg').addEventListener('click'"));
+  assert.match(launch, /if \(r && r\.ok\) \{[^}]*afterLaunch\(\);[^}]*\}/);
+  assert.equal((launch.match(/afterLaunch\(\)/g) || []).length, 1);
+  // a refused launch shows once, in its row: no post(), which alerts the refusal too
+  assert.doesNotMatch(launch, /await post\(/);
+  // the launch is the call of ▶ Launch now, in the plan's mode, and the rows follow the pick
+  assert.match(launch, /send\('\/api\/launch', \{ project: p\.project, items: \[\{ slug: p\.slug, mode: modeOf\(p\) \}\] \}\)/);
+  assert.match(launch, /send\('\/api\/launch-generic', \{ project: p\.project, slug: p\.slug, launcher: \+modeOf\(p\) \}\)/);
+  assert.match(page, /const rows = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\) && readyToLaunch\(p, boardCol\)\);/);
+  // the Archive button of a project chat's detail: archived from data-arch, and the tab closes only on an archive
+  const det = page.slice(page.indexOf('function renderProjectChatDetail('), page.indexOf('function upgradeStripOf('));
+  assert.match(det, /const archived = byId\('pcArch'\)\.dataset\.arch === '1';/);
+  assert.match(det, /post\('\/api\/project-chat\/archive', \{ project: p\.project, slug: p\.slug, archived \}\)/);
+  assert.match(det, /if \(!r \|\| !r\.ok\) return;\s*if \(archived\) closeSession\(p\.key\);\s*refresh\(\);/);
+  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
+  // the sidebar Chats section leaves archived chats out; its fold key is chat:<project>, which revealInSide opens
+  assert.match(page, /const visPcs = visibleChats\(\)\.filter\(\(c\) => !c\.archived\);/);
+  assert.match(page, /p\.kind === 'chat' \? \[p\.project, 'chat:' \+ p\.project\]/);
+  assert.match(page, /arch\.map\(\(p\) => p\.kind === 'chat' \? pchatItemHtml\(p, true\) : itemHtml\(p, true\)\)/);
+  // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
+  assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
+  assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
+  assert.match(page, /\(s\.chats \|\| \[\]\)\.some\(\(c\) => s\.name \+ '\/' \+ c\.slug === selected\)/, 'the pick follows an open project chat');
+  // a switch of the choice keeps the typed text and the picked project; a new open starts empty
+  const open = page.slice(page.indexOf('function openNewSession('), page.indexOf('async function sheetStart('));
+  assert.match(open, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '' \}; sheetGen\+\+; \}/);
+  assert.match(open, /ta\.value = sheetDraft\.text;/);
+  assert.match(open, /ta\.addEventListener\('input', \(\) => \{ sheetDraft\.text = ta\.value; \}\);/);
+  // the sheet closes only on a click that starts and ends on the backdrop, not in its padding or after a drag
+  assert.match(page, /const out = e\.target === e\.currentTarget && newDownOut && outsideOf\(e\.currentTarget, e\);/);
+  assert.match(page, /byId\('newdlg'\)\.addEventListener\('mousedown', \(e\) => \{ newDownOut = e\.target === e\.currentTarget && outsideOf\(e\.currentTarget, e\); \}\);/);
+  // Esc in an open dialog closes only the dialog: the page's Esc handler does not also close the plan, the log or Files changed
+  const esc = page.slice(page.indexOf("if (e.key !== 'Escape') return;"), page.indexOf('// nothing else is open: Esc closes the open plan'));
+  assert.ok(esc.indexOf("if (document.querySelector('dialog[open]')) return;") >= 0 &&
+    esc.indexOf("if (document.querySelector('dialog[open]')) return;") < esc.indexOf("classList.contains('review')"), 'the dialog check comes first');
+  // the browser tab title of a project chat is its title, not its slug
+  assert.match(page, /p\.kind === 'chat' \? p\.title \|\| p\.slug/);
+  assert.match(page, /<button id="newBtn" class="hdbtn"/);
+  assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
+  // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
+  // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
+  assert.match(page, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /\.pchatrow \.name, h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
+  assert.ok(css.indexOf('.pchatrow .name, h2.fname.pctitle') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');
 });
 
 test('stores status and tags', async () => {
@@ -2317,6 +2490,238 @@ test('a scout proposal: Confirm starts /skill-1-plan in a new chat in the repo r
     for (const f of [path.join(plansDir, '20261120-070000-scout-ci-red-fix-ci.md'), path.join(plansDir, 'done', '20261120-070001-scout-flaky-e2e.md')])
       rmSync(f, { force: true });
   }
+});
+
+// --- project chats (the ⌘N sheet): a chat in the repo root with no plan file ---
+const pcUntil = async (fn, what, ms = 12000) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) { const v = await fn(); if (v) return v; await sleep(100); }
+  assert.fail('timed out waiting for ' + what);
+};
+const pcAskDir = () => path.join(home, '.claude', 'pipeline-dashboard', 'state', 'demo', 'ask');
+const pcChatFiles = () => existsSync(pcAskDir()) ? readdirSync(pcAskDir()).filter((f) => /^chat-/.test(f)).sort() : [];
+const pcCalls = () => { const f = path.join(ghDir, 'claude-calls.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n') : []; };
+const pcChat = async (slug) => (await get('/api/chat?project=demo&slug=' + slug)).json();
+const pcHistory = async (slug) => (await (await get('/api/chat/history?project=demo&slug=' + slug)).json()).items || [];
+const pcDemo = async () => (await state()).find((p) => p.name === 'demo');
+// a live chat saves its file late: close each chat a test started (the open claude ends in chatRestart), then remove its file
+const pcClose = async (slug) => {
+  await post('/api/chat/stop', { project: 'demo', slug });
+  await pcUntil(async () => { const c = await pcChat(slug); return !c.busy && !c.bg; }, 'the chat to stop', 15000);
+  assert.deepEqual(await post('/api/chat/new', { project: 'demo', slug }), { ok: true });
+};
+
+test('a project chat: Ask starts a chat in the repo root, the chat routes work for it, and it is no plan', async () => {
+  const before = pcCalls().length, filesBefore = pcChatFiles();
+  const transcript = path.join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), 'ses-probe.jsonl');
+  const linesBefore = existsSync(transcript) ? readFileSync(transcript, 'utf8') : '';
+  const plansBefore = (await pcDemo()).plans.map((p) => p.slug);
+  const r = await post('/api/project-chat', { project: 'demo', type: 'ask', text: 'Where does the invoice PDF get its fonts?\nsecond line' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(r.slug, /^chat-\d{8}-\d{6}$/);
+  const slug = r.slug;
+  try {
+    const startLine = await pcUntil(() => pcCalls().slice(before).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the chat to start');
+    assert.doesNotMatch(startLine, /--resume/, 'a new session');
+    const chat = await pcUntil(async () => { const c = await pcChat(slug); return c.current && c; }, 'the session id');
+    assert.equal(chat.current.id, 'ses-probe');
+    const file = JSON.parse(readFileSync(path.join(pcAskDir(), slug + '.json'), 'utf8'));
+    assert.equal(file.root, true);
+    assert.equal(file.chat, 'ask');
+    assert.equal(file.title, 'Where does the invoice PDF get its fonts?');
+    assert.deepEqual(file.own, ['ses-probe']);
+    assert.ok(!Number.isNaN(Date.parse(file.createdAt)), 'createdAt is a date');
+    // claude ran in the repo root: the new answer is in the transcript folder of the root
+    await pcUntil(() => existsSync(transcript) && readFileSync(transcript, 'utf8').slice(linesBefore.length)
+      .includes('answer: Where does the invoice PDF get its fonts?'), 'the answer in the transcript of the repo root');
+    await pcUntil(async () => (await pcHistory(slug)).some((i) => String(i.text).startsWith('answer: Where does the invoice PDF get its fonts?')), 'the answer in the history');
+    const demo = await pcDemo();
+    const entry = demo.chats.find((c) => c.slug === slug);
+    assert.deepEqual({ ...entry, chatting: undefined, createdAt: undefined },
+      { slug, type: 'ask', title: 'Where does the invoice PDF get its fonts?', archived: false, chatting: undefined, chatWaits: 0, createdAt: undefined });
+    assert.deepEqual(demo.plans.map((p) => p.slug), plansBefore, 'a project chat is no plan');
+
+    // the other chat routes take the chat's slug as they are
+    await pcUntil(async () => !(await pcChat(slug)).busy, 'the end of the first turn');
+    assert.deepEqual(await post('/api/chat/send', { project: 'demo', slug, text: 'and the logo?' }), { ok: true });
+    await pcUntil(async () => (await pcHistory(slug)).some((i) => i.text === 'answer: and the logo?'), 'the second answer');
+    assert.deepEqual(await post('/api/chat/stop', { project: 'demo', slug }), { ok: true });
+    await pcUntil(async () => !(await pcChat(slug)).busy, 'the stop');
+    assert.deepEqual(await post('/api/chat/new', { project: 'demo', slug }), { ok: true });
+    const n = pcCalls().length;
+    assert.deepEqual(await post('/api/chat/send', { project: 'demo', slug, text: 'a new start' }), { ok: true });
+    const again = await pcUntil(() => pcCalls().slice(n).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the new session');
+    assert.doesNotMatch(again, /--resume/, 'New chat starts a new session in the root');
+    await pcUntil(async () => !(await pcChat(slug)).busy, 'the last answer');
+  } finally {
+    await pcClose(slug);
+    rmSync(path.join(pcAskDir(), slug + '.json'), { force: true });
+  }
+  assert.deepEqual(pcChatFiles(), filesBefore);
+  // a plan chat still works as before
+  assert.equal((await get('/api/chat?project=demo&slug=demo-plan')).status, 200);
+  assert.deepEqual((await pcDemo()).plans.map((p) => p.slug), plansBefore);
+});
+
+test('a project chat: New plan sends /skill-1-plan once, starts in "Ask before edits", and needs the skill', async () => {
+  const skill = path.join(repo, '.claude', 'skills', 'skill-1-plan', 'SKILL.md');
+  // without the skill: refused, and no chat file
+  assert.equal((await pcDemo()).hasPlanSkill, false);
+  const filesBefore = pcChatFiles();
+  assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'plan', text: 'Add a CSV export' }),
+    { ok: false, output: 'This project has no /skill-1-plan. Set it up with /bootstrap-project first.' });
+  assert.deepEqual(pcChatFiles(), filesBefore);
+
+  mkdirSync(path.dirname(skill), { recursive: true });
+  writeFileSync(skill, '# skill-1-plan\n');
+  let slug = null;
+  try {
+    assert.equal((await pcDemo()).hasPlanSkill, true);
+    const before = pcCalls().length;
+    // the owner typed the command out of habit, and the page's last mode was acceptEdits: both are ignored
+    const r = await post('/api/project-chat', { project: 'demo', type: 'plan', text: '/skill-1-plan Add a CSV export', mode: 'acceptEdits' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    slug = r.slug;
+    const startLine = await pcUntil(() => pcCalls().slice(before).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the chat to start');
+    assert.match(startLine, /--permission-mode default/, 'a project chat starts in "Ask before edits"');
+    const st = await pcUntil(async () => { const c = await pcChat(slug); return c.waits && c.waits.length && c; }, 'the plan card');
+    assert.equal(st.waits[0].id, 'perm-3');
+    // the state tells the page that the chat asks (the sidebar 🔐, the tab dot and the alert read it)
+    assert.equal((await pcDemo()).chats.find((c) => c.slug === slug).chatWaits, 1);
+    assert.deepEqual(await post('/api/chat/answer', { project: 'demo', slug, id: 'perm-3', allow: true }), { ok: true });
+    const items = await pcUntil(async () => { const h = await pcHistory(slug); return h.some((i) => i.text === 'answer: /skill-1-plan Add a CSV export (approved)') && h; }, 'the answer');
+    assert.ok(!items.some((i) => String(i.text).includes('/skill-1-plan /skill-1-plan')), 'the command is sent once');
+    const file = JSON.parse(readFileSync(path.join(pcAskDir(), slug + '.json'), 'utf8'));
+    assert.equal(file.chat, 'plan');
+    assert.equal(file.title, 'Add a CSV export');
+    assert.equal((await pcDemo()).chats.find((c) => c.slug === slug).type, 'plan');
+  } finally {
+    if (slug) { await pcClose(slug); rmSync(path.join(pcAskDir(), slug + '.json'), { force: true }); }
+  }
+  // only the whole command is taken out (/skill-1-planner stays), and the title is cut to 80 characters
+  let slug2 = null;
+  try {
+    await sleep(1100);   // the next second: a new name
+    const text = '/skill-1-planner ' + 'A'.repeat(100);
+    const r = await post('/api/project-chat', { project: 'demo', type: 'plan', text });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    slug2 = r.slug;
+    const file = JSON.parse(readFileSync(path.join(pcAskDir(), slug2 + '.json'), 'utf8'));
+    assert.equal(file.title, text.slice(0, 80));
+    assert.equal(file.title.length, 80);
+    await pcUntil(async () => { const c = await pcChat(slug2); return c.waits && c.waits.length; }, 'the plan card');
+    assert.deepEqual(await post('/api/chat/answer', { project: 'demo', slug: slug2, id: 'perm-3', allow: false }), { ok: true });
+    await pcUntil(async () => (await pcHistory(slug2)).some((i) => i.text === 'answer: /skill-1-plan ' + text), 'the answer to the whole text');
+  } finally {
+    if (slug2) { await pcClose(slug2); rmSync(path.join(pcAskDir(), slug2 + '.json'), { force: true }); }
+    rmSync(path.dirname(skill), { recursive: true, force: true });
+  }
+});
+
+test('a project chat: bad requests, another site, an empty text and a name taken in the same second', async () => {
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/project-chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'nobody', type: 'ask', text: 'x' }) })).status, 400);
+  assert.deepEqual(await post('/api/project-chat', { project: 'nobody', type: 'ask', text: 'x' }), { error: 'bad project' });
+  assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'other', text: 'x' }), { error: 'bad type' });
+  const filesBefore = pcChatFiles();
+  assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'ask', text: '  ' }), { ok: false, output: 'Type a message first.' });
+  assert.deepEqual(pcChatFiles(), filesBefore);
+  const self = `127.0.0.1:${port}`;
+  for (const p of ['/api/project-chat', '/api/project-chat/archive'])
+    assert.equal(await raw('POST', p, { Host: self, Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      JSON.stringify({ project: 'demo', type: 'ask', text: 'x', slug: 'chat-20261130-141502', archived: true })), 403, p);
+  assert.deepEqual(pcChatFiles(), filesBefore, 'another site starts no chat');
+
+  // the names of now and the next seconds are taken: the start is refused and the old file stays
+  mkdirSync(pcAskDir(), { recursive: true });
+  const now = Date.now(), taken = [0, 1000, 2000].map((d) => 'chat-' + planStamp(new Date(now + d)));
+  const old = JSON.stringify({ root: true, chat: 'ask', title: 'Old question' });
+  for (const s of taken) writeFileSync(path.join(pcAskDir(), s + '.json'), old);
+  try {
+    assert.deepEqual(await post('/api/project-chat', { project: 'demo', type: 'ask', text: 'Where does the invoice PDF get its fonts?' }),
+      { ok: false, output: 'A chat with this name exists. Try again in one second.' });
+    for (const s of taken) assert.equal(readFileSync(path.join(pcAskDir(), s + '.json'), 'utf8'), old);
+  } finally { for (const s of taken) rmSync(path.join(pcAskDir(), s + '.json'), { force: true }); }
+});
+
+test('a project chat whose send fails leaves no chat file', async () => {
+  const root = path.join(tmp, 'gone-repo');
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'gone-demo', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    rmSync(root, { recursive: true, force: true });
+    const r = await post('/api/project-chat', { project: 'gone-demo', type: 'ask', text: 'Where does the invoice PDF get its fonts?' });
+    assert.equal(r.ok, false);
+    assert.match(r.output, /is gone/);
+    const dir = path.join(home, '.claude', 'pipeline-dashboard', 'state', 'gone-demo', 'ask');
+    assert.deepEqual(existsSync(dir) ? readdirSync(dir).filter((f) => /^chat-/.test(f)) : [], []);
+  } finally { writeFileSync(reg, was); }
+});
+
+test('a project chat: Archive waits for the agent (a turn or a background task), and every archived chat is listed', async () => {
+  // bad requests
+  assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'demo-plan', archived: true }), { error: 'bad request' });
+  assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'chat-20990101-000000', archived: 'yes' }), { error: 'bad request' });
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/project-chat/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'demo', slug: 'chat-20990101-000000', archived: true }) })).status, 404);
+  assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'chat-20990101-000000', archived: true }), { error: 'not a project chat' });
+
+  const busyText = 'The agent is still working. Stop it or wait for the answer first.';
+  const made = [];
+  try {
+    // a turn that runs
+    const r = await post('/api/project-chat', { project: 'demo', type: 'ask', text: 'hold on' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    made.push(r.slug);
+    await pcUntil(async () => (await pcChat(r.slug)).busy, 'the turn');
+    assert.equal((await pcDemo()).chats.find((c) => c.slug === r.slug).chatting, true, 'the state shows the chat working');
+    assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: r.slug, archived: true }), { ok: false, output: busyText });
+    await post('/api/chat/stop', { project: 'demo', slug: r.slug });
+    await pcUntil(async () => { const c = await pcChat(r.slug); return !c.busy && !c.bg; }, 'the end of the turn', 15000);
+    assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: r.slug, archived: true }), { ok: true });
+    assert.equal((await pcDemo()).chats.find((c) => c.slug === r.slug).archived, true);
+    assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: r.slug, archived: false }), { ok: true });
+    assert.equal((await pcDemo()).chats.find((c) => c.slug === r.slug).archived, false);
+    await pcClose(r.slug);
+
+    // a background task that runs after the turn ended
+    await sleep(1100);   // the next second: a new name
+    const b = await post('/api/project-chat', { project: 'demo', type: 'ask', text: 'background job' });
+    assert.equal(b.ok, true, JSON.stringify(b));
+    made.push(b.slug);
+    await pcUntil(async () => { const c = await pcChat(b.slug); return !c.busy && c.bg === 1; }, 'the background task');
+    assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: b.slug, archived: true }), { ok: false, output: busyText });
+    await pcClose(b.slug);
+  } finally {
+    for (const s of made) rmSync(path.join(pcAskDir(), s + '.json'), { force: true });
+  }
+
+  // every archived chat is in the state, with no cap
+  const old = ['chat-20200101-000000', 'chat-20200101-000001', 'chat-20200101-000002'];
+  for (const s of old) writeFileSync(path.join(pcAskDir(), s + '.json'), JSON.stringify({ root: true, chat: 'ask', title: 'Old question', archived: true }));
+  // a chat file with a chat- name but no `chat` kind is not a project chat: not listed, and its archive gives 404
+  const noKind = 'chat-20200101-000003';
+  writeFileSync(path.join(pcAskDir(), noKind + '.json'), JSON.stringify({ root: true }));
+  try {
+    const chats = (await pcDemo()).chats.filter((c) => old.includes(c.slug));
+    assert.deepEqual(chats.map((c) => [c.slug, c.archived, c.title]), old.slice().reverse().map((s) => [s, true, 'Old question']));
+    assert.equal((await pcDemo()).chats.some((c) => c.slug === noKind), false);
+    assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: noKind, archived: true }), { error: 'not a project chat' });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(pcAskDir(), noKind + '.json'), 'utf8')), { root: true }, 'not archived');
+  } finally { for (const s of [...old, noKind]) rmSync(path.join(pcAskDir(), s + '.json'), { force: true }); }
+});
+
+test('the server: a project chat start that throws answers with the error code only and logs through redact()', async () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  const fn = src.slice(src.indexOf('const projectChatStart = '), src.indexOf('const projectChatArchive = '));
+  const c = fn.slice(fn.indexOf('} catch (e) {', fn.indexOf('await chatMessage(')));
+  const body = c.slice(0, c.indexOf('\n  }\n'));
+  assert.match(body, /redact\(String\(e\.message \|\| e\)\)/);
+  assert.match(body, /output: 'The chat could not start \(' \+ \(\(e && e\.code\) \|\| 'error'\) \+ '\)\. The server log has the details\.'/);
+  assert.doesNotMatch(body.replace(/console\.log\([^\n]*\n/g, ''), /e\.message/, 'no message text goes to the page');
+  assert.match(body, /rmSync\(file, \{ force: true \}\)/, 'the chat file goes');
 });
 
 test('the Scout drawer lists the missing setup steps, runs the scout and shows its last run and log', async () => {
@@ -4461,7 +4866,7 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
   assert.match(src, /if \(g\) folds\.push\('grp:' \+ g\);/);
   // the form saves through the Settings save, and a shortcut does nothing while it is open
   assert.match(src, /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
-  assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open;/);
+  assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
   // ⚙ Settings suggests the existing groups
   assert.match(src, /list="grplist"/);
   assert.match(src, /'<datalist id="grplist">'/);
