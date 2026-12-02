@@ -1,0 +1,15 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The plan step no longer ends after it saves the plan and hands the validation to the owner.
+  It must run the plan validation itself right after the save, and its final report has a gate:
+  when no validation round log of this session exists, it goes back and validates first.
+  Projects get this with their next upgrade.
+internal: |
+  skill-1-plan template and this repo's copy. Step 6: a bullet that says validation is part of
+  the skill and the next tool call after the save is the Skill call. Step 7: a first **Gate.**
+  bullet that lists `.plans/.validations/` and needs a `<plan-base>-validation-round-<n>.md`
+  from this session, else back to Step 6; "validate" is never the owner's next step except after
+  a skip with its reason. Test: `test/bootstrap-project.test.mjs`, "skill-1-plan validates before
+  it reports, and gates the report on a round log".
