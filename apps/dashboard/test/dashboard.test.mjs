@@ -4437,20 +4437,24 @@ test('the page: appStatus() counts what needs you and what works, and sees unsen
   assert.ok(m, 'app.js has appStatus()');
   // a stand-in field: value and defaultValue as the page drew it
   const field = (id, value, defaultValue = '', more = {}) => ({ id, value, defaultValue, readOnly: false, disabled: false, type: 'text', ...more });
-  const run = ({ plans = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
+  const run = ({ plans = [], pcs = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
     // the stand-in honours the selector for search inputs: a search field is found only when the selector asks for it
     const document = { querySelectorAll: (sel) => fields.filter((f) => f.type !== 'search' || sel.includes('input[type=search]')) };
     const byId = (id) => (id === 'logpane' ? { classList: { contains: () => settingsOpen } } : id === 'saveReg' ? (settingsOpen ? {} : null) : null);
     const boardCol = (p) => (p.needs ? 'needs' : p.failed ? 'failed' : 'todo');
     const starting = (p) => !!p.starting;
-    return new Function('plans', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
-      m[0] + '\nreturn appStatus();')(plans, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
+    return new Function('plans', 'pcs', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
+      m[0] + '\nreturn appStatus();')(plans, pcs, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
   };
   const s = run({ plans: [{ needs: true }, { live: true }, { chatting: true }, { starting: true }, {}, { failed: true, chatWaits: 1 }] });
   assert.equal(s.needs, 2, 'the Needs you column, plus a chat that asks in another column');
   assert.equal(s.working, 3);
   assert.equal(s.typing, false);
   assert.equal(s.boot, 'boot-1');
+  // the project chats of the ⌘N sheet count too: one asks, one works, one is idle
+  const c = run({ plans: [{ needs: true }], pcs: [{ chatWaits: 1 }, { chatting: true }, {}] });
+  assert.equal(c.needs, 2, 'a project chat that asks needs you');
+  assert.equal(c.working, 1, 'a busy project chat keeps the Mac awake');
   // unsent work
   assert.equal(run({ fields: [field('cin', 'draft')] }).typing, true);
   assert.equal(run({ fields: [field('cin', '  ')] }).typing, true, 'only spaces still differ from what the page drew');

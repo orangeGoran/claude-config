@@ -5752,15 +5752,15 @@ function openQaReports() { location.href = byId('qaLink').href; }
 function useNativeMenu() { nativeMenu = true; document.documentElement.classList.add('nativemenu'); }
 /**
  * Gives what Shipyard reads every 5 s, also while its window is hidden; it only reads and changes nothing.
- * needs: the plans in the Board column "Needs you", plus the plans whose chat asks (in another column);
- * working: live or starting runs and busy chats; typing: true when the page holds unsent work (a text field, on screen
+ * needs: the plans in the Board column "Needs you", plus the plans whose chat asks (in another column), plus the
+ * project chats (⌘N) that ask; working: live or starting runs, busy plan chats and busy project chats; typing: true when the page holds unsent work (a text field, on screen
  * or not, that is not read-only or disabled and differs from the value the page drew it with, except the sticky note
  * #notetext and the search filters (#q, #palq, the project picker's filter: type=search), which are not work; a chat
  * draft or pasted image of any plan; open Settings with unsaved rows); boot: the boot id of the server that served this page.
  */
 function appStatus() {
-  const needs = plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length;
-  const working = plans.filter((p) => p.live || starting(p) || p.chatting).length;
+  const needs = plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length + pcs.filter((c) => c.chatWaits > 0).length;
+  const working = plans.filter((p) => p.live || starting(p) || p.chatting).length + pcs.filter((c) => c.chatting).length;
   const skip = new Set(['q', 'palq', 'notetext']);
   const fields = [...document.querySelectorAll('textarea, input:not([type]), input[type=text]')];
   // a field off screen counts too (a closed form can hold unsent text); a filter keeps its old value in a closed

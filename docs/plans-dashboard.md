@@ -348,7 +348,7 @@ Known limits:
 - The Allow and Deny buttons answer on the dashboard that the app opens. An ask of a test dashboard on another port also gets the buttons, but its answer fails there, so Shipyard opens the plan.
 - Build and install builds for the domain of the installed dashboard (`caddy-site.caddy`), else https://shipyard.test. An app that you built with `--url` for another domain opens that default after Build and install; build it again by hand with `--url`.
 - The watcher rings a run outcome only when it changed between two watcher ticks (one minute apart). A run that ends with the same outcome as before inside one minute (for example, a resumed run that fails again at once) rings no macOS notification; the page shows its card and plays its sound.
-- The Dock badge and keep awake count plans and their chats. A conductor chat (a group's checklist) is not in them.
+- The Dock badge and keep awake count plans, their chats and the project chats. A conductor chat (a group's checklist) is not in them.
 - The server reports to the page which events it rings only for its own watcher. When a second server runs with the watcher off, its page rings the run outcomes itself, and the same outcome can ring twice.
 
 ## Alerts
