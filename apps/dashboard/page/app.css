@@ -89,8 +89,10 @@
   /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
   @media (max-width:600px) {
     header.mainhd { flex-wrap:wrap; }
-    .mainhd .hdl { width:auto; }
+    .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
     #hdtabs { min-width:0; }
+    /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
+    aside { max-width:calc(100vw - 80px); }
   }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
   .mainhd .hdnote { display:none; }

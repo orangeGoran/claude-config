@@ -4389,6 +4389,11 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.match(src, /byId\('notefab'\)\.addEventListener\('click', \(\) => \{ if \(fabDragged\) \{ fabDragged = false; return; \} showNote\(true\); \}\);/);
 });
 
+test('the page: a viewport tag, so a phone uses its own width and the 600 px layout', () => {
+  const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
+  assert.match(html.split('<style>')[0], /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+});
+
 test('the page: the side pane (logs, reports) is resizable like the chat, and remembers its width', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
