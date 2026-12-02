@@ -333,13 +333,15 @@ const runFile = (file, args) => new Promise((ok, fail) => execFile(file, args, {
 
 /**
  * Sends one notification with the first program in `list` that exists and succeeds, with the terminal-notifier
- * flags in `args`. Shipyard exits 1 while the owner has not allowed its notifications; then the next program sends it.
- * Gives true when a program sent it, false when none did.
+ * flags in `args`. `args` is a list, or a function `(file) => list` that gives the flags of each program (so only
+ * Shipyard gets its own flags). Shipyard exits 1 while the owner has not allowed its notifications; then the next
+ * program sends it. Gives true when a program sent it, false when none did.
  */
 export const notifyFirst = async (list, args, { exists = existsSync, run = runFile } = {}) => {
   for (const file of list) {
     if (!exists(file)) continue;
-    try { await run(file, args); return true; } catch {}
+    const a = typeof args === 'function' ? args(file) : args;
+    try { await run(file, a); return true; } catch {}
   }
   return false;
 };

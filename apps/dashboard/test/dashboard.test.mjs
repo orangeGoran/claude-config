@@ -6,7 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
-import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync } from 'node:fs';
+import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,10 +161,13 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => process.exit(0));
 `;
 
-const start = async () => {
+// starts a server on `p` (default: the main port); the Shipyard build tests start a second one on another port
+const start = async (p = port, q = qaPort) => {
   const child = spawn(process.execPath, [SCRIPT], {
-    env: { ...process.env, HOME: home, DASH_PORT: String(port), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1',
-           QA_REPORTS_PORT: String(qaPort), QA_HOME: '', CLAUDE_TMP: path.join(tmp, 'claude-tmp'),
+    env: { ...process.env, HOME: home, DASH_PORT: String(p), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1',
+           QA_REPORTS_PORT: String(q), QA_HOME: '', CLAUDE_TMP: path.join(tmp, 'claude-tmp'),
+           // Build and install runs the fake build program (fakeBuild below), never the real swiftc build
+           DASH_BUILD_APP: path.join(ghDir, 'bin', 'fake-build'),
            // the collector repo: a throwaway repo, never the real checkout
            DASH_COLLECT_REPO: path.join(tmp, 'collect-repo'),
            PATH: path.join(ghDir, 'bin') + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, SCOUT_NO_NOTIFY: '1',
@@ -181,12 +184,26 @@ const start = async () => {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     if (child.exitCode != null) throw new Error('server exited: ' + err);
-    try { if ((await fetch(`http://127.0.0.1:${port}/api/state`)).ok) return child; } catch {}
+    try { if ((await fetch(`http://127.0.0.1:${p}/api/state`)).ok) return child; } catch {}
     await sleep(100);
   }
   child.kill('SIGKILL');
   throw new Error('server never came up: ' + err);
 };
+// a stand-in for `npm run build-app`: logs one line per call, then acts by the file <ghDir>/build-mode
+//   ok    building…, 0.5 s, done, exit 0     fail  error: swiftc failed, exit 1
+//   slow  building…, 3 s, done, exit 0       long  300 lines of 40 characters, then error: the last line, exit 1
+const FAKE_BUILD = `#!/bin/sh
+echo "$$" >> "$FAKE_GH_DIR/build-calls.log"
+mode=$(cat "$FAKE_GH_DIR/build-mode" 2>/dev/null || echo ok)
+case "$mode" in
+  fail) echo "error: swiftc failed"; exit 1 ;;
+  slow) echo "building…"; sleep 3; echo "done"; exit 0 ;;
+  long) i=0; while [ $i -lt 300 ]; do echo "line $i ................................"; i=$((i+1)); done; echo "error: the last line"; exit 1 ;;
+  secret) echo "signing with token=sk-test-0000"; echo "done"; exit 0 ;;
+  *) echo "building…"; sleep 0.5; echo "done"; exit 0 ;;
+esac
+`;
 const stop = async (child) => {
   // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
   if (!child || child.exitCode != null || child.signalCode != null) return;
@@ -211,6 +228,7 @@ before(async () => {
   mkdirSync(path.join(ghDir, 'bin'), { recursive: true });
   writeFileSync(path.join(ghDir, 'bin', 'gh'), FAKE_GH, { mode: 0o755 });
   writeFileSync(path.join(ghDir, 'bin', 'claude'), FAKE_CLAUDE, { mode: 0o755 });
+  writeFileSync(path.join(ghDir, 'bin', 'fake-build'), FAKE_BUILD, { mode: 0o755 });
   // written before the server starts: it caches the PR list for a minute
   writeFileSync(path.join(ghDir, 'list.json'), JSON.stringify([
     { number: 7, headRefName: 'auto/demo-plan', headRefOid: 'abc', isDraft: true, state: 'OPEN', title: 'Demo', url: 'https://github.com/o/r/pull/7' },
@@ -736,6 +754,9 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
     ['closeSession', 'tabHook(() => closeSession())'], ['reopenSession', 'tabHook(reopenSession)'], ['openSearch', 'searchHook'],
     ['focusChat', 'tabHook(focusChat)'], ['toggleBoard', 'tabHook(toggleBoard)'], ['openSettings', 'tabHook(() => openSettings())']])
     assert.ok(body.includes(name + ': ' + target), `${name}: ${target}`);
+  // Shipyard's status poll reads appStatus with no gate: it only reads
+  assert.match(body, /(?:^|,)\s*appStatus\s*(?:,|$)/);
+  assert.match(page, /function appStatus\(\) \{/);
   // the Mac app's ⌘L uses the one focusChat() of the page (a second declaration would replace it); ⌘B works as the Board button
   assert.equal((page.match(/function focusChat\(/g) || []).length, 1, 'one focusChat()');
   assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*if \(byId\('cin'\)\) byId\('cin'\)\.focus\(\);\s*\}/);
@@ -1933,6 +1954,255 @@ test('refuses requests from other websites and from unknown host names', async (
   assert.equal(await raw('GET', '/', { Host: `shipyard.localhost:${port}`, 'Sec-Fetch-Site': 'none' }), 200);
   assert.equal(await raw('POST', '/api/meta', { Host: self, Origin: `http://${self}`, 'Content-Type': 'application/json' },
     JSON.stringify({ project: 'demo', slug: 'demo-plan', status: 'todo', tags: [] })), 200);
+});
+
+// ---- Shipyard: GET /api/app and POST /api/app/build (the fake build program, FAKE_BUILD) ----
+const PLANS_MAC = path.join(path.dirname(SCRIPT), '..', 'plans-mac');
+const appBuildFile = (ext) => path.join(home, '.claude', 'pipeline-dashboard', 'app-build.' + ext);
+const appState = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/app`)).json();
+const buildPost = (p = port) => fetch(`http://127.0.0.1:${p}/api/app/build`, { method: 'POST' }).then((r) => r.json());
+const buildMode = (m) => writeFileSync(path.join(ghDir, 'build-mode'), m);
+const buildCalls = () => { try { return readFileSync(path.join(ghDir, 'build-calls.log'), 'utf8').trim().split('\n').filter(Boolean).length; } catch { return 0; } };
+const waitFor = async (fn, what, ms = 15000) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) { const v = await fn(); if (v) return v; await sleep(100); }
+  throw new Error('timed out waiting for ' + what);
+};
+const buildEnd = () => waitFor(async () => { const b = (await appState()).build; return b && b.state !== 'running' && b; }, 'the build to end');
+// deadPid() (the bootstrap upgrade tests below) gives the PID of a process that has ended
+const clearBuildFiles = () => { for (const e of ['json', 'log', 'exit', 'lock']) rmSync(appBuildFile(e), { force: true }); };
+
+test('GET /api/app gives the boot id, the hash of the shell source and no build; the page carries the boot id', async () => {
+  const { shellHash } = await import('../../plans-mac/build.mjs');
+  const a = await appState();
+  assert.equal(typeof a.boot, 'string');
+  assert.ok(a.boot.length > 0);
+  assert.equal(a.shellHash, shellHash(PLANS_MAC));
+  assert.match(a.shellHash, /^[0-9a-f]{64}$/);
+  assert.equal(a.build, null);
+  const page = await (await get('/')).text();
+  assert.ok(page.includes('const PAGE_BOOT = ' + JSON.stringify(a.boot) + ';'), 'the page has the boot of its server');
+  // the test server has DASH_NO_NOTIFY=1 and the watcher off: the page keeps its own notifications
+  assert.ok(page.includes('const SERVER_RINGS = {"asks":false,"runs":false};'));
+  await stop(server);
+  server = await start();
+  const b = await appState();
+  assert.notEqual(b.boot, a.boot, 'a restart gives a new boot id');
+  assert.ok((await (await get('/')).text()).includes('const PAGE_BOOT = ' + JSON.stringify(b.boot) + ';'));
+  // only GET and POST /api/app/build exist
+  assert.equal((await get('/api/app/build')).status, 404);
+});
+
+test('POST /api/app/build runs one build: a second POST is refused, the lock holds the build PID, and the state goes running → done', async () => {
+  clearBuildFiles();
+  buildMode('slow');
+  const calls = buildCalls();
+  assert.deepEqual(await buildPost(), { ok: true });
+  assert.deepEqual(await buildPost(), { ok: false, output: 'A build is already running.' });
+  const pid = await waitFor(() => { try { const t = readFileSync(appBuildFile('lock'), 'utf8'); return /^\d+$/.test(t) && +t; } catch { return false; } }, 'the PID in the lock');
+  assert.doesNotThrow(() => process.kill(pid, 0), 'the lock PID lives');
+  assert.match(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }), /^app-build/);
+  const running = (await appState()).build;
+  assert.equal(running.state, 'running');
+  assert.equal(running.endedAt, null);
+  const b = await buildEnd();
+  assert.equal(b.state, 'done');
+  assert.match(b.output, /building…/);
+  assert.match(b.output, /done/);
+  const { shellHash } = await import('../../plans-mac/build.mjs');
+  assert.equal(b.hash, shellHash(PLANS_MAC));
+  assert.ok(b.startedAt && b.endedAt);
+  assert.equal(readFileSync(appBuildFile('exit'), 'utf8'), '0');
+  assert.ok(!existsSync(appBuildFile('lock')), 'the build removed its lock');
+  assert.equal(buildCalls(), calls + 1);
+});
+
+test('POST /api/app/build on two servers at the same time starts one build', async () => {
+  buildMode('slow');
+  const [p2, q2] = [await freePort(), await freePort()];
+  const second = await start(p2, q2);
+  try {
+    const calls = buildCalls();
+    const r = await Promise.all([buildPost(port), buildPost(p2)]);
+    assert.equal(r.filter((x) => x.ok).length, 1, JSON.stringify(r));
+    assert.deepEqual(r.find((x) => !x.ok), { ok: false, output: 'A build is already running.' });
+    await buildEnd();
+    assert.equal(buildCalls(), calls + 1);
+
+    // a stale lock (its PID is gone) and two POSTs at the same time: one moves it away and builds, the other is refused
+    writeFileSync(appBuildFile('lock'), String(await deadPid()));
+    const r2 = await Promise.all([buildPost(port), buildPost(p2)]);
+    assert.equal(r2.filter((x) => x.ok).length, 1, JSON.stringify(r2));
+    assert.equal((await buildEnd()).state, 'done');
+    assert.equal(buildCalls(), calls + 2);
+  } finally {
+    await stop(second);
+  }
+});
+
+test('build state files: bad JSON reads as none, and stale locks (old and empty, a PID of another program, a gone PID) do not block', async () => {
+  buildMode('ok');
+  clearBuildFiles();
+  writeFileSync(appBuildFile('json'), 'not json');
+  const a = await get('/api/app');
+  assert.equal(a.status, 200);
+  assert.equal((await a.json()).build, null);
+  assert.deepEqual(await buildPost(), { ok: true });
+  assert.equal((await buildEnd()).state, 'done');
+
+  // an empty lock older than 60 s: the shell never started
+  writeFileSync(appBuildFile('lock'), '');
+  const old = new Date(Date.now() - 120000);
+  utimesSync(appBuildFile('lock'), old, old);
+  assert.deepEqual(await buildPost(), { ok: true });
+  assert.equal((await buildEnd()).state, 'done');
+
+  // a young empty lock: the shell may still start, so it holds
+  writeFileSync(appBuildFile('lock'), '');
+  assert.deepEqual(await buildPost(), { ok: false, output: 'A build is already running.' });
+  rmSync(appBuildFile('lock'));
+
+  // a live PID of a program that is not a build (this test process)
+  writeFileSync(appBuildFile('lock'), String(process.pid));
+  assert.notEqual((await appState()).build.state, 'running');
+  assert.deepEqual(await buildPost(), { ok: true });
+  assert.equal((await buildEnd()).state, 'done');
+
+  // the build PID is gone and it wrote no exit file
+  writeFileSync(appBuildFile('json'), JSON.stringify({ startedAt: new Date().toISOString(), hash: 'abc' }));
+  rmSync(appBuildFile('exit'), { force: true });
+  writeFileSync(appBuildFile('lock'), String(await deadPid()));
+  const b = (await appState()).build;
+  assert.equal(b.state, 'failed');
+  assert.match(b.output, /The build stopped\.$/);
+  assert.equal(b.hash, 'abc');
+  assert.deepEqual(await buildPost(), { ok: true });
+  assert.equal((await buildEnd()).state, 'done');
+});
+
+test('a failed build shows its error, and a long output keeps its last 4000 characters', async () => {
+  buildMode('fail');
+  assert.deepEqual(await buildPost(), { ok: true });
+  const f = await buildEnd();
+  assert.equal(f.state, 'failed');
+  assert.match(f.output, /error: swiftc failed/);
+  assert.equal(readFileSync(appBuildFile('exit'), 'utf8'), '1');
+  buildMode('long');
+  assert.deepEqual(await buildPost(), { ok: true }, 'a failed build does not block the next one');
+  const l = await buildEnd();
+  assert.equal(l.state, 'failed');
+  assert.match(l.output, /error: the last line\n?$/);
+  assert.ok(l.output.length <= 4000, 'at most 4000 characters, got ' + l.output.length);
+  assert.doesNotMatch(l.output, /line 0 \./, 'the start of the output is cut');
+});
+
+test('GET /api/app hides a secret that the build printed (redact() on each line)', async () => {
+  buildMode('secret');
+  assert.deepEqual(await buildPost(), { ok: true });
+  const b = await buildEnd();
+  assert.equal(b.state, 'done');
+  assert.match(b.output, /signing with token=\[redacted\]/);
+  assert.doesNotMatch(b.output, /sk-test-0000/);
+});
+
+test('a server restart during a build: the new server refuses a second build and then reads the end state', async () => {
+  buildMode('slow');
+  const calls = buildCalls();
+  assert.deepEqual(await buildPost(), { ok: true });
+  await stop(server);
+  server = await start();
+  assert.deepEqual(await buildPost(), { ok: false, output: 'A build is already running.' });
+  const b = await buildEnd();
+  assert.equal(b.state, 'done');
+  assert.match(b.output, /building…\ndone/);
+  assert.equal(buildCalls(), calls + 1);
+});
+
+test('the build endpoints refuse other websites, and the server refuses a build off macOS', async () => {
+  const self = `127.0.0.1:${port}`;
+  const calls = buildCalls();
+  assert.equal(await raw('POST', '/api/app/build', { Host: self, Origin: 'https://evil.example.test' }), 403);
+  assert.equal(await raw('POST', '/api/app/build', { Host: self, 'Sec-Fetch-Site': 'cross-site' }), 403);
+  assert.equal(await raw('GET', '/api/app', { Host: self, Origin: 'https://evil.example.test' }), 403);
+  assert.equal(await raw('GET', '/api/app', { Host: self, 'Sec-Fetch-Site': 'cross-site' }), 403);
+  await sleep(300);
+  assert.equal(buildCalls(), calls, 'no build started');
+  // the test servers always have DASH_BUILD_APP, so the off-macOS refusal is read from the source
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.match(src, /const appBuildStart = \(\) => \{\s*if \(process\.platform !== 'darwin' && !process\.env\.DASH_BUILD_APP\) return \{ ok: false, output: 'Shipyard builds only on macOS\.' \};/);
+});
+
+test('a conductor or lead chat ask rings without Allow / Deny and opens its group checklist (source check: the conductor harness has no notifier)', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  const fn = src.slice(src.indexOf('const noteAsk = '), src.indexOf('\n};\n', src.indexOf('const noteAsk = ')));
+  assert.ok(fn.length > 0, 'server.mjs has noteAsk');
+  // POST /api/chat/answer takes a conductor answer only with `group` and a lead answer only with `lead`, so the buttons would always fail
+  assert.match(fn, /const extra = full && ASK_BUTTONS\.has\(tool\) && !proj\.isGroup && !proj\.isLead \? \['-askProject'/);
+  // ?sel=group:<name>/conductor and ?sel=lead:<name>/lead find no plan; ?checklist=<group> opens the checklist (the conductor chat, the lead line with Open)
+  assert.match(fn, /const query = proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
+  assert.match(fn, /notifySend\([^\n]*, query, \{ extra, group: 'plans-ask-' \+ id \}\)/);
+  const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  assert.match(page, /const ckq = new URLSearchParams\(location\.search\)\.get\('checklist'\);/, 'the page opens ?checklist=<group>');
+});
+
+test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flags, never terminal-notifier', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  const m = src.match(/^const notifierArgsFor = .*;$/m);
+  assert.ok(m, 'server.mjs has notifierArgsFor');
+  const SHIP = '/home-x/Applications/Shipyard.app/Contents/MacOS/Shipyard';
+  const forFile = new Function('SHIPYARD_NOTIFIER', m[0] + '\nreturn notifierArgsFor;')(SHIP);
+  const args = ['-title', 't', '-message', 'm'], extra = ['-askProject', 'acme', '-askSlug', 'one', '-askId', 'req-test-1'];
+  assert.deepEqual(forFile(SHIP, args, extra, undefined), [...args, ...extra]);
+  assert.deepEqual(forFile('/opt/homebrew/bin/terminal-notifier', args, extra, undefined), args);
+  assert.deepEqual(forFile('/usr/local/bin/terminal-notifier', args, extra, undefined), args);
+  assert.deepEqual(forFile('/x/notifier', args, extra, '/x/notifier'), [...args, ...extra], 'a custom DASH_NOTIFIER');
+  assert.deepEqual(forFile('/usr/local/bin/terminal-notifier', args, extra, ''), args, 'no custom notifier: an empty value matches nothing');
+  // notifySend gives notifyFirst this selector
+  assert.match(src, /notifyFirst\(custom \? \[custom\] : NOTIFIERS, \(f\) => notifierArgsFor\(f, args, extra, custom\)\)/);
+});
+
+test('moveStaleBuildLock: moves the stale lock away, and puts back a lock that another server made in between', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  const m = src.match(/^const moveStaleBuildLock = \(old\) => \{[\s\S]*?\n\};$/m);
+  assert.ok(m, 'server.mjs has moveStaleBuildLock');
+  const dir = mkdtempSync(path.join(tmp, 'lock-'));
+  const APP_BUILD = { lock: path.join(dir, 'app-build.lock') };
+  const fs = { renameSync, readFileSync, statSync, linkSync, unlinkSync };
+  const move = new Function('APP_BUILD', 'renameSync', 'readFileSync', 'statSync', 'linkSync', 'unlinkSync', m[0] + '\nreturn moveStaleBuildLock;')(
+    APP_BUILD, fs.renameSync, fs.readFileSync, fs.statSync, fs.linkSync, fs.unlinkSync);
+  const judge = () => ({ text: readFileSync(APP_BUILD.lock, 'utf8').trim(), mtimeMs: statSync(APP_BUILD.lock).mtimeMs });
+  // the lock is the one judged stale: it goes, and no moved copy stays
+  writeFileSync(APP_BUILD.lock, '99999');
+  assert.equal(move(judge()), true);
+  assert.ok(!existsSync(APP_BUILD.lock));
+  assert.deepEqual(readdirSync(dir), []);
+  // another server replaced it after the check (new text): it comes back, and the caller refuses
+  writeFileSync(APP_BUILD.lock, '99999');
+  const old = judge();
+  writeFileSync(APP_BUILD.lock, '');
+  assert.equal(move(old), false);
+  assert.equal(readFileSync(APP_BUILD.lock, 'utf8'), '', 'the new lock is back in place');
+  assert.deepEqual(readdirSync(dir), ['app-build.lock']);
+  // no lock any more (another server moved it first): refuse
+  rmSync(APP_BUILD.lock);
+  assert.equal(move(old), false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('GET /api/app reads only the end of a big build log', async () => {
+  clearBuildFiles();
+  mkdirSync(path.dirname(appBuildFile('json')), { recursive: true });
+  writeFileSync(appBuildFile('json'), JSON.stringify({ startedAt: new Date().toISOString(), hash: 'abc' }));
+  // 200 KB of old lines, then the last line; the exit file says the build failed
+  writeFileSync(appBuildFile('log'), ('old line ' + 'x'.repeat(90) + '\n').repeat(2000) + 'error: the very last line\n');
+  writeFileSync(appBuildFile('exit'), '1');
+  const b = (await appState()).build;
+  assert.equal(b.state, 'failed');
+  assert.match(b.output, /error: the very last line\n?$/);
+  assert.ok(b.output.length <= 4000);
+  // the 4000-character cut can start in a line; every line after the first is a whole line of the log
+  for (const l of b.output.split('\n').slice(1).filter(Boolean)) assert.match(l, /^(old line x{90}|error: the very last line)$/);
+  clearBuildFiles();
 });
 
 test('a pipeline launch shows as starting, then as failed with the launcher output', async () => {
@@ -4159,6 +4429,85 @@ test('the page: a tab shows a readable title and a status word', () => {
   assert.equal(word({ kind: 'wt', agent: 'idle' }), 'idle');
   assert.equal(tabTitle({ title: 'Contracts: cancelled D3 state', slug: '20261123-120428-contracts' }), 'Contracts: cancelled D3 state');
   assert.equal(tabTitle({ title: '20261123-120428-contracts', slug: '20261123-120428-contracts' }), 'contracts', 'no title: the slug without its date');
+});
+
+test('the page: appStatus() counts what needs you and what works, and sees unsent work', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function appStatus\(\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has appStatus()');
+  // a stand-in field: value and defaultValue as the page drew it
+  const field = (id, value, defaultValue = '', more = {}) => ({ id, value, defaultValue, readOnly: false, disabled: false, type: 'text', ...more });
+  const run = ({ plans = [], pcs = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
+    // the stand-in honours the selector for search inputs: a search field is found only when the selector asks for it
+    const document = { querySelectorAll: (sel) => fields.filter((f) => f.type !== 'search' || sel.includes('input[type=search]')) };
+    const byId = (id) => (id === 'logpane' ? { classList: { contains: () => settingsOpen } } : id === 'saveReg' ? (settingsOpen ? {} : null) : null);
+    const boardCol = (p) => (p.needs ? 'needs' : p.failed ? 'failed' : 'todo');
+    const starting = (p) => !!p.starting;
+    return new Function('plans', 'pcs', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
+      m[0] + '\nreturn appStatus();')(plans, pcs, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
+  };
+  const s = run({ plans: [{ needs: true }, { live: true }, { chatting: true }, { starting: true }, {}, { failed: true, chatWaits: 1 }] });
+  assert.equal(s.needs, 2, 'the Needs you column, plus a chat that asks in another column');
+  assert.equal(s.working, 3);
+  assert.equal(s.typing, false);
+  assert.equal(s.boot, 'boot-1');
+  // the project chats of the ⌘N sheet count too: one asks, one works, one is idle
+  const c = run({ plans: [{ needs: true }], pcs: [{ chatWaits: 1 }, { chatting: true }, {}] });
+  assert.equal(c.needs, 2, 'a project chat that asks needs you');
+  assert.equal(c.working, 1, 'a busy project chat keeps the Mac awake');
+  // unsent work
+  assert.equal(run({ fields: [field('cin', 'draft')] }).typing, true);
+  assert.equal(run({ fields: [field('cin', '  ')] }).typing, true, 'only spaces still differ from what the page drew');
+  assert.equal(run({ fields: [field('other', 'x')] }).typing, true, 'a field that has no focus counts too');
+  assert.equal(run({ fields: [field('lcmd', 'npm run x', '', { getClientRects: () => [] })] }).typing, true, 'a field off screen (a closed form) counts too');
+  assert.equal(run({ settingsOpen: true, dirty: true }).typing, true, 'open Settings with unsaved rows');
+  assert.equal(run({ draft: { 'acme/b': 'later' } }).typing, true, 'the draft of a chat that is not on screen');
+  assert.equal(run({ imgs: { 'acme/b': [{ url: 'data:' }] } }).typing, true, 'a pasted image');
+  // no unsent work
+  assert.equal(run({ fields: [field('scandir', '~/Workspace', '~/Workspace')] }).typing, false, 'a field as drawn');
+  assert.equal(run({ fields: [field('', 'cd x && claude', '', { readOnly: true })] }).typing, false, 'a read-only copy row');
+  assert.equal(run({ fields: [field('d', 'x', '', { disabled: true })] }).typing, false, 'a disabled field');
+  assert.equal(run({ fields: [field('', 'acme', '', { type: 'search' })] }).typing, false, 'a search filter (the closed project picker filter)');
+  assert.equal(run({ fields: [field('q', 'acme'), field('palq', 'demo'), field('notetext', 'todo')] }).typing, false, 'the search boxes and the sticky note');
+  assert.equal(run({ settingsOpen: true, dirty: false }).typing, false);
+  assert.equal(run({ settingsOpen: false, dirty: true }).typing, false, 'Settings closed');
+  assert.equal(run({ draft: { 'acme/b': '   ' }, imgs: { 'acme/b': [] } }).typing, false, 'a blank draft and no images');
+});
+
+test('the page: a saved Settings or launcher form leaves no fields that appStatus() counts as unsent work', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const drop = src.match(/^function dropLogForm\(\) \{.*\}$/m);
+  assert.ok(drop, 'app.js has dropLogForm()');
+  const el = { innerHTML: '<input type="text" value="x">', _raw: 'old' };
+  new Function('byId', drop[0] + '\ndropLogForm();')(() => el);
+  assert.equal(el.innerHTML, '', 'the form fields are gone');
+  assert.equal(el._raw, null, 'the next report view draws again');
+  // closeLog() only hides the pane, so each save path empties it first
+  assert.ok(src.includes("if (r.ok) { dropLogForm(); closeLog(); refresh(); }"), 'Save changes in Settings');
+  assert.ok(src.includes('else { dropLogForm(); closeLog(); renderDetail(false); }'), 'Save launcher');
+});
+
+test('the page: serverRings() skips the page notification only where the server rings', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^const serverRings = [\s\S]*?;$/m);
+  assert.ok(m, 'app.js has serverRings');
+  const rings = (r) => new Function('SERVER_RINGS', m[0] + '\nreturn serverRings;')(r);
+  const on = rings({ asks: true, runs: true }), off = rings({ asks: false, runs: false });
+  assert.equal(on('The agent asks for permission', { hasPipeline: false }), true);
+  assert.equal(on('Run failed', { hasPipeline: true }), true);
+  assert.equal(on('Run needs you', { hasPipeline: true }), true);
+  assert.equal(on('Run failed', { hasPipeline: false }), false, 'the watcher rings run outcomes only for pipeline projects');
+  assert.equal(on('Run needs you', { hasPipeline: false }), false);
+  assert.equal(on('Run finished', { hasPipeline: true }), false);
+  assert.equal(on('The agent answered', { hasPipeline: true }), false);
+  for (const t of ['The agent asks for permission', 'Run failed', 'Run needs you', 'Run finished', 'The agent answered'])
+    assert.equal(off(t, { hasPipeline: true }), false, t);
+  // alertUser stops before the system notification (the card and the chime stay), and checkAlerts passes the plan
+  const alert = src.match(/^async function alertUser\([\s\S]*?\n\}$/m)[0];
+  assert.ok(alert.indexOf('if (serverRings(title, p)) return;') > alert.indexOf('chime();'));
+  assert.ok(alert.indexOf('if (serverRings(title, p)) return;') < alert.indexOf('new Notification('));
+  assert.match(src, /o === 'failed' \? 'bad' : o === 'needs-you' \? 'warn' : 'ok', p\);/);
+  assert.match(src, /alertUser\('The agent asks for permission', alertBody\(p\), p\.key, 'chat', 'warn', p\);/);
 });
 
 test('the page: the run strip shows starting plans first, then the plans in the launch line by their place', () => {

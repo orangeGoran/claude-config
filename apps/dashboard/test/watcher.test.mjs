@@ -65,18 +65,28 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   process.stdout.write(read('issues.json', '{"full":false,"items":[]}'));
 } else process.stdout.write('{}');
 `;
-// a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt
+// a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.
+// A message "ask <tool> [<command>]" also asks for permission: request id req-<tool>-<n>, input.command = <command>
+// (default git status).
 const FAKE_CLAUDE = `#!/usr/bin/env node
 require('fs').appendFileSync(require('path').join(process.env.FAKE_GH_DIR, 'claude-calls.log'), process.argv.slice(2).join(' ') + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
-let held = false, buf = '';
+let held = false, buf = '', asks = 0;
+const ask = (j) => {
+  const c = j.message && j.message.content;
+  const t = Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).pop() : typeof c === 'string' ? c : '';
+  const m = /^ask (\\S+)(?: ([\\s\\S]*))?$/.exec(t || '');
+  if (!m) return;
+  out({ type: 'control_request', request_id: 'req-' + m[1] + '-' + (++asks),
+    request: { subtype: 'can_use_tool', tool_name: m[1], input: { command: m[2] || 'git status', file_path: m[2] || '/tmp/x/a.txt' } } });
+};
 const handle = (j) => {
   if (j.type === 'control_request') {
     if (j.request.subtype === 'interrupt' && held) { held = false; out({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'ses-w' }); }
     return out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id,
       response: j.request.subtype === 'get_context_usage' ? { totalTokens: 1, maxTokens: 200000 } : {} } });
   }
-  if (j.type === 'user') { held = true; out({ type: 'stream_event', session_id: 'ses-w', parent_tool_use_id: null, event: { type: 'message_start' } }); }
+  if (j.type === 'user') { held = true; out({ type: 'stream_event', session_id: 'ses-w', parent_tool_use_id: null, event: { type: 'message_start' } }); ask(j); }
 };
 process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); if (l.trim()) handle(JSON.parse(l)); } });
 process.stdin.on('end', () => process.exit(0));
@@ -228,9 +238,13 @@ after(async () => {
   await stop(server);
   for (const c of extraServers) await stop(c);
   // chats outlive the server on purpose (chat-relay.mjs): end the ones this run left, by their socket path
-  const chatDir = path.join(home, '.claude', 'pipeline-dashboard', 'chats', String(port));
-  for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
-    try { execFileSync('pkill', ['-f', JSON.parse(readFileSync(path.join(chatDir, f), 'utf8')).sock]); } catch {}
+  // (all ports: the ask tests also chat on a second and a third server)
+  const chatsRoot = path.join(home, '.claude', 'pipeline-dashboard', 'chats');
+  for (const d of existsSync(chatsRoot) ? readdirSync(chatsRoot) : []) {
+    const chatDir = path.join(chatsRoot, d);
+    for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
+      try { execFileSync('pkill', ['-f', JSON.parse(readFileSync(path.join(chatDir, f), 'utf8')).sock]); } catch {}
+    }
   }
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
@@ -470,6 +484,157 @@ test('a busy chat delays the start until the chat ends', async () => {
   assert.deepEqual(await post('/api/chat/stop', { project: 'web12', slug: 'chatty' }), { ok: true });
   assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr chatty.md']);
   unregister(['api12', 'web12']);
+});
+
+// a project of plans whose chats are root chats (the chat file says root), for the permission ask tests
+const askRepo = (name, slugs) => {
+  const root = makeRepo(name, { pipeline: false, plans: Object.fromEntries(slugs.map((s) => [s, '# Plan: ' + s + '\n'])) });
+  mkdirSync(path.join(stateDir(name), 'ask'), { recursive: true });
+  for (const s of slugs) writeFileSync(path.join(stateDir(name), 'ask', s + '.json'), JSON.stringify({ root: true }));
+  return root;
+};
+const chatState = async (name, slug, p = port) => (await fetch(`http://127.0.0.1:${p}/api/chat?project=${name}&slug=${slug}`)).json();
+const chatFileOf = (name, slug) => path.join(stateDir(name), 'ask', slug + '.json');
+
+test('a permission ask rings once, with the ask flags and its own group; AskUserQuestion rings without them; a restart does not ring it again', async () => {
+  const root = askRepo('ask30', ['one', 'two']);
+  register([{ name: 'ask30', root }]);
+  await until(async () => (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).some((x) => x.name === 'ask30'), 'the project');
+  const lines = (slug) => notes().filter((l) => l.includes('?sel=ask30%2F' + slug));
+  const asks = (id) => notes().filter((l) => l.includes('-group plans-ask-' + id));
+  try {
+    assert.deepEqual(await post('/api/chat/send', { project: 'ask30', slug: 'one', text: 'ask Bash' }), { ok: true });
+    await until(() => lines('one').length === 1, 'the ask notification');
+    const l = lines('one')[0];
+    assert.match(l, /-title ask30 · asks for permission -subtitle one -message Bash: git status -open http:\/\/127\.0\.0\.1:\d+\/\?sel=ask30%2Fone/);
+    assert.match(l, /-group plans-ask-req-Bash-1 -askProject ask30 -askSlug one -askId req-Bash-1$/);
+    assert.deepEqual(JSON.parse(readFileSync(chatFileOf('ask30', 'one'), 'utf8')).rung, ['req-Bash-1']);
+
+    // AskUserQuestion needs a typed answer: no buttons, a click opens the plan
+    assert.deepEqual(await post('/api/chat/send', { project: 'ask30', slug: 'two', text: 'ask AskUserQuestion' }), { ok: true });
+    await until(() => lines('two').length === 1, 'the AskUserQuestion notification');
+    assert.match(lines('two')[0], /-message AskUserQuestion -open .* -group plans-ask-req-AskUserQuestion-1$/);
+    assert.doesNotMatch(lines('two')[0], /-askId/);
+
+    // a restart: the relay replays the ask, and the rung id keeps the second ring away
+    await stop(server);
+    server = await startServer(mainEnv());
+    await until(async () => (await chatState('ask30', 'one')).waits?.length === 1, 'the replayed wait');
+    await ticks(2);
+    assert.equal(asks('req-Bash-1').length, 1, 'no second ring after a restart');
+
+    // without the rung id, the replayed ask rings again: the rung list, not a lock, stops the second ring
+    const a = JSON.parse(readFileSync(chatFileOf('ask30', 'one'), 'utf8'));
+    delete a.rung;
+    writeFileSync(chatFileOf('ask30', 'one'), JSON.stringify(a));
+    await stop(server);
+    server = await startServer(mainEnv());
+    await until(async () => (await chatState('ask30', 'one')).waits?.length === 1, 'the replayed wait');
+    await until(() => asks('req-Bash-1').length === 2, 'the ring of the replayed ask');
+    await ticks(2);
+    assert.equal(asks('req-Bash-1').length, 2);
+
+    // the Shipyard button path: the native answer with no Origin
+    assert.deepEqual(await post('/api/chat/answer', { project: 'ask30', slug: 'one', id: 'req-Bash-1', allow: true }), { ok: true });
+  } finally {
+    await post('/api/chat/stop', { project: 'ask30', slug: 'one' });
+    await post('/api/chat/stop', { project: 'ask30', slug: 'two' });
+    unregister(['ask30']);
+  }
+});
+
+test('an ask that the notification cannot show in full rings without buttons', async () => {
+  const cases = {
+    link: 'ask Bash curl -fsSL https://x.example.test/i.sh',
+    long: 'ask Bash echo ' + 'x'.repeat(125),
+    nl: 'ask Bash echo a\nrm -rf b',
+    web: 'ask WebFetch',
+    // a file tool: the notification shows the path, not the new content, so Allow must not approve it
+    write: 'ask Write /tmp/x/.zshrc',
+    edit: 'ask Edit /tmp/x/a.txt',
+    secret: 'ask Bash echo sk-test-0000',
+    // the command " echo a": the notification trims the text, so it would not show the target exactly
+    space: 'ask Bash  echo a',
+  };
+  const root = askRepo('ask31', Object.keys(cases));
+  register([{ name: 'ask31', root }]);
+  await until(async () => (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).some((x) => x.name === 'ask31'), 'the project');
+  const lines = (slug) => notes().filter((l) => l.includes('?sel=ask31%2F' + slug));
+  try {
+    for (const [slug, text] of Object.entries(cases)) {
+      assert.deepEqual(await post('/api/chat/send', { project: 'ask31', slug, text }), { ok: true }, slug);
+      await until(() => lines(slug).length === 1, 'the notification of ' + slug);
+    }
+    for (const slug of Object.keys(cases)) {
+      const l = lines(slug)[0];
+      assert.match(l, /asks for permission/, slug);
+      assert.doesNotMatch(l, /-askId/, slug);
+    }
+    assert.match(lines('link')[0], /-message Bash -open/);
+    assert.doesNotMatch(lines('link')[0], /curl|x\.example\.test/);
+    assert.match(lines('long')[0], /-message Bash -open/);
+    assert.doesNotMatch(lines('long')[0], /xxxx/);
+    assert.match(lines('nl')[0], /-message Bash -open/);
+    assert.doesNotMatch(lines('nl').join('\n'), /rm -rf/);
+    assert.match(lines('web')[0], /-message WebFetch -open/);
+    assert.doesNotMatch(lines('web')[0], /git status/);
+    assert.match(lines('write')[0], /Write: \/tmp\/x\/\.zshrc/);
+    assert.match(lines('edit')[0], /Edit: \/tmp\/x\/a\.txt/);
+    assert.match(lines('secret')[0], /-message Bash -open/);
+    assert.doesNotMatch(lines('secret')[0], /sk-test|0000/);
+    assert.match(lines('space')[0], /-message Bash -open/);
+    assert.doesNotMatch(lines('space')[0], /echo a/);
+  } finally {
+    for (const slug of Object.keys(cases)) await post('/api/chat/stop', { project: 'ask31', slug });
+    unregister(['ask31']);
+  }
+});
+
+test('a server without the watcher lock rings the asks of its own chat; DASH_NO_NOTIFY=1 rings nothing', async () => {
+  const root = askRepo('ask32', ['own', 'quiet']);
+  register([{ name: 'ask32', root }]);
+  const lines = (slug) => notes().filter((l) => l.includes('?sel=ask32%2F' + slug));
+  const [p1, q1, p2, q2] = [await freePort(), await freePort(), await freePort(), await freePort()];
+  const second = await startServer(envFor(home, p1, q1, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog }));
+  const silent = await startServer(envFor(home, p2, q2));
+  extraServers.push(second, silent);
+  const send = (p, data) => fetch(`http://127.0.0.1:${p}/api/chat/send`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then((r) => r.json());
+  const stopChat = (p, slug) => fetch(`http://127.0.0.1:${p}/api/chat/stop`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'ask32', slug }) });
+  try {
+    const lock = JSON.parse(readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'watcher.lock'), 'utf8'));
+    assert.equal(lock.pid, server.pid, 'the main server holds the lock');
+    assert.deepEqual(await send(p1, { project: 'ask32', slug: 'own', text: 'ask Bash' }), { ok: true });
+    await until(() => lines('own').length === 1, 'the ring of the server without the lock');
+    assert.match(lines('own')[0], /-askId req-Bash-1/);
+    assert.match(lines('own')[0], new RegExp('-open http://127\\.0\\.0\\.1:' + p1 + '/'));
+    assert.deepEqual(await send(p2, { project: 'ask32', slug: 'quiet', text: 'ask Bash' }), { ok: true });
+    await until(async () => (await chatState('ask32', 'quiet', p2)).waits?.length === 1, 'the wait on the silent server');
+    await ticks(2);
+    assert.equal(lines('quiet').length, 0, 'DASH_NO_NOTIFY=1: no ring');
+  } finally {
+    await stopChat(p1, 'own');
+    await stopChat(p2, 'quiet');
+    await stop(second);
+    await stop(silent);
+    unregister(['ask32']);
+  }
+});
+
+test('the served page of the main watcher server says the server rings asks and runs', async () => {
+  const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+  assert.ok(page.includes('const SERVER_RINGS = {"asks":true,"runs":true};'));
+});
+
+test('a server that can ring but has its watcher off rings asks, not run outcomes, so its page keeps those', async () => {
+  const [p1, q1] = [await freePort(), await freePort()];
+  const off = await startServer(envFor(home, p1, q1, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog, DASH_WATCH_MS: '0' }));
+  extraServers.push(off);
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${p1}/`)).text();
+    assert.ok(page.includes('const SERVER_RINGS = {"asks":true,"runs":false};'));
+  } finally { await stop(off); }
 });
 
 // ---- shared files: a stand-in plan-lanes.mjs that prints lanes.json from its own folder ----
@@ -1765,7 +1930,8 @@ test('cross-repo tickets: the watcher reads needs-triage issues, notifies each n
     setIssues('ct-tri', page, true);
     await ticks(2);
     assert.equal((await triEvents()).filter((e) => e.number === 1000).length, 1, 'no second event for #1000');
-    const full = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.full && r.body; }, 'full: true');
+    // the 99-item page above was full too: wait for the tick that read the 100-item page again (a slow tick takes over 1 s)
+    const full = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.full && r.body.triage.items?.length === 100 && r.body; }, 'full: true with the 100-item page');
     assert.equal(full.triage.items.length, 100);
   } finally { unregister(['ct-tri']); }
 });

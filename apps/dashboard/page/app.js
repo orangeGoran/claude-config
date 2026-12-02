@@ -28,6 +28,10 @@ const BT = String.fromCharCode(96); // backtick, kept out of this template liter
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
 let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKey = null, logKind = 'log', planCache = {};
+// the boot id of the server that served this page; Shipyard reloads the page when the server's boot differs
+const PAGE_BOOT = /*@BOOT*/'';
+// the events the server rings on the Mac itself ({ asks, runs }); the page then skips its own notification of them
+const SERVER_RINGS = /*@RINGS*/{};
 let CUR_ISSUES = '';
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
@@ -3867,6 +3871,8 @@ function openLog(key, kind) {
   logKey = key; logKind = kind; lg = null; byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
 }
 function closeLog() { setBack(null); logKey = null; lg = null; byId('logpane').classList.remove('open'); }
+/** Empties the log pane after a saved form, so its fields do not count as unsent work in appStatus(). */
+function dropLogForm() { const el = byId('logbody'); el.innerHTML = ''; el._raw = null; }
 async function loadLog() {
   const p = find(logKey);
   if (!p) return;
@@ -4040,7 +4046,7 @@ async function openLauncherSetup(projName, back) {
     await post('/api/launchers', { project: projName, launchers: ls });
     await refresh();
     if (back) back();
-    else { closeLog(); renderDetail(false); }
+    else { dropLogForm(); closeLog(); renderDetail(false); }
   });
 }
 // --- settings panel: edit the project registry from the app ---
@@ -4343,7 +4349,8 @@ async function openSettings() {
         gateSaved = gateMax;
       }
       const r = await post('/api/registry', { projects: rows });
-      if (r.ok) { closeLog(); refresh(); }
+      // the saved form leaves the pane: its edited fields are no unsent work for appStatus()
+      if (r.ok) { dropLogForm(); closeLog(); refresh(); }
     });
   };
   render();
@@ -5142,13 +5149,21 @@ function toast(title, body, key, tab, kind) {
 paintCards();
 /** Gives the body of an alert about plan p, read like its tab: "acme-web · PR #903 / Claim type: empty and clear fields". */
 const alertBody = (p) => projLook(p.project).short + (p.pr ? ' · PR #' + p.pr.number : '') + ' / ' + tabTitle(p);
-async function alertUser(title, body, key, tab, kind = 'ok') {
+/**
+ * True when the server rings this alert on the Mac itself, so the page shows no system notification of it (the card
+ * and the chime stay): a permission ask when the server rings asks, and a failed run or a run that needs you of a
+ * pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects).
+ */
+const serverRings = (title, p) => (title === 'The agent asks for permission' && !!SERVER_RINGS.asks)
+  || ((title === 'Run failed' || title === 'Run needs you') && !!SERVER_RINGS.runs && !!(p && p.hasPipeline));
+async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
   if (!await ringsHere(key)) return;
   if (!document.hasFocus()) { unseen.push(title + ' · ' + body.split(' / ')[0]); paintTitle(); }
   // no card for an answer you are looking at: the plan's chat is open on screen
   if (!(tab === 'chat' && ch && ch.key === key && !document.hidden)) toast(title, body, key, tab, kind);
   if (!alertsOn) return;
   chime();
+  if (serverRings(title, p)) return;
   if (document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
   const n = new Notification(title, { body, tag: key + title });
   n.onclick = () => { window.focus(); n.close(); openFromAlert(key, tab); };
@@ -5160,14 +5175,14 @@ function checkAlerts() {
     if (was && was.run && !run) {
       const o = outOf(p);
       alertUser(o === 'failed' ? 'Run failed' : o === 'needs-you' ? 'Run needs you' : 'Run finished',
-        alertBody(p), p.key, null, o === 'failed' ? 'bad' : o === 'needs-you' ? 'warn' : 'ok');
+        alertBody(p), p.key, null, o === 'failed' ? 'bad' : o === 'needs-you' ? 'warn' : 'ok', p);
     }
     if (was && was.ask && !ask) {
       alertUser('The agent answered', alertBody(p), p.key, 'chat');
       if (!(ch && ch.key === p.key)) markAnswered(p.key, true);   // not marked when its chat is on screen
     }
     if (ask) markAnswered(p.key, false);
-    if (was && waits > was.waits) alertUser('The agent asks for permission', alertBody(p), p.key, 'chat', 'warn');
+    if (was && waits > was.waits) alertUser('The agent asks for permission', alertBody(p), p.key, 'chat', 'warn', p);
     wasBusy[p.key] = { run, ask, waits };
   }
 }
@@ -5738,13 +5753,34 @@ const newHook = () => { if (!keysOwned()) openNewSession(); };
 let nativeMenu = false;
 function openQaReports() { location.href = byId('qaLink').href; }
 function useNativeMenu() { nativeMenu = true; document.documentElement.classList.add('nativemenu'); }
+/**
+ * Gives what Shipyard reads every 5 s, also while its window is hidden; it only reads and changes nothing.
+ * needs: the plans in the Board column "Needs you", plus the plans whose chat asks (in another column), plus the
+ * project chats (⌘N) that ask; working: live or starting runs, busy plan chats and busy project chats; typing: true when the page holds unsent work (a text field, on screen
+ * or not, that is not read-only or disabled and differs from the value the page drew it with, except the sticky note
+ * #notetext and the search filters (#q, #palq, the project picker's filter: type=search), which are not work; a chat
+ * draft or pasted image of any plan; open Settings with unsaved rows); boot: the boot id of the server that served this page.
+ */
+function appStatus() {
+  const needs = plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length + pcs.filter((c) => c.chatWaits > 0).length;
+  const working = plans.filter((p) => p.live || starting(p) || p.chatting).length + pcs.filter((c) => c.chatting).length;
+  const skip = new Set(['q', 'palq', 'notetext']);
+  const fields = [...document.querySelectorAll('textarea, input:not([type]), input[type=text]')];
+  // a field off screen counts too (a closed form can hold unsent text); a filter keeps its old value in a closed
+  // popover and is no work, so the search inputs are not in the list
+  const typing = fields.some((f) => !f.readOnly && !f.disabled && !skip.has(f.id) && f.value !== f.defaultValue)
+    || Object.values(chatDraft).some((t) => typeof t === 'string' && t.trim() !== '')
+    || Object.values(chatImgs).some((l) => Array.isArray(l) && l.length > 0)
+    || (byId('logpane').classList.contains('open') && !!byId('saveReg') && settingsDirty());
+  return { needs, working, typing, boot: PAGE_BOOT };
+}
 const menuHook = (id) => tabHook(() => byId(id).click());
 window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook(nextSession),
   closeSession: tabHook(() => closeSession()), reopenSession: tabHook(reopenSession), openSearch: searchHook,
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
-  newSession: newHook };
+  newSession: newHook, appStatus };
 // --- insights math ---
 // The sums of the Insights page. Pure functions (no document, no localStorage), so the test runs them outside the page.
 const INS_DAY = 864e5;
