@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, laneHold, LANE_FAILED } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from './watch.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
@@ -306,7 +306,6 @@ const lanesFixPrompt = (missing, model) => [
   '- recommendedBatch: [{ slug, file, areas: [string], validation: { claude, codex, rounds } }], the plans to start now, at most one per lane',
   '- lanes: [{ lane, label, members: [slug] }]',
   '- inFlight: [{ slug, autoRunStatus }], plans already running or waiting for review',
-  '- plans: [{ slug, branch, hardFiles: [path], blockedByActiveRun: [{ slug, state, files: [path] }] }], every plan with the code files it changes and the files it shares with a running run (the plans watcher holds a met plan on them)',
   '',
   'Run it in each repo and check the lanes against the real plans. Do not commit.',
 ].join('\n');
@@ -600,9 +599,9 @@ const listPlans = async (proj) => {
   const allPrs = (prLists[proj.root] || {}).allByBranch || {};
   const branches = {};
   const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
-  // the watcher's saved state, read once: the saved waits and holds (a dashboard without the watcher lock shows them too)
+  // the watcher's saved waits, read once (a dashboard without the watcher lock shows them too)
   const w = loadJson(watchFile(proj), null);
-  const savedWaits = w && typeof w === 'object' ? w.waits : null, savedHeld = w && typeof w === 'object' && w.held && typeof w.held === 'object' ? w.held : null;
+  const savedWaits = w && typeof w === 'object' ? w.waits : null;
   // the launch line of the whole computer: a plan in line shows as launch { state: 'queued' }
   let queue = [];
   if (queueOn()) try { queue = readQueue(); } catch {}
@@ -621,7 +620,6 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
-        waitHold: (savedHeld && !launchedNow.has(key) && savedHeld[slug]) || null,
         tickets: parseTickets(content), parent: planParent(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
@@ -665,7 +663,7 @@ const listPlans = async (proj) => {
         slug, file: slug + '.md', key, title, tickets, parent,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
-        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null, waitHold: null,
+        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
         status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
         ...planSessions(proj, slug),
         asked: existsSync(chatFile(proj, slug)),
@@ -2469,7 +2467,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, held: {}, errors: {}, subs: {}, triage: null, since: new Date().toISOString(), checkedAt: null };
+  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
 
@@ -2801,7 +2799,7 @@ const isRunning = (p, now) => runningCount([p], now, STALE_RUN_MS) === 1;
 const watchProject = async (proj, projects, cache) => {
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
-  const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, held: { ...saved.held },
+  const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits },
     errors: { ...saved.errors } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
@@ -2871,7 +2869,6 @@ const watchProject = async (proj, projects, cache) => {
   }
   for (const slug of Object.keys(next.met)) if (!bySlug.has(slug)) delete next.met[slug];
   for (const slug of Object.keys(next.waits)) if (!bySlug.has(slug)) delete next.waits[slug];
-  for (const slug of Object.keys(next.held)) if (!bySlug.has(slug)) delete next.held[slug];
   // 5. waits
   const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
   for (const p of plans) {
@@ -2880,12 +2877,11 @@ const watchProject = async (proj, projects, cache) => {
     try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { continue; }
     const conds = parseWaitsFor(text);
     // no Waits for line any more: the plan waits no more (no event)
-    if (!conds) { waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug]; delete next.held[p.slug]; continue; }
+    if (!conds) { waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug]; continue; }
     if (next.launched[p.slug] || p.run) continue;   // started: not checked again
     // the owner changed the lines of a met plan: met goes, and the new lines are checked now
     if (next.met[p.slug] && Array.isArray(saved.waits?.[p.slug]) && !sameConditions(saved.waits[p.slug], conds)) {
       delete next.met[p.slug];
-      delete next.held[p.slug];
       events.push({ type: 'wait-reset', slug: p.slug, was: saved.waits[p.slug].map((w) => (w && typeof w === 'object' ? w.text : null)), conditions: conds.map((c) => c.text) });
     }
     const waits = [];
@@ -2915,11 +2911,6 @@ const watchProject = async (proj, projects, cache) => {
   // 6. auto-starts, when the launch gate is open (one per tick)
   if (proj.hasPipeline) {
     const now = Date.now(), startedNow = new Set();
-    // the lane data: read at most once per tick, only for a candidate (a flag: a checker can print null)
-    const NO_LANES = Symbol('no lanes');
-    let lanesNow, lanesRead = false;
-    const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-    const holdKey = (h) => (!h ? null : String(h.reason).startsWith(LANE_FAILED) ? 'failed' : (Array.isArray(h.by) ? h.by : []).map((b) => b && b.slug).join(','));
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chats.get(key);
@@ -2934,60 +2925,12 @@ const watchProject = async (proj, projects, cache) => {
       return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
         || existsSync(itemFile(proj.name, p.slug));   // in the launch line: the line owns it (D10)
     };
-    /**
-     * The lane check (D1, D4, D18): memory and file checks only, no await. Gives the hold of plan `p`,
-     * or null when it can start. Call it after fence(), right before the launch.
-     */
-    const laneHoldOf = (p, laneData) => {
-      if (!laneData) return null;
-      // manual launches that started during the awaits of this tick
-      const manualNew = [...launches].filter(([k, l]) => {
-        if (l.state !== 'starting' || !k.startsWith(proj.name + '/')) return false;
-        const s = k.slice(proj.name.length + 1), snap = bySlug.get(s);
-        return !startedNow.has(s) && !(snap && ((snap.launch && snap.launch.state === 'starting') || isRunning(snap, now)));
-      }).map(([k]) => k.slice(proj.name.length + 1));
-      const lanePlans = isObj(lanesNow) && Array.isArray(lanesNow.plans) ? lanesNow.plans : [];
-      const laneEntry = (s) => lanePlans.find((x) => x && x.slug === s);
-      const branchOf = (s) => laneEntry(s)?.branch || 'auto/' + s;
-      const hasPr = (s) => prLists[proj.root]?.allByBranch?.[branchOf(s)]?.state === 'OPEN';
-      const holders = [...new Set([
-        ...startedNow,
-        ...Object.entries(next.launched).filter(([, r]) => r && r.state === 'pending').map(([s]) => s),
-        ...plans.filter((x) => x.launch?.state === 'starting').map((x) => x.slug),
-        ...plans.filter((x) => x.live === true && !hasPr(x.slug)).map((x) => x.slug),
-        ...manualNew,
-        // a launch that started and whose launcher ended during the awaits: no `launches` entry any more,
-        // but its worktree or run report is new since the snapshot of this tick
-        ...plans.filter((x) => x.slug !== p.slug && !x.worktree && !x.run
-          && (existsSync(worktreeOf(proj, x.slug)) || existsSync(path.join(proj.autoRunsDir, x.slug + '.md')))).map((x) => x.slug),
-      ])];
-      const released = new Set();
-      const blockers = laneEntry(p.slug)?.blockedByActiveRun;
-      if (Array.isArray(blockers)) for (const b of blockers) {
-        const s = b && b.slug;
-        if (typeof s !== 'string' || holders.includes(s)) continue;
-        const row = bySlug.get(s);
-        if (!row || !isRunning(row, now) || hasPr(s)) released.add(s);
-      }
-      return laneHold(lanesNow, p.slug, holders, released);
-    };
     for (const p of plans) {
-      // a plan that started, waits no more or is parked keeps no hold (D7)
-      const pw = waitsOf.get(p.slug);
-      if (p.run || p.live || p.launch || ['parked', 'proposed'].includes(p.status) || !pw || !pw.every((w) => w.met === true))
-        delete next.held[p.slug];
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed') || notNow(p) || await pipelineLive(proj, p.slug)) continue;
-      if (!lanesRead) {
-        lanesRead = true;
-        // resolved paths: a registry plansDir with a trailing slash is the same folder
-        lanesNow = proj.hasLanes && path.resolve(proj.plansDir) === path.resolve(proj.root, '.plans') ? await runLanes(proj) : NO_LANES;
-      }
-      // a plain object with no error and no plans list is an older checker: no lane check (D5)
-      const laneData = lanesNow !== NO_LANES && !(isObj(lanesNow) && !lanesNow.error && !Array.isArray(lanesNow.plans));
       // the gate check and the start run in the start lock that the launch queue uses too (D8);
       // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
       const r = await withStartLock(async () => {
@@ -2998,15 +2941,6 @@ const watchProject = async (proj, projects, cache) => {
         fence();
         if (notNow(p)) return 'skip';
         if (loadLast() !== gate.lastStartAt) return 'stop';           // a start in any server during the awaits
-        const hold = laneHoldOf(p, laneData);
-        if (hold) {
-          if (holdKey(hold) !== holdKey(next.held[p.slug])) {
-            next.held[p.slug] = { at: new Date().toISOString(), ...hold };
-            events.push({ type: 'auto-launch-held', slug: p.slug, reason: hold.reason, by: hold.by });
-          } else next.held[p.slug] = { ...next.held[p.slug], reason: hold.reason, by: hold.by };
-          return 'skip';
-        }
-        delete next.held[p.slug];
         const mode = autoMode(proj);
         next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
         saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
@@ -3029,7 +2963,6 @@ const watchProject = async (proj, projects, cache) => {
   for (const e of events) {
     if (e.type === 'auto-launch') note(e.slug, 'started', 'Started by the plans watcher');
     else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.output);
-    else if (e.type === 'auto-launch-held') note(e.slug, 'held', e.reason);
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));

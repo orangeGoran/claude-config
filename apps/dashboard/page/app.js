@@ -405,12 +405,6 @@ const autoChips = (p) => {
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + escA('Starts by itself when: ' + p.waits.map((w) =>
       w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">⏳ waits</span>';
-  // all met, but the watcher holds it: another run changes the same code files (waitHold from watch.json)
-  if (p.waits && p.waits.every((w) => w.met) && p.waitHold && !p.run && !p.live && !p.launch) {
-    const files = [...new Set((p.waitHold.by || []).flatMap((b) => b.files || []))];
-    c += '<span class="chip warn" title="' + escA('All conditions met. Held: ' + (p.waitHold.reason || '') +
-      (files.length ? ' (' + files.join(', ') + ')' : '')) + '">⏳ held</span>';
-  }
   if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
   if (p.worktree) c += '<span class="chip">worktree</span>';
   if (p.archived) c += '<span class="chip">📦 archived</span>';

@@ -63,7 +63,6 @@ Rule: the templates follow these names. Do not rename a skill in a template. To 
 - `inFlight`: `[{ slug, autoRunStatus }]`
 - also `awaitingReview`, `needsCleanup`, `staleReports` (read by `auto-pipeline.sh --status`), `excluded` (`[{ slug, reason, unresolvedNames }]`, read by the launch preflight) and `configWarnings` (CONFIG roots and files with no tracked file)
 - `waitingCount` and `waiting` (`[{ slug, file, conditions, checkedAt, stale, note, results }]`), `plans[].waits` (`null` or `{ conditions, met, checkedAt, stale, note, results }`) and `recommendedBatch[].sharesWithWaiting` (`[{ slug, conditions, files }]`): a plan whose `Waits for:` line the watcher has not seen met is never in `recommendedBatch`. `results` is `null` or the watcher's `[{ text, met, error }]` when its texts are the plan's conditions now.
-- `plans[]` (`[{ slug, branch, hardFiles, blockedByActiveRun: [{ slug, state, files }] }]`): the dashboard watcher reads `plans[].blockedByActiveRun` and `plans[].hardFiles` to hold a met plan: a run that is still running and has no open PR holds it, a plan that started in the last minutes holds it, and a lane checker that fails holds it.
 
 The dashboard's "⚡ All" refuses until every registered project has this script.
 

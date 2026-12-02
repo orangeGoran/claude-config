@@ -436,7 +436,7 @@ A `Waits for:` line is the owner's "go": when all its conditions are true, the d
 
 `plan-lanes.mjs` and `/plans-parallel` show such a plan as waiting and never put it in the suggested launch batch, until the watcher has seen all its conditions met and the lines did not change after that check. They read the watcher's result (`watch.json`: `met`, and `waits` with the result of each condition) and do not check the conditions themselves. A condition that the watcher cannot check shows its reason in the note. A plan that runs or shipped is not shown as waiting.
 
-The ⚡ drawer lists the waiting plans of each project under "Waiting for a condition", with their conditions and note. A batch plan that shares code files with a waiting plan shows `!! shares <n> file(s) with waiting <slug>`: the watcher can start the waiting plan by itself while the batch plan runs.
+The ⚡ drawer lists the waiting plans of each project under "Waiting for a condition", with their conditions and note. A batch plan that shares code files with a waiting plan shows `!! shares <n> file(s) with waiting <slug>`: the watcher can start the waiting plan by itself while the batch plan runs. Both run in parallel; when the two PRs conflict, the second one to merge fixes it with `/merge-parent`.
 
 When you change the `Waits for:` lines of a plan that the watcher saw met (for example, to wait for one more PR), the plan is not met any more. The watcher writes a `wait-reset` event, checks the new lines on its next check, and starts the plan only when they are met.
 
@@ -448,7 +448,6 @@ The dashboard does not start a plan by itself when:
 - its status is `parked` or `proposed`.
 - it has a run, a run report or a worktree already.
 - you launched it by hand and that launch failed (the plan shows "didn’t start"). The dashboard keeps that state until it restarts; launch the plan again from the page.
-- another run that is still running (implement, test or verify: its draft PR is not open yet), or a plan that started in the last minutes, changes one of its code files. A run whose PR is open, or a run that stopped (for example after its PR merged), does not hold: the plan starts, and the second plan to merge fixes the conflict with `/merge-parent` (only when the project has `.claude/scripts/plan-lanes.mjs`, its plans are in `<root>/.plans`, and the checker lists `plans`; a lane checker that fails also holds the plan). The plan shows `⏳ held`, and it starts on the first check after the files are free. Hover the chip to see the reason and the files. One `auto-launch-held` event and one notification come for each new hold.
 
 The dashboard starts a plan by itself only once. When that start fails (for example, the launcher prints `SKIP:`), the dashboard says why in an event and a notification, and does not try again: launch the plan again from the page. A plan that you archive and put back does not start again.
 
@@ -468,7 +467,6 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `wait-reset` | `slug`, `was`, `conditions` |
 | `auto-launch` | `slug`, `mode` |
 | `auto-launch-failed` | `slug`, `output` |
-| `auto-launch-held` | `slug`, `reason`, `by` |
 | `submodule-behind` | `path`, `branch`, `pin`, `tip`, `upstream` |
 | `submodule-error` | `path`, `reason` |
 | `triage-ticket` | `number`, `title`, `url` |

@@ -127,56 +127,6 @@ export function sameConditions(a, b) {
   return a.every((x, i) => textOf(x) === textOf(b[i]));
 }
 
-/** The start of the reason of a hold that `laneHold()` gives when the lane data is bad or missing. */
-export const LANE_FAILED = 'lane check failed: ';
-
-/**
- * Tells if the watcher must hold a met plan because its code files are busy.
- * `lanes` is the JSON of plan-lanes, or `{ error }` when the checker failed.
- * `holders` is a list of plan slugs that started a short time ago (plan-lanes cannot see them yet).
- * `released` is a Set of `blockedByActiveRun` slugs that do not hold: they do not run now, or their PR is open.
- * Returns null when the plan is free. Else returns `{ reason, by: [{ slug, files, unknown? }] }`, with `by` sorted by slug.
- * When the lane data is bad or missing, it returns a hold with the reason `lane check failed: <short reason>` and `by: []`.
- * A holder with no lane entry or no `hardFiles` list is in `by` with `files: []` and `unknown: true`.
- */
-export function laneHold(lanes, slug, holders, released) {
-  const failed = (why) => ({ reason: LANE_FAILED + why, by: [] });
-  if (lanes && typeof lanes === 'object' && typeof lanes.error === 'string') {
-    const last = lanes.error.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) || '';
-    if (!last || /^(Error: )?Command failed/.test(last)) return failed('the checker stopped with no message');
-    return failed(redact(last).slice(0, 120));
-  }
-  if (!lanes || typeof lanes !== 'object' || Array.isArray(lanes) || !Array.isArray(lanes.plans)) return failed('bad JSON');
-  const entryOf = (s) => lanes.plans.find((x) => x && x.slug === s);
-  const me = entryOf(slug);
-  if (!me) return failed('no entry for the plan');
-  if (!Array.isArray(me.blockedByActiveRun) || !Array.isArray(me.hardFiles)) return failed('no lane data');
-  const rel = released || new Set();
-  const map = new Map();
-  const add = (s, files, unknown) => {
-    const cur = map.get(s) || { slug: s, files: [] };
-    for (const f of files) if (!cur.files.includes(f)) cur.files.push(f);
-    if (unknown) cur.unknown = true;
-    map.set(s, cur);
-  };
-  for (const b of me.blockedByActiveRun) {
-    if (!b || typeof b.slug !== 'string' || b.slug === slug || rel.has(b.slug)) continue;
-    if (!Array.isArray(b.files) || !b.files.length) continue;
-    add(b.slug, b.files);
-  }
-  const mine = new Set(me.hardFiles);
-  for (const h of holders || []) {
-    if (typeof h !== 'string' || h === slug) continue;
-    const e = entryOf(h);
-    if (!e || !Array.isArray(e.hardFiles)) { add(h, [], true); continue; }
-    const shared = e.hardFiles.filter((f) => mine.has(f));
-    if (shared.length) add(h, shared);
-  }
-  const by = [...map.values()].sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0));
-  if (!by.length) return null;
-  return { reason: 'shares files with ' + by.map((b) => b.slug + (b.unknown ? ' (files unknown)' : '')).join(', '), by };
-}
-
 /** Returns the last `max` lines of `text`. A final line end stays. */
 export function capLines(text, max) {
   const s = String(text || '');
