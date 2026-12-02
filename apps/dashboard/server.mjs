@@ -45,7 +45,8 @@ import {
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
-import { NOTIFIERS, notifyFirst } from '../scout/scout.mjs';
+import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
+import { shellHash } from '../plans-mac/build.mjs';
 import { syncLedger, LEDGER, readLedger, planCounts, insightsRuns } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -98,9 +99,13 @@ Environment
                       how long, from the start of a build, all clients share that
                       /api/state build and its answer, in ms (default 1000; 0 turns
                       the sharing off). Each request that is not a GET clears it
-  DASH_NO_NOTIFY=1    the watcher sends no macOS notifications
-  DASH_NOTIFIER=<f>   the notifier program the watcher calls (default
-                      Shipyard, then terminal-notifier, else osascript)
+  DASH_NO_NOTIFY=1    the server sends no macOS notifications (watcher events
+                      and permission asks)
+  DASH_NOTIFIER=<f>   the notifier program the watcher and the permission asks
+                      call (default Shipyard, then terminal-notifier, else
+                      osascript)
+  DASH_BUILD_APP=<f>  the program that POST /api/app/build runs instead of
+                      node apps/plans-mac/build.mjs (for tests)
   QA_REPORTS_PORT=<n> port for the browser-usability-test report pages
                       (default 4898, http://localhost:<n>/<project>/<file>.html)
   QA_HOME=<dir>       where those reports live (default
@@ -2535,22 +2540,68 @@ const notifyParts = (proj, slug, plan, what, detail) => {
   const msg = String(detail || '').replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim();
   return { title: [proj.short || proj.name, what, pr ? 'PR #' + pr : ''].filter(Boolean).join(' · '), subtitle: name, message: msg || what };
 };
+/** True when this server can send macOS notifications: DASH_NO_NOTIFY is not set, and it runs on macOS or has a DASH_NOTIFIER. */
+const canNotify = () => !process.env.DASH_NO_NOTIFY && (!!process.env.DASH_NOTIFIER || process.platform === 'darwin');
+/** Gives the flags of one notifier file: `extra` only for Shipyard and the custom DASH_NOTIFIER, never for terminal-notifier. */
+const notifierArgsFor = (file, args, extra, custom) => (file === SHIPYARD_NOTIFIER || (!!custom && file === custom) ? [...args, ...extra] : args);
 /**
  * Shows a macOS notification of notifyParts() with the first notifier that works (NOTIFIERS: Shipyard with its icon,
  * then terminal-notifier), else osascript. A click opens `query` on the dashboard (not with osascript).
+ * `extra` are flags that only Shipyard and a custom DASH_NOTIFIER get (terminal-notifier does not know them);
+ * `group` replaces the default group `plans-<query>`. It does not check the watcher lock: notifyMac() does.
  */
-const notifyMac = ({ title, subtitle, message }, query) => {
-  if (process.env.DASH_NO_NOTIFY) return;
+const notifySend = ({ title, subtitle, message }, query, { extra = [], group } = {}) => {
+  if (!canNotify()) return;
   const custom = process.env.DASH_NOTIFIER;
-  if (!custom && process.platform !== 'darwin') return;
-  fence();
   const msg = redact(message);
-  const args = ['-title', title, '-subtitle', subtitle, '-message', msg, '-open', dashUrl() + '/' + query, '-group', 'plans-' + query];
-  notifyFirst(custom ? [custom] : NOTIFIERS, args).then((sent) => {
+  const args = ['-title', title, '-subtitle', subtitle, '-message', msg, '-open', dashUrl() + '/' + query, '-group', group || 'plans-' + query];
+  notifyFirst(custom ? [custom] : NOTIFIERS, (f) => notifierArgsFor(f, args, extra, custom)).then((sent) => {
     if (!sent) execFile('osascript', ['-e', `display notification ${JSON.stringify(msg)} with title ${JSON.stringify(title)} subtitle ${JSON.stringify(subtitle)}`], () => {});
   });
 };
+/** Shows a watcher notification (notifySend) only while this server holds the watcher lock (fence). */
+const notifyMac = (parts, query) => {
+  if (!canNotify()) return;
+  fence();
+  notifySend(parts, query);
+};
 const selQuery = (proj, slug) => '?sel=' + encodeURIComponent(proj.name + '/' + slug);
+// the tools whose ask shows its target, and the input field that holds it (as toolSummary reads it)
+const ASK_TARGET = { Bash: 'command', Edit: 'file_path', Write: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
+// the tools whose target is the whole input, so Allow / Deny approves only what the notification shows. A file tool
+// shows its path, but Allow would approve the new content too, which nobody saw: no buttons.
+const ASK_BUTTONS = new Set(['Bash']);
+const ASK_RUNG_KEPT = 20;
+/**
+ * Rings one notification for a chat permission ask, once per request id (the chat file keeps the last 20 rung ids
+ * in `rung`, saved before the notifier runs: at most once, also across a restart). The ask gets Allow / Deny
+ * (the Shipyard flags -askProject, -askSlug, -askId) only when the notification shows its whole input unchanged:
+ * an ASK_BUTTONS tool (Bash), 1 to 120 printable ASCII characters with no space at the start or the end, no link,
+ * and nothing that redact() hides.
+ * A file tool ask shows the tool and the path, with no buttons. Every other ask shows the tool name alone. A conductor's ask never gets the buttons (its answer needs `group`). No watcher lock: only the server that owns the chat sees its ask.
+ */
+const noteAsk = (ch, id, request) => {
+  try {
+    if (!canNotify() || !id) return;
+    const { proj, slug } = ch;
+    const a = loadChat(proj, slug);
+    const rung = Array.isArray(a.rung) ? a.rung : [];
+    if (rung.includes(id)) return;
+    saveChat(proj, slug, { ...a, rung: [...rung, id].slice(-ASK_RUNG_KEPT) });
+    const tool = String(request?.tool_name || 'a tool');
+    const field = Object.hasOwn(ASK_TARGET, tool) ? ASK_TARGET[tool] : null;
+    const target = field ? request?.input?.[field] : undefined;
+    // the notification must show the target exactly: notifyParts() trims the text and removes links, redact() hides secrets
+    const full = typeof target === 'string' && /^[\x20-\x7e]{1,120}$/.test(target) && target.trim() === target
+      && !/https?:\/\//.test(target) && redact(target) === target;
+    const detail = full ? tool + ': ' + target : tool;
+    // a conductor's chat (group project "group:<name>") is answered with `group`, not `project`: no buttons
+    const extra = full && ASK_BUTTONS.has(tool) && !proj.isGroup ? ['-askProject', proj.name, '-askSlug', slug, '-askId', String(id)] : [];
+    // a click opens the chat: a conductor's chat shows beside its group's checklist, as the other group notifications open
+    const query = proj.isGroup ? '?checklist=' + encodeURIComponent(proj.group) : selQuery(proj, slug);
+    notifySend(notifyParts(proj, slug, null, 'asks for permission', detail), query, { extra, group: 'plans-ask-' + id });
+  } catch (e) { console.log('ask notification of ' + ch.key + ': ' + redact(String(e.message || e))); }
+};
 
 // a condition names its project by `name`, else by a `short` that only one project has
 const findProject = (ref, projects) => {
@@ -3926,6 +3977,7 @@ const chatOnLine = (ch, j) => {
     }
   } else if (j.type === 'control_request' && j.request?.subtype === 'can_use_tool') {
     ch.waits.set(j.request_id, j.request);
+    noteAsk(ch, j.request_id, j.request);
     chatEmitState(proj, slug);
   } else if (j.type === 'control_cancel_request') {
     ch.waits.delete(j.request_id);
@@ -4585,6 +4637,159 @@ const logHistory = (proj, slug, q) => {
   return itemsPage(all, q);
 };
 
+// ---------- Shipyard: the boot id, the source hash and Build and install ----------
+
+// the boot id of this server start: the page carries it (PAGE_BOOT), and Shipyard reloads the page when it differs
+const BOOT = process.pid + '-' + Date.now();
+// the events this server rings on the Mac, so the page skips its own notification of them (serverRings in app.js)
+const RINGS = (() => {
+  const asks = canNotify();
+  return { asks, runs: asks && WATCH_MS > 0 };
+})();
+// the files of the one Shipyard build: its start, its output, its exit code and its lock (the build's shell holds it)
+const APP_BUILD = {
+  json: path.join(CENTRAL, 'app-build.json'),
+  log: path.join(CENTRAL, 'app-build.log'),
+  exit: path.join(CENTRAL, 'app-build.exit'),
+  lock: path.join(CENTRAL, 'app-build.lock'),
+};
+// the name the build's shell has in ps (argv0), so a reused PID is not taken for a build
+const APP_BUILD_NAME = 'app-build';
+const APP_BUILD_EMPTY_MS = 60000;
+
+/**
+ * Reads the build lock. Gives { exists, live, pid, text, mtimeMs }. The lock is not live when its PID is gone,
+ * when ps names another program for that PID (a reused PID), or when it is empty and older than 60 s (the shell
+ * never started). A ps call that fails says nothing: the lock stays live.
+ */
+const appBuildLock = () => {
+  let text, mtimeMs;
+  try { text = readFileSync(APP_BUILD.lock, 'utf8').trim(); mtimeMs = statSync(APP_BUILD.lock).mtimeMs; }
+  catch { return { exists: false, live: false, pid: null, text: null, mtimeMs: null }; }
+  const pid = /^\d+$/.test(text) ? Number(text) : null;
+  let live;
+  if (!pid) live = Date.now() - mtimeMs <= APP_BUILD_EMPTY_MS;
+  else if (pidGone(pid)) live = false;
+  else {
+    const cmd = psCommand(pid);
+    live = cmd == null || cmd.startsWith(APP_BUILD_NAME);
+  }
+  return { exists: true, live, pid, text, mtimeMs };
+};
+
+// the end of the build log that GET /api/app reads: enough for the 4000 characters it gives, also after redact()
+const APP_BUILD_LOG_TAIL = 64 * 1024;
+/** Gives the last 64 KB of the build log as text (the whole log when it is smaller), or '' when it cannot be read. */
+const appBuildLogTail = () => {
+  let fd = null;
+  try {
+    fd = openSync(APP_BUILD.log, 'r');
+    const size = fstatSync(fd).size, len = Math.min(size, APP_BUILD_LOG_TAIL);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const text = buf.toString('utf8');
+    // a cut log starts in the middle of a line: drop that part line
+    return len < size ? text.slice(text.indexOf('\n') + 1) : text;
+  } catch { return ''; } finally { if (fd != null) try { closeSync(fd); } catch {} }
+};
+
+/**
+ * Gives the state of the last Shipyard build: null with no app-build.json and no lock; else { state, startedAt,
+ * endedAt, hash, output }. `state` is running while a live lock exists, else done (exit code 0) or failed (another
+ * code, or no exit file: "The build stopped."). `output` is the log, redact() on each line, its last 4000 characters.
+ */
+const appBuildInfo = () => {
+  const lock = appBuildLock();
+  let j = null;
+  try { j = JSON.parse(readFileSync(APP_BUILD.json, 'utf8')); } catch {}
+  if (!j || typeof j !== 'object') j = null;
+  if (!j && !lock.exists) return null;
+  let output = appBuildLogTail().split('\n').map((l) => redact(l)).join('\n').slice(-4000);
+  let state, endedAt = null;
+  if (lock.live) state = 'running';
+  else {
+    let code = null;
+    try {
+      const raw = readFileSync(APP_BUILD.exit, 'utf8').trim();
+      code = raw === '' ? null : Number(raw);
+      endedAt = new Date(statSync(APP_BUILD.exit).mtimeMs).toISOString();
+    } catch {}
+    if (code === 0) state = 'done';
+    else {
+      state = 'failed';
+      if (code == null) output = (output ? output.replace(/\n?$/, '\n') : '') + 'The build stopped.';
+    }
+  }
+  return { state, startedAt: j && typeof j.startedAt === 'string' ? j.startedAt : null, endedAt,
+    hash: j && typeof j.hash === 'string' ? j.hash : null, output };
+};
+
+/** Gives what Shipyard reads at GET /api/app: the boot id, the hash of the shell source on disk, and the last build. */
+const appState = () => ({ boot: BOOT, shellHash: shellHash(path.join(DASH_REPO, 'apps', 'plans-mac')), build: appBuildInfo() });
+
+/**
+ * Moves a build lock that appBuildLock() judged stale (`old`: its text and mtime) away, as takeLock() does: only one
+ * server can rename it; when the moved file is not the one judged stale (another server put a new lock in place in
+ * between), it goes back. Gives true when the stale lock is gone, false when the caller must refuse ("busy").
+ */
+const moveStaleBuildLock = (old) => {
+  const moved = APP_BUILD.lock + '.stale.' + process.pid;
+  // the others get ENOENT and stop
+  try { renameSync(APP_BUILD.lock, moved); } catch { return false; }
+  let text = null, mtimeMs = null;
+  try { text = readFileSync(moved, 'utf8').trim(); mtimeMs = statSync(moved).mtimeMs; } catch {}
+  if (text !== old.text || mtimeMs !== old.mtimeMs) {
+    // a new lock: put it back (linkSync fails when an even newer lock is there; the moved copy goes then)
+    try { linkSync(moved, APP_BUILD.lock); } catch {}
+    try { unlinkSync(moved); } catch {}
+    return false;
+  }
+  try { unlinkSync(moved); } catch {}
+  return true;
+};
+
+/**
+ * Starts one Shipyard build (`npm run build-app`, or the DASH_BUILD_APP program) detached, as a generic launcher
+ * run starts. The lock app-build.lock is taken with an exclusive create first; the build's shell writes its PID
+ * into it, and its EXIT trap writes the exit code and removes the lock, so the build holds the lock, also across
+ * a server restart. A stale lock is moved away as takeLock() does. Gives { ok: true } or { ok: false, output }.
+ * The server never stops the build.
+ */
+const appBuildStart = () => {
+  if (process.platform !== 'darwin' && !process.env.DASH_BUILD_APP) return { ok: false, output: 'Shipyard builds only on macOS.' };
+  const busy = { ok: false, output: 'A build is already running.' };
+  mkdirSync(CENTRAL, { recursive: true });
+  const old = appBuildLock();
+  if (old.exists && old.live) return busy;
+  if (old.exists && !moveStaleBuildLock(old)) return busy;
+  try { closeSync(openSync(APP_BUILD.lock, 'wx')); }
+  catch (e) { return e.code === 'EEXIST' ? busy : { ok: false, output: 'The build could not start: ' + e.message }; }
+  const dropLock = () => { try { unlinkSync(APP_BUILD.lock); } catch {} };
+  let fd = null;
+  try {
+    try { unlinkSync(APP_BUILD.exit); } catch {}
+    writeFileSync(APP_BUILD.json, JSON.stringify({ startedAt: new Date().toISOString(), hash: shellHash(path.join(DASH_REPO, 'apps', 'plans-mac')) }));
+    fd = openSync(APP_BUILD.log, 'w');
+    const cmd = process.env.DASH_BUILD_APP ? [process.env.DASH_BUILD_APP] : [process.execPath, path.join(DASH_REPO, 'apps', 'plans-mac', 'build.mjs')];
+    // the values go as "$@", never into the script text; the shell's own PID is the lock's text
+    const script = 'printf %s "$$" > "$DASH_BUILD_LOCK"\ntrap \'printf %s $? > "$DASH_EXIT_FILE"; rm -f "$DASH_BUILD_LOCK"\' EXIT\n"$@"';
+    const child = spawn('bash', ['-lc', script, APP_BUILD_NAME, ...cmd], {
+      env: { ...ENV, DASH_EXIT_FILE: APP_BUILD.exit, DASH_BUILD_LOCK: APP_BUILD.lock }, argv0: APP_BUILD_NAME,
+      cwd: DASH_REPO, detached: true, stdio: ['ignore', fd, fd],
+    });
+    child.on('error', (e) => { console.error('Shipyard build: ' + e.message); dropLock(); });
+    if (!child.pid) { dropLock(); return { ok: false, output: 'The build could not start.' }; }
+    child.unref();
+  } catch (e) {
+    dropLock();
+    return { ok: false, output: 'The build could not start: ' + e.message };
+  } finally {
+    // the child holds its own copy; a spawn that throws must not leak it
+    if (fd != null) try { closeSync(fd); } catch {}
+  }
+  return { ok: true };
+};
+
 const json = (res, code, obj) => {
   res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(obj));
@@ -4621,6 +4826,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/scout' && req.method === 'GET') return json(res, 200, scoutStatus());
     if (url.pathname === '/api/usage') { await usageClaudeRefresh(); return json(res, 200, usageState()); }
+    if (url.pathname === '/api/app' && req.method === 'GET') return json(res, 200, appState());
     if (url.pathname === '/api/state') {
       const { n, body } = await buildStateBody();
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
@@ -4802,6 +5008,8 @@ const server = http.createServer(async (req, res) => {
           output: warnings.length ? warnings.join('\n') : 'Settings saved — ' + cleaned.length + ' project(s).' });
       }
       if (url.pathname === '/api/add-project') return json(res, 200, addProject(b));
+      // Build and install in Shipyard's update bar: one build at a time, also across a restart
+      if (url.pathname === '/api/app/build') return json(res, 200, appBuildStart());
       // the Code button in the page header: this dashboard's own repo
       if (url.pathname === '/api/vscode-dash') return json(res, 200, { ok: true, target: openFolderInVsCode(DASH_REPO) });
       if (url.pathname === '/api/launchers') {
@@ -4923,12 +5131,14 @@ const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-
 // The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
 // the macOS icon grid would only make the 16 px tab icon smaller.
 const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
-const PAGE = fill(fill(fill(fill(fill(uiFile('page.html'),
+const PAGE = fill(fill(fill(fill(fill(fill(fill(uiFile('page.html'),
   '<!--@CSS-->', uiFile('app.css')),
   '<!--@JS-->', uiFile('app.js')),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI),
-  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES));
+  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
+  "/*@BOOT*/''", JSON.stringify(BOOT)),
+  '/*@RINGS*/{}', JSON.stringify(RINGS));
 
 // Report pages of the browser-usability-test skill, read-only, so a chat link can open
 // them: http://localhost:4898/<project>/<file>.html, and the list of all of them at /. A separate port is a separate

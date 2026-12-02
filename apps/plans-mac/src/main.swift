@@ -3,6 +3,8 @@
 // The menu calls the page only through its window.dashboard hooks (apps/dashboard/page/app.js).
 // Closing the window hides it: the page stays loaded, and runs and chats never stop (they run under the server).
 // Run with -message, the program only sends one notification with the Shipyard icon and exits (see sendNotification).
+// Native parts: Allow / Deny on a permission ask notification, the Dock badge, keep awake, the reload after a server
+// restart and the update bar (Build and install). The app calls the server natively only on appURL.
 import AppKit
 import UserNotifications
 import WebKit
@@ -26,6 +28,19 @@ let appOrigin = origin(appURL)
 func sameOrigin(_ url: URL?) -> Bool {
   guard let a = appOrigin, let b = origin(url) else { return false }
   return a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+}
+
+/// Gives the URL of a server path (for example "/api/app") on the app's origin.
+func apiURL(_ path: String) -> URL {
+  return URL(string: path, relativeTo: appURL)?.absoluteURL ?? appURL
+}
+
+/// The script that reads the page's status hook; null when the page has no such hook (an older page).
+let statusScript = "window.dashboard && window.dashboard.appStatus ? window.dashboard.appStatus() : null"
+
+/// Gives the last `n` lines of a text that are not empty.
+func lastLines(_ s: String, _ n: Int) -> String {
+  return s.split(separator: "\n", omittingEmptySubsequences: true).suffix(n).joined(separator: "\n")
 }
 
 /// Escapes text for an HTML page.
@@ -83,8 +98,15 @@ final class PageView: WKWebView {
 
 // --- notifications: the program as a notifier with the flags of terminal-notifier
 
-/// Gives the -flag value pairs of a terminal-notifier command line (-title, -subtitle, -message, -open, -group).
-/// A flag without a value is left out.
+/// The category of a permission ask notification: Allow (the Mac must be unlocked first) and Deny.
+func askCategory() -> UNNotificationCategory {
+  let allow = UNNotificationAction(identifier: "allow", title: "Allow", options: [.authenticationRequired])
+  let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
+  return UNNotificationCategory(identifier: "plans-ask", actions: [allow, deny], intentIdentifiers: [], options: [])
+}
+
+/// Gives the -flag value pairs of a terminal-notifier command line (-title, -subtitle, -message, -open, -group),
+/// plus the Shipyard flags of a permission ask (-askProject, -askSlug, -askId). A flag without a value is left out.
 func notifierArgs(_ args: [String]) -> [String: String] {
   var out: [String: String] = [:]
   var i = 0
@@ -102,11 +124,17 @@ func notifierArgs(_ args: [String]) -> [String: String] {
 
 /// Sends one notification from the Shipyard bundle, so it shows the Shipyard icon. A click opens the -open URL
 /// in the app (AppDelegate.userNotificationCenter). A notification with the same -group replaces the older one.
+/// With -askProject, -askSlug and -askId it is a permission ask with Allow and Deny (category plans-ask).
 /// Gives 0 when the notification was sent, and 1 when the owner has not allowed Shipyard notifications or the
 /// system refused it: the caller then uses its next notifier (terminal-notifier).
 func sendNotification(_ opts: [String: String]) -> Int32 {
   let center = UNUserNotificationCenter.current()
   let wait = DispatchSemaphore(value: 0)
+  center.setNotificationCategories([askCategory()])
+  // the category must be known before the notification that uses it is added
+  let categories = DispatchSemaphore(value: 0)
+  center.getNotificationCategories { _ in categories.signal() }
+  _ = categories.wait(timeout: .now() + 2)
   var status = UNAuthorizationStatus.notDetermined
   center.getNotificationSettings { s in
     status = s.authorizationStatus
@@ -130,7 +158,13 @@ func sendNotification(_ opts: [String: String]) -> Int32 {
   content.title = opts["title"] ?? "Shipyard"
   if let sub = opts["subtitle"], !sub.isEmpty { content.subtitle = sub }
   content.body = opts["message"] ?? ""
-  if let open = opts["open"] { content.userInfo = ["open": open] }
+  var info: [String: Any] = [:]
+  if let open = opts["open"] { info["open"] = open }
+  if let project = opts["askProject"], let slug = opts["askSlug"], let askId = opts["askId"] {
+    content.categoryIdentifier = "plans-ask"
+    info["ask"] = ["project": project, "slug": slug, "id": askId]
+  }
+  content.userInfo = info
   let id = opts["group"].flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
   var sent = false
   var why = ""
@@ -158,6 +192,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   var retryURL: URL?
   /// The URL of a notification click that arrived before the window existed.
   var pendingOpen: URL?
+  /// Reads the page's appStatus() every 5 s (badge, keep awake, a pending reload or relaunch).
+  var statusTimer: Timer?
+  /// Reads GET /api/app every 10 s, every 2 s while this app waits for its build.
+  var serverTimer: Timer?
+  /// The boot id of the server at the last GET /api/app; nil after a failed GET.
+  var serverBoot: String?
+  /// True while a reload after a server restart is in flight, so a second one does not start.
+  var reloading = false
+  /// True after a done build: the app restarts into it when the page holds no unsent work.
+  var relaunchPending = false
+  /// True while this app waits for the build that its update bar started.
+  var buildWaiting = false
+  /// True while the bar shows a failed build, until Try again.
+  var buildFailed = false
+  /// The power assertion that keeps the Mac awake while a run or a chat works.
+  var awake: NSObjectProtocol?
+  // the update bar at the bottom of the window
+  var bar: NSView!
+  var barLabel: NSTextField!
+  var barSpin: NSProgressIndicator!
+  var barButton: NSButton!
+  var barHeight: NSLayoutConstraint!
 
   // before launching ends, so a click on a notification that started the app reaches userNotificationCenter
   func applicationWillFinishLaunching(_ notification: Notification) {
@@ -167,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   func applicationDidFinishLaunching(_ notification: Notification) {
     // asks once; the answer is in System Settings → Notifications → Shipyard. Without it the server uses terminal-notifier.
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    UNUserNotificationCenter.current().setNotificationCategories([askCategory()])
     buildMenu()
     window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -189,17 +246,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     // headerScript posts "header", "drag" (a mouse-down on an empty part of the header) and "zoom" (a double-click there)
     config.userContentController.add(self, name: "plans")
     config.userContentController.addUserScript(WKUserScript(source: headerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-    web = PageView(frame: window.contentView?.bounds ?? .zero, configuration: config)
+    // the window holds the page and, under it, the update bar (height 0 while hidden)
+    let content = NSView(frame: window.contentView?.bounds ?? .zero)
+    web = PageView(frame: content.bounds, configuration: config)
     web.navigationDelegate = self
     web.uiDelegate = self
     web.pageZoom = savedZoom()
-    window.contentView = web
+    web.translatesAutoresizingMaskIntoConstraints = false
+    makeBar()
+    content.addSubview(web)
+    content.addSubview(bar)
+    barHeight = bar.heightAnchor.constraint(equalToConstant: 0)
+    NSLayoutConstraint.activate([
+      web.topAnchor.constraint(equalTo: content.topAnchor),
+      web.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      web.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      web.bottomAnchor.constraint(equalTo: bar.topAnchor),
+      bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+      barHeight,
+    ])
+    window.contentView = content
     // the keys go to the page from the start, so ⌘K and ⌘L can put the cursor in a box before the first click
     window.initialFirstResponder = web
     web.load(URLRequest(url: pendingOpen ?? appURL))
     pendingOpen = nil
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    statusTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.statusTick() }
+    scheduleServerPoll()
+    serverTick()
   }
 
   // 2A: the red button and ⇧⌘W hide the window; the page stays loaded, and only ⌘Q quits
@@ -227,6 +304,240 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   func applicationWillTerminate(_ notification: Notification) {
     retry?.invalidate()
     retry = nil
+    statusTimer?.invalidate()
+    statusTimer = nil
+    serverTimer?.invalidate()
+    serverTimer = nil
+    setAwake(false)
+  }
+
+  // --- the status poll: Dock badge, keep awake, the reload after a server restart, the relaunch after a build
+
+  /// Reads the page's appStatus() once; nil when the page has no hook. The answer comes on the main queue.
+  func readStatus(_ then: @escaping ([String: Any]?) -> Void) {
+    web.evaluateJavaScript(statusScript) { r, _ in then(r as? [String: Any]) }
+  }
+
+  /// Runs every 5 s, also while the window is hidden. It sets the Dock badge to the plans that need the owner and
+  /// keeps the Mac awake while something works. Only when the page holds no unsent work (typing false) does it
+  /// restart into a done build, or reload a page that an older server served.
+  func statusTick() {
+    guard web != nil else { return }
+    guard sameOrigin(web.url) else {
+      // the waiting page: nothing to count, and nothing to lose
+      NSApp.dockTile.badgeLabel = nil
+      setAwake(false)
+      if relaunchPending { relaunch() }
+      return
+    }
+    readStatus { [weak self] s in
+      guard let self = self else { return }
+      guard let s = s else {
+        // a page older than this app has no hook: it cannot hold the relaunch
+        NSApp.dockTile.badgeLabel = nil
+        if self.relaunchPending { self.relaunch() }
+        return
+      }
+      let needs = (s["needs"] as? NSNumber)?.intValue ?? 0
+      let working = (s["working"] as? NSNumber)?.intValue ?? 0
+      NSApp.dockTile.badgeLabel = needs > 0 ? "\(needs)" : nil
+      self.setAwake(working > 0)
+      let typing = (s["typing"] as? Bool) ?? false
+      if typing {
+        if self.relaunchPending { self.showBar("Installed. Shipyard restarts when the chat box is empty.", button: nil) }
+        return
+      }
+      if self.relaunchPending { self.relaunch(); return }
+      let boot = s["boot"] as? String ?? ""
+      if let sb = self.serverBoot, !boot.isEmpty, boot != sb, !self.reloading { self.reloadAfterRestart() }
+    }
+  }
+
+  /// Reloads a page that an older server served: one fresh GET /api/app, then one more appStatus() call, and the
+  /// reload only when the page boot still differs from the fresh server boot and the page still holds no unsent work.
+  func reloadAfterRestart() {
+    reloading = true
+    fetchApp { [weak self] app in
+      guard let self = self else { return }
+      guard let fresh = app?["boot"] as? String else { self.serverBoot = nil; self.reloading = false; return }
+      self.serverBoot = fresh
+      guard sameOrigin(self.web.url) else { self.reloading = false; return }
+      self.readStatus { s in
+        let boot = s?["boot"] as? String ?? ""
+        let typing = (s?["typing"] as? Bool) ?? true
+        if !boot.isEmpty && boot != fresh && !typing { self.web.reload() }
+        self.reloading = false
+      }
+    }
+  }
+
+  /// Keeps the Mac awake (idle system sleep off; the display can still sleep) while on is true, with one power assertion.
+  func setAwake(_ on: Bool) {
+    if on, awake == nil {
+      awake = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Shipyard: a run or a chat works")
+    } else if !on, let a = awake {
+      ProcessInfo.processInfo.endActivity(a)
+      awake = nil
+    }
+  }
+
+  // --- the server poll: GET /api/app (boot id, source hash, build state)
+
+  /// GETs /api/app on appURL; gives the JSON object, or nil on any failure. The answer comes on the main queue.
+  func fetchApp(_ then: @escaping ([String: Any]?) -> Void) {
+    var req = URLRequest(url: apiURL("/api/app"))
+    req.timeoutInterval = 10
+    req.cachePolicy = .reloadIgnoringLocalCacheData
+    URLSession.shared.dataTask(with: req) { data, resp, err in
+      var out: [String: Any]? = nil
+      if err == nil, let h = resp as? HTTPURLResponse, h.statusCode == 200, let d = data {
+        out = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+      }
+      DispatchQueue.main.async { then(out) }
+    }.resume()
+  }
+
+  /// Starts the server poll again: every 2 s while this app waits for its build, else every 10 s.
+  func scheduleServerPoll() {
+    serverTimer?.invalidate()
+    serverTimer = Timer.scheduledTimer(withTimeInterval: buildWaiting ? 2 : 10, repeats: true) { [weak self] _ in self?.serverTick() }
+  }
+
+  /// Reads the server's boot id, compares the source hash with this build's ShellHash (the bar shows "New version
+  /// ready" when they differ), and follows the build that this app started. A failed GET clears serverBoot only.
+  func serverTick() {
+    fetchApp { [weak self] app in
+      guard let self = self else { return }
+      guard let app = app else { self.serverBoot = nil; return }
+      self.serverBoot = app["boot"] as? String
+      if self.buildWaiting {
+        // no build on the server (its files are gone): the bar must not spin for ever
+        guard let b = app["build"] as? [String: Any] else {
+          self.buildWaiting = false
+          self.buildFailed = true
+          self.scheduleServerPoll()
+          self.showBar("The server has no build. Click Try again.", error: true, button: "Try again")
+          return
+        }
+        let out = b["output"] as? String ?? ""
+        switch b["state"] as? String {
+        case "running":
+          let line = lastLines(out, 1)
+          self.showBar(line.isEmpty ? "Building…" : line, busy: true, button: nil)
+        case "done":
+          self.buildWaiting = false
+          self.relaunchPending = true
+          self.scheduleServerPoll()
+          self.showBar("Installed. Restarting Shipyard…", busy: true, button: nil)
+        case "failed":
+          self.buildWaiting = false
+          self.buildFailed = true
+          self.scheduleServerPoll()
+          self.showBar(lastLines(out, 3), error: true, button: "Try again")
+        default: break
+        }
+        return
+      }
+      if self.relaunchPending || self.buildFailed { return }
+      let mine = Bundle.main.object(forInfoDictionaryKey: "ShellHash") as? String ?? ""
+      if let hash = app["shellHash"] as? String, hash != mine {
+        self.showBar("New version ready", button: "Build and install")
+      } else {
+        self.hideBar()
+      }
+    }
+  }
+
+  // --- the update bar (AppKit, so it works while the page is old or broken)
+
+  /// Makes the bar: a label, a spinner and the Build and install button. It starts hidden.
+  func makeBar() {
+    bar = NSView()
+    bar.translatesAutoresizingMaskIntoConstraints = false
+    bar.wantsLayer = true
+    bar.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    bar.isHidden = true
+    barLabel = NSTextField(wrappingLabelWithString: "New version ready")
+    barLabel.maximumNumberOfLines = 3
+    barLabel.lineBreakMode = .byTruncatingTail
+    barLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    barSpin = NSProgressIndicator()
+    barSpin.style = .spinning
+    barSpin.controlSize = .small
+    barSpin.isDisplayedWhenStopped = false
+    barButton = NSButton(title: "Build and install", target: self, action: #selector(buildApp(_:)))
+    let row = NSStackView(views: [barSpin, barLabel, barButton])
+    row.orientation = .horizontal
+    row.spacing = 8
+    row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+    row.translatesAutoresizingMaskIntoConstraints = false
+    bar.addSubview(row)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+      row.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+      row.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+    ])
+  }
+
+  /// Shows the bar with a text, a spinner when busy, red text for an error, and a button when button is set.
+  func showBar(_ text: String, busy: Bool = false, error: Bool = false, button: String?) {
+    bar.isHidden = false
+    barHeight.constant = error ? 60 : 36
+    barLabel.stringValue = text
+    barLabel.textColor = error ? .systemRed : .labelColor
+    if busy { barSpin.startAnimation(nil) } else { barSpin.stopAnimation(nil) }
+    barButton.isHidden = button == nil
+    if let b = button { barButton.title = b; barButton.isEnabled = true }
+  }
+
+  /// Hides the bar: height 0 and no spinner.
+  func hideBar() {
+    bar.isHidden = true
+    barHeight.constant = 0
+    barSpin.stopAnimation(nil)
+  }
+
+  /// Build and install (and Try again): POSTs /api/app/build. ok → the bar follows the build (the 2 s poll);
+  /// "A build is already running." → it follows that build; another refusal shows its text.
+  @objc func buildApp(_ sender: Any?) {
+    barButton.isEnabled = false
+    buildFailed = false
+    showBar("Starting the build…", busy: true, button: nil)
+    var req = URLRequest(url: apiURL("/api/app/build"))
+    req.httpMethod = "POST"
+    req.timeoutInterval = 10
+    URLSession.shared.dataTask(with: req) { data, _, err in
+      let j = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+      DispatchQueue.main.async {
+        let out = j?["output"] as? String
+        if j?["ok"] as? Bool == true || out == "A build is already running." {
+          self.buildWaiting = true
+          self.scheduleServerPoll()
+          self.serverTick()
+        } else {
+          self.buildFailed = true
+          self.showBar(out ?? err?.localizedDescription ?? "The build could not start.", error: true, button: "Try again")
+        }
+      }
+    }.resume()
+  }
+
+  /// Restarts into the new build: a helper shell waits until this PID is gone (kill -0 only checks it, it sends no
+  /// signal), then opens ~/Applications/Shipyard.app; then this app quits itself. It never stops another process.
+  /// The PID and the path go as arguments, never into the script text.
+  func relaunch() {
+    relaunchPending = false
+    let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Shipyard.app").path
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$2\"", "sh", "\(ProcessInfo.processInfo.processIdentifier)", path]
+    do { try p.run() } catch {
+      // the next server poll must not replace this text with "New version ready"
+      buildFailed = true
+      showBar("Could not restart Shipyard (\(error.localizedDescription)). Quit it (⌘Q) and open it again.", error: true, button: nil)
+      return
+    }
+    NSApp.terminate(nil)
   }
 
   // --- the menu bar
@@ -528,16 +839,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     completionHandler([.banner, .list])
   }
 
-  // a click opens its -open URL: a page of the app's origin in the window, any other URL in the default browser
+  // Allow or Deny on a permission ask answers it (answerAsk); a click opens its -open URL: a page of the app's origin
+  // in the window, any other URL in the default browser
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                               withCompletionHandler completionHandler: @escaping () -> Void) {
+    let info = response.notification.request.content.userInfo
+    let action = response.actionIdentifier
+    if action == "allow" || action == "deny", let ask = info["ask"] as? [String: String] {
+      // the handler runs after the answer: macOS may suspend an app that called it before its network call ended
+      answerAsk(ask, allow: action == "allow", open: (info["open"] as? String).flatMap { URL(string: $0) }, done: completionHandler)
+      return
+    }
     defer { completionHandler() }
-    guard let s = response.notification.request.content.userInfo["open"] as? String, let url = URL(string: s) else { return }
+    guard let s = info["open"] as? String, let url = URL(string: s) else { return }
+    openFromNotification(url)
+  }
+
+  /// Opens a notification's URL: a page of the app's origin in the window (kept in pendingOpen while the window
+  /// does not exist yet), any other URL in the default browser.
+  func openFromNotification(_ url: URL) {
     if !sameOrigin(url) { NSWorkspace.shared.open(url); return }
     guard let web = web else { pendingOpen = url; return }
     web.load(URLRequest(url: url))
     showForPanel()
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Answers a permission ask from its notification button: POSTs { project, slug, id, allow } to /api/chat/answer
+  /// on appURL. When the answer is not ok (the agent no longer waits, the server does not answer), it opens the plan
+  /// in the window, so nothing fails in silence. It calls done once, on every path, after the answer or the fallback.
+  func answerAsk(_ ask: [String: String], allow: Bool, open: URL?, done: @escaping () -> Void) {
+    var req = URLRequest(url: apiURL("/api/chat/answer"))
+    req.httpMethod = "POST"
+    req.timeoutInterval = 10
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let body: [String: Any] = ["project": ask["project"] ?? "", "slug": ask["slug"] ?? "", "id": ask["id"] ?? "", "allow": allow]
+    req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+    URLSession.shared.dataTask(with: req) { data, _, err in
+      let j = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+      let ok = err == nil && (j?["ok"] as? Bool) == true
+      DispatchQueue.main.async {
+        if !ok, let url = open { self.openFromNotification(url) }
+        done()
+      }
+    }.resume()
   }
 
   // --- the page's alert() and confirm() as native panels

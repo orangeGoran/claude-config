@@ -371,3 +371,15 @@ test('notifyFirst skips a missing notifier, falls back when one fails, and stops
   assert.equal(await notifyFirst(['/missing', '/fail'], args, { exists, run }), false, 'none sent: the caller uses osascript');
   assert.deepEqual(calls, ['/fail']);
 });
+
+test('notifyFirst with args as a function gives each program the flags of its own file', async () => {
+  const calls = [];
+  const run = async (file, args) => { calls.push([file, args]); if (file === '/a') throw new Error('exit 1'); };
+  const exists = () => true;
+  assert.equal(await notifyFirst(['/a', '/b'], (f) => [f], { exists, run }), true);
+  assert.deepEqual(calls, [['/a', ['/a']], ['/b', ['/b']]]);
+  // a list still goes to each program as it is
+  calls.length = 0;
+  assert.equal(await notifyFirst(['/a', '/b'], ['-message', 'hi'], { exists, run }), true);
+  assert.deepEqual(calls, [['/a', ['-message', 'hi']], ['/b', ['-message', 'hi']]]);
+});

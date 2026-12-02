@@ -8,10 +8,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appUrl, iconsetFiles, infoPlist, installApp, siteUrl } from '../build.mjs';
+import { appUrl, iconsetFiles, infoPlist, installApp, shellHash, siteUrl } from '../build.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, '..', 'build.mjs');
+const BUILD_SRC = readFileSync(SCRIPT, 'utf8');
 const SWIFT = readFileSync(path.join(HERE, '..', 'src', 'main.swift'), 'utf8');
 const APP_JS = readFileSync(path.join(HERE, '..', '..', 'dashboard', 'page', 'app.js'), 'utf8');
 const IS_MAC = process.platform === 'darwin';
@@ -46,6 +47,62 @@ test('infoPlist writes the bundle keys and an XML-escaped PlansURL', () => {
   assert.match(x, /<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/);
   assert.match(x, /<key>CFBundleIconFile<\/key>\s*<string>AppIcon<\/string>/);
   assert.doesNotMatch(x, /&b=/);
+  // without a hash the key is there and empty
+  assert.match(x, /<key>ShellHash<\/key>\s*<string><\/string>/);
+});
+
+test('infoPlist writes the given source hash as ShellHash', () => {
+  assert.match(infoPlist({ url: 'https://shipyard.test', version: '1.0', hash: 'abc123' }), /<key>ShellHash<\/key>\s*<string>abc123<\/string>/);
+});
+
+test('shellHash covers src/*.swift and build.mjs, in name order, and nothing else', () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'plans-hash-'));
+  try {
+    mkdirSync(path.join(tmp, 'src'));
+    writeFileSync(path.join(tmp, 'src', 'a.swift'), 'let a = 1\n');
+    writeFileSync(path.join(tmp, 'src', 'b.swift'), 'let b = 2\n');
+    writeFileSync(path.join(tmp, 'build.mjs'), '// build\n');
+    const h = shellHash(tmp);
+    assert.match(h, /^[0-9a-f]{64}$/);
+    assert.equal(shellHash(tmp), h, 'the same input gives the same hash');
+    // a .txt file does not count
+    writeFileSync(path.join(tmp, 'src', 'notes.txt'), 'x');
+    writeFileSync(path.join(tmp, 'README.md'), 'x');
+    assert.equal(shellHash(tmp), h);
+    // one changed byte in a .swift file
+    writeFileSync(path.join(tmp, 'src', 'a.swift'), 'let a = 2\n');
+    const h2 = shellHash(tmp);
+    assert.notEqual(h2, h);
+    writeFileSync(path.join(tmp, 'src', 'a.swift'), 'let a = 1\n');
+    assert.equal(shellHash(tmp), h);
+    // one changed byte in build.mjs
+    writeFileSync(path.join(tmp, 'build.mjs'), '// build!\n');
+    assert.notEqual(shellHash(tmp), h);
+    writeFileSync(path.join(tmp, 'build.mjs'), '// build\n');
+    // a new .swift file
+    writeFileSync(path.join(tmp, 'src', 'c.swift'), '');
+    assert.notEqual(shellHash(tmp), h);
+    rmSync(path.join(tmp, 'src', 'c.swift'));
+    // the name counts too: the same content under another name gives another hash
+    renameSync(path.join(tmp, 'src', 'b.swift'), path.join(tmp, 'src', 'c.swift'));
+    assert.notEqual(shellHash(tmp), h);
+    // no src/ folder
+    rmSync(path.join(tmp, 'src'), { recursive: true });
+    assert.equal(shellHash(tmp), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('build.mjs hashes the source again after codesign and installs nothing when it changed', () => {
+  const main = BUILD_SRC.slice(BUILD_SRC.indexOf('if (IS_MAIN) {'));
+  const first = main.indexOf('const hash = shellHash(HERE)');
+  const sign = main.indexOf("execFileSync('codesign'");
+  const again = main.indexOf('shellHash(HERE) !== hash');
+  const install = main.indexOf('installApp(');
+  assert.ok(first > 0 && first < main.indexOf('infoPlist({ url, version, hash })'), 'the hash is taken before the Info.plist is written');
+  assert.ok(sign > first && again > sign && again < install, 'the second hash comes after codesign and before the install');
+  assert.match(main.slice(again, install), /dropOut\(\);\s*console\.error\('The source changed during the build\. Build again\.'\);\s*process\.exit\(1\);/);
 });
 
 test('iconsetFiles lists the ten PNG files of a macOS iconset, 16 to 1024 px', () => {
@@ -272,6 +329,91 @@ test('with -message the program is a notifier: it sends one notification from th
   assert.match(SWIFT, /if !sameOrigin\(url\) \{ NSWorkspace\.shared\.open\(url\); return \}/, 'a click on another origin opens the browser');
 });
 
+// the text of one Swift function, from its `func <name>(` line to the next `func ` at the same or a lower indent
+const swiftFunc = (name) => {
+  const i = SWIFT.indexOf('func ' + name + '(');
+  assert.ok(i >= 0, 'main.swift has func ' + name);
+  const lineStart = SWIFT.lastIndexOf('\n', i) + 1;
+  const indent = SWIFT.slice(lineStart, i).match(/^\s*/)[0].length;
+  const rest = SWIFT.slice(i + 1);
+  const next = [...rest.matchAll(/\n(\s*)(?:@objc )?func /g)].find((m) => m[1].length <= indent);
+  return next ? SWIFT.slice(i, i + 1 + next.index) : SWIFT.slice(i);
+};
+
+test('a permission ask notification has Allow (unlock first) and Deny, set by the Shipyard ask flags', () => {
+  const cat = swiftFunc('askCategory');
+  assert.match(cat, /UNNotificationAction\(identifier: "allow", title: "Allow", options: \[\.authenticationRequired\]\)/);
+  assert.match(cat, /UNNotificationAction\(identifier: "deny", title: "Deny", options: \[\.destructive\]\)/);
+  assert.match(cat, /UNNotificationCategory\(identifier: "plans-ask"/);
+  assert.match(swiftFunc('sendNotification'), /setNotificationCategories\(\[askCategory\(\)\]\)/);
+  assert.match(swiftFunc('applicationDidFinishLaunching'), /setNotificationCategories\(\[askCategory\(\)\]\)/);
+  assert.match(SWIFT, /if let project = opts\["askProject"\], let slug = opts\["askSlug"\], let askId = opts\["askId"\] \{\s*content\.categoryIdentifier = "plans-ask"\s*info\["ask"\] = \["project": project, "slug": slug, "id": askId\]/);
+  // the click: the buttons answer the ask before the open-URL path, and the handler runs after the answer
+  const from = SWIFT.indexOf('didReceive response: UNNotificationResponse');
+  assert.ok(from > 0, 'main.swift has the didReceive delegate');
+  const click = SWIFT.slice(from, SWIFT.indexOf('func openFromNotification', from));
+  const buttons = click.indexOf('if action == "allow" || action == "deny"');
+  assert.ok(buttons > 0 && buttons < click.indexOf('defer { completionHandler() }'), 'the buttons come before the click path');
+  assert.match(click, /answerAsk\(ask, allow: action == "allow", open: [^\n]*done: completionHandler\)\s*return/);
+  const answer = swiftFunc('answerAsk');
+  assert.match(answer, /apiURL\("\/api\/chat\/answer"\)/);
+  assert.match(answer, /req\.httpMethod = "POST"/);
+  assert.match(answer, /"allow": allow/);
+  assert.match(answer, /if !ok, let url = open \{ self\.openFromNotification\(url\) \}\s*done\(\)/, 'a failed answer opens the plan, and done runs once on every path');
+  assert.equal((answer.match(/done\(\)/g) || []).length, 1);
+});
+
+test('the status poll sets the Dock badge and keeps the Mac awake, and reloads or relaunches only without unsent text', () => {
+  assert.ok(SWIFT.includes('window.dashboard && window.dashboard.appStatus ? window.dashboard.appStatus() : null'));
+  assert.ok(pageHooks().includes('appStatus'), 'the page has window.dashboard.appStatus');
+  assert.match(SWIFT, /statusTimer = Timer\.scheduledTimer\(withTimeInterval: 5, repeats: true\)/);
+  const tick = swiftFunc('statusTick');
+  assert.match(tick, /NSApp\.dockTile\.badgeLabel = needs > 0 \? "\\\(needs\)" : nil/);
+  assert.match(tick, /self\.setAwake\(working > 0\)/);
+  // inside the appStatus() callback: the typing check first, then the relaunch or the reload
+  const typing = tick.indexOf('if typing {');
+  assert.ok(typing > tick.indexOf('readStatus {'), 'the checks sit in the appStatus() callback');
+  assert.ok(tick.indexOf('if self.relaunchPending { self.relaunch(); return }') > typing);
+  assert.ok(tick.indexOf('self.reloadAfterRestart()') > typing);
+  assert.match(tick, /if let sb = self\.serverBoot, !boot\.isEmpty, boot != sb, !self\.reloading \{ self\.reloadAfterRestart\(\) \}/);
+  // the reload: a fresh GET /api/app, then a second appStatus() call, then web.reload() only when both checks hold
+  const reload = swiftFunc('reloadAfterRestart');
+  assert.match(reload, /reloading = true/);
+  const get = reload.indexOf('fetchApp {'), again = reload.indexOf('self.readStatus {'), doIt = reload.indexOf('self.web.reload()');
+  assert.ok(get > 0 && again > get && doIt > again);
+  assert.match(reload, /if !boot\.isEmpty && boot != fresh && !typing \{ self\.web\.reload\(\) \}/);
+  assert.match(reload, /self\.serverBoot = nil; self\.reloading = false/, 'a failed GET clears serverBoot');
+  // keep awake with a power assertion, ended at quit
+  assert.match(swiftFunc('setAwake'), /beginActivity\(options: \.idleSystemSleepDisabled, reason: "Shipyard: a run or a chat works"\)/);
+  assert.match(swiftFunc('setAwake'), /endActivity\(a\)/);
+  assert.match(swiftFunc('applicationWillTerminate'), /setAwake\(false\)/);
+  assert.match(swiftFunc('applicationWillTerminate'), /statusTimer\?\.invalidate\(\)[\s\S]*serverTimer\?\.invalidate\(\)/);
+});
+
+test('the update bar compares the source hash with ShellHash, builds through the server and restarts by PID, never by name', () => {
+  assert.match(SWIFT, /Bundle\.main\.object\(forInfoDictionaryKey: "ShellHash"\)/);
+  assert.match(SWIFT, /apiURL\("\/api\/app"\)/);
+  assert.match(swiftFunc('buildApp'), /apiURL\("\/api\/app\/build"\)/);
+  assert.match(SWIFT, /NSButton\(title: "Build and install", target: self, action: #selector\(buildApp\(_:\)\)\)/);
+  assert.match(swiftFunc('serverTick'), /self\.showBar\("New version ready", button: "Build and install"\)/);
+  assert.match(swiftFunc('serverTick'), /case "done":[\s\S]*self\.relaunchPending = true/);
+  assert.match(swiftFunc('serverTick'), /case "failed":[\s\S]*self\.showBar\(lastLines\(out, 3\), error: true, button: "Try again"\)/);
+  assert.match(swiftFunc('scheduleServerPoll'), /withTimeInterval: buildWaiting \? 2 : 10/);
+  // a build that the server no longer knows ends the wait with Try again, never a spinner for ever
+  assert.match(swiftFunc('serverTick'), /guard let b = app\["build"\] as\? \[String: Any\] else \{\s*self\.buildWaiting = false\s*self\.buildFailed = true[\s\S]{0,120}button: "Try again"\)/);
+  // the relaunch: a helper waits with kill -0 (no signal) and opens the new build; the values go as arguments
+  const rel = swiftFunc('relaunch');
+  assert.ok(rel.includes('"-c", "while kill -0 \\"$1\\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \\"$2\\"", "sh", "\\(ProcessInfo.processInfo.processIdentifier)", path]'));
+  assert.ok(rel.indexOf('NSApp.terminate(nil)') > rel.indexOf('try p.run()'));
+  // relaunch() is called only from the status poll
+  const calls = [...SWIFT.matchAll(/relaunch\(\)/g)].length;
+  assert.equal(calls - 1, (swiftFunc('statusTick').match(/relaunch\(\)/g) || []).length, 'every relaunch() call sits in statusTick');
+  // AGENTS.md: never stop processes by name; the app quits only itself
+  for (const bad of ['pkill', 'killall', 'forceTerminate']) assert.ok(!SWIFT.includes(bad), 'main.swift has no ' + bad);
+  assert.doesNotMatch(SWIFT, /NSRunningApplication[\s\S]{0,200}\.terminate\(\)/);
+  assert.doesNotMatch(SWIFT, /\.terminate\(\)/);
+});
+
 test('build.mjs compiles, signs and does not install with --no-install', { skip: !canCompile }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'plans-build-'));
   const home = mkdtempSync(path.join(os.tmpdir(), 'plans-home-'));
@@ -283,7 +425,10 @@ test('build.mjs compiles, signs and does not install with --no-install', { skip:
     assert.ok(existsSync(bin));
     assert.ok(statSync(bin).mode & 0o111, 'the binary is executable');
     assert.ok(existsSync(path.join(tmp, 'Shipyard.app', 'Contents', 'Resources', 'AppIcon.icns')), 'the app has its icon');
-    assert.match(readFileSync(path.join(tmp, 'Shipyard.app', 'Contents', 'Info.plist'), 'utf8'), /https:\/\/shipyard\.test/);
+    const plist = readFileSync(path.join(tmp, 'Shipyard.app', 'Contents', 'Info.plist'), 'utf8');
+    assert.match(plist, /https:\/\/shipyard\.test/);
+    // the app keeps the hash of the source it was built from
+    assert.match(plist, new RegExp('<key>ShellHash</key>\\s*<string>' + shellHash(path.join(HERE, '..')) + '</string>'));
     assert.equal(spawnSync('codesign', ['--verify', path.join(tmp, 'Shipyard.app')]).status, 0);
     assert.ok(!existsSync(path.join(home, 'Applications', 'Shipyard.app')));
   } finally {
