@@ -232,6 +232,13 @@ test('the happy path with --no-push commits the template and the changelog entry
   } finally { done(t); }
 });
 
+test('failedTestNames reads spec and TAP output, once per name, without the summary line', () => {
+  const spec = ['✔ ok one (1.2ms)', '✖ the ticket rules are only in the overlay (151.1ms)', 'ℹ fail 1', '✖ failing tests:', '', 'test at x.mjs:1:1', '✖ the ticket rules are only in the overlay (151.1ms)'].join('\n');
+  assert.deepEqual(C.failedTestNames(spec), ['the ticket rules are only in the overlay']);
+  assert.deepEqual(C.failedTestNames('ok 1 - fine\nnot ok 2 - a run rule is a prefix rule\n'), ['a run rule is a prefix rule']);
+  assert.deepEqual(C.failedTestNames('actual: false'), []);
+});
+
 test('a failing test/bootstrap-project.test.mjs fails the run at step verify with no commit and no worktree', () => {
   const t = setup();
   try {
@@ -241,7 +248,7 @@ test('a failing test/bootstrap-project.test.mjs fails the run at step verify wit
     const s = status(t);
     assert.equal(s.state, 'failed');
     assert.equal(s.step, 'verify');
-    assert.match(s.error, /node --test test\/bootstrap-project\.test\.mjs failed/);
+    assert.match(s.error, /node --test test\/bootstrap-project\.test\.mjs failed: 1 failed test: stub: no template has the break placeholder/);
     assert.ok(!hasBranch(t, branch));
     assert.ok(!existsSync(path.join(t.wtDir, slugOf(WAVE))));
     assert.equal(collectedLines(t).length, 0, 'the ids stay pending');
