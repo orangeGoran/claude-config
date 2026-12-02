@@ -115,7 +115,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 
 ### D. Keep the open `auto/*` PRs up to date (started by the watcher)
 
-- A follow-up of the `pr-merged` event in `watchProject()`, not a separate script and not `/loop`. After a PR of project P merges into base B, the watcher finds the other open `auto/*` PRs of P with base B (the PR cache of `refreshPrList()`), and for each one whose run worktree exists, with no live run, no busy chat and room under `WATCH_LIMIT`, starts `auto-pipeline.sh --update <slug>`.
+- A follow-up of the `pr-merged` event in `watchProject()`, not a separate script and not `/loop`. After a PR of project P merges into base B, the watcher finds the other open `auto/*` PRs of P with base B (the PR cache of `refreshPrList()`), and for each one whose run worktree exists, with no live run, no busy chat and an open launch gate (`gateNow()`), starts `auto-pipeline.sh --update <slug>`.
 - `--update` starts a headless session with `/skill-auto-pipeline <slug>.md --report=<report> --stop-after=pr --base=<B> --update`, so `pipelineLive()` sees it with no change. With `--update` the skill follows only part 3 and part 4 of `/skill-6-finish` (merge, version step, checks, rebuilt sheet, push) and sets the status back to the `PR OPEN` status line of the report protocol.
 - The watcher stores the base tip it updated against per slug in `watch.json`, so one merge gives one update per PR. An update that ends in the same `PR OPEN` state gives no notification; a stop state (`BLOCKED: merge conflict in <file>`, `FAILED`) gives one.
 - A version conflict gets the next free version step (`skill-5-ship` Step 2 rule). The base is never pushed, nothing is force-pushed.

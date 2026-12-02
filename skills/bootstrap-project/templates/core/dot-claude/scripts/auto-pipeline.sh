@@ -80,13 +80,17 @@ INSTALL_PREWARM_FIX="${INSTALL_PREWARM_FIX:-}"
 
 # --add-dir for a browser-test run: run.mjs runs click scripts only from a temp folder, and a
 # headless session writes only in its working directories. /tmp/claude-<uid> holds the
-# session scratchpad, so the click script can be written there.
+# session scratchpad, so the click script can be written there. The flow library of the
+# project (~/.claude/browser-usability-test/projects/<project>/flows) is added too, so the
+# browser test can save a reusable script there.
 add_dir_args() {
   ADD_DIR_ARGS=()
   [ -n "$BROWSER_TEST_PROJECT" ] || return 0
   local d
   d="$(cd /tmp && pwd -P)/claude-$(id -u)"
   mkdir -p "$d" && ADD_DIR_ARGS=(--add-dir "$d")
+  local f="$HOME/.claude/browser-usability-test/projects/$BROWSER_TEST_PROJECT/flows"
+  mkdir -p "$f" && ADD_DIR_ARGS+=(--add-dir "$f")
   return 0
 }
 
