@@ -286,7 +286,7 @@ export const moduleOn = (p, m) => (DEFAULT_OFF.includes(m) ? p.modules?.[m] === 
 const MODULE_INFO = {
   codex: 'Codex checks the plan a second time with another AI, and the finished code in each verify round (unless pipeline.codexInVerify is false) (.codex/skills/validate-plan, validate-implementation)',
   changelog: 'a changelog entry for each PR, the changelog-entry skill and a GitHub check that blocks a PR without an entry (changelog.d/)',
-  'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked',
+  'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked, and the finish step after the PR opened (skill-6-finish)',
   'test-review': 'an independent review of the tests of a change, with revert checks (test-review skill, test-reviewer agent)',
   'step-gate': 'a hook that blocks "git commit" until the plan steps (implement, test, verify, document) are done',
   'post-edit-lint': 'a hook that runs the lint fixer and the formatter on each file Claude edits',
@@ -584,6 +584,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // the evidence step reads its comment back (gh api); the board step reopens a closed ticket
   if (hasTickets) runExtra.push('Bash(gh issue view*)', 'Bash(gh issue comment*)', 'Bash(gh api repos/*/issues/comments/*)');
   if (board) runExtra.push('Bash(gh issue reopen*)', 'Bash(gh project field-list*)', 'Bash(gh project item-list*)', 'Bash(gh project item-edit*)', 'Bash(gh project view*)');
+  // a backend board of the policy without a project board: the finish step reads it and sets the Status (skill-auto-pipeline item 7.5.5b)
+  else if (beRepo && beBoard && moduleOn(p, 'decision-sheet')) runExtra.push('Bash(gh project field-list*)', 'Bash(gh project item-edit*)', 'Bash(gh project view*)');
 
   // hard-rule blocks
   const hardMd = hard.map((h) => `- **${h.title}.** ${h.rule}` + sub(h.details)).join('\n');
@@ -683,7 +685,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     `\`/skill-4-verify\` (\`/code-review\` loop + rule audit${moduleOn(p, 'test-review') ? ', then `/test-review --fix`' : ''})`,
     'plan to `.plans/done/`',
     ...(moduleOn(p, 'decision-sheet') ? ['`/decision-sheet` ("to PR" mode)'] : []),
-    'one commit for the whole plan', '`/skill-5-ship` (draft PR)'].join(' → ');
+    'one commit for the whole plan', '`/skill-5-ship` (draft PR)',
+    ...(moduleOn(p, 'decision-sheet') ? ['`/skill-6-finish`'] : [])].join(' → ');
 
   // a migration that a generator writes has no file name in the plan: these words count too
   const migrationHints = arr(ly.migrationHints).length ? arr(ly.migrationHints).map((x) => str(x)).filter(Boolean) : ['migration:generate'];
@@ -850,6 +853,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     HAS_PO: Boolean(str(po.assignee)),
     POLICY_PO: str(po.assignee),
     HAS_BACKEND_ROUTE: Boolean(beRepo),
+    HAS_BACKEND_BOARD: Boolean(beRepo && beBoard),
     POLICY_BACKEND_REPO_MD: beRepo === 'self' ? 'this repo (`self`)' : (beRepo ? code(beRepo) : 'none'),
     POLICY_BACKEND_LABELS_MD: arr(be.labels).length ? arr(be.labels).map((l) => code(str(l))).join(', ') : 'none',
     POLICY_BACKEND_ASSIGNEE_MD: str(be.assignee) ? code(str(be.assignee)) : 'none',
