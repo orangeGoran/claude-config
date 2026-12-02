@@ -87,7 +87,7 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision**.
 @@END@@
 @@IF HAS_BROWSER_TEST@@
-   - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR as open points.
+   - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR body's `## Findings` as `open` lines.
    - When the plan has a **Browser test** section that is not `None — <reason>`, "skipped" is not a valid result. The browser test did not run, or has no report page link → status `BLOCKED — browser test (<reason>)`, the reason under `## Diagnosis`, and end the session. Do not commit or ship without it.
 @@END@@
 3. **Verify** — invoke `/skill-4-verify <plan-file> --unattended`. It runs the `/code-review` loop (max 2 rounds) and the rule audit (hard rules, contracts, doc comments, tests, secrets, security, plan scope).
@@ -174,7 +174,7 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 @@END@@
    - Record the new conventions now: read `.claude/skills/skill-5-ship/SKILL.md` and do its **Docs** step (Step 1.5) without its commit item, so the doc edits are part of the one commit. Write the files you changed, or "nothing to record", in the Timeline.
 @@IF MOD_CHANGELOG@@
-   - When the work adds no file under `changelog.d/`, read `.claude/skills/changelog-entry/SKILL.md` and follow it now, so the entry is part of the one commit. If it decides that no entry is necessary, write that in the Timeline.
+   - When the work adds no file under `changelog.d/`, read `.claude/skills/changelog-entry/SKILL.md` and follow it now, so the entry is part of the one commit. If it decides that no entry is necessary, write that and its reason in the Timeline.
 @@END@@
 @@IF MOD_DECISION_SHEET@@
 5. **Decision sheet** — `--stop-after=pr` only.
@@ -213,7 +213,32 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 
 **commit mode:**
 
-1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool: a summary of the change, the plan file, the verification table and the test results. No AI attribution.
+1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool, in the order of `skill-5-ship` Step 5. No AI attribution.
+@@IF MOD_CHANGELOG@@
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
+   - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `No changelog entry: <the reason the Document phase wrote in the Timeline>`, then at most 2 sentences in plain words.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+   - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `Changelog: none — <the reason the Document phase wrote in the Timeline>` (the line the changelog gate reads), then at most 2 sentences in plain words.
+@@END@@
+@@END@@
+@@IFNOT MOD_CHANGELOG@@
+   - `## Summary`: at most 2 sentences: what changed for the user, in plain words.
+@@END@@
+@@IF HAS_BROWSER_TEST@@
+@@IF HAS_TICKETS@@
+   - `## Screens`: the report page link and the rounds from `## Browser test` of this report, and one `### <k>.` block per **Done when** row with its result and no picture (commit mode uploads nothing; the pictures are on the report page). The result comes from `## Tests` and `## Browser test` of this report, else `not checked`. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.
+@@END@@
+@@IFNOT HAS_TICKETS@@
+   - `## Screens`: the report page link and the rounds from `## Browser test` of this report, or the line `None: <the reason of the plan>`.
+@@END@@
+@@END@@
+@@IFNOT HAS_BROWSER_TEST@@
+   - `## Screens`: the one line `None: this project has no browser test`.
+@@END@@
+   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Commit mode makes no sheet, so never write that a sheet checked it.
+   - `## Findings`, `## Architecture` and `## After merge`, as Step 5 says.
+   - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
 2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5).
 3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
 
