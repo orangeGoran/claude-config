@@ -263,6 +263,9 @@
   section { flex:1; overflow-y:auto; padding:22px 30px 60px; }
   .crumb { font-size:calc(12px * var(--fs)); color:var(--dim); margin-bottom:4px; }
   h2.fname { margin:0; font:600 calc(17px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
+  #detail h2.fname { cursor:pointer; position:relative; } #detail h2.fname:hover { text-decoration:underline dotted; }
+  #detail h2.fname[data-tip]::after { content:attr(data-tip); position:absolute; left:0; bottom:100%; margin-bottom:2px; padding:2px 7px; border-radius:5px; background:var(--fg, #222); color:var(--bg, #fff); font:500 11px/1.4 system-ui,sans-serif; white-space:nowrap; pointer-events:none; }
+  .srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .subtitle { color:var(--dim); margin:4px 0 0; }
   .badges { display:flex; gap:6px; margin:12px 0; flex-wrap:wrap; }
   .summary { padding:10px 13px; background:var(--card); border:1px solid var(--line);
@@ -408,6 +411,9 @@
   .pcard input[type=text] { width:100%; background:var(--input); border:1px solid var(--line);
              border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard-head input[type=text] { width:auto; }
+  /* the launch queue's "Runs at the same time" field: styled as the text fields, as wide as its number */
+  .pcard input[type=number] { width:6em; background:var(--input); border:1px solid var(--line);
+             border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard input.mono { font:calc(12px * var(--fs))/1.4 ui-monospace,monospace; }
   .pcard .plook { display:flex; align-items:center; gap:8px; }
   .pcard .plook input[type=color] { width:34px; height:30px; padding:2px; border:1px solid var(--line);
@@ -1011,6 +1017,28 @@
   /* the period button and its popover (#insperpop): presets on the left, a one-month range calendar on the right */
   .insperbtn { display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:8px; font-size:calc(12.5px * var(--fs)); }
   .insperbtn b { font-weight:600; }
+  /* the ‹ period › control: one bordered group, the parts split by thin lines */
+  .insper-g { display:inline-flex; align-items:stretch; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insper-g:hover { border-color:var(--accent); }
+  .insper-g > button { border:0; border-radius:0; background:none; }
+  /* a fixed width, so the ‹ › arrows do not move when the period changes; the text is centred, the ▾ sits at the right edge */
+  .insper-g > .insperbtn { width:calc(250px * var(--fs)); justify-content:center; white-space:nowrap; overflow:hidden; }
+  .insper-g > .insperbtn > :last-child { margin-left:auto; }
+  .insper-g > .insperbtn > :first-child { margin-left:auto; }
+  .insper-g > button:hover:not(:disabled) { background:var(--sel); }
+  .insarrow { padding:0 10px; color:var(--dim); font-size:calc(15px * var(--fs)); line-height:1; }
+  .insarrow:first-child { border-right:1px solid var(--line); }
+  .insarrow:last-child { border-left:1px solid var(--line); }
+  .insarrow:hover:not(:disabled) { color:var(--fg); }
+  .insarrow:disabled { opacity:.35; cursor:default; }
+  .insper-g > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  /* the $ / Tokens switch: the same joined look as the period control */
+  .insmet { display:inline-flex; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insmet > button { border:0; border-radius:0; background:none; padding:4px 12px; color:var(--dim); font-size:calc(12.5px * var(--fs)); }
+  .insmet > button + button { border-left:1px solid var(--line); }
+  .insmet > button:hover { color:var(--fg); background:var(--sel); }
+  .insmet > button.on { color:var(--fg); background:var(--sel); font-weight:600; }
+  .insmet > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .insperpop { position:fixed; inset:auto; margin:0; padding:0; background:var(--panel); color:var(--fg); border:1px solid var(--line);
                border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.35); font-size:calc(13px * var(--fs)); }
   .insperpop:popover-open { display:flex; }
@@ -1067,6 +1095,15 @@
   .instable th:first-child, .instable td:first-child { text-align:left; }
   .instable th { color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); }
   .instable td.bad { color:var(--bad); }
+  /* the PR flow panel: the outcome bar (merged / open / closed), its key, and the merge-rate bar of the Projects table */
+  .insout { display:flex; height:12px; border-radius:6px; overflow:hidden; gap:2px; background:var(--sel); }
+  .insout i { display:block; min-width:3px; }
+  .inskey { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(11.5px * var(--fs)); margin:6px 0 10px; }
+  .inskey i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; vertical-align:baseline; }
+  .inskey b { color:var(--fg); font-variant-numeric:tabular-nums; }
+  .insflow { margin-top:4px; }
+  .insrate { display:inline-block; width:48px; height:6px; border-radius:3px; background:var(--sel); overflow:hidden; margin-right:6px; vertical-align:middle; }
+  .insrate i { display:block; height:100%; background:var(--merge); }
   .insfunnel { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
   .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
   .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }

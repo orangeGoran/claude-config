@@ -5,17 +5,18 @@
 //   node --test test/browser-usability-profile.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // readAccounts() reads the store, so point it at an empty temp folder before the import
 const store = mkdtempSync(path.join(os.tmpdir(), 'qa-profile-test-'));
 process.env.QA_HOME = store;
-const { missing, evidenceMode, readProject } = await import('../skills/browser-usability-test/scripts/profile.mjs');
+const { missing, evidenceMode, readProject, listFlows } = await import('../skills/browser-usability-test/scripts/profile.mjs');
 test.after(() => rmSync(store, { recursive: true, force: true }));
 
 const SKILL = fileURLToPath(new URL('../skills/browser-usability-test/', import.meta.url));
@@ -123,6 +124,153 @@ test('resolve prints the evidence mode, "ask" without the field and "auto" with 
   r = runProfile(['resolve'], { QA_PROJECT: 'shop-auto' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).evidence, 'auto');
+});
+
+// ── flow library ─────────────────────────────────────────────────────────────
+
+const flowsPath = path.join(store, 'shop-flows', 'flows');
+
+test('listFlows: no flows/ folder gives no index and no scripts', () => {
+  const r = listFlows('shop-flows-none');
+  assert.equal(r.index, null);
+  assert.deepEqual(r.scripts, []);
+  assert.equal(r.error, undefined);
+});
+
+test('listFlows: a folder that cannot be read gives no scripts and an error code, and throws nothing', {
+  skip: process.getuid?.() === 0 && 'root can read every folder',
+}, () => {
+  const dir = path.join(store, 'shop-flows-locked', 'flows');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'a.mjs'), '// a\n');
+  chmodSync(dir, 0o000);
+  try {
+    const r = listFlows('shop-flows-locked');
+    assert.deepEqual(r.scripts, []);
+    assert.equal(r.index, null);
+    assert.equal(r.error, 'EACCES');
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+/** Makes the made-up flow library of shop-flows (files, a folder, a good and a broken symlink). */
+function writeFlows() {
+  rmSync(flowsPath, { recursive: true, force: true });
+  mkdirSync(path.join(flowsPath, 'old.mjs'), { recursive: true });
+  writeFileSync(path.join(flowsPath, 'INDEX.md'), '# flows\n- seed-order.mjs — makes one paid order\n');
+  writeFileSync(path.join(flowsPath, 'seed-order.mjs'), '// makes one paid order\nexport {};\n');
+  writeFileSync(path.join(flowsPath, 'plain.mjs'), 'import x from "y";\n');
+  writeFileSync(path.join(flowsPath, 'notes.txt'), 'not a script\n');
+  symlinkSync('seed-order.mjs', path.join(flowsPath, 'linked.mjs'));
+  symlinkSync('missing-target.mjs', path.join(flowsPath, 'gone.mjs'));
+}
+
+const expectedFlows = () => ({
+  dir: flowsPath,
+  index: path.join(flowsPath, 'INDEX.md'),
+  scripts: [
+    { file: 'linked.mjs', path: path.join(flowsPath, 'linked.mjs'), about: 'makes one paid order' },
+    { file: 'plain.mjs', path: path.join(flowsPath, 'plain.mjs'), about: '' },
+    { file: 'seed-order.mjs', path: path.join(flowsPath, 'seed-order.mjs'), about: 'makes one paid order' },
+  ],
+});
+
+test('listFlows: lists .mjs files and symlinks to files, sorted, with the first comment line; skips other files, folders and broken links', () => {
+  writeFlows();
+  assert.deepEqual(listFlows('shop-flows'), expectedFlows());
+});
+
+test('resolve prints the flow library under "flows"', needsAjv, () => {
+  writeProfile('shop-flows', { app: { url: 'http://localhost:5173' } });
+  writeFlows();
+  const r = runProfile(['resolve'], { QA_PROJECT: 'shop-flows' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).flows, expectedFlows());
+});
+
+// lib.mjs loads the profile and Playwright when imported, so this case needs the skill's packages.
+const hasPlaywright = (() => { try { return Boolean(skillRequire.resolve('playwright-core')); } catch { return false; } })();
+const needsPackages = { skip: !(hasAjv && hasPlaywright) && 'the skill\'s packages are not installed' };
+
+test('lib.mjs still exports the log helpers that run scripts import', needsPackages, () => {
+  writeProfile('shop-lib', { app: { url: 'http://localhost:5173' } });
+  const lib = path.join(SKILL, 'scripts', 'lib.mjs');
+  const code = `const m = await import(${JSON.stringify(pathToFileURL(lib).href)});` +
+    `console.log(JSON.stringify(['collectLog','newLog','markStep','settleLog','summarizeLog','logLine'].map((k) => typeof m[k])));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8', cwd: store, env: { ...process.env, QA_HOME: store, QA_PROJECT: 'shop-lib', QA_DIR: path.join(store, 'qa-dir') },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), Array(6).fill('function'));
+});
+
+// A real Chromium run: needs the skill's packages and the Chromium of playwright-core.
+// (headless runs use the headless shell, not executablePath(): start it once to know)
+const hasChromium = hasPlaywright && await skillRequire('playwright-core').chromium.launch()
+  .then((b) => b.close().then(() => true), () => false);
+const needsChromium = { skip: !(hasAjv && hasChromium) && 'the skill\'s packages or Chromium are not installed' };
+
+test('launch({ signIn: false }) opens a signed-out page, and close() saves its log and keeps the saved session', needsChromium, async () => {
+  // a made-up app: the login page writes one console error and asks for a missing file (404)
+  const server = http.createServer((req, res) => {
+    if (req.url === '/missing') { res.writeHead(404); return res.end('no'); }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><title>Sign in</title><h1>Sign in</h1>' +
+      '<script>console.error("boom"); fetch("/missing");</script>');
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    writeProfile('shop-signed-out', { app: { url } });
+    const qaDir = path.join(store, 'qa-signed-out');
+    mkdirSync(qaDir, { recursive: true });
+    const saved = '{"cookies":[{"name":"kept"}],"origins":[]}';
+    writeFileSync(path.join(qaDir, 'session-state.json'), saved);
+    const flow = path.join(store, 'signed-out-flow.mjs');
+    writeFileSync(flow, `import { launch } from ${JSON.stringify(pathToFileURL(path.join(SKILL, 'scripts', 'lib.mjs')).href)};\n` +
+      'const { page, close } = await launch({ path: "/login", signIn: false });\n' +
+      'await page.waitForLoadState("networkidle");\n' +
+      'console.log(JSON.stringify({ path: new URL(page.url()).pathname, h1: await page.locator("h1").innerText() }));\n' +
+      'await close();\n');
+    const child = spawn(process.execPath, [flow], {
+      cwd: store, env: { ...process.env, QA_HOME: store, QA_PROJECT: 'shop-signed-out', QA_DIR: qaDir },
+    });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((ok) => child.on('close', ok));
+    assert.equal(code, 0, err);
+    assert.deepEqual(JSON.parse(out), { path: '/login', h1: 'Sign in' }, 'no sign-in redirect');
+    // Chromium adds a "Failed to load resource" console error for the 404
+    assert.match(err, /log: [1-9]\d* console errors?, .*1 HTTP ≥ 400 \(1 × 404;.*→ /, err);
+    const logs = readdirSync(qaDir).filter((f) => /^log-signed-out-flow-.*\.json$/.test(f));
+    assert.equal(logs.length, 1, readdirSync(qaDir).join(', '));
+    assert.equal(readFileSync(path.join(qaDir, 'session-state.json'), 'utf8'), saved, 'the saved session stays');
+  } finally {
+    server.close();
+  }
+});
+
+test('cleanup.mjs removes every untracked vite.qa.config.* (also vite.qa.config.build.mts) and the .vite-qa-* caches', () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'qa-cleanup-test-'));
+  try {
+    const git = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+    git('init', '-q');
+    for (const f of ['vite.qa.config.ts', 'vite.qa.config.build.mts', 'vite.qa.config.tracked.ts', 'vite.config.ts'])
+      writeFileSync(path.join(repo, f), 'export default {}\n');
+    git('add', 'vite.qa.config.tracked.ts', 'vite.config.ts');
+    git('-c', 'user.email=ana@example.test', '-c', 'user.name=Ana Example', 'commit', '-qm', 'init');
+    mkdirSync(path.join(repo, 'node_modules', '.vite-qa-3061'), { recursive: true });
+    const r = spawnSync(process.execPath, [path.join(SKILL, 'scripts', 'cleanup.mjs'), repo], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).removed.sort(),
+      ['node_modules/.vite-qa-3061', 'vite.qa.config.build.mts', 'vite.qa.config.ts']);
+    assert.ok(!existsSync(path.join(repo, 'vite.qa.config.build.mts')));
+    assert.ok(existsSync(path.join(repo, 'vite.qa.config.tracked.ts')), 'a tracked file stays');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 test('the skill docs name no real project profile: every projects/<name>/ path is the <project> placeholder', () => {
