@@ -122,7 +122,7 @@ Record each resolved file in one line (what each side changed and how you combin
 
 ### Rebuild the decision sheet after a merge with conflicts
 
-The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes a question ("choice nobody planned"). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
+The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes an item of the sheet; the policy table gives it its kind (`choice nobody planned`, or `no rule` when the side does not match the plan). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments: `--base <base>`, `--plan .plans/done/<plan-file>` (when the branch has a plan), `--report <path>` (unattended), the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Without the plan and the report, the sheet cannot see what the plan answers. Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
 @@END@@
 
 ## Step 3 — Checks
@@ -178,13 +178,15 @@ For each ticket on the plan's **Tickets** line (skip this step when the plan has
 
 @@IF HAS_BROWSER_TEST@@
    When the plan has a **Browser test** section that is not `None`, add the before/after pictures of the browser test to the same comment, the way the `browser-usability-test` skill posts pictures on a ticket (its section "Upload evidence to GitHub"): copy the pictures next to `body.md` as `1-before.png`, `1-after.png`, and so on, and add for each pair a `**Before:** <what the user sees>` line with `![Before: <what the picture shows>](./1-before.png)`, then the same for After. Unattended: post them without asking.
+
+   Use the pairs that the browser test took (`/skill-3-test` Step 2.5 takes one `changeShot` pair, old code and new code, for each view the plan changes); take no new picture here. A row that no pair shows (for example an API field, or a view the test did not take) gets no pair: its "How it was checked" cell names the test.
 @@END@@
 2. Post it: `gh issue comment <n> --body-file <abs path to body.md>`, with one `--attach <abs path>` for each picture (gh uploads it and rewrites its `./` reference).
 3. Read it back: `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`. Note the comment link.
 @@IF HAS_BROWSER_TEST@@
    With pictures: the body has one `https://github.com/user-attachments/` link per picture and no `./` left, and each link loads (`curl -s -o /dev/null -w %{http_code} <url>` prints 200 or 302).
 @@END@@
-4. Keep, for each ticket, the comment link and each picture line exactly as the comment has it (the `**Before:**` / `**After:**` caption line and the `![…](https://github.com/user-attachments/...)` image line). Step 5 copies them into the PR body.
+4. Keep, for each ticket, the comment link and the result of each **Done when** row. Step 5 links the comment in the PR body; it copies no picture.
 
 @@END@@
 ## Step 5 — PR body
@@ -194,11 +196,11 @@ Write the body with the Write tool. Unattended: to `<report dir>/<slug>-pr-body.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 
-The decision sheet is usually built before Step 4 posted the pictures. When its "Browser test" line does not match the evidence of Step 4, build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one.
+The decision sheet is usually built before Step 4 posted the pictures. When its "Browser test" line does not match the evidence of Step 4, build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments of Step 2 (`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`), and copy the Codex line and the Codex questions from the old sheet into the new one.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 
-When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one.
+When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments of Step 2 (`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`), and copy the Codex line and the Codex questions from the old sheet into the new one.
 @@END@@
 @@END@@
 @@END@@
@@ -207,68 +209,128 @@ Sections:
 
 ```markdown
 ## Summary
-<2–4 sentences: what changed and why, in plain words>
+@@IF MOD_CHANGELOG@@
+<!-- changelog-entry: changelog.d/<file> -->
+@@IF CHANGELOG_SUMMARY@@
+<the `summary` text of the entry that the branch adds (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`), copied as it is>
 
-## Plan
-`.plans/done/<plan-file>` (or `.plans/<plan-file>` when it is not moved yet)
-
-## Changes
-<one line per commit: `<hash> <subject>`, from `git log --oneline origin/<base>..HEAD`>
-
-## Verification
-| Check | Result |
-| --- | --- |
-| <command> | <pass / fail / not available yet, with the counts> |
-
-## Code review
-<findings fixed and findings deferred, from the report; "none" if none>
-@@IF MOD_TEST_REVIEW@@
-
-## Test review
-<the `## Summary for the PR` section of the /test-review report, as it is; "not run" if it did not run>
 @@END@@
-@@IF MOD_DECISION_SHEET@@
+**Developer note:** <the `internal` text of the entry, copied as it is>
 
-<the decision sheet: paste `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive) as it is, with its `<!-- decision-sheet:start v1 -->` and `<!-- decision-sheet:end -->` markers. Leave it out when no sheet was made.>
+**Customer note (<locale>):** <the `customer` text of that locale, copied as it is; once for each locale of the entry; leave it out when the entry has no `customer` key>
+
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
+<Never write a summary text of your own here. A branch that adds two entries: copy each, in file name order, and add an `open` line under Findings. With no entry (Step 3.5 decided that no entry is necessary): the line `No changelog entry: <the reason of Step 3.5>`, then at most 2 sentences in plain words, in place of the entry.>
 @@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+<Never write a summary text of your own here. A branch that adds two entries: copy each, in file name order, and add an `open` line under Findings. With no entry (Step 3.5 decided that no entry is necessary): the line `Changelog: none — <the reason of Step 3.5>` (the line the changelog gate reads; Step 6), then at most 2 sentences in plain words, in place of the entry.>
+@@END@@
+@@END@@
+@@IFNOT MOD_CHANGELOG@@
+<at most 2 sentences: what changed for the user, in plain words>
+@@END@@
+
+## Screens
 @@IF HAS_BROWSER_TEST@@
-
-## Browser test
-Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
 @@IF HAS_TICKETS@@
 <rounds; findings: <n> fixed, <n> open; "<k> of <n> tickets have pictures">
+Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
 
-### #<ticket>
-Evidence: <the comment link from Step 4>
+### <k>. <the Done when line, word for word> (#<ticket>)
+Result: <Met / Partly / Not met>, <how it was checked, from the Step 4 table>. Evidence: <the comment link from Step 4>
 
-**Before:** <the caption line, copied from the comment>
-![Before: <what the picture shows>](<the same https://github.com/user-attachments/... URL>)
-
-**After:** <the caption line, copied from the comment>
-![After: <what the picture shows>](<the same https://github.com/user-attachments/... URL>)
-
-<one `### #<n>` block for each ticket of the plan, with every picture of its comment. Copy the image lines; never upload a picture again. "None — <reason>" when the plan's Browser test section is `None`.>
+<one `### <k>.` block for each row of the plan's **Done when** table, in its order. The PR body shows no picture: the before/after pictures are on the ticket comment that the Evidence link opens, and on the report page. Never copy an image line into the PR body, and never upload a picture again. A plan without a **Tickets** line: only the rounds line and the report page line. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
 @@END@@
 @@IFNOT HAS_TICKETS@@
-<rounds; findings: <n> fixed, <n> open. "None — <reason>" when the plan's Browser test section is `None`.>
+Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
+<rounds; findings: <n> fixed, <n> open>
+<The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
 @@END@@
+@@END@@
+@@IFNOT HAS_BROWSER_TEST@@
+None: this project has no browser test
 @@END@@
 
-## Merge conflicts resolved
-<the Step 2 list, one line per file; leave the section out when there were none>
+@@IF MOD_DECISION_SHEET@@
+<!-- decision-sheet:start v1 -->
+## Needs you
+<the Status line and the items of the sheet's Needs you section, as the sheet writes them>
+<!-- decision-sheet:end -->
+
+<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its items with their indented question lines, and its "Tick a box" line. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+## Needs you
+<one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or `None`>
+@@END@@
+
+## Findings
+<one line per finding of the review loop, the Codex review and the browser test: `- F<n> fixed in <short sha>: <gist> (<file:line>)` or `- F<n> open: <gist>. Why: <reason>`. A browser-test finding keeps the number of its report page, as `B<n>`, so a later rewrite can match it. Then one line per test-review gap that a person must know (a `POSSIBLE PRODUCTION BUG`, a behavior with no test): `- Test gap: <behavior>. <why it matters>`. Known limits, backend follow-ups and the report's `D<n>` defects of another repo that have no ticket yet are `open` lines. `None` when there is none.>
+
+## Architecture
+<a short tree from `git diff --name-status origin/<base>...HEAD`, grouped by folder, each file with `(new)`, `(changed)`, `(deleted)` or `(renamed from <old>)`. Leave out the plan file (also its move to `.plans/done/`) and the changelog entry. At most 30 lines: with more files, one line per folder with its counts (`src/invoices/ (3 new, 5 changed)`). Then one line each, only when there is one: new or changed endpoints, new or changed env values (the keys the diff adds to an env example or a config file), breaking changes (the plan's **Breaking changes** section).>
 @@IF HAS_CONTRACTS@@
-
-## API contract notes
-<only when the branch changes @@CONTRACT_SOURCE@@ (`git diff --stat origin/<base>...HEAD -- @@CONTRACT_SOURCE@@`): one line per added or changed endpoint, field, status code or error code, with "breaking" or "not breaking", and who consumes it. Leave the section out when the contract did not change.>
+<only when the branch changes @@CONTRACT_SOURCE@@ (`git diff --stat origin/<base>...HEAD -- @@CONTRACT_SOURCE@@`): one line per added or changed endpoint, field, status code or error code, with "breaking" or "not breaking", and who consumes it>
 @@END@@
 
-## Open points
-<questions, known limits, backend follow-ups and findings left open; "none" if none>
+## After merge
+<one line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add); never a checkbox. `None` when there is none.>
 @@IF HAS_TICKETS@@
 
 <one line per ticket of the plan: `To be closed after staging QA: #<n>` when every "Done when" line of the ticket is met, else `Refs #<n>`. A "Done when" line that needs work in another repo (for example a backend PR) is met only when that PR is merged into its base branch: name the PR. An open PR in another repo makes the ticket `Refs #<n>`. Under each `Refs #<n>` line write `Done: <the met lines>. Open: <the lines still open, and the PR or ticket that carries each one>`. Never write a GitHub closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) directly before `#<n>`: the PR base is the default branch, so GitHub would close the ticket at the merge, before QA checks it on staging. GitHub reads `To be closed #<n>` as "closed #<n>"; `To be closed after staging QA: #<n>` does not close it.>
 @@END@@
+
+Checks: all passed
+<The line above is one of `Checks: all passed`, `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A failure is never only inside the block below.>
+
+<details>
+<summary>Checks and details</summary>
+
+### Plan
+`.plans/done/<plan-file>` (or `.plans/<plan-file>` when it is not moved yet)
+
+### Changes
+<one line per commit: `<hash> <subject>`, from `git log --oneline origin/<base>..HEAD`>
+
+### Verification
+| Check | Result |
+| --- | --- |
+| <command> | <pass / fail / not available yet, with the counts> |
+
+### Code review
+<the review rounds, the findings fixed and the findings deferred, from the report; "none" if none>
+@@IF MOD_TEST_REVIEW@@
+
+### Test review
+<the `## Summary for the PR` section of the /test-review report, as it is; "not run" if it did not run>
+@@END@@
+
+### Merge conflicts resolved
+<the Step 2 list, one line per file; leave the section out when there were none>
+@@IF HAS_TICKETS@@
+
+### Done when
+<one line per row of the plan's **Done when** table: `<k>. <line> (#<ticket>): <Met / Partly / Not met>, <how it was checked>. Evidence: <comment link>`. Write this section only when `## Screens` has no `### <k>.` block (no browser test in the project, or the plan's Browser test section is `None`); leave it out when `## Screens` has the blocks.>
+@@END@@
+@@IF MOD_DECISION_SHEET@@
+
+<!-- decision-sheet:start v1 part=2 -->
+<the sheet's other sections, as the sheet writes them: `## Decided by policy` with its `Decided in the plan:` items and its "Untick a line" line, then `## Checked by machines`. Leave out part 2 and its markers when no sheet was made.>
+<!-- decision-sheet:end -->
+@@END@@
+
+</details>
 ```
+
+Keep the blank line after `<summary>` and before `</details>`: GitHub renders Markdown inside the block only then.
+@@IF MOD_CHANGELOG@@
+
+The entry is the one source. Each skill that writes this body again (`/pr-feedback`, the finish step) copies the entry again, so an edit of the entry shows here.
+@@END@@
+@@IF MOD_DECISION_SHEET@@
+
+The sheet file stays one block (`/decision-sheet` writes it). This step splits it: part 1 is its `## Needs you` section, part 2 is the rest (`## Decided by policy`, `## Checked by machines`). The numbers of the boxes stay as the sheet wrote them. Never move a box from one part to the other: the "Decision Sheet" check reads both parts. When the owner unticked a `## Decided by policy` box, part 1 says so under its `Status:` line, so the visible part shows why the check is red: one line `Unticked by you: <n>. <the text of the box before "Rule:"> (in Checks and details)` per unticked box. Never start that line with `- [`.
+@@END@@
 @@IF HAS_BROWSER_TEST@@
 
 ## Step 5.5 — Browser-test gate
@@ -280,17 +342,17 @@ Run it when the plan has a **Browser test** section that is not `None — <reaso
 | --- | --- |
 | a | The browser test ran on this branch: the pipeline report or the `/skill-3-test` output has its rounds and a report page link. |
 | b | Each ticket on the plan's **Tickets** line has an evidence comment (read back in Step 4) with at least one Before and one After picture, and each picture link loads. |
-| c | The PR body's **Browser test** section has a `### #<n>` block for each ticket, with its comment link and the same picture lines as its comment. |
-| d | The PR body links the report page of the browser test. |
+| c | The PR body's `## Screens` section has a `### <k>.` block for each row of the plan's **Done when** table, with its result and its ticket's comment link, and the section has no image line (`![`). |
+| d | `## Screens` links the report page of the browser test, in its `Report page:` line under the rounds line. |
 
-A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and the Browser test section says so.
+A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and `## Screens` says so.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 
 | # | Pass when |
 | --- | --- |
 | a | The browser test ran on this branch, with a report page: the pipeline report or the `/skill-3-test` output has its rounds and the report page link. |
-| b | The PR body's **Browser test** section links that report page. |
+| b | The PR body's `## Screens` section links that report page. |
 @@END@@
 
 "Skipped" is never a pass. A browser test that did not run fails the gate.
@@ -312,7 +374,7 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 3. If Step 3.5 decided that no entry is necessary: `gh pr edit <number> --add-label no-changelog`.
 @@END@@
 @@IF CHANGELOG_NO_ENTRY_BODY@@
-3. If Step 3.5 decided that no entry is necessary: the body file has the line `Changelog: none — <reason>` before item 2 sends it.
+3. If Step 3.5 decided that no entry is necessary: the body file has the line `Changelog: none — <reason>` under `## Summary` (Step 5) before item 2 sends it.
 @@END@@
 @@END@@
 4. Unattended: set the report status `PR OPEN — <url>` and add a line `PR: <url>` below it.
@@ -320,20 +382,22 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 
 ## Step 6.5 — Board status
 
+Step 6.5 does not edit the PR body: it runs after the PR opened, and a body rewrite then can undo a box that the owner ticked in between (`gh pr edit` replaces the whole body).
+
 @@IF HAS_REVIEW_GATE@@
 The board has a staging gate. A ticket moves to "@@BOARD_STATUS@@" only when the work of every "Done when" line is in a PR (this one, or merged PRs in this repo and in other repos). `/staging-review` moves it on to "@@BOARD_REVIEW_STATUS@@" when all its PRs are on the `@@STAGING_BRANCH@@` branch. QA works only on "@@BOARD_REVIEW_STATUS@@".
 
 - `To be closed after staging QA: #<n>` tickets: set the Status to "@@BOARD_STATUS@@".
-- `Refs #<n>` tickets: do not change the Status. A partial PR never moves a ticket to "@@BOARD_STATUS@@" or "@@BOARD_REVIEW_STATUS@@". When the ticket is in "@@BOARD_STATUS@@" or "@@BOARD_REVIEW_STATUS@@" now (an earlier PR moved it), write it under Open points: the owner decides.
+- `Refs #<n>` tickets: do not change the Status. A partial PR never moves a ticket to "@@BOARD_STATUS@@" or "@@BOARD_REVIEW_STATUS@@". When the ticket is in "@@BOARD_STATUS@@" or "@@BOARD_REVIEW_STATUS@@" now (an earlier PR moved it), write it in the report Timeline and in Step 7 (unattended also under Open items of the report): the owner decides.
 - Never set "@@BOARD_REVIEW_STATUS@@" here.
 @@END@@
 @@IFNOT HAS_REVIEW_GATE@@
 For every ticket of the PR body (both the `To be closed after staging QA: #<n>` and the `Refs #<n>` lines): set its Status to "@@BOARD_STATUS@@" on project @@BOARD_NUMBER@@ of `@@BOARD_OWNER@@`. The ticket stays open and "@@BOARD_STATUS@@" until QA checks it on staging and closes it.
 @@END@@
 
-1. `gh project field-list @@BOARD_NUMBER@@ --owner @@BOARD_OWNER@@ --format json`: find the id of the Status field and of its "@@BOARD_STATUS@@" option. Never hard-code these ids. No "@@BOARD_STATUS@@" option → do not change any Status; write it under Open points (the owner adds the column in the board UI).
+1. `gh project field-list @@BOARD_NUMBER@@ --owner @@BOARD_OWNER@@ --format json`: find the id of the Status field and of its "@@BOARD_STATUS@@" option. Never hard-code these ids. No "@@BOARD_STATUS@@" option → do not change any Status; write it in the report Timeline and in Step 7 (unattended also under Open items of the report; the owner adds the column in the board UI).
 2. `gh project view @@BOARD_NUMBER@@ --owner @@BOARD_OWNER@@ --format json`: take the project id and `items.totalCount`.
-3. `gh project item-list @@BOARD_NUMBER@@ --owner @@BOARD_OWNER@@ --format json --limit 5000`. Count the items read: when the count is lower than `items.totalCount`, raise `--limit` above `items.totalCount` and read again. Never look for a ticket in a partial list. Then find the item of each ticket. No item → write it under Open points; do not add it.
+3. `gh project item-list @@BOARD_NUMBER@@ --owner @@BOARD_OWNER@@ --format json --limit 5000`. Count the items read: when the count is lower than `items.totalCount`, raise `--limit` above `items.totalCount` and read again. Never look for a ticket in a partial list. Then find the item of each ticket. No item → write it in the report Timeline and in Step 7 (unattended also under Open items of the report); do not add it.
 4. For each ticket that gets the Status: `gh issue view <n> --json state`. When the state is `CLOSED` (for example an earlier PR closed it), reopen it: `gh issue reopen <n> --comment "Reopened: the work is in <PR url> and this ticket stays open until QA checks it on staging. Close it after the staging check."`. Unattended runs do this without asking. Write each reopened ticket in the report Timeline and in Step 7.
 5. `gh project item-edit --id <item id> --project-id <project id> --field-id <field id> --single-select-option-id <option id>`.
 6. Read it back with the item list (the same full read as item 3). A failure here does not stop the ship: write it in the report Timeline.
@@ -345,10 +409,10 @@ For every ticket of the PR body (both the `To be closed after staging QA: #<n>` 
 2. The files left unstaged on purpose, each with the reason, or "none".
 3. The resolved merge conflicts (the Step 2 list), or the stop case or failed gate that stopped the run, if any.
 @@IF HAS_BOARD@@
-   The tickets that Step 6.5 reopened, if any.
+   The tickets that Step 6.5 reopened, and each board note of Step 6.5 (a `Refs #<n>` ticket that an earlier PR moved, a missing Status option, a ticket with no board item), if any.
 @@END@@
 4. The last line is the PR link: `PR: <url>`.
 
 ## After the ship
 
-The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. Never answer with `git add` or `git commit` commands for the owner to run.
+The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. End each such turn with the closing steps of that rule. Never answer with `git add` or `git commit` commands for the owner to run.

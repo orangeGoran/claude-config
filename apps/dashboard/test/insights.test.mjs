@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
-  isParentPlan, planCounts, insightsRuns,
+  isParentPlan, planCounts, planStamps, insightsRuns,
 } from '../insights.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'insights.mjs');
@@ -763,6 +763,20 @@ test('planCounts: open, parent and done plan files; missing folders give 0', () 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('planStamps: the time stamps of the open and done plan file names, oldest first; a name with no stamp is left out', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'insights-stamps-'));
+  try {
+    const plansDir = path.join(dir, '.plans'), doneDir = path.join(plansDir, 'done');
+    mkdirSync(doneDir, { recursive: true });
+    writeFileSync(path.join(plansDir, '20261130-135209-demo-gate.md'), '# Plan\n');
+    writeFileSync(path.join(plansDir, 'notes.md'), '# Notes\n');
+    writeFileSync(path.join(plansDir, '20261130-135209-demo.txt'), 'not a plan');
+    writeFileSync(path.join(doneDir, '20261101-080000-demo-old.md'), '# Plan\n');
+    assert.deepEqual(planStamps({ plansDir, doneDir }), ['20261101-080000', '20261130-135209']);
+    assert.deepEqual(planStamps({ plansDir: path.join(dir, 'gone'), doneDir: null }), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('planCounts: a file is read again only when its size or change time changed; a removed file leaves the cache', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'insights-counts-cache-'));
   try {
@@ -801,10 +815,12 @@ test('insightsRuns: v 1 lines only, the page fields only, newest first by launch
   ]);
   const runs = insightsRuns(ledger);
   assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a']);
-  for (const r of runs) for (const k of ['src', 'tokens', 'status', 'costSource', 'v']) assert.equal(k in r, false, k + ' is left out');
+  for (const r of runs) for (const k of ['src', 'status', 'costSource', 'v']) assert.equal(k in r, false, k + ' is left out');
+  assert.deepEqual(runs[1].tokens, { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 }, 'the tokens go to the page ($ / Tokens switch)');
+  assert.equal(runs[0].tokens, null);
   assert.deepEqual(runs[0].phases, {});
   assert.equal(runs[0].launched, null);
   assert.deepEqual(runs[1].pr, { number: 7, url: 'https://github.test/o/r/pull/7' });
   assert.equal(runs[1].cost, 3.75);
-  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project', 'results', 'slug']);
+  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project', 'results', 'slug', 'tokens']);
 });

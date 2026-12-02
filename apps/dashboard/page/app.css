@@ -263,6 +263,9 @@
   section { flex:1; overflow-y:auto; padding:22px 30px 60px; }
   .crumb { font-size:calc(12px * var(--fs)); color:var(--dim); margin-bottom:4px; }
   h2.fname { margin:0; font:600 calc(17px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
+  #detail h2.fname { cursor:pointer; position:relative; } #detail h2.fname:hover { text-decoration:underline dotted; }
+  #detail h2.fname[data-tip]::after { content:attr(data-tip); position:absolute; left:0; bottom:100%; margin-bottom:2px; padding:2px 7px; border-radius:5px; background:var(--fg, #222); color:var(--bg, #fff); font:500 11px/1.4 system-ui,sans-serif; white-space:nowrap; pointer-events:none; }
+  .srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .subtitle { color:var(--dim); margin:4px 0 0; }
   .badges { display:flex; gap:6px; margin:12px 0; flex-wrap:wrap; }
   .summary { padding:10px 13px; background:var(--card); border:1px solid var(--line);
@@ -408,6 +411,9 @@
   .pcard input[type=text] { width:100%; background:var(--input); border:1px solid var(--line);
              border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard-head input[type=text] { width:auto; }
+  /* the launch queue's "Runs at the same time" field: styled as the text fields, as wide as its number */
+  .pcard input[type=number] { width:6em; background:var(--input); border:1px solid var(--line);
+             border-radius:8px; padding:7px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); }
   .pcard input.mono { font:calc(12px * var(--fs))/1.4 ui-monospace,monospace; }
   .pcard .plook { display:flex; align-items:center; gap:8px; }
   .pcard .plook input[type=color] { width:34px; height:30px; padding:2px; border:1px solid var(--line);
@@ -712,7 +718,21 @@
   .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
   .chead .cicon { padding:4px 6px; line-height:0; }
   .chead .cicon svg { display:block; }
-  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* the session text wraps to a second line: no part of it is cut off */
+  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+  .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .cbase[hidden] { display:none; }
+  /* the status line under the header: is the branch up to date with its base? */
+  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); flex-shrink:0;
+            font-size:calc(12.5px * var(--fs)); }
+  .csyncl[hidden] { display:none; }
+  .csyncl .ic { font-weight:700; flex-shrink:0; }
+  .csyncl .tx { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .csyncl button { padding:3px 9px; font:calc(12px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .csyncl button[hidden] { display:none; }
+  .csyncl.bad { background:color-mix(in srgb, var(--bad) 12%, transparent); } .csyncl.bad .ic { color:var(--bad); }
+  .csyncl.warn { background:color-mix(in srgb, var(--warn) 12%, transparent); } .csyncl.warn .ic { color:var(--warn); }
+  .csyncl.live .ic { color:var(--run); }
   .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }
   .ctab { font:calc(11.5px * var(--fs)) ui-monospace,monospace; padding:3px 10px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0;
@@ -775,16 +795,22 @@
   .cwait pre { font:calc(11.5px * var(--fs)) ui-monospace,monospace; background:var(--codebg); border-radius:6px; padding:6px 8px; margin:0; max-height:200px; overflow:auto; }
   .cplan { max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
   .cbox { position:relative; border-top:1px solid var(--line); padding:8px 10px 10px; flex-shrink:0; }
-  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  .cinw { position:relative; }
+  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 46px 8px 10px; font:inherit; display:block; }
+  /* the one button inside the box: send, queue, or stop while the agent works and the box is empty */
+  .csend { position:absolute; right:8px; bottom:8px; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center;
+           background:var(--accent); border:1px solid var(--accent); color:var(--accentfg); cursor:pointer; }
+  .csend:disabled { opacity:.35; cursor:default; }
+  .csend.stop { background:var(--fg); border-color:var(--fg); color:var(--panel); }
+  .csend svg { display:block; }
   .crow { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:calc(12.5px * var(--fs)); flex-wrap:wrap; }
-  .crow select { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:3px 6px; max-width:48%; }
+  /* the mode and model menus as small text menus: no box until hover or focus */
+  .crow select { background:transparent; color:var(--fg); border:1px solid transparent; border-radius:7px; padding:3px 4px; max-width:48%; cursor:pointer; }
+  .crow select:hover, .crow select:focus-visible { border-color:var(--line); background:var(--input); }
   .cctx { display:inline-flex; align-items:center; gap:5px; color:var(--dim); white-space:nowrap; }
   .cctx[hidden] { display:none; }
   .cidle { color:var(--dim); white-space:nowrap; } .cidle[hidden] { display:none; } .cidle.warn { color:var(--warn); }
-  .cctxbar { width:44px; height:5px; border-radius:3px; background:var(--line); overflow:hidden; }
-  .cctxbar i { display:block; height:100%; background:var(--run); }
-  .cctx.warn .cctxbar i { background:var(--warn); } .cctx.warn { color:var(--warn); }
-  .cctx.bad .cctxbar i { background:var(--bad); } .cctx.bad { color:var(--bad); }
+  .cctx.warn { color:var(--warn); } .cctx.bad { color:var(--bad); }
   .cchip { display:inline-flex; align-items:center; gap:4px; font:calc(11.5px * var(--fs)) ui-monospace,monospace; border:1px solid var(--line);
            border-radius:6px; padding:1px 6px; margin:0 4px 4px 0; background:var(--card); white-space:normal; }
   .cchip.csel { display:flex; margin:0 0 6px; } .cchip.csel b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
@@ -827,6 +853,9 @@
   button.loading { cursor:progress; opacity:.8; }
   button.loading::after { content:''; display:inline-block; width:.8em; height:.8em; margin-left:6px; vertical-align:-1px;
     border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:btnspin .7s linear infinite; }
+  button.loading.iconload { position:relative; }
+  button.loading.iconload > svg { visibility:hidden; }
+  button.loading.iconload::after { position:absolute; inset:0; margin:auto; }
   @keyframes btnspin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button.loading::after { animation-duration:2s; } }
   .prsum { margin:0 0 14px; max-width:calc(1000px * var(--fs)); }
@@ -953,10 +982,12 @@
   .jumpbtn[hidden] { display:none; }
   /* your last message, pinned over the top of the chat log once it scrolled out of view (pinLastAsk in app.js) */
   .pinwrap { position:relative; height:0; flex-shrink:0; z-index:3; }
-  .pinask { position:absolute; top:0; left:0; right:0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  /* the clamp sits on the inner span: WebKit ignores -webkit-line-clamp on a button; max-height is the backstop */
+  .pinask { position:absolute; top:0; left:0; right:0; display:block; max-height:calc(2.9em + 13px);
             overflow:hidden; text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.45; border-radius:0;
             padding:6px 12px; border:0; border-bottom:1px solid var(--line); font-size:calc(12.5px * var(--fs)); color:var(--fg);
             background:color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow:0 4px 12px rgba(0,0,0,.25); cursor:pointer; }
+  .pinask > span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .pinask:hover { color:var(--accent); }
   .pinask[hidden] { display:none; }
 
@@ -1011,6 +1042,28 @@
   /* the period button and its popover (#insperpop): presets on the left, a one-month range calendar on the right */
   .insperbtn { display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:8px; font-size:calc(12.5px * var(--fs)); }
   .insperbtn b { font-weight:600; }
+  /* the ‹ period › control: one bordered group, the parts split by thin lines */
+  .insper-g { display:inline-flex; align-items:stretch; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insper-g:hover { border-color:var(--accent); }
+  .insper-g > button { border:0; border-radius:0; background:none; }
+  /* a fixed width, so the ‹ › arrows do not move when the period changes; the text is centred, the ▾ sits at the right edge */
+  .insper-g > .insperbtn { width:calc(250px * var(--fs)); justify-content:center; white-space:nowrap; overflow:hidden; }
+  .insper-g > .insperbtn > :last-child { margin-left:auto; }
+  .insper-g > .insperbtn > :first-child { margin-left:auto; }
+  .insper-g > button:hover:not(:disabled) { background:var(--sel); }
+  .insarrow { padding:0 10px; color:var(--dim); font-size:calc(15px * var(--fs)); line-height:1; }
+  .insarrow:first-child { border-right:1px solid var(--line); }
+  .insarrow:last-child { border-left:1px solid var(--line); }
+  .insarrow:hover:not(:disabled) { color:var(--fg); }
+  .insarrow:disabled { opacity:.35; cursor:default; }
+  .insper-g > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  /* the $ / Tokens switch: the same joined look as the period control */
+  .insmet { display:inline-flex; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insmet > button { border:0; border-radius:0; background:none; padding:4px 12px; color:var(--dim); font-size:calc(12.5px * var(--fs)); }
+  .insmet > button + button { border-left:1px solid var(--line); }
+  .insmet > button:hover { color:var(--fg); background:var(--sel); }
+  .insmet > button.on { color:var(--fg); background:var(--sel); font-weight:600; }
+  .insmet > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .insperpop { position:fixed; inset:auto; margin:0; padding:0; background:var(--panel); color:var(--fg); border:1px solid var(--line);
                border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.35); font-size:calc(13px * var(--fs)); }
   .insperpop:popover-open { display:flex; }
@@ -1067,6 +1120,15 @@
   .instable th:first-child, .instable td:first-child { text-align:left; }
   .instable th { color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); }
   .instable td.bad { color:var(--bad); }
+  /* the PR flow panel: the outcome bar (merged / open / closed), its key, and the merge-rate bar of the Projects table */
+  .insout { display:flex; height:12px; border-radius:6px; overflow:hidden; gap:2px; background:var(--sel); }
+  .insout i { display:block; min-width:3px; }
+  .inskey { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(11.5px * var(--fs)); margin:6px 0 10px; }
+  .inskey i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; vertical-align:baseline; }
+  .inskey b { color:var(--fg); font-variant-numeric:tabular-nums; }
+  .insflow { margin-top:4px; }
+  .insrate { display:inline-block; width:48px; height:6px; border-radius:3px; background:var(--sel); overflow:hidden; margin-right:6px; vertical-align:middle; }
+  .insrate i { display:block; height:100%; background:var(--merge); }
   .insfunnel { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
   .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
   .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
@@ -1174,6 +1236,26 @@
   .grpf-name input { font:inherit; padding:6px 9px; }
   .grpf-pick { display:flex; align-items:center; gap:8px; padding:4px 0; font-family:ui-monospace, Menlo, monospace; font-weight:600; }
   .grpf-acts { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+  /* the ⌘N new-session sheet (#newdlg), built like #grpdlg */
+  #newdlg { width:min(560px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:12px; }
+  #newdlg::backdrop { background:rgba(5,7,12,.5); }
+  .newform h3 { margin:0 0 10px; }
+  .newchoices { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .newchoices button { flex:1 1 140px; padding:7px 10px; border-radius:8px; }
+  .newchoices button[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
+  .newf-proj { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-bottom:8px; }
+  .newf-proj select { font:inherit; padding:5px 8px; }
+  .newform textarea { box-sizing:border-box; width:100%; min-height:96px; font:inherit; padding:8px 10px; resize:vertical; }
+  .newf-acts { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .newf-acts .hint { margin:0 auto 0 0; }
+  .newready { display:flex; flex-direction:column; gap:6px; max-height:50vh; overflow:auto; }
+  .newrow { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; flex-wrap:wrap; }
+  .newrow .nrt { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+  .newrow .bad { flex-basis:100%; margin:2px 0 0; }
+  #newerr, .newrow .bad { color:var(--bad); }
+  /* a project chat title is a sentence: it wraps between words (.item .name and h2.fname break inside words, for file names) */
+  .pchatrow .name, h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
@@ -1281,7 +1363,11 @@
   .pali .dim { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .pali .dot { margin-top:0; }
   .pali kbd { margin-left:auto; }
-  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .pali .palk { color:var(--dim); font-size:calc(11px * var(--fs)); min-width:4.6em; flex-shrink:0; }
+  .palsec { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px; padding:8px 12px 4px; background:var(--panel); color:var(--dim); font-size:calc(10.5px * var(--fs)); font-weight:700; text-transform:uppercase; letter-spacing:.06em; border-top:1px solid var(--line); }
+  .palsec:first-child { border-top:0; }
+  .palsec .cnt { font-weight:500; opacity:.8; }
+  #chatsN { margin-left:4px; padding:0 5px; font-size:calc(10px * var(--fs)); }
   .pali.on, .pali:hover { background:var(--sel); }
   .pali.none { cursor:default; color:var(--dim); } .pali.none:hover { background:none; }
   #stabs[hidden], #palette[hidden] { display:none; }

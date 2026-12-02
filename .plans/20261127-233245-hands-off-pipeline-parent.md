@@ -54,7 +54,8 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - Pipeline diet plan 2, `.plans/20261127-230102-cross-repo-defect-tickets.md`: the run opens a ticket in another repo of the 2a group (item 7.5 "Tickets" of `skill-auto-pipeline`), labels `from-pipeline` and `needs-triage`, only in "to PR" mode, the target list from the group (its 5A), never the own repo except for triage. The first target project files backend issues in its own repo with a backend label, so it needs one routing rule more.
 - Orchestrator parent `.plans/20261123-100855-orchestrator-parent.md`, phase 4: the question source, one parent issue with one sub-issue per question, three question kinds (blocking, check after push, for information), the plan section `## Decisions taken for the owner` and its lines in the decision sheet (ticked "Decided in the plan" notes since Q1 of this plan).
 - `.plans/20261125-125414-run-command-allow-rules.md` (written, never launched): allow rules for the repo's own command rows that a run uses (`run: true`), and the launch preflight check.
-- The chain of `Waits for` lines now: 2a (PR #13) → `20261127-230101-contracts-jump-autopilot` (orchestrator phase 5) → `20261127-230102-cross-repo-defect-tickets` (diet 2) → `20261129-172837-conductor-chat-and-events` (orchestrator 3a) → `20261127-230103-template-updates-collector` (fleet 2) → `20261127-230104-plans-mac-native-parts` (Shipyard 2b). Diet 2 and fleet 2 change `render.mjs`, `references/contracts.md` and `test/bootstrap-project.test.mjs`, which every plan below changes too. Shipyard 2b changes `apps/dashboard/server.mjs` and `app.js`, which plan 4 changes.
+- 2a, `20261127-230101-contracts-jump-autopilot`, `20261127-230102-cross-repo-defect-tickets` (diet 2), `20261129-172837-conductor-chat-and-events` (orchestrator 3a) and `20261127-230103-template-updates-collector` (fleet 2) are merged. Shipyard 2b (`20261127-230104-plans-mac-native-parts`) changes `apps/dashboard/server.mjs` and `app.js`, which plans 4 and 6 change too.
+- Owner decision 1A (2026-11-30): plans run in parallel. A `Waits for` line stays only for a real code dependency (the plan builds on code, names, formats or files that the other plan creates). Two plans that only edit the same file run at the same time; the second one to merge fixes the conflict with `/merge-parent` (later plan 4 does it by itself).
 
 ## Decisions taken by the owner (2026-11-27)
 
@@ -114,7 +115,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 
 ### D. Keep the open `auto/*` PRs up to date (started by the watcher)
 
-- A follow-up of the `pr-merged` event in `watchProject()`, not a separate script and not `/loop`. After a PR of project P merges into base B, the watcher finds the other open `auto/*` PRs of P with base B (the PR cache of `refreshPrList()`), and for each one whose run worktree exists, with no live run, no busy chat and room under `WATCH_LIMIT`, starts `auto-pipeline.sh --update <slug>`.
+- A follow-up of the `pr-merged` event in `watchProject()`, not a separate script and not `/loop`. After a PR of project P merges into base B, the watcher finds the other open `auto/*` PRs of P with base B (the PR cache of `refreshPrList()`), and for each one whose run worktree exists, with no live run, no busy chat and an open launch gate (`gateNow()`), starts `auto-pipeline.sh --update <slug>`.
 - `--update` starts a headless session with `/skill-auto-pipeline <slug>.md --report=<report> --stop-after=pr --base=<B> --update`, so `pipelineLive()` sees it with no change. With `--update` the skill follows only part 3 and part 4 of `/skill-6-finish` (merge, version step, checks, rebuilt sheet, push) and sets the status back to the `PR OPEN` status line of the report protocol.
 - The watcher stores the base tip it updated against per slug in `watch.json`, so one merge gives one update per PR. An update that ends in the same `PR OPEN` state gives no notification; a stop state (`BLOCKED: merge conflict in <file>`, `FAILED`) gives one.
 - A version conflict gets the next free version step (`skill-5-ship` Step 2 rule). The base is never pushed, nothing is force-pushed.
@@ -146,7 +147,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `skills/bootstrap-project/templates/modules/decision-sheet/dot-claude/decision-policy.md` (new), `templates/modules/decision-sheet/dot-claude/skills/decision-sheet/SKILL.md`, `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (the Needs decision section points to the policy), `scripts/render.mjs` (the `policy` vars, `checkParams()`), `references/contracts.md` ("bootstrap.json" rows, "Fixed names": the file and the two section names), `references/checklist.md` (the interview rows), `references/bootstrap.example.json`, `test/bootstrap-project.test.mjs`, `changelog.d/<ts>-hands-off-decision-policy.yaml`.
 - **Owner decisions:** the policy table above (2026-11-27). Q1 decides the last table row.
 - **Open decisions:** none (Q1 decided 2026-11-29).
-- **Waits for:** `claude-config plan 20261125-125414-run-command-allow-rules merged` (it runs after fleet 2 and changes `render.mjs`, `contracts.md`, `checklist.md` and the test file, as plan 1 does). It can run at the same time as Shipyard 2b (no shared file except a changelog entry of its own).
+- **Waits for:** nothing (owner decision 1A, 2026-11-30). It shares `render.mjs`, `contracts.md`, `checklist.md` and the test file with `20261125-125414-run-command-allow-rules` but uses nothing that plan adds; both run at the same time, and the second to merge fixes the conflict with `/merge-parent`.
 
 ### 2. The PR body leads with the evidence: `.plans/20261129-085802-pr-body-evidence-first.md`
 
@@ -154,7 +155,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `templates/core/dot-claude/skills/skill-5-ship/SKILL.md`, `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md` (commit mode item 1), `templates/modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md` (it rewrites the body), `test/bootstrap-project.test.mjs`, `changelog.d/20261129-pr-body-evidence-first.yaml`.
 - **Owner decisions:** none beyond the goal.
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan 20261129-085801-hands-off-decision-policy merged` (the section names, and both change `skill-auto-pipeline` and the test file).
+- **Waits for:** `claude-config plan 20261129-085801-hands-off-decision-policy merged` (it uses the sheet section names of plan 1).
 
 ### 3. The finish step: `.plans/20261129-085803-pipeline-finish-step.md`
 
@@ -162,7 +163,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `templates/modules/decision-sheet/dot-claude/skills/skill-6-finish/SKILL.md` (new), `templates/core/dot-claude/skills/skill-auto-pipeline/SKILL.md`, `templates/modules/decision-sheet/dot-claude/skills/decision-sheet/SKILL.md` (the `## Finish` links and line), `templates/core/dot-claude/scripts/auto-pipeline.sh` (`Bash(gh issue edit*)` and `Bash(gh project item-add*)` in the "to PR" overlay), `templates/core/AGENTS.md.tmpl` (Workflow line), `scripts/render.mjs` (the pipeline chain and the module text; the duplicate check uses diet 2's `gh issue list` rule, so no `gh search issues` rule), `scripts/verify.mjs` (the finish commands in the overlay check; `issue-allow` also refuses a shared `gh project item-add` rule), `references/contracts.md` (Fixed names: `skill-6-finish`, the Timeline lines, the marker), `references/checklist.md` (the decision-sheet row), `templates/core/dot-claude/skills/skill-1-plan/SKILL.md` (skip own-repo backend issues), `test/bootstrap-project.test.mjs`, `changelog.d/20261129-pipeline-finish-step.yaml`.
 - **Owner decisions:** the finish step is a new skill; the names of the existing skills stay.
 - **Open decisions:** none of its own; it follows Q1 (2026-11-29).
-- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (it uses the body order, and the three plans change the same files).
+- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (it uses the body order of plan 2 and, through plan 2, the policy names of plan 1).
 
 ### 4. Keep open `auto/*` PRs up to date: `.plans/20261129-085804-keep-auto-prs-updated.md`
 
@@ -170,7 +171,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `apps/dashboard/pr-update.mjs` (new, pure helpers: version step, conflict classifier, format-safe version write, PR picker, worktree verdict), `apps/dashboard/server.mjs` (`resolveProject()` and `cleanEntry()` field, `loadWatch()` `prUpdates`, `updateOnePr()`, `updateQueuedPrs()`, `watchProject()` steps 1, 3b and 7, `refreshWorktrees()` filter), `apps/dashboard/page/app.js` (the Settings checkbox), `apps/dashboard/test/pr-update.test.mjs` (new), `apps/dashboard/test/watcher.test.mjs`, `docs/plans-dashboard.md` (registry row, watcher paragraph, events table), `changelog.d/20261129-keep-auto-prs-updated.yaml`.
 - **Owner decisions:** started by the watcher; never push the base, never force-push; Q2 (a plain script, no LLM) and Q3 (on by default, opt-out), 2026-11-29. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
 - **Open decisions:** none (Q2: a script, Q3: on by default with an opt-out, 2026-11-29).
-- **Waits for:** `claude-config plan 20261129-085803-pipeline-finish-step merged` and `claude-config plan 20261127-230104-plans-mac-native-parts merged` (Shipyard 2b changes `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
+- **Waits for:** nothing (owner decision 1A, 2026-11-30). It shares `server.mjs` and `app.js` with Shipyard 2b and plan 6, and uses nothing that plan 3, Shipyard 2b or plan 6 adds; the second to merge fixes the conflict with `/merge-parent`. After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
 
 ### 5. Close the permission gaps: `.plans/20261129-085805-pipeline-permission-gaps.md`
 
@@ -178,7 +179,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `scripts/render.mjs`, `templates/core/dot-claude/scripts/auto-pipeline.sh` (`local_git_rules()`, `browser_port_rules()`, `deny_args()`, `write_run_settings()`, `--chat-rules`), `scripts/verify.mjs` (one overlay sample), `references/contracts.md`, `references/lessons.md` (one lesson), `apps/dashboard/run-rules.mjs` (new), `apps/dashboard/server.mjs` (`repoAllowRules()`, `chatStart()`, `runLauncher()`), `docs/plans-dashboard.md`, `test/bootstrap-project.test.mjs`, `apps/dashboard/test/run-rules.test.mjs` (new), `apps/dashboard/test/watcher.test.mjs`, `changelog.d/20261129-pipeline-permission-gaps.yaml`.
 - **Owner decisions:** the transcripts stay in the client project; only generic command shapes come into this repo. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan 20261129-085804-keep-auto-prs-updated merged` (so it sees the commands of every new skill, and plan 4 changes `server.mjs` too). `20261125-125414-run-command-allow-rules` goes before plan 1 (proposal below), so its rules are there first. After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
+- **Waits for:** nothing (owner decision 1A, 2026-11-30). It shares `server.mjs`, `render.mjs`, `auto-pipeline.sh` and the tests with plans 3 and 4 and `20261125-125414-run-command-allow-rules`, and uses no code of them; the second to merge fixes the conflict with `/merge-parent`. After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes").
 
 ### 6. The dashboard PR tab leads with the evidence: `.plans/20261129-094556-dashboard-pr-tab-evidence-first.md`
 
@@ -186,7 +187,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `apps/dashboard/pr-images.mjs` (new), `apps/dashboard/server.mjs` (`ghBytes()`, `prHtml()`, `prImage()`, the `/api/pr-image` route), `apps/dashboard/page/app.js` (`inline()`, `prImgSrc()`, `prSections()`, `checksTone()`, `prTaskRender()`, `prBodyHtml()`, `drawPr()`), `apps/dashboard/page/app.css`, `apps/dashboard/test/pr-images.test.mjs` (new), `apps/dashboard/test/pr-image-cases.mjs` (new), `apps/dashboard/test/dashboard.test.mjs`, `docs/plans-dashboard.md`, `changelog.d/20261129-dashboard-pr-tab-evidence-first.yaml`.
 - **Owner decisions:** "6 yes" (2026-11-29): the sections above open, the block folded, the `Checks:` line visible, the pictures inline with a safe allow rule, older bodies still sensible, the per-viewer choice in `localStorage` allowed. The design choices the plan took for the owner are in its `## Decisions taken for the owner`.
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (the body format). Plan 4 waits for this plan (both change `server.mjs` and `app.js`). After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes"); no Shipyard rebuild.
+- **Waits for:** `claude-config plan 20261129-085802-pr-body-evidence-first merged` (the body format). Plan 4 shares `server.mjs` and `app.js` with it and runs at the same time. After the merge, the owner restarts the dashboard (AGENTS.md "Restart after dashboard changes"); no Shipyard rebuild.
 
 ### 7. Global skills: version step and evidence without a question: `.plans/20261130-140001-global-skills-version-and-evidence.md`
 
@@ -202,16 +203,15 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Files:** `templates/core/AGENTS.md.tmpl` (the follow-up rule), `templates/core/dot-claude/scripts/auto-pipeline.sh` (`compact_instructions()`), `templates/core/dot-claude/skills/skill-1-plan/SKILL.md`, `skill-5-ship` ("After the ship"), the after-PR partial, `templates/modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md` (a state check before its push), `test/bootstrap-project.test.mjs`, a `changelog.d/` entry.
 - **Owner decisions:** "go" (2026-11-30).
 - **Open decisions:** none.
-- **Waits for:** `claude-config plan 20261125-125414-run-command-allow-rules merged` (it can run at the same time as plan 1).
+- **Waits for:** nothing (owner decision 1A, 2026-11-30). It edits text next to the texts of `20261125-125414-run-command-allow-rules` and plans 1 to 3, and keeps their texts; the second to merge fixes the conflict with `/merge-parent`.
 - **Open item:** a browser test and ticket evidence inside `/pr-feedback` itself. Four plans of this parent edit that skill, so plan 8 leaves it out; add it after plan 3.
 
 Cause P1 of the same report (clear fixes left open by `skill-3-test` and `skill-4-verify`) went into plan 1 as Steps 18a and 18b. Causes P2, P7 and P8 are already the scope of plans 1, 3 and 5. Two asks of the report are left out on purpose: no `git grep` allow rule (plan 5: `git grep -O` starts a program), and no `git add`, `git commit` or `gh pr edit` in the shared allow list (lesson 1; plan 5 gives follow-up chats their rules).
 
 ### Place in the chain
 
-- Proposed order: 2a → 230101 → 230102 (diet 2) → 230103 (fleet 2) → `20261125-125414-run-command-allow-rules` → plan 1 → plan 2 → plan 3 → plan 4 (also after 230104) → plan 5.
-- `20261125-125414-run-command-allow-rules` gets `- **Waits for**: claude-config plan 20261127-230103-template-updates-collector merged`, and plan 1 then waits for `claude-config plan 20261125-125414-run-command-allow-rules merged` in place of fleet 2. Reason: it is written and small, it removes the "one hour, then BLOCKED" stops at once, and it changes `render.mjs`, `contracts.md`, `checklist.md` and the test file, as plan 1 does.
-- Shipyard 2b (230104) changes no template file, so it runs at the same time as plans 1 to 3.
+- Real code chain (owner decision 1A, 2026-11-30): plan 1 → plan 2 → plan 3, and plan 2 → plan 6. Each of these uses names or formats that the plan before it creates.
+- No wait (they only share files): `20261125-125414-run-command-allow-rules`, plan 1, plan 4, plan 5, plan 7, plan 8 and Shipyard 2b (230104). They run at the same time; the second plan to merge on a shared file fixes the conflict with `/merge-parent`.
 
 ### Changes that other plans need
 

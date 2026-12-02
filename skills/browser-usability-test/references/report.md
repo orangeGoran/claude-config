@@ -29,6 +29,13 @@ Severity: **High** = wrong data, data leak, blocks the task. **Medium** = confus
 
 Evidence: [<file name>](<absolute path>) · [<file name>](<absolute path>) — the screenshots / JSON for the key findings, in `<absolute QA_DIR path>`
 
+### Console and network
+
+- `<script>`: <the count line that close() printed, or "no log" (the script ended before close(), or launch() stopped on a 429)>
+- <each entry that is not noise: its kind, its step, its URL, for example "HTTP 500 in step save-order: POST /v1/orders"; each one that is a defect is also a row in Findings>
+
+"None" when every count is 0.
+
 ### Consistency with similar features
 
 Compared with: <sibling 1 (file:line)>, <sibling 2 (file:line)> — or "not tested: <why>"

@@ -1,0 +1,18 @@
+kind: changed
+audience: internal
+scope: browser-usability-test
+summary: |
+  The browser test gets cheaper and shows more. Each project profile can keep a flow library
+  (reusable sign-in, test-data and compare scripts) that a run uses before it writes new
+  scripts. The pipeline browser test runs each round in a new Sonnet subagent. Every browser
+  run now saves a redacted console and network log and prints one count line, and the report
+  has a "Console and network" part.
+internal: |
+  browser-usability-test: new `scripts/log-summary.mjs` (`makeCollector`, `settleLog`,
+  `summarizeLog`, `redactLogText`, `redactDeep`, `logLine`, `saveRunLog`); `lib.mjs` keeps
+  `collectLog`, `newLog`, `markStep` and `summarizeLog` with the same names and re-exports
+  `settleLog` and `logLine`. Each log entry has `step`. `close()` of `launch()` runs once, waits
+  at most 2 s for open body reads, writes `log-<script>-<time>-<pid>-<k>.json` in `QA_DIR` and
+  prints the count line on stderr. `profile.mjs`: `flowsDir()`, `listFlows()` and the `flows`
+  key of `resolve`. Bootstrap template `skill-3-test` Step 2.5: item 3 runs in a new subagent
+  with `model: "sonnet"`, one per round; a refused command falls back to the session.

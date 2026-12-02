@@ -168,8 +168,8 @@ test('the ticket rules are only in the "to PR" overlay', { skip: NO_JQ }, () => 
   const { dir, repo } = bootstrapRepo();
   try {
     const pr = path.join(dir, 'out-pr.json'), v = path.join(dir, 'out-v.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'write_run_settings'],
-      `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`);
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+      `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     const rules = ['Bash(gh issue create*)', 'Bash(gh label create*)', 'Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)'];
     const prAllow = JSON.parse(readFileSync(pr, 'utf8')).permissions.allow;
@@ -212,7 +212,8 @@ test('the rendered skills hold the cross-repo ticket text, with and without the 
     assert.ok(sk('skill-1-plan').includes('gh issue list --label from-pipeline'));
     assert.ok(sk('decision-sheet').includes('Defects in other repos'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  const no = bootstrapRepo((p) => { delete p.git.tickets; return p; });
+  // policy.backend.status needs a board: it goes with the tickets answers
+  const no = bootstrapRepo((p) => { delete p.git.tickets; delete p.policy.backend.status; return p; });
   try {
     const plan = readFileSync(path.join(no.repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
     assert.ok(plan.includes('gh issue list --label from-pipeline'));
@@ -260,13 +261,17 @@ test('a browser-test project gets the full-path, QA_* and curl run rules, with $
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a browser-test run adds the /tmp/claude-<uid> folder, so the session can write its click script', () => {
+test('a browser-test run adds the /tmp/claude-<uid> folder and the project flow library, so the session can write its click script and save a reusable one', () => {
   const { dir, repo } = bootstrapRepo(webUi);
+  // a temp HOME: add_dir_args makes the flows folder, and a test never writes into the real store
+  const home = path.join(dir, 'home');
   try {
-    const r = pipelineBash(repo, ['add_dir_args'], 'add_dir_args; printf "%s\\n" "${ADD_DIR_ARGS[@]}"; BROWSER_TEST_PROJECT=; add_dir_args; echo "N=${#ADD_DIR_ARGS[@]}"');
+    const r = pipelineBash(repo, ['add_dir_args'], 'add_dir_args; printf "%s\\n" "${ADD_DIR_ARGS[@]}"; BROWSER_TEST_PROJECT=; add_dir_args; echo "N=${#ADD_DIR_ARGS[@]}"', { HOME: home });
     assert.equal(r.status, 0, r.stderr);
     const tmp = realpathSync('/tmp');
-    assert.ok(r.stdout.startsWith(`--add-dir\n${tmp}/claude-${process.getuid()}\n`), r.stdout);
+    const flows = path.join(home, '.claude/browser-usability-test/projects/acme-api/flows');
+    assert.ok(r.stdout.startsWith(`--add-dir\n${tmp}/claude-${process.getuid()}\n--add-dir\n${flows}\n`), r.stdout);
+    assert.ok(existsSync(flows), 'the flows folder exists, so --add-dir points at a real folder');
     assert.match(r.stdout, /N=0/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -303,6 +308,208 @@ test('an upgrade adds a CONFIG setting that the kept block lacks', () => {
     assert.match(staged, /^BROWSER_TEST_PROJECT="acme-api"$/m);
     assert.match(staged, /^DEFAULT_MODE="verify"$/m, 'the hand-tuned value stays');
     assert.equal(spawnSync('bash', ['-n', path.join(stage, '.claude/scripts/auto-pipeline.sh')]).status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- run-command allow rules: a repo Commands row with "run": true ----
+const RUN_ROW = { label: 'Run the app', cmd: 'pnpm start:dev --port 3999', run: true };
+const RESTART_ROW = { label: 'Restart the service', cmd: 'pnpm restart:service' };
+const withRows = (...rows) => (p) => { p.stack.extraCommands = rows; return p; };
+const RUN_FNS = ['rule_matches', 'run_commands', 'check_run_permissions'];
+const ALLOW_ALL = 'ALLOW_RULES=("${RUN_EXTRA_ALLOW[@]}"); DENY_RULES=(); check_run_permissions; echo PASSED';
+const answersOf = (repo) => path.join(repo, '.claude/bootstrap.json');
+const editAnswers = (repo, edit) => writeFileSync(answersOf(repo), JSON.stringify(edit(JSON.parse(readFileSync(answersOf(repo), 'utf8'))), null, 2));
+
+test('a run row gets a run rule and a preflight entry; a row without run gets neither', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, RESTART_ROW, { label: 'Off', cmd: 'pnpm off:row', run: false }));
+  try {
+    const r = pipelineBash(repo, ['run_commands'], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"; echo ---; run_commands', { REPO: repo });
+    assert.equal(r.status, 0, r.stderr);
+    const [rules, listed] = r.stdout.split('---\n');
+    assert.ok(rules.split('\n').includes('Bash(pnpm start:dev --port 3999*)'), rules);
+    assert.doesNotMatch(rules, /restart:service/);
+    assert.doesNotMatch(rules, /off:row/, 'run: false is valid and gets no rule');
+    assert.ok(listed.split('\n').includes('pnpm start:dev --port 3999'), listed);
+    assert.doesNotMatch(listed, /restart:service/);
+    assert.doesNotMatch(listed, /off:row/);
+    const allow = JSON.parse(readFileSync(path.join(repo, '.claude/settings.json'), 'utf8')).permissions.allow;
+    assert.ok(!allow.some((a) => a.includes('start:dev')), 'the run rule is only in the run overlay');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launch preflight refuses a run row with no rule, and a deny rule wins over its rule', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, RESTART_ROW));
+  try {
+    const ok = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /PASSED/);
+    const noRule = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=(); for r in "${RUN_EXTRA_ALLOW[@]}"; do [ "$r" = "Bash(pnpm start:dev --port 3999*)" ] || ALLOW_RULES+=("$r"); done; DENY_RULES=(); check_run_permissions', { REPO: repo });
+    assert.equal(noRule.status, 1);
+    assert.match(noRule.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 3999/);
+    const denied = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=("${RUN_EXTRA_ALLOW[@]}"); DENY_RULES=("Bash(pnpm start:dev*)"); check_run_permissions', { REPO: repo });
+    assert.equal(denied.status, 1);
+    assert.match(denied.stdout, /pnpm start:dev --port 3999 .*a deny rule matches/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('worktree_problem runs only PREFLIGHT_CMDS, never a run row', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows(RUN_ROW, { label: 'Make marker', cmd: 'touch run-row-ran', run: true }));
+  try {
+    const r = pipelineBash(repo, ['worktree_problem'], 'PREFLIGHT_CMDS=("touch preflight-ran"); worktree_problem "$T_REPO" "$T_REPO/preflight.log"; echo DONE', { T_REPO: repo, REPO: repo });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /DONE/);
+    assert.ok(existsSync(path.join(repo, 'preflight-ran')), 'positive control: the function runs its own list');
+    assert.ok(!existsSync(path.join(repo, 'run-row-ran')), 'a run row is never run');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('render checks run rows: run must be a boolean, a run command is one bare line with no placeholder', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const renderWith = (rows) => {
+      const p = withRows(...rows)(JSON.parse(readFileSync(EXAMPLE, 'utf8')));
+      writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(p));
+      return node('render.mjs', ['.', '--params', 'answers.json', '--stage', path.join(dir, 'stage')], dir);
+    };
+    const bad = [
+      [{ ...RUN_ROW, run: 'yes' }, /stack\.extraCommands must be a list of \{label, cmd, note\?, run\?\}/],
+      [{ label: 'Both', cmd: 'pnpm build && pnpm start', run: true }, /has a shell operator/],
+      [{ label: 'Port', cmd: 'pnpm start:dev --port <port>', run: true }, /has a placeholder/],
+      [{ label: 'One file', cmd: 'node --test {file}', run: true }, /has a placeholder/],
+      [{ label: 'One file upper', cmd: 'node --test {TEST_FILE}', run: true }, /has a placeholder/],
+      [{ label: 'Two lines', cmd: 'pnpm start:dev\n--port 3999', run: true }, /must be one line/],
+      [{ label: 'Star', cmd: 'pnpm *:dev', run: true }, /has a "\*"/],
+    ];
+    for (const [row, want] of bad) {
+      const r = renderWith([row]);
+      assert.equal(r.status, 1, JSON.stringify(row));
+      assert.match(r.stderr, want);
+    }
+    // a display row (no run) may hold any text, as before
+    const display = renderWith([{ label: 'Both', cmd: 'pnpm build && pnpm start' }, { label: 'Port', cmd: 'pnpm start:dev --port <port>' }]);
+    assert.equal(display.status, 0, display.stderr);
+    // a "*" is fine in a display row
+    assert.equal(renderWith([{ label: 'Star', cmd: 'pnpm *:dev' }]).status, 0);
+    // an env prefix has no shell operator
+    const env = renderWith([{ label: 'Test dashboard', cmd: 'DASH_PORT=4911 node apps/dashboard/server.mjs', run: true }]);
+    assert.equal(env.status, 0, env.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a run rule is a prefix rule: extra arguments match, a different command does not', () => {
+  const { dir, repo } = bootstrapRepo(withRows({ label: 'Test dashboard', cmd: 'DASH_PORT=4911 node apps/dashboard/server.mjs', run: true }, RUN_ROW,
+    { label: 'Filtered', cmd: 'node scripts/serve.mjs --only=[a]?', run: true }));
+  try {
+    const m = (cmd) => pipelineBash(repo, ['rule_matches'], 'rule_matches "$CMD" "${RUN_EXTRA_ALLOW[@]}"', { CMD: cmd }).status;
+    // only "*" is a wildcard: "[", "]" and "?" in a rule are plain text, as in Claude Code
+    assert.equal(m('node scripts/serve.mjs --only=[a]?'), 0);
+    assert.equal(m('node scripts/serve.mjs --only=ab'), 1);
+    assert.equal(m('node scripts/serve.mjs --only=[a]x'), 1, 'a "?" in a rule is not one any character');
+    assert.equal(m('DASH_PORT=4911 node apps/dashboard/server.mjs'), 0);
+    assert.equal(m('DASH_PORT=4911 node apps/dashboard/server.mjs --verbose'), 0);
+    assert.equal(m('DASH_PORT=4912 node apps/dashboard/server.mjs'), 1);
+    assert.equal(m('pnpm start:dev --port 3999'), 0);
+    assert.equal(m('pnpm start:prod'), 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a kept CONFIG block: an added or changed run row fails the preflight, a removed one shows in the diff', { skip: NO_JQ }, () => {
+  const { dir, repo, stage } = bootstrapRepo();
+  try {
+    const upgrade = (...extra) => {
+      const r = node('render.mjs', ['.', '--upgrade', '--stage', stage, ...extra], repo);
+      assert.equal(r.status, 0, r.stderr);
+      return r;
+    };
+    const apFile = () => JSON.parse(upgrade('--json').stdout).files.find((x) => x.path === '.claude/scripts/auto-pipeline.sh');
+    const check = () => pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    // added
+    editAnswers(repo, (p) => { p.stack.extraCommands.push(RUN_ROW); return p; });
+    const added = apFile();
+    assert.equal(added.status, 'config');
+    assert.ok(added.diff.some((l) => l.startsWith('+ RUN_EXTRA_ALLOW=') && l.includes("'Bash(pnpm start:dev --port 3999*)'")), added.diff.join('\n'));
+    const kept = check();
+    assert.equal(kept.status, 1, 'the fresh read finds the new row although the block is old');
+    assert.match(kept.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 3999/);
+    upgrade('--reset-config', '--apply', '.claude/scripts/auto-pipeline.sh');
+    const taken = check();
+    assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+    // changed
+    editAnswers(repo, (p) => { p.stack.extraCommands.find((x) => x.run).cmd = 'pnpm start:dev --port 4000'; return p; });
+    const changed = check();
+    assert.equal(changed.status, 1);
+    assert.match(changed.stdout, /FATAL: preflight[\s\S]*pnpm start:dev --port 4000/);
+    // removed
+    editAnswers(repo, (p) => { p.stack.extraCommands = p.stack.extraCommands.filter((x) => !x.run); return p; });
+    const listed = pipelineBash(repo, ['run_commands'], 'run_commands', { REPO: repo });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.doesNotMatch(listed.stdout, /start:dev/);
+    const removed = apFile();
+    assert.ok(removed.diff.some((l) => l.startsWith('- RUN_EXTRA_ALLOW=') && l.includes("'Bash(pnpm start:dev --port 3999*)'")), removed.diff.join('\n'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('run_commands: no bootstrap.json or no REPO adds nothing, a broken one fails closed, spaces are trimmed', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo(withRows({ ...RUN_ROW, cmd: ' pnpm start:dev --port 3999 ' }));
+  try {
+    const listed = pipelineBash(repo, ['run_commands'], 'run_commands', { REPO: repo });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.ok(listed.stdout.split('\n').includes('pnpm start:dev --port 3999'), JSON.stringify(listed.stdout));
+    const ok = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    writeFileSync(answersOf(repo), '{ not json');
+    const broken = pipelineBash(repo, RUN_FNS, ALLOW_ALL, { REPO: repo });
+    assert.equal(broken.status, 1);
+    assert.match(broken.stdout, /FATAL: preflight[\s\S]*\.claude\/bootstrap\.json cannot be read/);
+    // a wide allow rule does not hide the read error
+    const wide = pipelineBash(repo, RUN_FNS, 'ALLOW_RULES=("Bash(*)"); DENY_RULES=(); check_run_permissions; echo PASSED', { REPO: repo });
+    assert.equal(wide.status, 1, wide.stdout);
+    assert.match(wide.stdout, /FATAL: preflight[\s\S]*\.claude\/bootstrap\.json cannot be read/);
+    rmSync(answersOf(repo));
+    // REPO: undefined removes a REPO of the caller's shell from the child env
+    for (const env of [{ REPO: repo }, { REPO: undefined }]) {
+      const r = pipelineBash(repo, ['run_commands'], 'run_commands; echo OK', env);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /OK/);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('need_tools: a missing jq stops a launch and a resume with "jq not found", before the preflight', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    // a PATH with bash and a fake claude, but no jq
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin);
+    symlinkSync('/bin/bash', path.join(bin, 'bash'));
+    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\n', { mode: 0o755 });
+    const noJq = pipelineBash(repo, ['need_tools'], 'need_tools; echo PASSED', { PATH: bin });
+    assert.equal(noJq.status, 1, noJq.stdout + noJq.stderr);
+    assert.equal(noJq.stdout.trim(), 'jq not found');
+    rmSync(path.join(bin, 'claude'));
+    const noClaude = pipelineBash(repo, ['need_tools'], 'need_tools; echo PASSED', { PATH: bin });
+    assert.equal(noClaude.stdout.trim(), 'claude CLI not found');
+    // the resume and the launch both check the tools before the permission preflight
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const resume = src.slice(src.indexOf('if [ "${1:-}" = "--resume" ]'), src.indexOf('# --- launch ---'));
+    const launch = src.slice(src.indexOf('# --- launch ---'));
+    for (const [name, part] of [['resume', resume], ['launch', launch]]) {
+      const tools = part.search(/^\s*need_tools$/m);
+      assert.ok(tools > 0, `${name} calls need_tools`);
+      assert.ok(tools < part.indexOf('check_run_permissions'), `${name} checks the tools before the preflight`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the validators, skill-1-plan and AGENTS.md name the allow rule of a headless run', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const read = (f) => readFileSync(path.join(repo, f), 'utf8');
+    assert.match(read('.claude/agents/plan-validator.md'), /has an allow rule for a headless run/);
+    assert.match(read('.codex/skills/validate-plan/SKILL.md'), /has an allow rule for a headless run/);
+    assert.match(read('.claude/skills/skill-1-plan/SKILL.md'), /"run": true/);
+    assert.match(read('AGENTS.md'), /has `"run": true`/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -647,7 +854,7 @@ test('plan-lanes reads met and checkedAt of the watcher: met is met at any age, 
     let out = watchWith({ met: { 'ana-plan': true }, checkedAt: now });
     assert.ok(inBatch(out, 'ana-plan'));
     assert.deepEqual(out.waiting, []);
-    assert.deepEqual(planOf(out, 'ana-plan').waits, { conditions: ['acme-web PR #12 merged'], met: true, checkedAt: now, stale: false, note: null });
+    assert.deepEqual(planOf(out, 'ana-plan').waits, { conditions: ['acme-web PR #12 merged'], met: true, checkedAt: now, stale: false, note: null, results: null });
 
     // met stays met when the check is old or missing (1A+)
     for (const data of [{ met: { 'ana-plan': true }, checkedAt: ago(2 * 3600e3) }, { met: { 'ana-plan': true } }]) {
@@ -682,6 +889,48 @@ test('plan-lanes reads met and checkedAt of the watcher: met is met at any age, 
       if (note) { assert.match(w.note, note, msg); assert.doesNotMatch(w.note, /NaN|no watcher state/, msg); }
       else assert.equal(w.note, null, msg);
     }
+  } finally { rmSync(c.dir, { recursive: true, force: true }); }
+});
+
+test("plan-lanes reads the watcher's result per condition: changed lines are not met, errors are in the note", () => {
+  const c = bootstrapRepo();
+  try {
+    writePlans(c.repo, { 'ana-plan': waitPlan('ana-plan', { header: [WAITS_PR12] }), 'bea-plan': waitPlan('bea-plan') });
+    const now = new Date().toISOString();
+    const watchWith = (data) => { writeState(c.dir, 'acme-api', 'watch.json', data); return runLanes(c); };
+
+    // the same texts and met → in the batch, results = the saved list
+    const saved = [{ text: 'acme-web PR #12 merged', met: true, error: null }];
+    let out = watchWith({ met: { 'ana-plan': true }, waits: { 'ana-plan': saved }, checkedAt: now });
+    assert.ok(inBatch(out, 'ana-plan'));
+    assert.deepEqual(planOf(out, 'ana-plan').waits.results, saved);
+
+    // other texts and met → the owner changed the lines: not met, the changed-lines note, no results
+    out = watchWith({ met: { 'ana-plan': true }, waits: { 'ana-plan': [{ text: 'acme-web PR #11 merged', met: true, error: null }] }, checkedAt: now });
+    assert.ok(!inBatch(out, 'ana-plan'));
+    const w = out.waiting.find((x) => x.slug === 'ana-plan');
+    assert.ok(w);
+    assert.equal(planOf(out, 'ana-plan').waits.met, false);
+    assert.equal(w.note, "the Waits for lines changed after the watcher's last check: it checks them again on its next tick");
+    assert.equal(w.results, null);
+
+    // other texts on a plan the watcher started before (a failed start): the watcher never checks it again, so the note says to launch by hand
+    out = watchWith({ met: { 'ana-plan': true }, launched: { 'ana-plan': { at: now, mode: 'pr', state: 'failed' } },
+      waits: { 'ana-plan': [{ text: 'acme-web PR #11 merged', met: true, error: null }] }, checkedAt: now });
+    assert.ok(!inBatch(out, 'ana-plan'));
+    assert.equal(out.waiting.find((x) => x.slug === 'ana-plan').note,
+      'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met');
+
+    // not met, a fresh check, a saved error → the error is in the note
+    out = watchWith({ met: {}, waits: { 'ana-plan': [{ text: 'acme-web PR #12 merged', met: false, error: 'unknown project' }] }, checkedAt: now });
+    const e = out.waiting.find((x) => x.slug === 'ana-plan');
+    assert.equal(e.note, 'cannot check: acme-web PR #12 merged (unknown project)');
+    assert.deepEqual(e.results, [{ text: 'acme-web PR #12 merged', met: false, error: 'unknown project' }]);
+
+    // a watch.json from before (no waits key) and met → in the batch, no results
+    out = watchWith({ met: { 'ana-plan': true }, checkedAt: now });
+    assert.ok(inBatch(out, 'ana-plan'));
+    assert.equal(planOf(out, 'ana-plan').waits.results, null);
   } finally { rmSync(c.dir, { recursive: true, force: true }); }
 });
 
@@ -1087,7 +1336,8 @@ test('--rehash stores the hash of a hand-edited answers file and writes no other
 });
 
 test('--unused lists the modules, registrations, commands and settings the answers leave out, and skips what the repo has', () => {
-  const { dir, repo } = bootstrapRepo((p) => ({ ...p, modules: { ...p.modules, codex: false }, registry: { ...p.registry, browserTest: false }, git: { ...p.git, tickets: {} } }));
+  const { dir, repo } = bootstrapRepo((p) => ({ ...p, modules: { ...p.modules, codex: false }, registry: { ...p.registry, browserTest: false }, git: { ...p.git, tickets: {} },
+    policy: { ...p.policy, backend: { ...p.policy.backend, status: undefined } } }));
   try {
     mkdirSync(path.join(repo, '.github/workflows'), { recursive: true });
     writeFileSync(path.join(repo, '.github/workflows/ci.yml'), 'on: push\n');
@@ -1458,10 +1708,218 @@ test('decision 3B: in "to PR" mode the decision sheet runs before the one commit
   }
 });
 
+// ---------------------------------------------------------------------------
+// hands-off plan 1: the decision policy and the two-section decision sheet
+// ---------------------------------------------------------------------------
+const POLICY_KINDS = ['open decision', 'ticket against plan', 'decided in the plan', 'access or security', 'production data', 'oscillating loop',
+  'deferred finding', 'product choice', 'backend gap', 'older defect', 'release coupling', 'choice nobody planned', 'no rule'];
+const sheetShape = (sheet) => between(between(sheet, '## Step 5:', 'Then tell the owner'), '<!-- decision-sheet:start v1 -->', '<!-- decision-sheet:end -->');
+
+test('the policy file renders from the answers, and only with the decision-sheet module', () => {
+  const def = bootstrapRepo();
+  const noPolicy = bootstrapRepo((p) => { delete p.policy; return p; });
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  const ownBoard = bootstrapRepo((p) => { p.policy = { backend: { repo: 'acme/api', labels: ['backend'], board: { owner: 'acme-co', number: 2 }, status: 'Todo' } }; return p; });
+  try {
+    const pol = readF(def.repo, '.claude/decision-policy.md');
+    for (const want of ['`ana-po`', 'this repo (`self`)', '`backend`', '`acme-co` project 1', "the same Status column as the plan's ticket"]) assert.ok(pol.includes(want), want);
+    for (const k of POLICY_KINDS) assert.ok(pol.includes('`' + k + '`'), k);
+    assert.ok(!pol.includes('—'), 'no em dash');
+    assert.ok(!pol.includes('@@'), 'no placeholder left');
+    // the table rows come in the order of the plan: the first matching row decides
+    const rows = POLICY_KINDS.map((k) => pol.indexOf('| `' + k + '` |'));
+    rows.forEach((at, i) => assert.ok(at >= 0, `row ${POLICY_KINDS[i]}`));
+    for (let i = 1; i < rows.length; i++) assert.ok(rows[i - 1] < rows[i], `${POLICY_KINDS[i - 1]} before ${POLICY_KINDS[i]}`);
+    // the section cell of each row: the risky kinds reach the owner, the others are ticked (owner decision Q1)
+    const NEEDS_YOU = ['open decision', 'ticket against plan', 'access or security', 'production data', 'oscillating loop', 'no rule'];
+    for (const k of POLICY_KINDS) {
+      const at = pol.indexOf('| `' + k + '` |');
+      const row = pol.slice(at, pol.indexOf('\n', at));
+      if (NEEDS_YOU.includes(k)) assert.match(row, /\| Needs you \|$/, k);
+      else assert.match(row, /\| Decided by policy[^|]*\|$/, k);
+    }
+    // an unplanned breaking change or changed default must reach the owner, not the earlier product choice row (codex F15)
+    const productRow = pol.slice(rows[POLICY_KINDS.indexOf('product choice')], rows[POLICY_KINDS.indexOf('backend gap')]);
+    assert.ok(productRow.includes('Not a breaking change for a customer'), productRow);
+    assert.ok(productRow.includes('a changed default that the plan does not name: those are `no rule`'), productRow);
+    const none = readF(noPolicy.repo, '.claude/decision-policy.md');
+    assert.ok(none.includes('none (`policy.po.assignee` is empty)'));
+    assert.ok(none.includes('none (`policy.backend.repo` is empty)'));
+    assert.ok(!existsSync(path.join(noSheet.repo, '.claude/decision-policy.md')));
+    // a backend board of its own wins over git.tickets.board, and a column name shows as a code span
+    const own = readF(ownBoard.repo, '.claude/decision-policy.md');
+    for (const want of ['`acme/api`', '`acme-co` project 2', 'Status column `Todo`']) assert.ok(own.includes(want), want);
+  } finally {
+    for (const r of [def, noPolicy, noSheet, ownBoard]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('render rejects bad policy values', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const run = (edit) => {
+      const p = edit(JSON.parse(readFileSync(EXAMPLE, 'utf8')));
+      writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(p));
+      return node('render.mjs', ['.', '--params', 'answers.json', '--stage', path.join(dir, 'stage')], dir);
+    };
+    const bad = (policy, re, edit = (p) => p) => {
+      const r = run((p) => { p.policy = policy; return edit(p); });
+      assert.equal(r.status, 1, JSON.stringify(policy));
+      assert.match(r.stderr, re);
+      assert.doesNotMatch(r.stderr, /TypeError/);
+    };
+    for (const v of ['x', null, []]) bad(v, /policy must be an object/);
+    bad({ po: [] }, /policy\.po must be an object/);
+    bad({ backend: null }, /policy\.backend must be an object/);
+    bad({ po: { assignee: 'ana po' } }, /policy\.po\.assignee must be a GitHub login/);
+    bad({ backend: { repo: 'self', assignee: 'ana po' } }, /policy\.backend\.assignee must be a GitHub login/);
+    bad({ backend: { repo: 'acme' } }, /policy\.backend\.repo must be "self" or "<owner>\/<repo>"/);
+    bad({ backend: { repo: 'self', labels: ['a,b'] } }, /policy\.backend\.labels must be a list of label names/);
+    bad({ backend: { labels: ['backend'] } }, /need policy\.backend\.repo/);
+    bad({ backend: { repo: 'self', board: { owner: 'acme-co' } } }, /policy\.backend\.board needs "owner" and a numeric "number"/);
+    bad({ backend: { repo: 'self', status: 'In ' + String.fromCharCode(96) + 'review' } }, /policy\.backend\.status must be "same-as-ticket" or a column name/);
+    bad({ backend: { repo: 'self', status: 'In review' } }, /policy\.backend\.status needs a board/, (p) => { p.git.tickets = {}; return p; });
+    bad({ backend: { repo: 'self', board: { owner: 'acme-co', number: 2 }, status: 'same-as-ticket' } }, /"same-as-ticket" needs git\.tickets\.board/, (p) => { p.git.tickets = {}; return p; });
+    const ok = run((p) => { p.policy = { backend: { repo: 'acme/api', labels: ['backend'], board: { owner: 'acme-co', number: 2 }, status: 'Todo' } }; return p; });
+    assert.equal(ok.status, 0, ok.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the decision sheet has Needs you first, then Decided by policy, then Checked by machines', () => {
+  const def = bootstrapRepo();
+  try {
+    const sheet = skillOf(def.repo, 'decision-sheet');
+    for (const want of ['.claude/decision-policy.md', '## Step 3: Sort the items by the policy', '**Example, step by step:**', '(recommended)', '**Why I recommend A:**',
+      'Decided in the plan: ', 'Only the Needs you items count', 'Needs you: none.', 'keep the new line unticked', 'its body wins over the file', 'gh issue view <n>',
+      'is not a separate item']) {
+      assert.ok(sheet.includes(want), want);
+    }
+    for (const bad of ['Your decisions', 'kind-6', 'kind 5']) assert.ok(!sheet.includes(bad), bad);
+    // the status: only Needs you items, or a policy line the owner unticked, make it red
+    const status = between(sheet, '## Step 4: Status', '## Step 5:');
+    assert.ok(status.includes('🔴 one or more Needs you items'));
+    assert.ok(status.includes('a Decided by policy line that the owner unticked'));
+    // the frontmatter is plain key: value lines; a second ": " in a description would break the YAML
+    const front = between(sheet, '---\n', '\n---');
+    for (const line of front.split('\n').filter((l) => l.startsWith('description:'))) {
+      assert.ok(!line.slice('description: '.length).includes(': '), line);
+    }
+    const shape = sheetShape(sheet);
+    const lines = shape.split('\n');
+    assert.equal(lines.find((l) => l.startsWith('## ')), '## Needs you');
+    // GitHub shows each part of a Needs you item as its own paragraph: a blank line, then 2 spaces.
+    // No blank line joins the lines into one paragraph; 6 spaces after a blank line is a code block.
+    assert.ok(shape.includes('OK?\n\n  **The facts.**'), 'a blank line, then the facts at 2 spaces');
+    assert.ok(shape.includes('\n\n  **Option A: '), 'option A is its own paragraph');
+    assert.ok(!/^ {6}\S/m.test(shape), 'no line of the shape is indented 6 spaces');
+    const iNeed = shape.indexOf('## Needs you'), iPolicy = shape.indexOf('## Decided by policy'), iMachines = shape.indexOf('## Checked by machines');
+    assert.ok(iNeed >= 0 && iNeed < iPolicy && iPolicy < iMachines, `${iNeed} ${iPolicy} ${iMachines}`);
+    const before = shape.slice(0, iPolicy);
+    for (const l of lines.filter((x) => /^- \[ \] \d+\./.test(x))) assert.ok(before.includes(l), l);
+    for (const l of shape.slice(iPolicy, iMachines).split('\n').filter((x) => x.startsWith('- ['))) assert.match(l, /^- \[x\] \d+\./);
+    for (const l of lines) assert.doesNotMatch(l, /^\s+- \[[ x]\]/);
+    assert.ok(!between(sheet, '## Step 3:', '## Step 5:').includes('—'), 'no em dash in Steps 3 and 4');
+  } finally { rmSync(def.dir, { recursive: true, force: true }); }
+});
+
+test('the CI check counts one open box in the sheet shape, and none after the owner ticks it', () => {
+  const def = bootstrapRepo();
+  try {
+    const yml = readF(def.repo, '.github/workflows/decision-sheet.yml');
+    const openRe = /grep -E '([^']+)'/.exec(yml)?.[1];
+    const doneRe = /grep -cE '([^']+)'/.exec(yml)?.[1];
+    assert.ok(openRe && doneRe, 'the workflow greps');
+    const count = (body, re) => body.split('\n').filter((l) => new RegExp(re).test(l)).length;
+    const body = 'Summary\n\n' + sheetShape(skillOf(def.repo, 'decision-sheet')) + '<!-- decision-sheet:end -->\n';
+    assert.equal(count(body, openRe), 1);
+    assert.equal(count(body, doneRe), 3);
+    const ticked = body.replace(/^- \[ \] 1\./m, '- [x] 1.');
+    assert.equal(count(ticked, openRe), 0);
+    assert.equal(count(ticked, doneRe), 4);
+  } finally { rmSync(def.dir, { recursive: true, force: true }); }
+});
+
+test('the pipeline applies the policy first, only with the decision-sheet module', () => {
+  const def = bootstrapRepo();
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    for (const want of ['**Decision policy.**', 'Apply the policy first.', 'policy: <kind>: A (<question title>)', 'Decided by policy: <kind>.', '## Decisions taken for the owner',
+      'apply the policy now', 'policy: file missing', 'is the Needs you kind `open decision`', 'BLOCKED: decision sheet (<reason>)', 'decision sheet: failed (',
+      '(the Needs you items)', 'needs you: <kind>', 'also when that is not option A',
+      // an old sheet file never passes the sheet check (codex F6)
+      'write the `--out` file empty with the Write tool each time before you follow the sheet']) {
+      assert.ok(pipe.includes(want), want);
+    }
+    assert.ok(!pipe.includes('A sheet failure without a changed file never blocks the run'));
+    const item1 = between(pipe, '1. **Apply the policy first.**', '2. **The questions that are left:**');
+    assert.ok(!item1.includes('—'), 'no em dash in the new item');
+    const off = skillOf(noSheet.repo, 'skill-auto-pipeline');
+    for (const bad of ['decision-policy', 'Apply the policy first', 'policy: <kind>', 'applies the policy']) assert.ok(!off.includes(bad), bad);
+    assert.ok(off.includes('If it reports open questions, go to **Needs decision**.'));
+  } finally {
+    for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('/pr-feedback keeps an owner\'s untick of a policy line and records the owner\'s answer in the plan', () => {
+  const def = bootstrapRepo();
+  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; p.pipeline.codexInVerify = false; return p; });
+  try {
+    for (const r of [def, noCodex]) {
+      const fb = skillOf(r.repo, 'pr-feedback');
+      assert.ok(fb.includes('A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked'));
+      assert.ok(fb.includes('an unticked one is the owner\'s "no"'));
+      assert.ok(between(fb, '## Step 3', '6. Commit by path').includes('Decided by the owner.'));
+      // only the PR author answers a sheet item; another commenter cannot clear a Needs you box (security pass)
+      assert.ok(between(fb, '## Step 3', 'Decided by the owner.').includes('Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item'));
+      assert.ok(between(fb, '## Step 5', '## Step 6').includes('--plan .plans/done/<plan-file>'));
+    }
+    assert.ok(readF(def.repo, '.github/workflows/decision-sheet.yml').includes('"Decided by policy" line the owner unticked'));
+  } finally {
+    for (const r of [def, noCodex]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('clear fixes outside the plan are fixed in the loop, also older defects', () => {
+  const web = bootstrapRepo(webUi);
+  const def = bootstrapRepo();
+  const no = bootstrapRepo((p) => { p.pipeline.codexInVerify = false; return p; });
+  try {
+    const t = skillOf(web.repo, 'skill-3-test');
+    for (const want of ['**Outside the plan, with one clear small fix**', 'too large for this PR', 'follow the bullet "Outside the plan, with one clear small fix" below']) assert.ok(t.includes(want), want);
+    assert.ok(!t.includes('do not fix it. List it as a known limit.'));
+    const SENT = 'also when the defect is older than this branch';
+    const times = (s) => s.split(SENT).length - 1;
+    const v = skillOf(def.repo, 'skill-4-verify');
+    assert.equal(times(v), 2);
+    assert.ok(v.includes('findings that have one clear fix (Step 1)'));
+    assert.equal(times(skillOf(no.repo, 'skill-4-verify')), 1);
+    // an old test that checks the wrong behavior is changed, not a reason to undo a right fix
+    const EXC = 'Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix.';
+    for (const s of [t, v, skillOf(no.repo, 'skill-4-verify')]) {
+      assert.ok(s.includes(EXC), 'the exception is there');
+      assert.equal(s.split('is undone').length, s.split(EXC).length, 'every undo rule has the exception');
+    }
+    assert.ok(v.includes('Fix a failure before the Codex part, or undo the fix as item 3 says.'));
+    assert.ok(skillOf(no.repo, 'skill-4-verify').includes('Fix a failure before the next round, or undo the fix as item 3 says.'));
+    for (const r of [web, def, no]) for (const s of ['skill-3-test', 'skill-4-verify']) assert.ok(!skillOf(r.repo, s).includes('"other repo"'), s);
+  } finally {
+    for (const r of [web, def, no]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
 test('the skill-5-ship browser-test rebuild of the sheet runs no second Codex review', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   try {
-    assert.match(skillOf(repo, 'skill-5-ship'), /build the sheet again first: read `\.claude\/skills\/decision-sheet\/SKILL\.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one/);
+    const ship = skillOf(repo, 'skill-5-ship');
+    assert.match(ship, /build the sheet again first: read `\.claude\/skills\/decision-sheet\/SKILL\.md` and follow it with the rebuild arguments of Step 2 \(`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`\), and copy the Codex line and the Codex questions from the old sheet into the new one/);
+    // the merge rebuild passes the plan and the report, so the policy sorts a merge side; it is not always a question
+    const merge = between(ship, '## Step 2', '## Step 3');
+    assert.ok(merge.includes('`--plan .plans/done/<plan-file>` (when the branch has a plan), `--report <path>` (unattended)'), 'the merge rebuild passes --plan and --report');
+    assert.ok(merge.includes('the policy table gives it its kind (`choice nobody planned`, or `no rule` when the side does not match the plan)'));
+    assert.ok(!merge.includes('becomes a question ("choice nobody planned")'), 'the old rule is gone');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1571,6 +2029,8 @@ test('a repo with submodules gets git -C <submodule> rules, and the checkout rul
     assert.ok(matches('git -C contracts checkout 52adfb603fdf948be14b7897cc6799a3df152e3f'));
     assert.ok(matches('git -C contracts checkout --detach 52adfb603fdf948be14b7897cc6799a3df152e3f'));
     assert.ok(!allow.some((a) => a.includes('has space')));
+    // no grep: git grep -O starts a program
+    assert.ok(!allow.includes('Bash(git -C contracts grep*)'));
     rmSync(path.join(dir, '.gitmodules'));
     assert.ok(!allowOf(dir).some((a) => a.startsWith('Bash(git -C ')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1884,7 +2344,7 @@ test('run-skill.sh warns when the repo is not trusted, and runs either way', { s
   try {
     const bin = path.join(c.dir, 'bin');
     mkdirSync(bin);
-    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "fake claude $2"\n', { mode: 0o755 });
+    writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "fake claude $2"\necho "args: $*"\n', { mode: 0o755 });
     writeFileSync(path.join(c.repo, '.plans/ana-plan.md'), '# Plan: Ana\n');
     const env = { ...process.env, HOME: c.dir, PATH: `${bin}:${process.env.PATH}` };
     const run = () => spawnSync('bash', ['.claude/scripts/run-skill.sh', 'skill-2-implement', '.plans/ana-plan.md'], { cwd: c.repo, encoding: 'utf8', env });
@@ -1892,6 +2352,10 @@ test('run-skill.sh warns when the repo is not trusted, and runs either way', { s
     const ran = run();
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /fake claude \/skill-2-implement \.plans\/ana-plan\.md/);
+    // the deny rules of settings.json go along as --disallowedTools, before --allowedTools
+    const args = ran.stdout.split('\n').find((l) => l.startsWith('args: ')) || '';
+    const d = args.indexOf('--disallowedTools'), dr = args.indexOf('Bash(git reset --hard*)');
+    assert.ok(d > 0 && d < dr && dr < args.indexOf('--allowedTools'), args);
     assert.match(ran.stderr, /WARNING: .* is not trusted in ~\/\.claude\.json/);
     // the script names the repo by its physical path (macOS: /private/var, not /var)
     writeFileSync(path.join(c.dir, '.claude.json'), JSON.stringify({ projects: { [realpathSync(c.repo)]: { hasTrustDialogAccepted: true } } }));
@@ -1987,4 +2451,593 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
     rmSync(def.dir, { recursive: true, force: true });
     rmSync(own.dir, { recursive: true, force: true });
   }
+});
+
+// ---- permission gaps: shared read rules, option deny rules, exact-path git -C rules, --chat-rules ----
+// exit code of rule_matches (0 = a rule matches) for one command and a list of rules
+const ruleMatch = (repo, cmd, rules) => pipelineBash(repo, ['rule_matches'],
+  'R=(); while IFS= read -r l; do [ -n "$l" ] && R+=("$l"); done <<< "$RULES"; rule_matches "$CMD" ${R[@]+"${R[@]}"}',
+  { CMD: cmd, RULES: rules.join('\n') }).status;
+// a temp folder whose path passes the path filter of local_git_rules (os.tmpdir() may not)
+const plainTmp = () => {
+  const d = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'perm-')));
+  if (/^[\w./-]+$/.test(d)) return d;
+  rmSync(d, { recursive: true, force: true });
+  return mkdtempSync('/tmp/perm-');
+};
+// <dir>/work: acme-web (with a contracts submodule), acme-api, acme-other, "has space", a run worktree
+function permWork() {
+  const dir = plainTmp();
+  const w = path.join(dir, 'work');
+  for (const r of ['acme-web', 'acme-api', 'acme-other', 'has space']) {
+    mkdirSync(path.join(w, r), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: path.join(w, r) });
+  }
+  writeFileSync(path.join(w, 'acme-web/.gitmodules'), '[submodule "contracts"]\n\tpath = contracts\n\turl = https://example.test/contracts.git\n');
+  mkdirSync(path.join(w, 'worktrees/acme-web/x'), { recursive: true });
+  return { dir, w, web: path.join(w, 'acme-web'), api: path.join(w, 'acme-api'), wt: path.join(w, 'worktrees/acme-web/x') };
+}
+
+test('the shared lists: git remote get-url and rev-list allowed, no git grep, and the option deny rules refuse writes and programs', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const { allow, deny } = JSON.parse(readFileSync(path.join(repo, '.claude/settings.json'), 'utf8')).permissions;
+    for (const a of ['Bash(git remote get-url*)', 'Bash(git rev-list*)']) assert.ok(allow.includes(a), a);
+    assert.ok(!allow.some((a) => /git/.test(a) && a.includes('grep*)')), 'no git grep rule');
+    assert.ok(!allow.some((a) => a.startsWith('Bash(git -C /')), 'no absolute git -C rule in the shared list');
+    assert.ok(!allow.some((a) => a.includes('git push')), 'no push rule in the shared list');
+    for (const d of ['Bash(git *log*--ou*)', 'Bash(git *diff*--ou*)', 'Bash(git *show*--ou*)', 'Bash(git *rev-list*--ou*)', 'Bash(git *--ext*)', 'Bash(git *difftool*)', 'Bash(git *--upl*)'])
+      assert.ok(deny.includes(d), d);
+    // git rev-list --output=<file> creates or empties the file, and git rev-list* is allowed
+    for (const c of ['git rev-list --output=/tmp/x HEAD', 'git -C /p rev-list --out=/tmp/x HEAD'])
+      assert.equal(ruleMatch(repo, c, deny), 0, 'denied: ' + c);
+    assert.equal(ruleMatch(repo, 'git rev-list --count HEAD..origin/main', deny), 1, 'a plain rev-list is not denied');
+    for (const c of ['git log --output=/tmp/x', 'git log --out=/tmp/x', 'git -C /p diff --output=/tmp/x', 'git show --ext-diff HEAD',
+      'git -C /p diff --ext HEAD', 'git difftool -x cat HEAD', 'git fetch --upload-pack=cat origin', 'git -C /p fetch --upl=cat'])
+      assert.equal(ruleMatch(repo, c, deny), 0, 'denied: ' + c);
+    // the git samples of the verify.mjs overlay list, and plain reads
+    for (const c of ['git log --oneline -3', 'git diff --stat', 'git commit -m "feat(x): add a filter"', 'git push -u origin auto/x',
+      'git fetch origin develop', 'git merge --no-edit origin/develop', 'git push origin auto/x', 'git add x', 'git commit -m x', 'git mv a b',
+      'git merge --ff-only origin/auto/x'])
+      assert.equal(ruleMatch(repo, c, deny), 1, 'not denied: ' + c);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('local_git_rules gives exact-path rules: ref verbs for the checkouts and siblings, content verbs and rev-list only for the run worktree', () => {
+  const { dir: bdir, repo } = bootstrapRepo();
+  const { dir, w, web, api, wt } = permWork();
+  try {
+    const run = (env, repoVal = web) => pipelineBash(repo, ['local_git_rules'], `REPO="${repoVal}"; local_git_rules "${wt}"`, env);
+    const r = run({ DASH_LOCAL_REPOS: `${api}/\n${w}/has space\n${w}/missing` });
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.trim().split('\n');
+    for (const want of [`Bash(git -C ${api} merge-base*)`, `Bash(git -C ${api} branch --show-current)`, `Bash(git -C ${web} rev-parse*)`,
+      `Bash(git -C ${wt}/contracts rev-list*)`, `Bash(git -C ${wt} rev-list*)`, `Bash(git -C ${wt} log*)`, `Bash(git -C ${wt} diff*)`, `Bash(git -C ${wt} show*)`,
+      `Bash(git -C ${wt} status*)`, `Bash(git -C ${wt}/contracts cat-file*)`]) assert.ok(lines.includes(want), want);
+    for (const root of [web, `${web}/contracts`, api])
+      for (const v of ['rev-list', 'log', 'show', 'cat-file', 'status', 'diff', 'ls-files'])
+        assert.ok(!lines.includes(`Bash(git -C ${root} ${v}*)`), `no ${v} for ${root}`);
+    assert.ok(!lines.some((l) => /acme-other|has space|missing/.test(l)), r.stdout);
+    assert.ok(!lines.some((l) => /grep|fetch|checkout|switch|commit|push|merge /.test(l)), r.stdout);
+    // no group: no sibling rules
+    assert.ok(!run({ DASH_LOCAL_REPOS: '' }).stdout.includes(api));
+    // no REPO: nothing, exit 0
+    const e = run({ DASH_LOCAL_REPOS: '' }, '');
+    assert.equal(e.status, 0, e.stderr);
+    assert.equal(e.stdout, '');
+    // the rules match the reads, and not the writes or the owner's files
+    for (const c of [`git -C ${api} merge-base --is-ancestor 1a2b3c4 HEAD`, `git -C ${api} branch --show-current`])
+      assert.equal(ruleMatch(repo, c, lines), 0, 'allowed: ' + c);
+    for (const c of [`git -C ${api} log -p --all`, `git -C ${web} log --reflog -p`, `git -C ${api} diff`, `git -C ${api} show :src/a.ts`,
+      `git -C ${web} cat-file -p :src/a.ts`, `git -C ${api} checkout develop`, `git -C ${api} push origin main`,
+      `git -C ${api} commit -m "fix log"`, `git -C ${api} rev-list --format=%B --all`, `git -C ${api} grep -O vim x`, `git -C ${w}/acme-other log`])
+      assert.equal(ruleMatch(repo, c, lines), 1, 'refused: ' + c);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(bdir, { recursive: true, force: true });
+  }
+});
+
+test('the run overlay: exact push rules of the slug, worktree rules, and lsof only with a browser test', { skip: NO_JQ }, () => {
+  const slug = '20261201-090000-invoice-filter';
+  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'];
+  const web = bootstrapRepo(webUi), plain = bootstrapRepo();
+  const pw = permWork();
+  try {
+    const out = (n) => path.join(pw.dir, n);
+    const allowOf = (n) => JSON.parse(readFileSync(out(n), 'utf8')).permissions.allow;
+    const r = pipelineBash(web.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-pr.json')}" pr "${pw.wt}" ${slug}; `
+      + `write_run_settings "${out('out-v.json')}" verify; write_run_settings "${out('out-pre.json')}" pr`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(r.status, 0, r.stderr);
+    const pr = allowOf('out-pr.json'), v = allowOf('out-v.json'), pre = allowOf('out-pre.json');
+    for (const want of [`Bash(git push -u origin auto/${slug})`, `Bash(git push origin auto/${slug})`, `Bash(git merge --ff-only origin/auto/${slug})`,
+      'Bash(lsof -i*)', 'Bash(lsof -nP -i*)', `Bash(git -C ${pw.wt} diff*)`]) assert.ok(pr.includes(want), want);
+    assert.ok(!pr.some((a) => a.includes('auto/*')), 'no auto/* prefix rule');
+    assert.ok(!v.some((a) => a.includes('git push') || a.includes('git merge --ff-only') || a.includes(pw.wt)), v.join(', '));
+    assert.ok(!pre.some((a) => a.includes('git push') || a.includes(pw.wt)), pre.join(', '));
+    for (const c of [`git push -u origin auto/${slug}`, `git push origin auto/${slug}`]) assert.equal(ruleMatch(web.repo, c, pr), 0, c);
+    for (const c of [`git push origin auto/${slug}:main`, `git push origin auto/${slug} main`, `git push -u origin auto/${slug} --force`,
+      `git push origin +auto/${slug}`, 'git push origin auto/20261201-091000-export-csv']) assert.equal(ruleMatch(web.repo, c, pr), 1, c);
+    // no browser test: no lsof rule
+    const p = pipelineBash(plain.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-plain.json')}" pr "${pw.wt}" ${slug}`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(p.status, 0, p.stderr);
+    assert.ok(!allowOf('out-plain.json').some((a) => a.startsWith('Bash(lsof')));
+    // a kept CONFIG block (an older, empty RUN_EXTRA_ALLOW) still gets the lsof rules: generic code
+    const script = path.join(web.repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(script, 'utf8');
+    assert.match(src, /^RUN_EXTRA_ALLOW=\(.*\)$/m);
+    writeFileSync(script, src.replace(/^RUN_EXTRA_ALLOW=\(.*\)$/m, 'RUN_EXTRA_ALLOW=()'));
+    const k = pipelineBash(web.repo, fns, `REPO="${pw.web}"; write_run_settings "${out('out-kept.json')}" pr`, { DASH_LOCAL_REPOS: '' });
+    assert.equal(k.status, 0, k.stderr);
+    assert.ok(allowOf('out-kept.json').includes('Bash(lsof -i*)'));
+  } finally {
+    for (const d of [web.dir, plain.dir, pw.dir]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('--chat-rules prints the overlay of a run for its mode, and nothing for a bad slug or a missing report', { skip: NO_JQ }, async () => {
+  const { CHAT_RULES_RE } = await import('../apps/dashboard/run-rules.mjs');
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    assert.match(readFileSync(script, 'utf8'), CHAT_RULES_RE);
+    const slug = '20261201-090000-invoice-filter';
+    const runs = path.join(repo, '.plans/auto-runs');
+    mkdirSync(runs, { recursive: true });
+    const tmp = path.join(dir, 'tmp');
+    mkdirSync(tmp);
+    const call = (s) => spawnSync('bash', [script, '--chat-rules', s], { cwd: repo, encoding: 'utf8', env: { ...process.env, DASH_LOCAL_REPOS: '', TMPDIR: tmp } });
+    writeFileSync(path.join(runs, slug + '.md'), '# run\n\n- **Mode**: pr (to PR)\n');
+    let r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    assert.ok(lines.includes(`Bash(git push -u origin auto/${slug})`), r.stdout);
+    assert.ok(lines.includes('Bash(git commit*)'), r.stdout);
+    assert.deepEqual(readdirSync(tmp), [], 'the temp file is removed');
+    // the run worktree that exists (existing_worktree) gets its content rules
+    const wt = path.join(path.dirname(repo), 'worktrees', path.basename(repo), slug);
+    mkdirSync(wt, { recursive: true });
+    r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.split('\n').includes(`Bash(git -C ${realpathSync(wt)} log*)`) || r.stdout.split('\n').includes(`Bash(git -C ${wt} log*)`), r.stdout);
+    writeFileSync(path.join(runs, slug + '.md'), '# run\n\n- **Mode**: verify (stop at verify)\n');
+    r = call(slug);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.stdout.includes('git push'), r.stdout);
+    // a report that a traversal slug reaches: the slug pattern, not a missing file, refuses it
+    writeFileSync(path.join(repo, '.plans', 'x.md'), '# run\n\n- **Mode**: pr (to PR)\n');
+    for (const bad of ['../x', '..', '20261201-000000-none', 'a b']) {
+      r = call(bad);
+      assert.equal(r.status, 1, bad);
+      assert.equal(r.stdout, '', bad);
+      assert.deepEqual(readdirSync(tmp), [], bad);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('deny_args passes the deny rules as --disallowedTools, and nothing when there are none', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const r = pipelineBash(repo, ['deny_args'], 'DENY_RULES=("Bash(rm -rf*)" "Bash(git *--ext*)"); deny_args; printf "%s\\n" "${DENY_ARGS[@]}"; DENY_RULES=(); deny_args; echo "N=${#DENY_ARGS[@]}"');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split('\n'), ['--disallowedTools', 'Bash(rm -rf*)', 'Bash(git *--ext*)', 'N=0']);
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const start = src.match(/^start_session\(\) \{[\s\S]*?^\}/m)[0];
+    const d = start.indexOf('${DENY_ARGS[@]+"${DENY_ARGS[@]}"}');
+    assert.ok(d > 0 && d < start.indexOf('--allowedTools'), 'DENY_ARGS before --allowedTools');
+    // start_session() fills DENY_ARGS itself, before the claude line (else a run gets no --disallowedTools)
+    const call = start.search(/^\s*deny_args\s*$/m);
+    assert.ok(call > 0 && call < start.indexOf('nohup'), 'start_session() calls deny_args before nohup');
+    // the launch and the resume give the overlay the run worktree and the slug (else a "to PR" run has no push rule)
+    assert.equal(src.split('write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"').length - 1, 2, 'launch and resume');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('verify fails deny-overlay when a deny rule blocks the fast-forward of the run branch', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const verify = () => JSON.parse(node('verify.mjs', ['.', '--registry', path.join(dir, 'none.json'), '--json'], repo).stdout);
+    assert.ok(!verify().failed.includes('deny-overlay'));
+    const f = path.join(repo, '.claude/settings.json');
+    const s = JSON.parse(readFileSync(f, 'utf8'));
+    s.permissions.deny.push('Bash(git merge --ff-only*)');
+    writeFileSync(f, JSON.stringify(s));
+    assert.ok(verify().failed.includes('deny-overlay'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- a follow-up turn on an open PR ends clean ----
+// the "Follow-ups on an open PR" rule of the rendered AGENTS.md, up to the next Git bullet
+const followUpRule = (repo) => {
+  const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
+  const start = agents.indexOf('- **Follow-ups on an open PR');
+  assert.ok(start >= 0, 'the follow-up rule is missing');
+  return agents.slice(start, agents.indexOf('\n- Merge style', start));
+};
+
+test('follow-up rule: a web project with tickets and the sheet gets every closing step, in order', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const rule = followUpRule(repo);
+    const want = [
+      'and `git push origin <branch>`, in the order of the steps below',
+      '--body-file <file>',
+      'This rule overrides',
+      'outside `/pr-feedback`',
+      'it still runs the state check before its PR body edit',
+      'two tabs',
+      'no browser test: no screen changed',
+      '`/skill-3-test` Step 2.5',
+      "also when the plan's Browser test section is `None` or names other screens",
+      'the siblings are the other screens that use the same changed component',
+      '`gh pr view <number> --json state --jq .state`',
+      'Not `OPEN`, or the command fails: push nothing, post nothing, edit no PR body',
+      'A failed push, post or body edit stops the remote steps after it',
+      '`follow-up pending: <short sha>',
+      'reuses that commit',
+      'writes `no commit` in place of the sha',
+      'is a code change: build and check that option first, then tick its box',
+      "each ticket of the plan's **Tickets** line",
+      "the way `/skill-5-ship` Step 4 does, also when the plan's Browser test section is `None`",
+      'answers an open question of the PR (for example a decision box)',
+      'No Tickets line',
+      '<!-- follow-up-evidence plan=',
+      'Before a retry',
+      'when the read fails, post nothing, stop the remote steps after it and keep the pending line',
+      'runs this state check again before its first remote write',
+      'keep every other line and every tick',
+      'put back a tick',
+      'cannot be seen',
+      'Never untick',
+      '(append `fixed in <short sha>`)',
+      '(append `answered: <the answer>`)',
+      'Change no other box.',
+      'never tick a box that still needs the owner',
+      'Update the run report',
+      '`Done:`', '`Open:`', '`Who acts:`',
+    ];
+    for (const w of want) assert.ok(rule.includes(w), w);
+    assert.ok(rule.includes('the routes, the siblings and the findings follow this step, not the table or items 4 and 5'));
+    // the steps are in the fixed order
+    const order = ['ends with these steps, in this order', '`/skill-3-test` Step 2.5', 'Commit by path.', '--jq .state', '- Push: `git push origin <branch>`', "each ticket of the plan's **Tickets** line", 'Read the live PR body', 'In that edit, tick', 'Update the run report', 'End with one short block'];
+    const idx = order.map((o) => rule.indexOf(o));
+    for (let i = 0; i < idx.length; i++) assert.ok(idx[i] >= 0, order[i]);
+    for (let i = 1; i < idx.length; i++) assert.ok(idx[i - 1] < idx[i], `${order[i - 1]} before ${order[i]}`);
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: no browser test, no tickets and no sheet keep only the generic steps', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; p.modules['decision-sheet'] = false; return p; });
+  try {
+    const rule = followUpRule(repo);
+    for (const w of ['Run the scoped tests and the check-only lint for the touched files (above).', '--jq .state', '- Push: `git push origin <branch>`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
+    for (const w of ['Step 2.5', 'follow-up-evidence', 'In that edit, tick']) assert.ok(!rule.includes(w), w);
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: the compaction text names the closing steps and the script still parses', () => {
+  const web = bootstrapRepo(webUi);
+  const plain = bootstrapRepo();
+  try {
+    for (const { repo } of [web, plain]) {
+      const file = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+      const src = readFileSync(file, 'utf8');
+      assert.ok(src.includes('A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".'));
+      assert.ok(!src.includes('\\"Follow-ups on an open PR\\"'));
+      assert.ok(!src.includes('@@IF'));
+      const r = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+    // the browser-test line only for a project with a browser test
+    const read = (repo) => readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    assert.ok(read(web.repo).includes('A code-review fix that changes a screen gets a new browser test'));
+    assert.ok(!read(plain.repo).includes('A code-review fix that changes a screen gets a new browser test'));
+  } finally {
+    rmSync(web.dir, { recursive: true, force: true });
+    rmSync(plain.dir, { recursive: true, force: true });
+  }
+});
+
+test('follow-up rule: tickets and the sheet without a browser test drop the browser and ticket steps and keep the tick step', () => {
+  // the default example: tickets.evidence true, the sheet module on, appUrl empty (no browser test)
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const rule = followUpRule(repo);
+    assert.ok(!rule.includes('Step 2.5'));
+    assert.ok(!rule.includes('follow-up-evidence'));
+    assert.ok(rule.includes('In that edit, tick'));
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: a browser test without tickets keeps the browser step and drops the ticket step', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p = webUi(p); p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; return p; });
+  try {
+    const rule = followUpRule(repo);
+    assert.ok(rule.includes('`/skill-3-test` Step 2.5'));
+    assert.ok(!rule.includes('follow-up-evidence'));
+    assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: skill-5-ship and the after-PR rule keep ticked boxes and update the run report', () => {
+  const on = bootstrapRepo();
+  const off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const ship = readFileSync(path.join(on.repo, '.claude/skills/skill-5-ship/SKILL.md'), 'utf8');
+    const after = ship.slice(ship.indexOf('## After the ship'));
+    assert.ok(after.includes('closing steps of that rule'));
+    assert.ok(ship.includes('update the PR body and the run report'));
+    assert.ok(ship.includes('A rebuild keeps each box that a chat follow-up ticked'));
+    assert.ok(ship.includes('read those boxes from the live PR body (`gh pr view <number> --json body --jq .body`), not from the sheet file'));
+    const shipOff = readFileSync(path.join(off.repo, '.claude/skills/skill-5-ship/SKILL.md'), 'utf8');
+    assert.ok(shipOff.includes('so they show the current state'));
+    assert.ok(!shipOff.includes('A rebuild keeps each box'));
+  } finally {
+    rmSync(on.dir, { recursive: true, force: true });
+    rmSync(off.dir, { recursive: true, force: true });
+  }
+});
+
+test('follow-up rule: pr-feedback checks the PR state before its push and keeps ticked boxes', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const skill = readFileSync(path.join(repo, '.claude/skills/pr-feedback/SKILL.md'), 'utf8');
+    const step6 = skill.slice(skill.indexOf('## Step 6'));
+    const item1 = step6.split('\n').find((l) => l.startsWith('1. '));
+    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') >= 0);
+    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') < item1.indexOf('git push origin <headRefName>'));
+    assert.ok(item1.includes('a failed push → stop before item 2'));
+    assert.ok(item1.includes('not `OPEN`, or the command fails → stop, push nothing'));
+    assert.match(step6, /^2\. Read the live body again \(`gh pr view <PR#> --json body --jq \.body`\) and keep each tick/m);
+    assert.match(step6, /^3\. /m);
+    const step5 = skill.slice(skill.indexOf('## Step 5'), skill.indexOf('## Step 6'));
+    const bullets = step5.split('\n').filter((l) => l.startsWith('- '));
+    const keep = bullets.findIndex((l) => l.startsWith("- **Keep the owner's ticks:**"));
+    const exc = bullets.findIndex((l) => l.includes('Exception to the remove rule above'));
+    assert.ok(keep >= 0 && exc > keep, 'the exception comes after the ticks bullet');
+    assert.equal(exc, bullets.length - 1, 'the exception is the last bullet of Step 5');
+    assert.ok(bullets[exc].includes('Match such a box by its text without the note'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow-up rule: skill-1-plan checks a sibling, live data and old data', () => {
+  const web = bootstrapRepo(webUi);
+  const plain = bootstrapRepo();
+  try {
+    const read = (repo) => readFileSync(path.join(repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    for (const s of [read(web.repo), read(plain.repo)]) {
+      for (const w of ['**Reuse a sibling.**', '**Live data.**', '**Old data.**', 'ask the owner in the Question queue', 'rewrites no data',
+        '- [ ] A sibling that already solves this is made shared, not copied',
+        '- [ ] Data with events on a changed screen has a listener step',
+        '- [ ] Each fix-up for old data has evidence that production has such data, and an unknown is an owner question']) assert.ok(s.includes(w), w);
+      assert.equal(s.split('**Live data.**').length, 2, 'one Live data bullet');
+    }
+    assert.ok(read(web.repo).includes('checks the update in a second tab'));
+    assert.ok(!read(plain.repo).includes('checks the update in a second tab'));
+    assert.ok(read(plain.repo).includes("say why in the plan's **Context** section"));
+  } finally {
+    rmSync(web.dir, { recursive: true, force: true });
+    rmSync(plain.dir, { recursive: true, force: true });
+  }
+  // a renamed Context section is named in the Old data bullet
+  const renamed = bootstrapRepo((p) => ({ ...p, rules: { ...p.rules, planSections: { context: 'Background' } } }));
+  try {
+    const s = readFileSync(path.join(renamed.repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    assert.ok(s.includes("say why in the plan's **Background** section"));
+  } finally { rmSync(renamed.dir, { recursive: true, force: true }); }
+});
+
+test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent, reads the flow library and has the fallback', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const t3 = skillOf(repo, 'skill-3-test');
+    const step = between(t3, '## Step 2.5', '## Step 3');
+    for (const want of [
+      '**Run the test in a Sonnet subagent.**',
+      '`model: "sonnet"`',
+      'one per round',
+      'browser-usability-test/projects/acme-api/flows/',
+      'the `flows` list that `profile.mjs resolve` prints',
+      'When the subagent reports a refused command, run that round yourself',
+      'It saves a script that another run can use into `flows/` and updates `flows/INDEX.md`',
+      "the next round's subagent retests that screen",
+    ]) assert.ok(step.includes(want), want);
+    assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------------------
+// the PR body leads with the evidence: Summary, Screens, Needs you, Findings, Architecture, After merge, Checks
+// ---------------------------------------------------------------------------
+// the Step 5 body block of skill-5-ship: from "Sections:" to the next step (Step 5.5 only with a browser test)
+const bodyBlock = (ship) => between(ship, 'Sections:', ship.includes('## Step 5.5') ? '## Step 5.5' : '## Step 6');
+const BODY_ORDER = [/^## Summary$/m, /^## Screens$/m, /^## Needs you$/m, /^## Findings$/m, /^## Architecture$/m, /^## After merge$/m, /^Checks: all passed$/m, /<summary>Checks and details<\/summary>/];
+
+test('the PR body has the owner order, with the sheet in two parts and the old sections in the details block', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    const at = BODY_ORDER.map((re) => block.search(re));
+    for (let i = 0; i < at.length; i++) assert.ok(at[i] >= 0, `missing ${BODY_ORDER[i]}`);
+    for (let i = 1; i < at.length; i++) assert.ok(at[i - 1] < at[i], `${BODY_ORDER[i - 1]} before ${BODY_ORDER[i]}`);
+    assert.ok(block.includes('### <k>. <the Done when line'), 'one block per Done when row');
+    // 1A: the Screens blocks link the ticket comment and copy no image line
+    const screens = between(block, '## Screens', '## Needs you');
+    assert.ok(screens.includes('Evidence: <the comment link from Step 4>'), 'each block links the ticket comment');
+    assert.ok(screens.includes('Report page:'), 'Screens links the report page');
+    assert.ok(!screens.includes('!['), 'no image line in Screens');
+    assert.ok(!screens.includes('user-attachments'), 'no uploaded picture URL in Screens');
+    assert.ok(screens.includes('Never copy an image line into the PR body'));
+    const part1 = block.indexOf('<!-- decision-sheet:start v1 -->');
+    const part2 = block.indexOf('<!-- decision-sheet:start v1 part=2 -->');
+    assert.ok(part1 >= 0 && part1 < block.search(/^## Findings$/m), 'part 1 before Findings');
+    assert.ok(part2 > block.indexOf('<summary>Checks and details'), 'part 2 inside the details block');
+    // part 2 ends before the block closes, so the policy items stay folded (test review B3)
+    const end2 = block.indexOf('<!-- decision-sheet:end -->', part2);
+    assert.ok(end2 > part2 && end2 < block.indexOf('</details>'), 'part 2 ends inside the details block');
+    // the visible Checks line names failures and skips; a failure is never hidden in the block (test review B5)
+    assert.ok(block.includes('`Checks: <n> failed: <names>`'));
+    assert.ok(block.includes('A failure is never only inside the block below'));
+    // the ticket lines are under After merge, before the Checks line (test review B17)
+    const tickets = block.indexOf('To be closed after staging QA: #<n>');
+    assert.ok(tickets > block.search(/^## After merge$/m) && tickets < block.search(/^Checks: all passed$/m), 'ticket lines under After merge');
+    // Architecture comes from the diff; Findings lines have a fixed shape (test review B18)
+    assert.ok(between(block, '## Architecture', '## After merge').includes('git diff --name-status origin/<base>...HEAD'));
+    assert.ok(between(block, '## Findings', '## Architecture').includes('`- F<n> fixed in <short sha>: <gist> (<file:line>)`'));
+    assert.doesNotMatch(block, /^## (Verification|Changes|Code review|Open points|Browser test)$/m);
+    // the dashboard PR tab takes the first ## heading inside the first marked part as its decisions box
+    const fromPart1 = block.slice(part1);
+    const needs = fromPart1.search(/^## Needs you$/m);
+    assert.ok(needs > 0, 'the Needs you heading is after the start marker');
+    assert.doesNotMatch(fromPart1.slice(0, needs), /^## /m, 'no other heading between the marker and Needs you');
+    // a plan without a browser test still gets its Done when results, in the details block
+    assert.match(block, /^### Done when$/m, 'the heading has no condition text in it');
+    assert.ok(block.includes('Write this section only when `## Screens` has no `### <k>.` block'));
+    assert.ok(!block.includes('—'), 'no em dash in the new body text');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the PR body Summary is the changelog entry; without the changelog module it is 2 sentences', () => {
+  const def = bootstrapRepo();
+  const noLog = bootstrapRepo((p) => { p.modules.changelog = false; return p; });
+  try {
+    const block = bodyBlock(skillOf(def.repo, 'skill-5-ship'));
+    for (const want of ['<!-- changelog-entry: changelog.d/<file> -->', '**Developer note:**', '**Customer note (<locale>):**', 'No changelog entry: <the reason of Step 3.5>']) {
+      assert.ok(block.includes(want), want);
+    }
+    assert.ok(!block.includes('at most 2 sentences: what changed'));
+    // CHANGELOG_SUMMARY on (the default): the entry's summary text comes first, before the developer note (test review B9)
+    const sumAt = block.indexOf('<the `summary` text of the entry');
+    assert.ok(sumAt >= 0 && sumAt < block.indexOf('**Developer note:**'), 'summary text before the developer note');
+    assert.ok(!bodyBlock(skillOf(def.repo, 'skill-5-ship')).includes('@@'), 'no switch is left in the output');
+    assert.ok(skillOf(def.repo, 'pr-feedback').includes('Copy the changelog entry into `## Summary` again'));
+    const off = bodyBlock(skillOf(noLog.repo, 'skill-5-ship'));
+    assert.ok(off.includes('at most 2 sentences'));
+    assert.ok(!off.includes('changelog-entry:'));
+    // noEntry "body": the Summary, the commit-mode body and the pr-feedback rewrite keep the line the gate reads
+    const bodyEntry = bootstrapRepo((p) => { p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; });
+    try {
+      assert.ok(bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('the line `Changelog: none — <the reason of Step 3.5>`'));
+      assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('No changelog entry: <the reason of Step 3.5>'));
+      assert.ok(between(skillOf(bodyEntry.repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**').includes('`Changelog: none — <the reason'));
+      const pf = skillOf(bodyEntry.repo, 'pr-feedback');
+      assert.ok(pf.includes('keep that line as it is (the changelog gate reads it)'));
+      assert.ok(!pf.includes('no-changelog'));
+      // a validateCmd turns CHANGELOG_SUMMARY off: the entry has no summary key, so the body copies none (test review B9)
+      assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('<the `summary` text of the entry'));
+    } finally { rmSync(bodyEntry.dir, { recursive: true, force: true }); }
+  } finally {
+    for (const r of [def, noLog]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('without a browser test, Screens is one None line and the Done when results go into the details block', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    assert.ok(block.includes('None: this project has no browser test'));
+    assert.ok(block.indexOf('### Done when') > block.indexOf('<summary>Checks and details'), 'Done when is in the details block');
+    assert.ok(!block.includes('### <k>. <the Done when line'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without the sheet module, the body has a plain Needs you section and pr-feedback writes into the details block', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
+    assert.match(block, /^## Needs you$/m);
+    assert.ok(!block.includes('decision-sheet:start'));
+    const pf = skillOf(repo, 'pr-feedback');
+    assert.ok(pf.includes('at the end of the `Checks and details` block'));
+    assert.ok(!between(pf, '## Step 5', '## Step 6').includes('## Open points'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('skill-5-ship Step 6.5 (board) does not edit the PR body', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const board = between(skillOf(repo, 'skill-5-ship'), '## Step 6.5', '## Step 7');
+    assert.ok(board.includes('Step 6.5 does not edit the PR body'));
+    // the only gh pr edit is in the reason sentence: no step of 6.5 runs it
+    assert.equal(board.replace('(`gh pr edit` replaces the whole body)', '').includes('gh pr edit'), false);
+    assert.ok(!board.includes('under Open points'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pr-feedback rebuilds an older body and the Architecture tree; commit mode never claims a sheet', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const pf = skillOf(repo, 'pr-feedback');
+    for (const want of ['Build `## Architecture` again from', '**An older body**', 'the PR has the `no-changelog` label', 'replace each marked part in place', 'in the order of `skill-5-ship` Step 5']) {
+      assert.ok(pf.includes(want), want);
+    }
+    assert.ok(!pf.includes('Replace only the part between the two markers'));
+    // an older body's Browser test becomes Screens with one linked block per Done when row, and its image lines go (1A)
+    assert.ok(pf.includes('The old `## Browser test` becomes `## Screens`: the report page line and one `### <k>.` block per row'));
+    assert.ok(pf.includes('Drop the old image lines'));
+    const commit = between(skillOf(repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**');
+    assert.ok(commit.includes('never write that a sheet checked it'));
+    assert.ok(commit.includes('in the order of `skill-5-ship` Step 5'));
+    let last = -1;
+    for (const name of ['## Summary', '## Screens', '## Needs you', '## Findings', '## Architecture', '## After merge', 'Checks and details']) {
+      const i = commit.indexOf(name, last + 1);
+      assert.ok(i > last, `${name} in order`);
+      last = i;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the CI check reads both sheet parts: an open box in either part fails, a box outside the parts does not', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const yml = readF(repo, '.github/workflows/decision-sheet.yml');
+    const script = yml.slice(yml.indexOf('run: |') + 'run: |'.length).split('\n').map((l) => l.replace(/^ {10}/, '')).join('\n');
+    const run = (body) => spawnSync('bash', ['-c', script], { env: { ...process.env, BODY: body }, encoding: 'utf8' });
+    const body = (a, b, outside = '') => ['## Summary', 'acme/web filters invoices by status.', '', '<!-- decision-sheet:start v1 -->', '## Needs you', 'Status: 🟢', '',
+      `- ${a} 1. Product choice: the filter keeps its value after a page change. OK?`, '<!-- decision-sheet:end -->', '', '## Findings', 'None', outside, '',
+      '<details>', '<summary>Checks and details</summary>', '', '<!-- decision-sheet:start v1 part=2 -->', '## Decided by policy',
+      `- ${b} 2. Decided in the plan: ana-po owns the ticket.`, '## Checked by machines', '✅ Local gates: 12 passed', '<!-- decision-sheet:end -->', '', '</details>'].join('\n');
+    const all = run(body('[x]', '[x]'));
+    assert.equal(all.status, 0, all.stdout + all.stderr);
+    assert.ok(all.stdout.includes('All 2 decision(s) ticked.'), all.stdout);
+    assert.equal(run(body('[ ]', '[x]')).status, 1, 'an open box in part 1 fails');
+    assert.equal(run(body('[x]', '[ ]')).status, 1, 'an unticked policy line in part 2 fails');
+    const outside = run(body('[x]', '[x]', '- [ ] 3. A line outside the sheet.'));
+    assert.equal(outside.status, 0, outside.stdout + outside.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the gate rows, the decision sheet and AGENTS.md read the Screens name', () => {
+  const { dir, repo } = bootstrapRepo(webUi);
+  try {
+    const ship = skillOf(repo, 'skill-5-ship');
+    const gate = between(ship, '## Step 5.5', '## Step 6');
+    assert.ok(gate.includes('`## Screens` section has a `### <k>.` block for each row'));
+    assert.ok(!gate.includes("PR body's **Browser test** section"));
+    // row c: each block has its result and the ticket's comment link, and Screens has no image line (1A)
+    assert.ok(gate.includes("with its result and its ticket's comment link, and the section has no image line"));
+    assert.ok(!gate.includes('picture lines of each pair'));
+    assert.ok(!gate.includes('Other screens'));
+    // a check that is "not available yet" is skipped on the visible Checks line, never hidden behind "all passed" (codex F8)
+    assert.ok(bodyBlock(ship).includes('a ⏭ line and a `not available yet` row count as skipped'));
+    // an owner's untick in the folded part 2 shows in the visible part 1, as a line the CI check does not count (F15)
+    assert.ok(bodyBlock(ship).includes('one line `Unticked by you: <n>.'));
+    assert.ok(bodyBlock(ship).includes('Never start that line with `- [`.'));
+    const sheet = skillOf(repo, 'decision-sheet');
+    assert.ok(sheet.includes("the PR body's `## Screens` section"));
+    assert.ok(!sheet.includes("PR body's **Browser test** section"));
+    assert.ok(sheet.includes('read every part between a'));
+    assert.ok(!ship.includes('becomes a question ("choice nobody planned")'));
+    assert.ok(readF(repo, 'AGENTS.md').includes('(Summary, Screens, Needs you, Findings, Architecture, After merge'));
+    // Step 4 keeps the comment link and the row results for the PR body, and no picture line (1A)
+    const step4 = between(ship, '## Step 4', '## Step 5');
+    assert.ok(step4.includes('Keep, for each ticket, the comment link and the result of each **Done when** row'));
+    assert.ok(step4.includes('it copies no picture'));
+    assert.ok(!step4.includes('Step 5 copies them into the PR body'));
+    // pr-feedback reads both marked parts, so an untick in part 2 is not missed (test review B6)
+    assert.ok(between(skillOf(repo, 'pr-feedback'), '## Step 1', '## Step 2').includes('every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

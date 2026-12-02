@@ -25,9 +25,9 @@ One AI chat per project group, the conductor, does the coordination that the own
 - **Q2 A — events in one batch.** The server collects the events of the group in a queue file and sends one message when the conductor is idle. It never sends an event into a turn that runs.
 - **Q3 A — the server wakes the conductor.** When the conductor's `claude` process is stopped (15 minutes idle), the next batch starts it again. Only a group with the conductor turned on (a group setting, off by default) gets this.
 - **Q4 A — a fresh session at a token limit.** When the conductor's context reaches a fixed number of tokens (a group setting, default 200,000, not a percent of the 1M window), the server first asks the old session to write its notes to `ledger.md`, then starts a new session that reads the files. Claude Code's auto-compact is not the plan.
-- **Sprints: one conductor per group.** A sprint is a file, not a chat. One conductor handles all sprints of its group, and gives run slots (at most 4 per project, decision Q6 of the orchestrator parent) to the sprints in priority order.
+- **Sprints: one conductor per group.** A sprint is a file, not a chat. One conductor handles all sprints of its group, and gives run slots (the launch queue's limit for the whole computer) to the sprints in priority order.
 - **Sprint branches: chosen per sprint, default "on the base branch".** A short sprint works on the repo's base branch, as today. A long sprint with breaking changes (contracts move, the frontend does not follow yet) gets a branch `sprint/<name>` in each repo of the group, gets the base branch merged in daily, and merges back once, in order. The conductor proposes the kind; the owner confirms.
-- **A plan with no sprint works exactly as today.** It gets a worktree from the repo's base branch, a branch `auto/<slug>` and a PR to the base branch. Launch, `Waits for:` and the 4-run limit do not change. Every plan below keeps this.
+- **A plan with no sprint works exactly as today.** It gets a worktree from the repo's base branch, a branch `auto/<slug>` and a PR to the base branch. Launch, `Waits for:` and the launch gate do not change. Every plan below keeps this.
 
 ## Plans, in order
 

@@ -2,7 +2,9 @@
 // template updates of a wave into the templates. Each full-run test clones this repo (HEAD) into
 // a temp folder with a bare origin, puts a wave file of made-up projects in a temp HOME, and puts
 // a fake claude and a fake gh first in PATH, so no test talks to Claude or GitHub. The refusal
-// cases call checkCollect() directly against this repo's templates (read only).
+// cases call checkCollect() directly against this repo's templates (read only). The clone gets a
+// stub test/bootstrap-project.test.mjs (VERIFY_STUB), so the verify step of a run takes
+// milliseconds: the real file runs once in npm test, not once more in each run test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -90,6 +92,21 @@ const twoProjects = (home, hash = WAVE) => {
   writeWave(home, hash, runLines(hash, { repo: WEB, run: 'web1', at: '2026-11-27T11:00:00.000Z', features: [{ feature: 'A  Run lock' }] }));
 };
 
+// the stub of test/bootstrap-project.test.mjs in the clone: it fails when a template has the
+// placeholder that FAKE_MODE=break writes, as the real file fails on an unknown placeholder
+const VERIFY_STUB = `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+test('stub: no template has the break placeholder', () => {
+  const dir = 'skills/bootstrap-project/templates';
+  for (const f of fs.readdirSync(dir, { recursive: true })) {
+    const p = path.join(dir, f);
+    if (fs.statSync(p).isFile()) assert.ok(!fs.readFileSync(p, 'utf8').includes('@@NO_SUCH_NAME@@'), p);
+  }
+});
+`;
+
 /** Makes a throwaway claude-config clone with a bare origin, a temp HOME with a wave of two projects, and the fakes. */
 function setup({ wave = true } = {}) {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-collect-test-')));
@@ -105,6 +122,8 @@ function setup({ wave = true } = {}) {
   const repo = path.join(dir, 'claude-config'), origin = path.join(dir, 'origin.git');
   g(dir, 'clone', '-q', '--no-hardlinks', ROOT, repo);
   g(repo, 'checkout', '-q', '-B', 'main');
+  writeFileSync(path.join(repo, 'test/bootstrap-project.test.mjs'), VERIFY_STUB);
+  g(repo, 'commit', '-q', '-am', 'test: stub the bootstrap-project tests');
   g(dir, 'clone', '-q', '--bare', '--single-branch', '-b', 'main', repo, origin);
   writeFileSync(path.join(origin, 'hooks', 'pre-receive'), `#!/bin/sh\ncat >> "${path.join(dir, 'pushes.log')}"\n`, { mode: 0o755 });
   g(repo, 'remote', 'set-url', 'origin', origin);
@@ -213,6 +232,13 @@ test('the happy path with --no-push commits the template and the changelog entry
   } finally { done(t); }
 });
 
+test('failedTestNames reads spec and TAP output, once per name, without the summary line', () => {
+  const spec = ['✔ ok one (1.2ms)', '✖ the ticket rules are only in the overlay (151.1ms)', 'ℹ fail 1', '✖ failing tests:', '', 'test at x.mjs:1:1', '✖ the ticket rules are only in the overlay (151.1ms)'].join('\n');
+  assert.deepEqual(C.failedTestNames(spec), ['the ticket rules are only in the overlay']);
+  assert.deepEqual(C.failedTestNames('ok 1 - fine\nnot ok 2 - a run rule is a prefix rule\n'), ['a run rule is a prefix rule']);
+  assert.deepEqual(C.failedTestNames('actual: false'), []);
+});
+
 test('a failing test/bootstrap-project.test.mjs fails the run at step verify with no commit and no worktree', () => {
   const t = setup();
   try {
@@ -222,7 +248,7 @@ test('a failing test/bootstrap-project.test.mjs fails the run at step verify wit
     const s = status(t);
     assert.equal(s.state, 'failed');
     assert.equal(s.step, 'verify');
-    assert.match(s.error, /node --test test\/bootstrap-project\.test\.mjs failed/);
+    assert.match(s.error, /node --test test\/bootstrap-project\.test\.mjs failed: 1 failed test: stub: no template has the break placeholder/);
     assert.ok(!hasBranch(t, branch));
     assert.ok(!existsSync(path.join(t.wtDir, slugOf(WAVE))));
     assert.equal(collectedLines(t).length, 0, 'the ids stay pending');

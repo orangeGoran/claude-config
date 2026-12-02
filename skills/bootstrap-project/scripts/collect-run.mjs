@@ -322,14 +322,31 @@ export function changelogEntry(result) {
     block(result.features.map((f) => `${flat(f.title)}: ${flat(f.why)} (${f.files.join(', ')})`)), ''].join('\n');
 }
 
-/** Runs a check in the worktree with a timeout; it throws with the last 5 lines when it fails. */
+/**
+ * Gives the names of the failed tests in node --test output (spec "✖ <name> (<ms>)" or TAP
+ * "not ok <n> - <name>"), each one time, in the order found.
+ */
+export function failedTestNames(out) {
+  const names = [];
+  for (const line of String(out).split('\n')) {
+    const m = line.match(/^\s*✖ (.+?)(?: \([\d.]+m?s\))?$/) || line.match(/^\s*not ok \d+ - (.+)$/);
+    if (m && m[1] !== 'failing tests:' && !names.includes(m[1])) names.push(m[1]);
+  }
+  return names;
+}
+
+/** Runs a check in the worktree with a timeout. When it fails, it throws with the names of the failed tests, or else the last 5 lines. */
 function check(wt, args, timeout, what) {
   // a node --test parent (NODE_TEST_CONTEXT) makes a child node --test report to it instead of running as its own suite
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const r = run(process.execPath, args, wt, { timeout, env });
   if (r.status !== 0) {
-    const tail = (r.stdout + '\n' + r.stderr).trim().split('\n').slice(-5).join(' ');
+    const out = (r.stdout + '\n' + r.stderr).trim();
+    const names = failedTestNames(out);
+    const tail = names.length
+      ? `${names.length} failed test${names.length === 1 ? '' : 's'}: ${names.slice(0, 8).join('; ')}${names.length > 8 ? '; …' : ''}`
+      : out.split('\n').slice(-5).join(' ');
     throw new Error(`${what} failed${r.status === null ? ' (timed out)' : ''}: ${tail}`);
   }
 }

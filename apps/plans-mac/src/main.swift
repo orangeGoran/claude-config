@@ -644,6 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   @objc func nextTab(_ sender: Any?) { call("nextSession(1)") }
   @objc func closeTab(_ sender: Any?) { call("closeSession()") }
   @objc func reopenTab(_ sender: Any?) { call("reopenSession()") }
+  @objc func newSession(_ sender: Any?) { call("newSession()") }
 
   /// Reloads the dashboard; on the waiting page it loads the URL that failed.
   @objc func reload(_ sender: Any?) {
@@ -708,6 +709,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // ⇧⌘[ and ⇧⌘] are the key equivalents "{" and "}": Shift is implied
     let tabs = NSMenu(title: "Tabs")
+    item(tabs, NSMenuItem(title: "New Session…", action: #selector(newSession(_:)), keyEquivalent: "n"))
+    tabs.addItem(.separator())
     item(tabs, NSMenuItem(title: "Tab 1", action: #selector(tab1(_:)), keyEquivalent: "1"))
     item(tabs, NSMenuItem(title: "Tab 2", action: #selector(tab2(_:)), keyEquivalent: "2"))
     item(tabs, NSMenuItem(title: "Tab 3", action: #selector(tab3(_:)), keyEquivalent: "3"))
