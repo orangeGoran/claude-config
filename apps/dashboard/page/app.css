@@ -1271,6 +1271,16 @@
   .ck-cond-on input { flex:none; }
   .ck-cond-narrow { display:none; margin:4px 0 0; }
   @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
+  /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
+  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:0 0 8px; }
+  .ck-ask > b { display:block; margin-bottom:2px; }
+  .ck-ask > .dim { display:block; margin-top:2px; }
+  .ck-rounds { display:flex; align-items:center; gap:8px; margin:4px 0; }
+  .ck-lead { display:flex; align-items:center; gap:6px; margin:2px 0; }
+  .ck-go { margin:6px 0 0; }
+  .ck-go ul { margin:4px 0 0; padding-left:18px; }
+  .ck-go details { margin:2px 0 0; }
+  @media (max-width: 600px) { .ck-wide { display:none; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

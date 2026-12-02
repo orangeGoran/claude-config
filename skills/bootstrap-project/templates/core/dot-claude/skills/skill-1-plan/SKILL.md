@@ -331,6 +331,7 @@ Before you show the plan, check it. Fix the plan if any item fails.
 Run `/skill-auto-validate-plan` on the saved plan yourself. Do not ask first.
 
 - Use the Skill tool: `skill: "skill-auto-validate-plan"`, `args: ".plans/<plan-file>.md"`. Always pass the plan path, so it cannot pick a different plan.
+- When `$ARGUMENTS` has `--max-rounds <n>` (for example, from the conductor of the plans dashboard), take it out of the request and pass it on: `args: ".plans/<plan-file>.md --max-rounds <n>"`.
 - Follow it to the end: all rounds (max 4; most plans stop earlier), the owner questions, and its final report.
 - Ask its owner questions through the question queue, in the decision format: show the list first, then one question per message. Never use AskUserQuestion for them. Do not guess.
 - Skip this step only in these cases, and say in one line why:
