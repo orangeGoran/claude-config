@@ -4026,6 +4026,11 @@ test('the page: the chat pins the last message that scrolled above the view', ()
   assert.equal(pinnedAsk([], 0), -1);
   // the chat panel calls it on its log
   assert.match(src, /jumpToBottom\(L\);\n\s*pinLastAsk\(L\);/);
+  // a newer message hidden under the pin counts as scrolled out, and the pin stays two lines high
+  assert.match(src, /L\.getBoundingClientRect\(\)\.top \+ \(b\.hidden \? 0 : b\.offsetHeight\) \+ 4\)/);
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /\.pinask \{[^}]*max-height:/);
+  assert.match(css, /\.pinask > span \{[^}]*-webkit-line-clamp:2/);
 });
 
 test('the page: renderChecklist paints only the newest answer and never a removed group, in the right area or the drawer', async () => {

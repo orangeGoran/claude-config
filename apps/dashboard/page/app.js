@@ -129,9 +129,9 @@ function pinnedAsk(boxes, viewTop) {
 function pinLastAsk(L) {
   const wrap = document.createElement('div');
   wrap.className = 'pinwrap';
-  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"></button>';
+  wrap.innerHTML = '<button class="pinask" hidden title="Your message: click to scroll to it"><span></span></button>';
   L.before(wrap);
-  const b = wrap.firstChild;
+  const b = wrap.firstChild, label = b.firstChild;
   let queued = false, target = null;
   const update = () => {
     if (queued) return;
@@ -139,12 +139,13 @@ function pinLastAsk(L) {
     requestAnimationFrame(() => {
       queued = false;
       const asks = [...L.querySelectorAll('.cyou')];
-      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + 4);
+      // a message under the pin is hidden too: it counts as scrolled out, so the pin never covers a newer message
+      const at = pinnedAsk(asks.map((el) => el.getBoundingClientRect()), L.getBoundingClientRect().top + (b.hidden ? 0 : b.offsetHeight) + 4);
       target = at < 0 ? null : asks[at];
       b.hidden = !target;
       if (!target) return;
       const msg = target.querySelector('.amsg.you'), text = (msg ? msg.textContent : '').replace(/\s+/g, ' ').trim();
-      b.textContent = text || 'Your message (image)';
+      label.textContent = text || 'Your message (image)';
     });
   };
   b.addEventListener('click', () => { if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
