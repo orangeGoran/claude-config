@@ -85,6 +85,12 @@
   .scopemenu .scopen { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .scopemenu .scoperepos { font-size:calc(11px * var(--fs)); }
   .scopemenu .scopecnt { margin-left:auto; display:flex; gap:4px; }
+  /* a project or group row with its 🔔 (mute) on the same line */
+  .scopemenu .scopeline { display:flex; align-items:center; }
+  .scopemenu .scopeline .scoperow { flex:1; min-width:0; }
+  .scopemenu .scopebell { border:0; background:none; cursor:pointer; padding:2px 6px; border-radius:6px; opacity:.55; }
+  .scopemenu .scopebell:hover, .scopemenu .scopebell:focus-visible { opacity:1; background:var(--sel); outline:none; }
+  .scopemenu .scopebell[aria-pressed="true"] { opacity:1; }
   #hdtabs { flex-shrink:0; white-space:nowrap; display:flex; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
   .mainhd .hright > * { white-space:nowrap; }
