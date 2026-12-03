@@ -120,6 +120,9 @@
             font-size:calc(13px * var(--fs)); color:var(--fg); }
   .hdmenu > button:hover, .hdmenu > .hdlink:hover { background:var(--sel); }
   .hdmenu > button.on { color:var(--accent); }
+  .hdmenu > button:disabled { opacity:.45; cursor:default; background:none; }
+  #tabmenu > button { display:flex; justify-content:space-between; gap:16px; }
+  #tabmenu kbd { color:var(--dim); font-size:calc(11px * var(--fs)); }
   .hdmenu hr { border:0; border-top:1px solid var(--line); margin:4px 0; width:100%; }
   .hdmenu .hmfoot { font-size:calc(11px * var(--fs)); padding:4px 10px 2px; font-variant-numeric:tabular-nums; }
   .wrap { flex:1; display:flex; min-height:0; }
@@ -1372,6 +1375,15 @@
   .stabmore { flex-shrink:0; border:1px dashed var(--line); border-radius:7px; background:none; color:var(--dim);
               font-size:calc(12px * var(--fs)); padding:2px 8px; cursor:pointer; white-space:nowrap; }
   .stabmore:hover { color:var(--fg); background:var(--hover); }
+  /* the Ctrl+Tab switcher: the tabs in the order of last use, like VS Code's; open while Ctrl is held */
+  .tabsw { position:fixed; top:12vh; left:50%; transform:translateX(-50%); z-index:61; width:min(560px, 94vw); max-height:60vh; overflow:auto;
+           background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 18px 60px rgba(0,0,0,.45); padding:4px 0 6px; }
+  .tabswh { padding:8px 14px 4px; color:var(--dim); font-size:calc(10.5px * var(--fs)); font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
+  .tabswi { display:flex; align-items:center; gap:8px; min-width:0; padding:6px 14px; cursor:pointer; font-size:calc(12.5px * var(--fs)); }
+  .tabswi:hover, .tabswi.on { background:var(--hover); }
+  .tabswi.on { box-shadow:inset 3px 0 0 var(--accent); }
+  .tabswt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tabswi .stabn { display:none; }
   /* the ⌘K palette: a panel like the chat's / menu, centered at the top */
   .palette { position:fixed; top:12vh; left:50%; transform:translateX(-50%); z-index:60; width:min(1100px, 94vw);
              background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 18px 60px rgba(0,0,0,.45);

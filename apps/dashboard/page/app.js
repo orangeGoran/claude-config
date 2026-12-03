@@ -1130,6 +1130,7 @@ function syncUrl() {
   const want = { sel: selected, tab: selected && prTab[selected] !== 'plan' ? prTab[selected] : null,
     file: selected && prTab[selected] === 'files' ? prFile[selected] : null, view: boardOn ? 'board' : null,
     proj: scopeToUrl(projScope) };
+  if (selected && sessionTabs.includes(selected)) saveTabViews();   // the tab remembers its Plan or Files view and its file
   const same = (k) => (q.get(k) || null) === (want[k] || null);
   const here = location.pathname === '/dashboard';
   if (here && same('sel') && same('tab') && same('file') && same('view') && same('proj')) return;
@@ -1189,6 +1190,7 @@ async function renderDetail(loadPlan) {
   if (look) ({ tabs: sessionTabs, preview: previewTab } = tabsPreview(sessionTabs, previewTab, p.key));
   else sessionTabs = tabsOpen(sessionTabs, p.key);
   if (sessionTabs !== was || previewTab !== wasPreview) saveTabs();
+  touchTab(p.key);
   drawSessionTabs();
   paintMergedCard(p);
   markDetailProject(p.project);
@@ -5598,6 +5600,44 @@ function tabsMove(tabs, key, target, after) {
 }
 /** Gives the closed-tab stack with key on top, an older copy of key removed, at most 10 keys. */
 function closedPush(closed, key) { return [...closed.filter((k) => k !== key), key].slice(-10); }
+/** Gives the recently-used list with key first, an older copy of key removed, at most 50 keys. */
+function mruTouch(mru, key) { return mru[0] === key ? mru : [key, ...mru.filter((k) => k !== key)].slice(0, 50); }
+/** Gives the shown tabs in the order of last use (as VS Code's Ctrl+Tab): the used tabs newest first,
+ *  then the tabs never opened in strip order. */
+function tabsByUse(shown, mru) {
+  const used = mru.filter((k) => shown.includes(k));
+  return [...used, ...shown.filter((k) => !used.includes(k))];
+}
+/** Gives the place to highlight first in the Ctrl+Tab switcher of list: the tab before the open one
+ *  (back is true: the oldest tab). When no tab of the list is open, the first (back: the last) tab. */
+function switchStart(list, open, back) {
+  if (!list.length) return -1;
+  if (back) return list.length - 1;
+  return list[0] === open ? Math.min(1, list.length - 1) : 0;
+}
+/** Gives the saved views of the tabs from the JSON text: { key: { tab, file } }, only for the keys in tabs.
+ *  A bad text or a bad entry is left out. */
+function viewsLoad(raw, tabs) {
+  let v;
+  try { v = JSON.parse(raw); } catch { return {}; }
+  const out = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const k of tabs) {
+    const e = v[k];
+    if (!e || typeof e.tab !== 'string') continue;
+    out[k] = { tab: e.tab, file: typeof e.file === 'string' ? e.file : null };
+  }
+  return out;
+}
+/** Gives the tab list after a bulk close from the tab menu of key. only: the tabs the strip shows (the project pick);
+ *  the tabs it hides ("+N other") stay. what: 'others' closes the shown tabs but key, 'right' the shown tabs right of key,
+ *  'all' every shown tab. Gives { tabs, closed } (closed in strip order). A key that does not show closes nothing. */
+function tabsCloseMany(tabs, shown, key, what) {
+  const i = shown.indexOf(key);
+  if (i < 0) return { tabs, closed: [] };
+  const closed = what === 'all' ? shown : what === 'right' ? shown.slice(i + 1) : shown.filter((k) => k !== key);
+  return { tabs: tabs.filter((k) => !closed.includes(k)), closed };
+}
 // --- end session tabs ---
 let sessionTabs = [];
 try { sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')); } catch {}
@@ -5607,6 +5647,30 @@ try { previewTab = localStorage.getItem('dash-tab-preview'); } catch {}
 if (!sessionTabs.includes(previewTab)) previewTab = null;
 let tabPreviewNext = false;   // set just before renderDetail by an open that only looks (a sidebar row, a board card)
 let closedTabs = [];   // in memory only: Ctrl+Shift+T after a reload has nothing to reopen
+// the tabs in the order of last use, for Ctrl+Tab; kept across reloads
+let tabMru = [];
+try { tabMru = tabsLoad(localStorage.getItem('dash-tab-mru')).filter((k) => sessionTabs.includes(k)); } catch {}
+/** Puts key first in the recently-used list and saves the list when it changed. */
+function touchTab(key) {
+  const was = tabMru;
+  tabMru = mruTouch(tabMru, key);
+  if (tabMru !== was) try { localStorage.setItem('dash-tab-mru', JSON.stringify(tabMru.filter((k) => sessionTabs.includes(k)))); } catch {}
+}
+// what each tab showed last (Plan or Files changed, and the open file), so a switch back or a reload opens it again.
+// The address bar keeps it only for the open plan.
+try {
+  const views = viewsLoad(localStorage.getItem('dash-tab-views'), sessionTabs);
+  for (const [k, v] of Object.entries(views)) {
+    if (prTab[k] == null) prTab[k] = v.tab;
+    if (v.file && prFile[k] == null) prFile[k] = v.file;
+  }
+} catch {}
+/** Saves what the open tabs show now (their Plan or Files tab and their open file). */
+function saveTabViews() {
+  const out = {};
+  for (const k of sessionTabs) if (prTab[k]) out[k] = { tab: prTab[k], file: prFile[k] || null };
+  try { localStorage.setItem('dash-tab-views', JSON.stringify(out)); } catch {}
+}
 const saveTabs = () => {
   if (!sessionTabs.includes(previewTab)) previewTab = null;
   try {
@@ -5710,6 +5774,46 @@ function closeSession(key = selected) {
   if (key !== selected) return drawSessionTabs();
   if (next) openSession(next); else goHome();
 }
+/** Closes many tabs from the tab menu of key (see tabsCloseMany): only the tabs of the project pick.
+ *  When the open plan closes, key opens (Close all: the home page). */
+function closeSessions(key, what) {
+  const { tabs, closed } = tabsCloseMany(sessionTabs, shownTabs(), key, what);
+  if (!closed.length) return;
+  sessionTabs = tabs;
+  for (const k of closed) closedTabs = closedPush(closedTabs, k);
+  saveTabs();
+  if (!closed.includes(selected)) return drawSessionTabs();
+  if (what !== 'all') openSession(key); else goHome();
+}
+// right-click on a tab: Close, Close others, Close to the right, Close all, as in VS Code.
+// Only the tabs of the project pick close; the "+N other" tabs stay open.
+byId('stabs').addEventListener('contextmenu', (e) => {
+  const t = e.target.closest && e.target.closest('[data-drag-tab]');
+  if (!t) return;
+  e.preventDefault();
+  const key = t.dataset.dragTab, shown = shownTabs(), i = shown.indexOf(key), M = byId('tabmenu');
+  const item = (what, label, off) => '<button role="menuitem" data-tabmenu="' + what + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+  M.innerHTML = item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : '')) + item('others', 'Close others', shown.length < 2) +
+    item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all');
+  M.dataset.key = key;
+  M.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
+  M.style.top = e.clientY + 'px';
+  if (!M.matches(':popover-open')) M.showPopover();
+  M.querySelector('button:not([disabled])')?.focus();
+});
+// a manual popover: on macOS the right-click opens the menu on mouse down, and an auto popover took the mouse up
+// as a click outside and closed at once. This menu closes on a press outside it, Esc or a blur (not on a scroll:
+// the press on a tab can scroll the strip).
+const tabMenuHide = () => { const M = byId('tabmenu'); if (M.matches(':popover-open')) M.hidePopover(); };
+document.addEventListener('pointerdown', (e) => { if (!byId('tabmenu').contains(e.target)) tabMenuHide(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && byId('tabmenu').matches(':popover-open')) { e.preventDefault(); e.stopPropagation(); tabMenuHide(); } }, true);
+window.addEventListener('blur', tabMenuHide);
+byId('tabmenu').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tabmenu]'), M = byId('tabmenu');
+  if (!b || b.disabled) return;
+  M.hidePopover();
+  if (b.dataset.tabmenu === 'one') closeSession(M.dataset.key); else closeSessions(M.dataset.key, b.dataset.tabmenu);
+});
 /** Moves the open plan's tab d places (1 or -1) along the strip, without wrap-around. */
 function moveSession(d) {
   const shown = shownTabs(), i = shown.indexOf(selected), j = i + d;
@@ -5763,6 +5867,55 @@ function nextSession(d) {
   const key = tabStep(shownTabs(), selected, d);
   if (key != null) openSession(key);
 }
+// --- Ctrl+Tab switcher, as in VS Code: the tabs in the order of last use. Ctrl+Tab once and let go:
+// the tab you had open before. Hold Ctrl and press Tab again: go down the list; Shift+Tab goes up.
+// Letting go of Ctrl opens the highlighted tab; Esc or a click outside closes the list.
+let tabSw = null;   // { list, i, timer } while Ctrl is held after Ctrl+Tab
+const tabSwBox = (() => {
+  const el = document.createElement('div');
+  el.id = 'tabsw'; el.className = 'tabsw'; el.hidden = true; el.setAttribute('role', 'listbox'); el.setAttribute('aria-label', 'Recently used tabs');
+  document.body.appendChild(el);
+  // mousedown, so the pick wins over the blur of the window
+  el.addEventListener('mousedown', (e) => {
+    const r = e.target.closest('[data-sw]');
+    if (!r || !tabSw) return;
+    e.preventDefault(); tabSw.i = +r.dataset.sw; tabSwEnd(true);
+  });
+  return el;
+})();
+function tabSwDraw() {
+  tabSwBox.innerHTML = '<div class="tabswh">Recently used tabs</div>' + tabSw.list.map((key, i) => {
+    const p = find(key);
+    return '<div class="tabswi' + (i === tabSw.i ? ' on' : '') + '" role="option" aria-selected="' + (i === tabSw.i) + '" data-sw="' + i + '">' +
+      tabLabelHtml(p) + '<span class="tabswt">' + esc(tabTitle(p)) + '</span>' + (key === selected ? '<span class="dim">open</span>' : '') + '</div>';
+  }).join('');
+  tabSwBox.querySelector('.tabswi.on')?.scrollIntoView({ block: 'nearest' });
+}
+/** Ctrl+Tab (back: Ctrl+Shift+Tab): opens the switcher, or moves its highlight one row. */
+function tabSwStep(back) {
+  if (!tabSw) {
+    const list = tabsByUse(shownTabs(), tabMru);
+    const i = switchStart(list, selected, back);
+    if (i < 0) return;
+    tabSw = { list, i, timer: 0 };
+    // a quick Ctrl+Tab opens the last tab without a flash of the list
+    tabSw.timer = setTimeout(() => { if (tabSw) { tabSwDraw(); tabSwBox.hidden = false; } }, 150);
+    return;
+  }
+  const n = tabSw.list.length;
+  tabSw.i = (tabSw.i + (back ? -1 : 1) + n) % n;
+  if (!tabSwBox.hidden) tabSwDraw();
+}
+/** Closes the switcher; go true opens the highlighted tab. */
+function tabSwEnd(go) {
+  if (!tabSw) return;
+  const { list, i, timer } = tabSw;
+  clearTimeout(timer); tabSw = null; tabSwBox.hidden = true;
+  if (go && list[i] != null && find(list[i])) openSession(list[i]);
+}
+document.addEventListener('keyup', (e) => { if (tabSw && e.key === 'Control') tabSwEnd(true); }, true);
+window.addEventListener('blur', () => tabSwEnd(false));
+document.addEventListener('mousedown', (e) => { if (tabSw && !tabSwBox.contains(e.target)) tabSwEnd(false); }, true);
 // --- command palette ---
 // ⌘K (Ctrl+K off macOS) finds plans and worktree items and runs the header actions.
 /**
@@ -5968,6 +6121,14 @@ const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
+  // the Ctrl+Tab switcher owns the keys while Ctrl is held
+  if (tabSw) {
+    if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.shiftKey); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.key === 'ArrowUp'); }
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); return tabSwEnd(true); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return tabSwEnd(false); }
+    if (e.key !== 'Control' && e.key !== 'Shift') tabSwEnd(false);
+  }
   const open = paletteOpen();
   // Esc while an input method builds a word only stops the word
   if (open && e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); return closeSearch(true); }
@@ -5979,8 +6140,9 @@ document.addEventListener('keydown', (e) => {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
   if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
-  // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous tab (most browsers keep these keys; Shipyard gives them to the page)
-  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return nextSession(e.shiftKey ? -1 : 1); }
+  // Ctrl+Tab and Ctrl+Shift+Tab: the recently used tabs, as in VS Code (most browsers keep these keys; Shipyard gives them
+  // to the page). ⌘⇧[ and ⌘⇧] in Shipyard still step along the strip (nextSession).
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return tabSwStep(e.shiftKey); }
   if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyT') { e.preventDefault(); return reopenSession(); }
 }, true);
 /** Opens the board, or closes it when it is open. */
