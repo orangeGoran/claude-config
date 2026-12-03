@@ -18,8 +18,8 @@ The dashboard shows all projects at once. The owner wants one header control tha
 
 ## Plans, in order
 
-1. **Project picker** — `.plans/20261129-154300-project-picker.md`. Page only (`apps/dashboard/page/`). The picker (projects and groups), the header title and narrow mode, the scope of the sidebar, run strip, header counters, worktrees, open-plan tabs and Board, `?proj=` in the address bar, the switch to the plan's project on any link or alert. Decisions: all of the above except the mute. Open decisions: none.
-2. **Mute per project** — `.plans/20261130-100002-mute-per-project.md` (planned). A registry field `mute` (saved through a small `POST /api/mute`, so a full registry save cannot lose it; `POST /api/registry` keeps the stored value), `notifyMac` in `apps/dashboard/server.mjs` skips a muted project, the page alerts (`alertUser`) skip a muted project, a 🔔/🔕 bell on each picker row (a group row mutes all its repos) and 🔕 on a muted project's sidebar header. Decisions: 3A. Open decisions: none yet.
+1. **Project picker** — done: `.plans/done/20261129-154300-project-picker.md` (PR #20). Page only (`apps/dashboard/page/`). The picker (projects and groups), the header title and narrow mode, the scope of the sidebar, run strip, header counters, worktrees, open-plan tabs and Board, `?proj=` in the address bar, the switch to the plan's project on any link or alert. Decisions: all of the above except the mute. Open decisions: none.
+2. **Mute per project** — done: `.plans/done/20261130-100002-mute-per-project.md` (PR #44). A registry field `mute` (saved through a small `POST /api/mute`, so a full registry save cannot lose it; `POST /api/registry` keeps the stored value), `notifyMac` in `apps/dashboard/server.mjs` skips a muted project, the page alerts (`alertUser`) skip a muted project, a 🔔/🔕 bell on each picker row (a group row mutes all its repos) and 🔕 on a muted project's sidebar header. Decisions: 3A. Open decisions: none yet.
 
 ## Open decisions
 
