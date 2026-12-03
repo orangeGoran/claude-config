@@ -1844,6 +1844,18 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.equal(missed.length, 1, missed.join('\n'));
     assert.match(missed[0], /-title cd-sp · sprint late -subtitle by \S+ \S+: #44 -message Checkpoint missed: the conductor applies the cut rule\. -open \S+\/\?checklist=cd-sp&sprint=late&cp=/);
     assert.equal((await setStatus(p, w.g, 'late', 'ended')).body.ok, true);
+    // a group whose repos are all muted (the group's 🔔): the event still comes, the notification does not
+    const regF = path.join(h, '.claude', 'pipeline-projects.json');
+    const reg = JSON.parse(readFileSync(regF, 'utf8'));
+    const setMute = (on) => writeFileSync(regF, JSON.stringify({ projects: reg.projects.map((e) => (e.group === w.g ? { ...e, mute: on } : e)) }));
+    setMute(true);
+    const past2 = ago(1);
+    writeSprint(w.g, 'quiet', sprintFileText({ tickets: ['#45 Quiet'], checkpoints: [past2 + ' #45'] }), h);
+    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past2 + ' #45') === 1, 'the missed event of quiet', 3 * TICK + 20000);
+    await sleep(2 * TICK + 500);
+    assert.equal(readFileSync(notifyLog, 'utf8').split('\n').filter((x) => x.includes('sprint quiet')).length, 0, 'a muted group rings no sprint notification');
+    setMute(false);
+    assert.equal((await setStatus(p, w.g, 'quiet', 'ended')).body.ok, true);
     // dash: one sprint, the ledger line, the group events
     r = await dashAt(p, 'sprint', w.g, 'demo');
     assert.equal(r.code, 0, r.stderr);

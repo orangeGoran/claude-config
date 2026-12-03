@@ -2088,11 +2088,12 @@ const sprintTick = async (group, st, cache) => {
   writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
   renameSync(tmp, f);
   if (!events.length) return;
-  const proj = groupChatProj(group);
-  addEvents(proj, events);
-  // proj is the group's chat project: a group is never muted (as the conductor's owner ask)
+  addEvents(groupChatProj(group), events);
+  // the notification rings for the group while one of its projects is not muted (a group's 🔔 mutes all of them),
+  // as the triage notification does; the event log and the conductor get the events either way
+  const voice = canNotify() ? allProjects().find((p) => p.group === group && !mutedNow(p.name)) : null;
   for (const e of events)
-    notifyMac(proj, { title: group + ' · sprint ' + e.sprint, subtitle: e.checkpoint,
+    notifyMac(voice, { title: group + ' · sprint ' + e.sprint, subtitle: e.checkpoint,
       message: e.type === 'sprint-checkpoint' ? 'Checkpoint reached.' : 'Checkpoint missed: the conductor applies the cut rule.' },
     '?checklist=' + encodeURIComponent(group) + '&sprint=' + encodeURIComponent(e.sprint) + '&cp=' + encodeURIComponent(e.id));
 };
