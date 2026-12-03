@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The Pull request tab of the plans dashboard (and Shipyard) now shows the evidence-first PR body as the owner reads it. Every section (Summary, Screens, Needs you, Findings, Architecture, After merge) is open, the "Checks:" line shows in color (red for a failure, amber for a skip), and the "Checks and details" block is folded. Your choice to fold a section is kept in the browser for all PRs. Pictures from GitHub user-attachments and from the PR's own repo show inline. Older PR bodies show as before.
+internal: |
+  New apps/dashboard/pr-images.mjs (pure helpers: the picture allow rule, the body_html picture lookup, the image type check from the first bytes, the redirect-checked download with a 10 MB limit, a 100 picture / 64 MB cache) with unit tests. server.mjs: new GET /api/pr-image?project=&number=&src= (user-attachments only when the PR's body_html has that picture; own-repo files through gh api contents; nosniff, no SVG), ghBytes(), a 60 s body_html cache; taskLines() no longer counts a task box inside an HTML comment, so it agrees with the page. app.js: prSections(), prBodyHtml(), prTaskRender(), checksTone(), prImgSrc() (the page twin of the allow rule, tested against the same case table), the localStorage key dash-pr-sections; inline() no longer makes a link from an address that holds a quote. After the merge, restart the dashboard service (pgrep -fl chat-relay.mjs first, then npm run restart) and reload the page.
