@@ -782,27 +782,16 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });
 
-test('the page: the new-session sheet functions (sheetProjects, readyToLaunch, newKeyOf, submitKeyOf, waitForItem)', async () => {
+test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
   const page = await (await get('/')).text();
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
-    '; return { sheetProjects, readyToLaunch, newKeyOf, submitKeyOf, waitForItem };')();
+    '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
   // sheetProjects: the projects of the pick, the open project first when it is in the pick
   const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
   const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
   assert.deepEqual(t.sheetProjects(st, 'group:acme', 'acme-web', has), ['acme-web', 'acme-api']);
   assert.deepEqual(t.sheetProjects(st, 'group:acme', 'solo', has), ['acme-api', 'acme-web'], 'an open project outside the pick is not added');
   assert.deepEqual(t.sheetProjects(st, '', null, has), ['acme-api', 'solo', 'acme-web'], 'all projects keep the state order');
-  // readyToLaunch: the Ready column, and nothing that makes the launch fail or wait
-  const ready = () => 'ready', ok = { hasPipeline: true };
-  assert.equal(t.readyToLaunch(ok, ready), true);
-  assert.equal(t.readyToLaunch({ ...ok, worktree: true }, ready), false);
-  assert.equal(t.readyToLaunch({ ...ok, chatting: true }, ready), false, 'a launch would cut the chat that still answers');
-  assert.equal(t.readyToLaunch({ ...ok, archived: true }, ready), false);
-  assert.equal(t.readyToLaunch({ ...ok, waits: [{ met: false }] }, ready), false);
-  assert.equal(t.readyToLaunch({ ...ok, waits: [{ met: true }] }, ready), true);
-  assert.equal(t.readyToLaunch(ok, () => 'backlog'), false);
-  assert.equal(t.readyToLaunch({ hasPipeline: false, launchers: [] }, ready), false);
-  assert.equal(t.readyToLaunch({ hasPipeline: false, launchers: [{ cmd: 'x' }] }, ready), true);
   // newKeyOf: ⌃N on macOS, Alt+N elsewhere
   const k = (o) => ({ code: 'KeyN', key: 'n', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
   assert.equal(t.newKeyOf(k({ ctrlKey: true }), true), true);
@@ -832,7 +821,7 @@ test('the page: the new-session sheet functions (sheetProjects, readyToLaunch, n
   assert.equal(n, 21);
 });
 
-test('the page: the new-session sheet wiring (keys, hook, palette, project chat items, start and launch)', async () => {
+test('the page: the new-session sheet wiring (keys, hook, palette, project chat items and start)', async () => {
   const page = await (await get('/')).text();
   const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page)[1].replace(/\s+/g, ' ');
   assert.ok(hooks.includes('newSession: newHook'), 'window.dashboard.newSession');
@@ -853,7 +842,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // every palette row starts with its kind
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
   assert.match(page, /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
-  assert.match(page, /return \[\.\.\.plans, \.\.\.ups, \.\.\.pcs\]\.filter\(\(p\) => p\.archived/);
+  // archived project chats are only in the 💬 list, not in the sidebar's 📦 Archived
+  assert.match(page, /return \[\.\.\.plans, \.\.\.ups\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
   assert.match(start, /if \(sheetBusy\) return;/);
@@ -867,26 +857,19 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
   assert.match(page, /ta\.addEventListener\('keydown', \(e\) => \{ if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \} \}\);/);
-  // the launch: afterLaunch() only when the server accepted it
-  const launch = page.slice(page.indexOf('async function sheetLaunch('), page.indexOf("byId('newdlg').addEventListener('click'"));
-  assert.match(launch, /if \(r && r\.ok\) \{[^}]*afterLaunch\(\);[^}]*\}/);
-  assert.equal((launch.match(/afterLaunch\(\)/g) || []).length, 1);
-  // a refused launch shows once, in its row: no post(), which alerts the refusal too
-  assert.doesNotMatch(launch, /await post\(/);
-  // the launch is the call of ▶ Launch now, in the plan's mode, and the rows follow the pick
-  assert.match(launch, /send\('\/api\/launch', \{ project: p\.project, items: \[\{ slug: p\.slug, mode: modeOf\(p\) \}\] \}\)/);
-  assert.match(launch, /send\('\/api\/launch-generic', \{ project: p\.project, slug: p\.slug, launcher: \+modeOf\(p\) \}\)/);
-  assert.match(page, /const rows = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\) && readyToLaunch\(p, boardCol\)\);/);
+  // the sheet offers only Ask and New plan: a ready plan launches from the board or the plan view
+  assert.match(page, /const NEW_CHOICES = \[\['ask', 'Ask about the project'\], \['plan', 'New plan'\]\];/);
+  assert.doesNotMatch(page, /sheetLaunch|readyToLaunch/);
   // the Archive button of a project chat's detail: archived from data-arch, and the tab closes only on an archive
   const det = page.slice(page.indexOf('function renderProjectChatDetail('), page.indexOf('function upgradeStripOf('));
   assert.match(det, /const archived = byId\('pcArch'\)\.dataset\.arch === '1';/);
   assert.match(det, /post\('\/api\/project-chat\/archive', \{ project: p\.project, slug: p\.slug, archived \}\)/);
   assert.match(det, /if \(!r \|\| !r\.ok\) return;\s*if \(archived\) closeSession\(p\.key\);\s*refresh\(\);/);
   assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
-  // the sidebar Chats section leaves archived chats out; its fold key is chat:<project>, which revealInSide opens
-  assert.match(page, /const visPcs = visibleChats\(\)\.filter\(\(c\) => !c\.archived\);/);
-  assert.match(page, /p\.kind === 'chat' \? \[p\.project, 'chat:' \+ p\.project\]/);
-  assert.match(page, /arch\.map\(\(p\) => p\.kind === 'chat' \? pchatItemHtml\(p, true\) : itemHtml\(p, true\)\)/);
+  // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
+  assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
+  assert.match(page, /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(page, /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
   assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
@@ -918,8 +901,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
   assert.match(page, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
-  assert.match(css, /\.pchatrow \.name, h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
-  assert.ok(css.indexOf('.pchatrow .name, h2.fname.pctitle') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');
+  assert.match(css, /h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
+  assert.ok(css.indexOf('h2.fname.pctitle {') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');
 });
 
 test('stores status and tags', async () => {
