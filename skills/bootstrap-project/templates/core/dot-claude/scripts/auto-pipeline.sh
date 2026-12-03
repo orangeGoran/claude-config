@@ -293,15 +293,23 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
+    "Bash(gh issue comment*)", "Bash(gh issue edit*)", "Bash(gh project item-add*)",
     "Bash(gh issue create*)", "Bash(gh label create*)",
     "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]
     + (if $s == "" then [] else ["Bash(git push -u origin auto/" + $s + ")", "Bash(git push origin auto/" + $s + ")",
       "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)')"
+  # gh issue edit is only for --add-assignee (skill-6-finish): in pr mode the run refuses its
+  # other options, so text that the run reads (a ticket comment) cannot retitle or rewrite an issue
+  local pr_deny='[]'
+  [ "${2:-}" = "pr" ] && pr_deny='["Bash(gh issue edit*--title*)", "Bash(gh issue edit*--body*)",
+    "Bash(gh issue edit* -t*)", "Bash(gh issue edit* -b*)", "Bash(gh issue edit* -F*)",
+    "Bash(gh issue edit*--remove*)", "Bash(gh issue edit*--add-label*)", "Bash(gh issue edit* -l*)",
+    "Bash(gh issue edit*--add-project*)", "Bash(gh issue edit*--milestone*)", "Bash(gh issue edit* -m*)"]'
   # rules derived from RUN_EXTRA_ALLOW and local facts, one per line (a rule can hold spaces and *)
   local derived=() rule
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
-  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --args '($repo | ltrimstr("/")) as $r | {
-    permissions: { allow: ([
+  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --args '($repo | ltrimstr("/")) as $r | {
+    permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
       "Bash(git restore*)",

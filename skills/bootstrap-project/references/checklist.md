@@ -25,7 +25,7 @@ After the bootstrap, the repo has these files. "Module" files exist only when th
 | the parent plan (`rules.parentPlan`) | core | A skeleton (Goals, Architecture, Phases, Open decisions), only when the file does not exist |
 | `.codex/skills/validate-plan`, `validate-implementation` | codex | |
 | `changelog.d/{README,AGENTS,CLAUDE}.md`, `.claude/skills/changelog-entry`, `.claude/scripts/changelog-validate.mjs`, `.github/workflows/changelog-gate.yml` | changelog | The gate checks each entry (`summary` and `internal` always, `customer` in every language when customers see it) and the one-step version raise. With `changelog.validateCmd`, the project's own validator replaces `changelog-validate.mjs` |
-| `.claude/skills/decision-sheet`, `.claude/decision-policy.md`, `.github/workflows/decision-sheet.yml` | decision-sheet | The policy file comes from `policy` in bootstrap.json; a run reads it, never edits it |
+| `.claude/skills/decision-sheet`, `.claude/skills/skill-6-finish`, `.claude/decision-policy.md`, `.github/workflows/decision-sheet.yml` | decision-sheet | The policy file comes from `policy` in bootstrap.json; a run reads it, never edits it |
 | `.claude/skills/test-review`, `.claude/agents/test-reviewer.md` | test-review | |
 | `.claude/scripts/workflow-guard.sh`, `workflow-complete-step.sh` | step-gate | PreToolUse hook in settings.json |
 | `.claude/scripts/post-edit-lint.sh` | post-edit-lint | PostToolUse hook in settings.json |

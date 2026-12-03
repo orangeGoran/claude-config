@@ -47,7 +47,7 @@ Read, do not guess. Each number in a question must come from one of these facts.
 - `git status --short` (untracked files are new: read them)
 - `git log --format=%s <mb>..HEAD`
 
-Also read: the plan; the `changelog.d/` entry of this branch, if the project has `changelog.d/`; the contract changes (contract source: @@CONTRACT_SOURCE@@); the `## Timeline`, `## Code review` and `## Verification` sections of the pipeline report; the `## Summary for the PR` section of the test-review report, if there is one.
+Also read: the plan; the `changelog.d/` entry of this branch, if the project has `changelog.d/`; the contract changes (contract source: @@CONTRACT_SOURCE@@); the `## Timeline`, `## Code review` and `## Verification` sections of the pipeline report; the `## Finish` section of the pipeline report, when there is one; the `## Summary for the PR` section of the test-review report, if there is one.
 
 Also read `.claude/decision-policy.md` (the kinds of Step 3), the plan's `## Decisions taken for the owner` section, the Timeline entries whose text starts with `policy: ` (after the time prefix of the entry), the text of each ticket of the plan's `- **Tickets**:` line (`gh issue view <n>`, with `--repo <owner>/<repo>` when the line names the ticket as `<owner>/<repo>#<n>`, for `ticket against plan`; a ticket that cannot be read is a `no rule` Needs you item "ticket <ref> could not be read", never an agreement), the `needs you: ` and `policy: ` Timeline entries, the `## Questions` section of the pipeline report, and the open questions in its `## Tests` and `## Verification` sections, the `## Code review` section of the pipeline report (an escalated round, an oscillation, "Stop at once", for `oscillating loop`), its **Security: needs validation** block (each item is an `access or security` item), the decisions on the plan's `@@PLAN_CONTEXT@@` line "Decisions taken for this plan", and the old sheet: the sheet in the PR body when a PR is open for this branch (`gh pr view --json body`), else the `--out` file when it exists. When a PR is open, its body wins over the file: the owner ticks and unticks on GitHub. In the PR body, the sheet is in two marked parts (`skill-5-ship` Step 5): read every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker. The old sheet tells which Decided by policy lines the owner unticked (Step 5).
 @@IF HAS_BROWSER_TEST@@
@@ -158,6 +158,7 @@ Untick a line that you do not agree with, comment why, then run `/pr-feedback <P
 ✅ Test review: <the first two lines of its `## Summary for the PR`>
 ℹ️ Contract changes: <one short item per change, or "none">
 ℹ️ Defects in other repos: <n> (the PR body lists their tickets), or "none"
+✅ Finish: <n> deferred findings fixed, <n> PO comments, <n> issues, base <merged n commits | up to date> (or `⏭ Finish: not run yet`)
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 ✅ Browser test: <k> of <n> tickets have before/after pictures; report page <link>
@@ -180,6 +181,7 @@ Untick a line that you do not agree with, comment why, then run `/pr-feedback <P
 
 - No Needs you item → put `Needs you: none.` in place of its list, and keep the rest. No Decided by policy item → put `Nothing decided by policy.` in place of its list. The CI check passes when every box is ticked.
 - Each "Checked by machines" line states what really ran. A check that did not run is ⏭ with the reason, never ✅.
+- A policy item whose action the finish step did ends with the link from `## Finish` (`action: done (<url>)`), or, for a `backend gap` or `older defect` item, the ticket URL of the report's `D<n>` line that ends with `(item: <the item text>)`, and a finding that Part 1 fixed is a ticked policy item with its commit; a `needs you (<reason>)` line is a Needs you item.
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 - The "Browser test" line is ✅ only when every ticket has pictures and the PR body links each ticket's evidence comment. Otherwise it is 🔴 with the real count ("4 of 6 tickets have pictures"): open findings are a `deferred finding` item; a test that did not run, or tickets without pictures, are a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.

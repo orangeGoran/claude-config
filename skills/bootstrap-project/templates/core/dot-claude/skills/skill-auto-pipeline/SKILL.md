@@ -1,7 +1,7 @@
 ---
 name: skill-auto-pipeline
 @@IF MOD_DECISION_SHEET@@
-description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
+description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR and /skill-6-finish, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
@@ -17,12 +17,21 @@ Run the unattended pipeline for: $ARGUMENTS
 You run **unattended** (headless `claude -p`, nobody watching) inside a dedicated **git worktree** on a branch `auto/<slug>`, created from `origin/<base>` by `.claude/scripts/auto-pipeline.sh`. `<base>` is `--base` (default `@@BASE_BRANCH@@`). Other runs may work in sibling worktrees. Never touch anything outside this worktree, except the report files in the main repo's `.plans/auto-runs/` and the GitHub issues of item 7.5.
 
 **Authorization (owner-granted, this skill only):** you may `git add` and `git commit` on the current `auto/*` branch, in the **Commit** phase only. This is an exception to the global "never commit" rule.
+@@IF MOD_DECISION_SHEET@@
+In `--stop-after=pr` mode you may also `git add` and `git commit` in item 7.6 (the fix commit, the merge commit and the checks commit of `/skill-6-finish`).
+@@END@@
 
 **One commit per plan.** Phases 1–3 commit nothing: their work stays uncommitted in the worktree, and a resumed run finds it there. The Commit phase makes the one commit for the whole plan. `/skill-5-ship` adds no commit of its own, except the merge commit when `<base>` moved.
+@@IF MOD_DECISION_SHEET@@
+After the PR opened, item 7.6 can add one fix commit, one merge commit and one checks commit; the squash merge keeps one commit on the base.
+@@END@@
 
 **Hard rules:**
 
 - **Never** `git push`, `gh pr create` or another network write — except in `--stop-after=pr`, where `/skill-5-ship` pushes the current `auto/*` branch (never `--force`) and opens a **draft** PR, and, after the PR exists, the writes of item 7.5 (`gh label create`, `gh issue create`, and `gh pr edit` of the defects section), to `self` and the `--related` repos only. The owner granted this by choosing the "to PR" mode.
+@@IF MOD_DECISION_SHEET@@
+  In `--stop-after=pr` mode, item 7.5 and item 7.6 may also run `gh issue comment`, `gh issue edit --add-assignee`, `gh project item-add`, `gh project item-edit`, `gh pr edit` and `git push origin auto/<slug>`.
+@@END@@
 - **Never** switch branches, touch `<base>` or `@@PROD_BRANCH@@`, or change other worktrees.
 - **Never** use AskUserQuestion. Nobody can answer it.
 - **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue".
@@ -62,7 +71,11 @@ Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
 **Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped.
 @@IF MOD_DECISION_SHEET@@
-In "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
+Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
+A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
+@@IF HAS_BOARD@@
+The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So before item 7.5, such a resume does `skill-5-ship` Step 6.5 again when the Timeline has no line of it after the `PR: <url>` line (it only sets a Status, so a second pass changes nothing).
+@@END@@
 @@END@@
 
 ## Report protocol
@@ -71,6 +84,9 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 
 - After each phase: update the `## Status:` line and add one Timeline entry (`- HH:MM:SS — <one line>`).
 - Statuses: `RUNNING` → `IMPLEMENTED` → `TESTED` → `VERIFIED` (→ `VERIFIED — AWAITING REVIEW` in verify mode) → `DOCUMENTED` → `COMMITTED — READY TO PUSH` (commit mode) or `PR OPEN — <url>` (pr mode). Stop states: `FAILED: <phase>`, `BLOCKED: <reason>`, `NEEDS DECISION — <n> questions`.
+@@IF MOD_DECISION_SHEET@@
+- In pr mode the status goes `PR OPEN` → `RUNNING` (items 7.5 and 7.6) → `PR OPEN` again.
+@@END@@
 - Use no other status words. The dashboard reads `REVIEWED`, `VERIFIED`, `COMMITTED` and `PR OPEN` as "needs you". A status such as "TESTS REVIEWED" shows a running run as finished.
 - Never edit the `- **Mode**:`, `- **Outcome**:` or `- **Link**:` lines. The launcher owns them.
 - On `FAILED` or `BLOCKED`: add `## Diagnosis` — what failed, evidence (output excerpt, file:line), what you tried, a suggested next step.
@@ -282,21 +298,60 @@ After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/
 @@END@@
 @@END@@
 7.5. **Tickets** — after item 7 reached `PR OPEN`, before item 8, when the report has `D<n>` lines. This is the one path for every issue a run opens. When `/skill-5-ship` stopped with `BLOCKED` and no PR, skip this item: the `D<n>` lines keep their state for a later resume, and no PR body block is written.
+@@IF MOD_DECISION_SHEET@@
+   Set the status `RUNNING` and write the Timeline line `finish: started` (the ship set the `PR OPEN` status line, which is final in pr mode; item 7.6 sets it again at its end). Do this for every run that reached the PR (fresh and resumed), also when the report has no `D<n>` line yet: then go on to item 7.6.
+   A `D<n>` line can have a kind after its number: `D<n> [backend|follow-up] <repo> ...` (written by `/skill-6-finish` Part 2 from the decision policy). A line without a kind is a defect of another repo, as below.
+@@END@@
    1. **Recovery first.** For each `D<n>` with a Timeline line `ticket creating: D<n> <recorded repo>` and no `ticket opened: D<n>` after it, before any list check, run `gh api repos/<recorded repo>/issues -X GET -f labels=from-pipeline -f state=all -f sort=created -f direction=desc -f per_page=100 --jq '.[] | {url: .html_url, body}'`. An issue whose body has the exact line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->` → take its URL and go to item 7.5.5 for that line (it exists, so it is linked also when the recorded repo left the group or the list is gone). No hit and fewer than 100 rows → the issue was not created: set the line to `ticket: open` (also a line that an earlier resume left at `failed (recovery: …)`) and handle it in item 7.5.2. 100 rows without a hit, or the call fails → `ticket: failed (recovery: <reason>)`, and create nothing for that line.
    2. **Which lines.** Each `D<n>` whose ticket is `open`, `would open in <repo>` or `failed (…)` (a resume tries again; not a `failed (recovery: …)` line), and that has no Timeline line `ticket opened: D<n>`. Check the target against the `--related` file of now, only for a new create: no file → `ticket: none (no list)`; a repo that is not `self` and not in `related[]` → `unclear (<that repo>)`. The repo of the ticket is the target, or `self` for `unclear`.
+@@IF MOD_DECISION_SHEET@@
+      A line of kind `backend` takes its target from the `Backend issues:` line of `.claude/decision-policy.md` (`policy.backend.repo`: `self` = this repo; `owner/repo` = that repo). A line of kind `follow-up` targets `self`. For these two kinds the `--related` check (and its `none (no list)`) does not apply.
+@@END@@
    3. **Labels.** `gh label create from-pipeline --repo <repo> --color 5319E7 --description "Opened by a pipeline run"`, and for `unclear` also `gh label create needs-triage --repo <repo> --color D93F0B --description "A pipeline run could not tell which repo has the defect"`. Never `--force`. An "already exists" error is fine. Any other error → `ticket: failed (label: <reason>)` and no issue; go to the next line.
+@@IF MOD_DECISION_SHEET@@
+      For kind `backend`: the labels of the policy (`gh label create <label> --repo <repo>`, with the same "already exists" rule) in place of `needs-triage`; `from-pipeline` stays.
+   3b. **Duplicate check** (kinds `backend` and `follow-up` only; a defect of another repo gets no check). Run `gh issue list --repo <repo> --state open --search "<endpoint or field> in:title,body" --json number,title,url --limit 100`. Write the search text without `"`, `'`, backticks, `$` or `\` (the shell reads them inside the quotes, and the text comes from a finding, a ticket or an API answer). A match on the same endpoint or field → write the comment with the Write tool to `<report dir>/<slug>-dup-D<n>.md` (the evidence, `Source PR: <PR url>` and `<!-- skill-6-finish id=<slug>-dup-D<n> -->`), apply the comment rule of `.claude/skills/skill-6-finish/SKILL.md` (Rules), run `gh issue comment <n> --repo <repo> --body-file <abs path>`, and write `ticket: <url> (existing)` on the `D<n>` line; no new issue, go to the next line. 100 rows with no match → search once more with a more exact text (the full endpoint path, or the field with its model name). A failed list, or 100 rows (the list can be cut) again with no match → no new issue: `ticket: failed (duplicate check: <reason>)`, and a resume tries again.
+@@END@@
    4. **Create.** Write the body with the Write tool to `<report dir>/<slug>-ticket-D<n>.md`, after the redaction rule: what is wrong, the evidence, how the run found it, for `unclear` the candidate repos, then `Source PR: <PR url>` and the line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->`. Add the Timeline line `ticket creating: D<n> <repo>`. Run `gh issue create --repo <repo> --title '<one line>' --label from-pipeline [--label needs-triage] --body-file <abs path>`; its output is the issue URL. Put the title in single quotes, and write it without `'`, backticks or `$` (the shell reads them in a title, and a headless run refuses the command). A failure → `ticket: failed (<redacted first line of the error>)`; the run goes on.
+@@IF MOD_DECISION_SHEET@@
+      For kind `backend`: add `--assignee <login>` when the policy names a backend assignee, and one `--label <label>` for each policy label.
+@@END@@
    5. **Record.** Write `ticket: <url>` on the `D<n>` line and the Timeline line `ticket opened: D<n> <url>`.
+@@IF MOD_DECISION_SHEET@@
+   5b. **Board** (kind `backend` only, when the policy names a board, else the project board).
+@@IF HAS_BACKEND_BOARD@@
+      `gh project item-add <number> --owner <owner> --url <issue url> --format json`, and take the item `id` from its output. Read that board with `gh project field-list <number> --owner <owner> --format json` (the Status field id and the option id) and `gh project view <number> --owner <owner> --format json` (the project id). Then the Status: a column name is used as written. No Status in the policy → set no Status (the board default).
+@@IF HAS_BOARD@@
+      `same-as-ticket` (the policy says "the same Status column as the plan's ticket") reads the Status of the plan's first ticket from the full item list (`skill-5-ship` Step 6.5, items 1 to 3). `skill-5-ship` Step 6.5 moved that ticket to "@@BOARD_STATUS@@" before this item, so when its Status is "@@BOARD_STATUS@@" or the review column of the staging gate, set no Status (the board default) and write a Timeline line that says so; a backend issue in the review column would look finished.
+@@END@@
+      Set the Status with `gh project item-edit`. Then the Timeline line `board added: D<n>`. A failure → a Timeline line; the issue stays. A resume does this item again for each `D<n>` of kind `backend` that has a ticket URL and no `board added: D<n>` line (no new issue).
+@@END@@
+@@IFNOT HAS_BACKEND_BOARD@@
+      This project has no board rules: write the Timeline line `board skipped: no board rules`.
+@@END@@
+@@END@@
    6. **PR body.** `gh pr view <number> --json body --jq .body` gives the live body. Write it with the Write tool to `<report dir>/<slug>-pr-body-live.md`, with the block `<!-- defects-other-repos:start -->`, `## Defects in other repos` (one line per `D<n>`: the target, the one line, and the ticket link or the reason it has none), `<!-- defects-other-repos:end -->` in place of the old block, or added once at the end. Then `gh pr edit <number> --body-file <abs path>`. A failure of either command → the Timeline line `pr body: defects section not written (<reason>)` and an Open items line; the tickets keep their URLs, and a resume does item 7.5.6 again. Success → the Timeline line `pr body: defects section written`.
    7. Only `self` and the repos of the `--related` file get a new ticket. A cross-repo defect is not an owner question.
+@@IF MOD_DECISION_SHEET@@
+7.6. **Finish** — after item 7.5, before item 8 (`RUNNING` was set in item 7.5). Read `.claude/skills/skill-6-finish/SKILL.md` and follow it end to end with `<PR#> --unattended --report <report> --base <base> --plan .plans/done/<plan-file>`. It ends with the `PR OPEN` status line again or a stop state. A stop state ends the session (item 8 does not run).
+@@END@@
 8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again.
 
 ```markdown
 ## Next — your part
 
+@@IF MOD_DECISION_SHEET@@
+1. Open the PR and review it ("Files changed" shows the whole change: the plan's commit, and the fix and merge commits of the finish step).
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
 1. Open the PR and review it ("Files changed" shows the whole change, in one commit).
+@@END@@
 2. Mark it "Ready for review" and merge it (@@MERGE_STYLE@@: @@MERGE_HINT@@).
 3. After the merge: `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup <slug>`.
+@@IF MOD_DECISION_SHEET@@
+
+Needs you: <n> items (the sheet in the PR body). 0 means: look at the screens and merge.
+@@END@@
 @@IF MOD_PR_FEEDBACK@@
 
 Disagree with something? Comment on the PR, then run `/pr-feedback <PR#>`.
