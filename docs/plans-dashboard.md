@@ -268,7 +268,8 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 | Ctrl+1 … Ctrl+8 | Open tab 1 … 8 |
 | Ctrl+9 | Open the last tab |
 | Ctrl+W | Close the open tab; the tab to its right opens (else the one to its left) |
-| Ctrl+Tab, Ctrl+Shift+Tab | Open the next tab, the previous tab (the first tab when no tab is open) |
+| Ctrl+Tab, Ctrl+Shift+Tab | As in VS Code: the tabs in the order of last use. Press Ctrl+Tab once and let go: the tab you had open before opens. Hold Ctrl and press Tab again (Shift+Tab, Arrow Up and Arrow Down also move): the list of recently used tabs shows; letting go of Ctrl opens the highlighted tab, Esc closes the list. Each tab opens on the view it had last (Plan or Files changed, and the open file), also after a reload |
+| Right-click on a tab | Close, Close others, Close to the right, Close all. These close only the tabs of the project pick; the tabs behind "+N other" stay open |
 | Ctrl+Shift+T | Open the last closed tab again |
 | ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
 | ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |

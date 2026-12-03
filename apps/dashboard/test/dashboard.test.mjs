@@ -398,7 +398,7 @@ const pageBlock = (page, from, to) => {
 test('session tabs: open, close, number, step, prune, load and the closed stack', async () => {
   const page = await (await get('/')).text();
   const t = new Function(pageBlock(page, '// --- session tabs ---', '// --- end session tabs ---') +
-    'return { tabsOpen, tabsPreview, tabsClose, tabAt, tabStep, tabsPrune, tabsShown, tabsLoad, closedPush, tabsMove };')();
+    'return { tabsOpen, tabsPreview, tabsClose, tabAt, tabStep, tabsPrune, tabsShown, tabsLoad, closedPush, tabsMove, mruTouch, tabsByUse, switchStart, viewsLoad };')();
   // a dragged tab goes before or after the tab it is dropped on
   const abcd = ['a', 'b', 'c', 'd'];
   assert.deepEqual(t.tabsMove(abcd, 'd', 'a', false), ['d', 'a', 'b', 'c'], 'tab 4 to the first place');
@@ -451,6 +451,43 @@ test('session tabs: open, close, number, step, prune, load and the closed stack'
 
   assert.deepEqual(t.tabsLoad('["a","b","a",3]'), ['a', 'b']);
   for (const bad of ['{"a":1}', 'nope', null]) assert.deepEqual(t.tabsLoad(bad), [], String(bad));
+});
+
+test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views, close others in the pick', async () => {
+  const page = await (await get('/')).text();
+  const t = new Function(pageBlock(page, '// --- session tabs ---', '// --- end session tabs ---') +
+    'return { mruTouch, tabsByUse, switchStart, viewsLoad, tabsCloseMany };')();
+  // the last opened tab goes first, an older copy goes away, the list keeps 50 keys
+  assert.deepEqual(t.mruTouch(['a', 'b', 'c'], 'c'), ['c', 'a', 'b']);
+  const same = ['a', 'b'];
+  assert.equal(t.mruTouch(same, 'a'), same, 'the first key keeps the same list, so nothing is saved');
+  const fifty = Array.from({ length: 60 }, (_, i) => 'k' + i).reduce(t.mruTouch, []);
+  assert.equal(fifty.length, 50);
+  assert.equal(fifty[0], 'k59');
+
+  // the strip is a, b, c, d; you opened c, then a: Ctrl+Tab lists a, c, then the never-opened b, d
+  const list = t.tabsByUse(['a', 'b', 'c', 'd'], ['a', 'c', 'gone']);
+  assert.deepEqual(list, ['a', 'c', 'b', 'd'], 'a closed tab in the recent list does not show');
+  assert.equal(t.switchStart(list, 'a', false), 1, 'one Ctrl+Tab goes back to the tab you had before');
+  assert.equal(t.switchStart(list, 'a', true), 3, 'Ctrl+Shift+Tab starts at the oldest tab');
+  assert.equal(t.switchStart(list, null, false), 0, 'with no tab open, the newest tab');
+  assert.equal(t.switchStart(['a'], 'a', false), 0, 'one tab: it stays');
+  assert.equal(t.switchStart([], 'a', false), -1);
+
+  // each tab keeps its Plan or Files view and its open file; closed tabs and bad entries go away
+  const raw = JSON.stringify({ 'demo/a': { tab: 'files', file: 'src/app.js' }, 'demo/b': { tab: 'plan', file: 7 },
+    'demo/gone': { tab: 'files', file: 'x' }, 'demo/c': { file: 'y' } });
+  assert.deepEqual(t.viewsLoad(raw, ['demo/a', 'demo/b', 'demo/c']),
+    { 'demo/a': { tab: 'files', file: 'src/app.js' }, 'demo/b': { tab: 'plan', file: null } });
+  for (const bad of ['nope', '[1]', 'null', null]) assert.deepEqual(t.viewsLoad(bad, ['demo/a']), {}, String(bad));
+
+  // right-click > Close others: only the tabs of the project pick close; the "+N other" tabs (old/x) stay
+  const all = ['demo/a', 'old/x', 'demo/b', 'demo/c'], pick = ['demo/a', 'demo/b', 'demo/c'];
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/b', 'others'), { tabs: ['old/x', 'demo/b'], closed: ['demo/a', 'demo/c'] });
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/a', 'right'), { tabs: ['demo/a', 'old/x'], closed: ['demo/b', 'demo/c'] });
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/c', 'right').closed, [], 'the last tab has nothing to its right');
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/a', 'all').tabs, ['old/x']);
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'old/x', 'others'), { tabs: all, closed: [] }, 'a hidden tab closes nothing');
 });
 
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
@@ -912,7 +949,9 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
   assert.match(page, /const searchHook = \(\) => \{ if \(!keysOwned\(\)\) openSearch\(\); \};/);
   // Ctrl+Tab opens the next tab and Ctrl+Shift+Tab the previous one, in the gated global key listener
-  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return nextSession\(e\.shiftKey \? -1 : 1\); \}/);
+  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return tabSwStep\(e\.shiftKey\); \}/);
+  assert.match(page, /if \(tabSw && e\.key === 'Control'\) tabSwEnd\(true\)/, 'letting go of Ctrl opens the highlighted tab');
+  assert.match(page, /<div id="tabmenu" class="hdmenu" popover="manual" role="menu"/, 'the right-click menu of a tab: manual, so the mouse up of the right-click does not close it');
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });
@@ -4887,6 +4926,25 @@ test("the page: the chat's session tabs", () => {
   assert.equal(tabsTitlesOnly(undefined, busyHtml), false, 'the first paint');
   assert.equal(tabsTitlesOnly(busyHtml, busyHtml), false);
   assert.match(src, /if \(tabsTitlesOnly\(T\.dataset\.html, tabsHtml\)\)/, 'chatState uses it');
+});
+
+test('the page: a PR link in a chat opens the local plan of that PR; another link stays a link', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
+  assert.ok(m, 'app.js has keyOfPrLink');
+  const plan = { key: 'acme/20260101-000000-demo', pr: { number: 331, url: 'https://github.com/example/acme-api/pull/331' } };
+  const wt = { key: 'acme/wt.fix', kind: 'wt', pr: { number: 40, url: 'https://github.com/example/acme-api/pull/40' } };
+  const other = { key: 'web/20260101-000000-x', pr: { number: 331, url: 'https://github.com/example/acme-web/pull/331' } };
+  const keyOf = new Function('plans', 'wts', m[0] + '\nreturn keyOfPrLink;')([other, plan], [wt]);
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/331'), plan.key, 'the plan of the PR, in its own repo');
+  assert.equal(keyOf('https://github.com/Example/Acme-Api/pull/331/files'), plan.key, 'case and /files do not matter');
+  assert.equal(keyOf('https://github.com/example/acme-api/issues/331'), plan.key, 'an issue link GitHub sends on to the PR');
+  assert.equal(keyOf('https://github.com/example/acme-web/pull/331'), other.key, 'the same number in another repo');
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/40'), wt.key, 'a worktree item when no plan has the PR');
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/999'), null, 'no local plan: the link opens GitHub');
+  assert.equal(keyOf('https://example.test/pull/331'), null);
+  assert.equal(keyOf(null), null);
+  assert.match(src, /keyOfPrLink\(a\.getAttribute\('href'\)\)[\s\S]{0,120}openSession\(go\)/, 'the chat log click uses it');
 });
 
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
