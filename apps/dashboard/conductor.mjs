@@ -106,6 +106,10 @@ export function eventLine(e) {
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + ': ' + val(x.reason); break;
     case 'upgrade-stale': t = p + ' upgrade PR #' + val(x.number) + ' is stale: the templates or the answers changed ('
       + val(x.prHash).slice(0, 8) + ' → ' + val(x.hash).slice(0, 8) + '), start the upgrade again'; break;
+    case 'sprint-confirmed': t = p + ' sprint ' + val(x.sprint) + ' confirmed by the owner'; break;
+    case 'sprint-ended': t = p + ' sprint ' + val(x.sprint) + ' ended by the owner'; break;
+    case 'sprint-checkpoint': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' reached'; break;
+    case 'sprint-checkpoint-missed': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' missed'; break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
@@ -164,6 +168,9 @@ export function introText({ group, projects, dashCmd }) {
     '- launch <project> <slug> — the watcher starts a pushed and validated plan at its next check. Put the decisions that it prints into your owner message.',
     '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the plans to push with their validation status and git add lines, and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
     '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',
+    '- propose-sprint ' + group + ' <name> --goal "<text>" --deadline "YYYY-MM-DD HH:MM" --ticket "<#n label @project…>"… [--checkpoint "YYYY-MM-DD HH:MM #n, #m"] [--hold "<text>"] [--cut "<text>"] [--priority n] [--everything-else waits|runs] — turns a pasted priority request into a sprint (tickets in order). Then ask the owner with ask to confirm it in the checklist: you cannot confirm or end a sprint.',
+    '- sprint ' + group + ' <name> — one sprint with its tickets and checkpoints.',
+    'Sprints: work the active sprints in priority order and their tickets in order. In each /skill-1-plan request, ask for the header lines - **Tickets**: and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message.',
     'You act only with these dash commands. You never push, merge or change a repo yourself. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
     'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
     'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',

@@ -145,6 +145,7 @@ export function buildChain(projects, now, staleMs) {
         pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
         waits: p.waits ? p.waits.map(({ text, met, error }) => ({ text, met, error: error || null })) : null,
         archived: !!p.archived,
+        sprint: p.sprint || null,
       };
       const keys = new Map();
       for (const t of p.tickets || []) {
@@ -171,6 +172,31 @@ export function buildChain(projects, now, staleMs) {
   list.sort((a, b) => bySlug(a.plans[0], b.plans[0]));
   untracked.sort(bySlug);
   return { tickets: list, untracked };
+}
+
+/**
+ * Gives one row per plan (active and archived) of the `/api/state` project objects `projects`:
+ * `{ project, slug, title, step, pr, sprint, archived, keys }`. `title` is the plan title or '', `step` comes from planStep(), `pr` is `{ number, state, url }`
+ * or null, `sprint` is the name of the plan's `Sprint:` line or null, and `keys` are the ticketKey() keys of its tickets,
+ * without repeats. Unlike buildChain(), an archived plan always gives a row (the sprint "done" rule needs it).
+ */
+export function planRows(projects, now, staleMs) {
+  const out = [];
+  for (const proj of projects || []) {
+    for (const p of proj.plans || []) {
+      const keys = [];
+      for (const t of p.tickets || []) {
+        const k = ticketKey(t, proj.issuesUrl, proj.name).key;
+        if (!keys.includes(k)) keys.push(k);
+      }
+      out.push({
+        project: proj.name, slug: p.slug, title: p.title || '', step: planStep(p, now, staleMs),
+        pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
+        sprint: p.sprint || null, archived: !!p.archived, keys,
+      });
+    }
+  }
+  return out;
 }
 
 /**

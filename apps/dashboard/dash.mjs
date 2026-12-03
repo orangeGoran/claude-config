@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
-// note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, asks the owner and sets
-// the validation rounds. Guide: docs/plans-dashboard.md, "The conductor".
+// note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, asks the owner, sets
+// the validation rounds, proposes a sprint and reads one. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
@@ -12,6 +12,8 @@
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
+//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
+//   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
@@ -27,7 +29,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] lead <project>
   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
-  node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>`;
+  node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
+  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
+  node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
 const fail = (msg) => { console.error('dash: ' + msg); process.exit(1); };
@@ -91,6 +95,14 @@ const ledger = async (rest) => {
     for (const l of c.leads || []) out.push('lead ' + l.project + ': ' + (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle'));
     for (const g of c.go || []) out.push('go ' + g.project + ' ' + g.slug + ' (' + (g.decisions || []).length + ' decisions)' + (g.held ? ', held: ' + g.held : ''));
   }
+  for (const s of d.sprints || []) {
+    if (s.status === 'missing') { out.push('sprint ' + s.name + ': missing (named by ' + (s.others || []).length + ' plans)'); continue; }
+    const tk = s.tickets || [];
+    const next = (s.checkpoints || []).find((c) => !c.reached);
+    out.push('sprint ' + s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
+      + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
+      + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));
+  }
   out.push('ledger: ' + (d.ledger?.path || '?') + (d.ledger?.exists ? '' : ' (no file yet)'));
   if (d.ledger?.text) out.push('', d.ledger.text.trimEnd());
   console.log(out.join('\n'));
@@ -107,7 +119,11 @@ const events = async (rest) => {
   }
   const d = await call('/api/ledger?group=' + encodeURIComponent(group));
   // the event lists of the projects do not depend on each other: ask for them at the same time
-  const lists = await Promise.all((d.projects || []).map((p) => call('/api/events?project=' + encodeURIComponent(p.name) + '&limit=' + limit)));
+  const lists = await Promise.all([
+    ...(d.projects || []).map((p) => call('/api/events?project=' + encodeURIComponent(p.name) + '&limit=' + limit)),
+    // the group's own events (the sprint events)
+    call('/api/events?group=' + encodeURIComponent(d.group || group) + '&limit=' + limit),
+  ]);
   const all = lists.flatMap((e) => e.events || []);
   all.sort((x, y) => String(x.at || '').localeCompare(String(y.at || '')));
   const last = all.slice(-limit);
@@ -179,7 +195,54 @@ const rounds = async (rest) => {
   console.log('rounds: ' + (d.conductor?.maxRounds ?? 'ask'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, ask, rounds };
+// the flags of propose-sprint: the repeatable ones keep their order
+const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse' };
+const SPRINT_LISTS = { '--ticket': 'tickets', '--checkpoint': 'checkpoints', '--hold': 'holds' };
+
+const proposeSprint = async (rest) => {
+  const [group, name, ...more] = rest;
+  if (!group || !name || name.startsWith('--')) bad();
+  const body = { group, name, tickets: [], checkpoints: [], holds: [] };
+  for (let i = 0; i < more.length; i += 2) {
+    const f = more[i], v = more[i + 1];
+    if (v === undefined || (!Object.hasOwn(SPRINT_FLAGS, f) && !Object.hasOwn(SPRINT_LISTS, f))) bad();
+    if (Object.hasOwn(SPRINT_LISTS, f)) body[SPRINT_LISTS[f]].push(v);
+    else if (f === '--priority') { if (!/^\d{1,2}$/.test(v)) bad(); body.priority = +v; }
+    else body[SPRINT_FLAGS[f]] = v;
+  }
+  if (!body.goal || !body.deadline || !body.tickets.length) bad();
+  const d = await call('/api/sprint', { method: 'POST', body });
+  const out = [(d.replaced ? 'replaced: ' : 'proposed: ') + d.path + ' (priority ' + d.priority + ')'];
+  for (const o of d.overlaps || []) {
+    const sure = o.sprints.filter((s) => !s.may), may = o.sprints.filter((s) => s.may);
+    const list = (xs) => xs.map((s) => 'sprint ' + s.name + ' (' + s.status + ')').join(', ');
+    if (sure.length) out.push('note: ' + o.ref + ' is also in ' + list(sure));
+    if (may.length) out.push('note: ' + o.ref + ' may also be in ' + list(may));
+  }
+  console.log(out.join('\n'));
+};
+
+const sprint = async (rest) => {
+  const [group, name] = rest;
+  if (!group || !name || rest.length > 2) bad();
+  const d = await call('/api/sprint?group=' + encodeURIComponent(group) + '&name=' + encodeURIComponent(name));
+  const s = d.sprint;
+  const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?'),
+    'goal: ' + (s.goal || '')];
+  for (const t of s.tickets || []) {
+    const steps = (t.plans || []).map((p) => p.project + ' ' + p.slug + ' ' + p.step).join(', ');
+    out.push('  ' + t.ref + ' ' + t.label + ((t.projects || []).length ? ' @' + t.projects.join(' @') : '') + ' — '
+      + (t.done ? 'done' : steps || 'no plan yet') + ((t.alsoIn || []).length ? ' (also in ' + t.alsoIn.map((x) => x.name).join(', ') + ')' : ''));
+  }
+  for (const c of s.checkpoints || []) out.push('  [' + (c.reached ? '✓' : c.missed ? 'missed' : '✗') + '] ' + c.text);
+  for (const h of s.holds || []) out.push('hold: ' + h);
+  if (s.cut) out.push('cut rule: ' + s.cut);
+  for (const e of s.errors || []) out.push('error: ' + e);
+  for (const o of s.others || []) out.push('names this sprint while it is not active: ' + o.project + ' ' + o.slug);
+  console.log(out.join('\n'));
+};
+
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, ask, rounds, 'propose-sprint': proposeSprint, sprint };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();
