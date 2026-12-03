@@ -129,10 +129,12 @@ The decision sheet was built before the merge. When this step resolved conflicts
 
 Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop.
 
-**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. Read the whole output of each check, not only the last line:
+**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below). Read the whole output of each check, not only the last line:
 
 - Tests pass when the summary shows 0 failed and 0 errors. A "flaky" test is a failure that you report, not a pass.
 - Lint passes only on exit code 0 and no `: error ` line in the output. Some linters print no summary line, so a missing summary is not a pass. Warnings do not fail the check.
+
+**Reuse of a green suite.** Unattended with `--report`, after a merge that printed "Already up to date" (Step 2): before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`, and before "Test (end to end)" (when the plan's checks include it) `node .claude/scripts/suite-mark.mjs check e2e --report <report>`. Exit 0 → do not run that suite; the PR-body Verification line is `<row>: reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)`. The lint and the type check still run. Any other case (interactive, a merge that brought commits, exit 1 or 2) → run the suite as above.
 
 When a check changes a tracked file (for example a lint fix or a formatter):
 

@@ -23,7 +23,7 @@ An unattended pipeline run runs a full test suite again only when a file that co
 
 ## Plans
 
-1. **Suite marks** — `.plans/20261201-163115-suite-marks.md`. A new core script `.claude/scripts/suite-mark.mjs` records the content of the changed files after a green full run and checks them before the next one. The pipeline records after the test step; the verify regression gate, the plan's verification commands, the decision-sheet test gate and ship (after an "Already up to date" merge) skip a suite whose files did not change. No new project answer.
+1. **Suite marks** — `.plans/done/20261201-163115-suite-marks.md`. A new core script `.claude/scripts/suite-mark.mjs` records the content of the changed files after a green full run and checks them before the next one. The test step wraps each full command in `start` and `record`; the verify regression gate, the plan's verification commands, the decision-sheet test gate and ship (after an "Already up to date" merge) skip a suite whose files did not change. No new project answer.
 2. **Smart re-runs** — plan not written yet. A new project answer lists the paths that the end-to-end suite covers (for an API: controller, DTO, guard, repository, entity, migration); verify runs the full end-to-end suite only when a review fix changed one of them. After a merge that brought commits, ship runs a refresh command when the project has one (a build output such as `dist/`, submodules), then the type check, the lint, the scoped tests of the files that both sides changed and the unit suite; the full end-to-end suite only when the merge touched a listed path.
 
 ## Open decisions

@@ -1,7 +1,7 @@
 ---
 name: skill-3-test
 description: Test step of the workflow (step 3). Writes the tests the plan asks for that are still missing (end-to-end tests are mandatory for each new or changed endpoint), then runs separate scoped run → diagnose → fix loops for unit tests, end-to-end tests and lint until they pass, and ends with one full-suite run as evidence. Use after /skill-2-implement; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | pattern | all] [--unattended]"
+argument-hint: "[plan file | pattern | all] [--unattended] [--report <report .md> --base <base>]"
 ---
 
 Test: $ARGUMENTS
@@ -14,7 +14,7 @@ You run the **Test** step: `/skill-1-plan` → `/skill-2-implement` → `/skill-
 - **Run commands bare:** one command per call, no pipes, `&&`, `tee`, redirection or heredocs. Headless runs auto-deny compound commands. Read the failures from the command output itself. When the output is too long to read, search it with the Grep tool, not with a pipe. Never run a suite again only to find its failures.
 - **Command rows.** This skill names rows of the `AGENTS.md` **Commands** table: "Test (one file)", "Test (full)", "Test (end to end)", "Lint", "Lint (check only)" (only some repos have it) and "Format". A row that says "not available yet", or that the table does not have, has no command: write "not available yet" for that check and do not invent one.
 - **Test data.** @@TEST_DATA_RULE@@
-- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead.
+- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead. `/skill-auto-pipeline` also passes `--report <report> --base <base>`: Step 3 then records each green full run with `suite-mark.mjs`. Without `--report`, run no `suite-mark` command.
 - Do not run `git add`, `git commit` or `git push` here. The pipeline commits.
 
 @@REPORTING_RULES@@
@@ -156,6 +156,16 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 **No claim without a fresh run.**
 
 1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **@@PLAN_TESTS@@** section lists end-to-end tests, the plan's **@@PLAN_VERIFY@@** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such. Start each full command in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: a foreground call stops at its 10-minute limit, and a full suite can take longer.
+   **Suite marks** (only when `--report` is given):
+@@IF HAS_VERSION_BUMP@@
+   - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@` (`full` for "Test (full)", `e2e` for "Test (end to end)").
+@@END@@
+@@IFNOT HAS_VERSION_BUMP@@
+   - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base>` (`full` for "Test (full)", `e2e` for "Test (end to end)").
+@@END@@
+   - Do not edit a file while a full command runs.
+   - Right after the command passed (its whole output read, 0 failed), run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`. Exit 0 → summary line `suite mark: <suite> recorded (<n> files)`. Exit 2 → summary line `suite mark: <suite> not recorded (<its output>)`; the run goes on (a later gate then runs the suite, because `check` exits 2).
+   - A failed run, and a pass only through the item 2a retry of infra failures, record nothing: never run `record` after them; write `suite mark: <suite> not recorded (failed run)` or `suite mark: <suite> not recorded (passed through a retry)`. Their pending mark stays until the next `start` replaces it; no mark of the suite exists (the `start` deleted it), so a later `check` exits 2. A fix after a pass changes the tree; item 2a then runs the full commands again, each with its own `start` and `record`.
 2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
    2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
 3. Read the result counts per command: passed, failed, skipped. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0.
@@ -179,6 +189,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 
 - **Loop rounds:** how many fix rounds per loop (unit, end to end, lint; 0 = passed the first time).
 - **Tests:** per command: passed, failed, skipped. Unit and end-to-end tests on separate lines.
+- **Suite marks:** the `suite mark: …` lines of Step 3, one per full command (only with `--report`).
 - **Lint:** the exit code, errors and warnings per command, or "not available yet".
 - **Tests written:** one line each, with what it proves.
 - **Fixes made:** file and what changed.
