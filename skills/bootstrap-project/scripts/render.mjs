@@ -455,6 +455,8 @@ const CODEX_ALLOW = ['Bash(command -v codex)', 'Bash(test -x ~/.local/bin/codex)
 // A headless session often writes the full path (/Users/<me>/.local/bin/codex), and a rule
 // does not expand "~": the run overlay also gets the $HOME form (expanded by bash).
 const CODEX_RUN_ALLOW = [...CODEX_ALLOW, 'Bash($HOME/.local/bin/codex exec*)', 'Bash($HOME/.local/bin/codex login status*)'];
+// the suite-mark commands of a run: in the shared allow list and in the run overlay
+const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -577,9 +579,13 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage script: fixed rows, not project commands
+  // the core run-usage and suite-mark scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
-    '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |'];
+    '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
+    '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
+    '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
+    '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+    '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |'];
   const commandsMd = '| What | Command |\n| --- | --- |\n' +
     [...commandRows.map(([k, v]) => `| ${k} | ${str(v) ? code(str(v)) : NA} |`), ...usageRows, ...extraRows].join('\n');
 
@@ -604,6 +610,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     // gh issue list: skill-1-plan reads the open from-pipeline tickets (read only; issue writes are in the "to PR" overlay)
     'Bash(gh issue view*)', 'Bash(gh issue list*)', 'Bash(gh run view*)',
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
+    SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),
@@ -634,6 +641,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // run overlay extras for auto-pipeline.sh (install step + owner extras)
   const installWords = str(st.installCmd).split(/\s+/).slice(0, 2).join(' ');
   const runExtra = [...(installWords ? [`Bash(${installWords}*)`] : []), ...arr(p.pipeline?.runAllow)];
+  // the suite marks of a run (skill-3-test, skill-auto-pipeline, skill-5-ship); the launch preflight checks it
+  runExtra.push(SUITE_MARK_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
   if (moduleOn(p, 'codex')) runExtra.push(...CODEX_RUN_ALLOW);
 

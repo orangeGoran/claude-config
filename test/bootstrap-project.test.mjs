@@ -1963,6 +1963,159 @@ test('run-usage.mjs ships as a core script: executable, its self-test passes, a 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ---------------------------------------------------------------------------
+// pipeline diet 2, plan 1: suite marks
+// ---------------------------------------------------------------------------
+const SUITE_MARK_ROWS = [
+  '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
+  '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
+  '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+  '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
+];
+const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
+
+test('suite-mark.mjs ships as a core script: its self-test passes, Commands rows and allow rules', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    for (const f of ['suite-mark.mjs', 'suite-mark.selftest.mjs']) assert.ok(existsSync(path.join(repo, '.claude/scripts', f)), f);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const t = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(repo, '.claude/scripts/suite-mark.selftest.mjs')], { encoding: 'utf8', env });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    assert.match(t.stdout, /^# fail 0$/m);
+    assert.ok(Number(t.stdout.match(/^# pass (\d+)$/m)?.[1]) > 0, t.stdout);
+    for (const f of ['AGENTS.md', 'README.md']) {
+      for (const row of SUITE_MARK_ROWS) {
+        assert.ok(readF(repo, f).includes(row), `${f}: ${row}`);
+        // exactly two cells: no "|" inside a cell
+        assert.equal(row.split('|').length, 4, row);
+      }
+    }
+    const allow = JSON.parse(readF(repo, '.claude/settings.json')).permissions.allow;
+    assert.ok(allow.includes(SUITE_MARK_RULE));
+    assert.ok(allow.includes('Bash(node --test .claude/scripts/suite-mark.selftest.mjs)'));
+    const r = pipelineBash(repo, ['run_commands'], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"; echo ---; run_commands', { REPO: undefined });
+    assert.equal(r.status, 0, r.stderr);
+    const [rules, listed] = r.stdout.split('---\n');
+    assert.ok(rules.split('\n').includes(SUITE_MARK_RULE), rules);
+    assert.ok(listed.split('\n').includes('node .claude/scripts/suite-mark.mjs check full --report x.md'), listed);
+    // the launch preflight refuses a run whose rules lack the suite-mark rule
+    const fns = ['rule_matches', 'run_commands', 'check_run_permissions'];
+    const without = pipelineBash(repo, fns, `ALLOW_RULES=(); for r in "\${RUN_EXTRA_ALLOW[@]}"; do [ "$r" = "${SUITE_MARK_RULE}" ] || ALLOW_RULES+=("$r"); done; DENY_RULES=(); check_run_permissions`, { REPO: undefined });
+    assert.equal(without.status, 1, without.stdout);
+    assert.match(without.stdout, /FATAL: preflight[\s\S]*suite-mark\.mjs check full/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('drop_suite_marks deletes the marks of exactly one slug; a fresh launch and --cleanup call it, --resume does not', () => {
+  const { dir, repo } = bootstrapRepo();
+  const runs = path.join(dir, 'runs');
+  mkdirSync(runs);
+  try {
+    const slug = '20261201-090000-demo';
+    // a killed record leaves <mark>.tmp-<pid>: it goes too
+    const drop = [`${slug}-suite-full.json`, `${slug}-suite-e2e.json`, `${slug}-suite-full.pending.json`, `${slug}-suite-full.json.tmp-48211`, `${slug}-suite-full.pending.json.tmp-7`];
+    const keep = [`20261201-090001-other-suite-full.json`, `${slug}-suite-other-suite-full.json`, `${slug}.md`, `${slug}-suite-full.json.tmp-x`, `${slug}-suite-full.json.bak`, `20261201-090001-other-suite-full.json.tmp-1`];
+    for (const f of [...drop, ...keep]) writeFileSync(path.join(runs, f), '{}');
+    const r = pipelineBash(repo, ['drop_suite_marks'], `RUNS_DIR="$T_RUNS"; drop_suite_marks ${slug}; echo DONE`, { T_RUNS: runs });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /DONE/);
+    assert.deepEqual(readdirSync(runs).sort(), [...keep].sort());
+    // no matching file: exit 0
+    const none = pipelineBash(repo, ['drop_suite_marks'], 'RUNS_DIR="$T_RUNS"; drop_suite_marks 20261201-090002-none; echo DONE', { T_RUNS: runs });
+    assert.equal(none.status, 0, none.stderr);
+    assert.match(none.stdout, /DONE/);
+    const src = readF(repo, '.claude/scripts/auto-pipeline.sh');
+    assert.ok(src.includes('  echo "== $slug =="\n  drop_suite_marks "$slug"\n'), 'the fresh launch drops the marks first');
+    const cleanup = src.slice(src.indexOf('if [ "${1:-}" = "--cleanup" ]'), src.indexOf('# --- subcommand: resume'));
+    assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-settings.json"\n  drop_suite_marks "$slug"\n'), 'cleanup drops the marks');
+    const resume = src.slice(src.indexOf('# --- subcommand: resume'), src.indexOf('# --- launch'));
+    assert.ok(!resume.includes('drop_suite_marks'), 'a resume keeps the marks');
+    const n = spawnSync('bash', ['-n', path.join(repo, '.claude/scripts/auto-pipeline.sh')], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the suite-mark start lines take --version-file only with a version bump; no leftover @@', () => {
+  const def = bootstrapRepo();
+  const noBump = bootstrapRepo((p) => { p.changelog.versionFile = ''; return p; });
+  try {
+    const startOf = (r, s) => skillOf(r, s).split('\n').filter((l) => l.includes('suite-mark.mjs start'));
+    for (const s of ['skill-3-test', 'skill-auto-pipeline']) {
+      const withBump = startOf(def.repo, s);
+      const without = startOf(noBump.repo, s);
+      assert.ok(withBump.length >= 1 && withBump.length === without.length, `${s}: ${withBump.length} ${without.length}`);
+      for (const l of withBump) assert.ok(l.includes('--base origin/<base> --version-file package.json`'), l);
+      for (const l of without) assert.ok(l.includes('--base origin/<base>`') && !l.includes('--version-file'), l);
+      for (const r of [def.repo, noBump.repo]) assert.ok(!skillOf(r, s).includes('@@'), `${s} has a leftover @@`);
+    }
+    // the gate and item 5.5 both have a start line
+    assert.equal(startOf(def.repo, 'skill-auto-pipeline').length, 2);
+  } finally {
+    for (const r of [def, noBump]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('the pipeline checks a suite mark before each full run: test step, regression gate, verify commands, test gate', () => {
+  const def = bootstrapRepo();
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    for (const r of [def.repo, noSheet.repo]) {
+      const pipe = skillOf(r, 'skill-auto-pipeline');
+      assert.ok(pipe.includes('invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`'));
+      assert.ok(pipe.includes('its `suite mark` lines into the Timeline'));
+    }
+    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const gate = between(pipe, 'is the regression gate', 'Run every command in the plan');
+    for (const want of ['First run `node .claude/scripts/suite-mark.mjs check full --report <report>`', 'Exit 0 → do not run it; Timeline `regression gate: skipped — <its output>`',
+      'Exit 1 or 2 → run it once', '`node .claude/scripts/suite-mark.mjs record full --report <report>`', 'suite mark: full recorded (<n> files)']) {
+      assert.ok(gate.includes(want), want);
+    }
+    const runAll = between(pipe, 'Run every command in the plan', '\n');
+    for (const want of ['`node .claude/scripts/suite-mark.mjs check full --report <report>`', '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'does not exit 0', 'wrapped in `start` and `record`']) {
+      assert.ok(runAll.includes(want), want);
+    }
+    const item55 = between(pipe, '5. **Test gate.**', '6. **After the commit**');
+    for (const want of ['check full --report <report>`: exit 0 → do not run it', 'suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(item55.includes(want), want);
+    // the check comes before the record in each place
+    assert.ok(gate.indexOf('check full') < gate.indexOf('record full'));
+    // without the sheet module there is no item 5.5
+    assert.ok(!skillOf(noSheet.repo, 'skill-auto-pipeline').includes('Test gate'));
+  } finally {
+    for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('skill-3-test wraps each full command in start and record, and records nothing after a failure or a retry', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const t = skillOf(repo, 'skill-3-test');
+    assert.match(t, /argument-hint: "\[plan file \| pattern \| all\] \[--unattended\] \[--report <report \.md> --base <base>\]"/);
+    const step3 = between(t, '## Step 3', '## Step 4');
+    for (const want of ['Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite>', 'Do not edit a file while a full command runs.',
+      'run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`', 'suite mark: <suite> recorded (<n> files)',
+      'passed through a retry', 'never run `record` after them', 'only when `--report` is given']) {
+      assert.ok(step3.includes(want), want);
+    }
+    assert.ok(step3.indexOf('suite-mark.mjs start') < step3.indexOf('suite-mark.mjs record'));
+    assert.ok(t.includes('Without `--report`, run no `suite-mark` command.'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ship reuses a green suite after "Already up to date" when suite-mark check exits 0; lint and the type check still run', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const step3 = between(skillOf(repo, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5');
+    assert.ok(step3.includes('One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge'));
+    const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
+    for (const want of ['after a merge that printed "Already up to date"', '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
+      '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
+      'The lint and the type check still run.', 'a merge that brought commits, exit 1 or 2) → run the suite']) {
+      assert.ok(reuse.includes(want), want);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('plan validation runs max 4 rounds with an early stop, with and without Codex', () => {
   const def = bootstrapRepo();
   const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
@@ -2322,7 +2475,8 @@ test('the core scripts and the changelog validator import process and console ex
   const c = bootstrapRepo();
   try {
     for (const [f, names] of [['plan-lanes.mjs', ['process', 'console']], ['run-usage.mjs', ['process', 'console']],
-      ['run-usage.selftest.mjs', ['process']], ['changelog-validate.mjs', ['process', 'console']], ['vscode-session-copy.mjs', ['process', 'console']]]) {
+      ['run-usage.selftest.mjs', ['process']], ['changelog-validate.mjs', ['process', 'console']], ['vscode-session-copy.mjs', ['process', 'console']],
+      ['suite-mark.mjs', ['process', 'console']], ['suite-mark.selftest.mjs', ['process']]]) {
       const t = readF(c.repo, `.claude/scripts/${f}`);
       for (const n of names) assert.ok(t.includes(`import ${n} from 'node:${n}';`), `${f}: ${n}`);
     }
