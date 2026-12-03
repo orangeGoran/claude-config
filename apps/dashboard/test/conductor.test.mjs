@@ -403,6 +403,7 @@ const log = (o) => fs.appendFileSync(f('log.jsonl'), JSON.stringify(o) + '\\n');
 const a = process.argv.slice(2);
 log({ start: a, cwd: process.cwd() });
 if (has('exit-at-start')) process.exit(3);
+let mode = a.includes('--permission-mode') ? a[a.indexOf('--permission-mode') + 1] : 'default';
 const ri = a.indexOf('--resume');
 let sid;
 if (ri >= 0 && !a.includes('--fork-session')) sid = a[ri + 1];
@@ -427,7 +428,7 @@ const startTurn = () => {
   turnLines();
 };
 const turnLines = () => {
-  out({ type: 'system', subtype: 'init', session_id: sid, permissionMode: 'default' });
+  out({ type: 'system', subtype: 'init', session_id: sid, permissionMode: mode });
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start' } });
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }] } });
   if (has('ask-tool')) {
@@ -455,6 +456,7 @@ const handle = (j) => {
   if (j.type === 'control_request') {
     const r = j.request || {};
     log({ control: r.subtype, mode: r.mode, model: r.model });
+    if (r.subtype === 'set_permission_mode') mode = r.mode;
     const answer = (response) => out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id, response } });
     if (r.subtype === 'get_context_usage') {
       const go = () => answer({ totalTokens: ctx(), maxTokens: 1000000 });
@@ -1179,6 +1181,24 @@ test('e2e: a batch to an open chat keeps its mode and model', async () => {
   await until(() => w.batches(14).length === 1, 'the batch', 10000);
   const log = w.log(), at = log.findIndex((x) => x.user && x.user.includes('PR #14'));
   assert.ok(!log.slice(at).some((x) => x.control === 'set_model' || x.control === 'set_permission_mode'));
+});
+
+test('e2e: a closed conductor chat starts again in the mode and model the owner picked', async () => {
+  const w = await world('cd-mode-keep');
+  await w.on(true);
+  await w.send('warm');
+  await w.idle();
+  await call(port, '/api/chat/mode', { method: 'POST', body: { group: w.g, slug: 'conductor', mode: 'acceptEdits', model: 'opus' } });
+  await until(() => w.log().some((x) => x.control === 'set_permission_mode'), 'the mode change');
+  assert.equal((await call(port, '/api/chat/new', { method: 'POST', body: { group: w.g, slug: 'conductor' } })).body.ok, true);
+  const before = w.starts().length;
+  await sleep(3500);
+  await w.merge(15);
+  await until(() => w.batches(15).length === 1, 'the batch', 10000);
+  const s = w.starts().slice(before);
+  assert.equal(s.length, 1, 'the batch starts the closed chat again');
+  assert.equal(s[0].start[s[0].start.indexOf('--permission-mode') + 1], 'acceptEdits');
+  assert.equal(s[0].start[s[0].start.indexOf('--model') + 1], 'opus');
 });
 
 test('e2e: the routes: bad groups and slugs, cross-site requests, and a plan chat still works', async () => {

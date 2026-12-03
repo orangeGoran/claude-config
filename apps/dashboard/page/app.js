@@ -33,6 +33,7 @@ const PAGE_BOOT = /*@BOOT*/'';
 // the events the server rings on the Mac itself ({ asks, runs }); the page then skips its own notification of them
 const SERVER_RINGS = /*@RINGS*/{};
 let CUR_ISSUES = '';
+let CUR_PR_IMG = null; // { project, number, repo } while drawPr() renders a PR body: inline() then shows its pictures
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
 let collapsedProjects;
@@ -336,6 +337,40 @@ function scopeOpenSwitch(scope, lastKey, key, project, projects) {
   if (key === lastKey || scopeHas(scope, project, projects)) return null;
   return scopeFor(scope, project, projects);
 }
+/**
+ * Gives the project names that the bell of the picker value `value` changes: '' (all projects) gives [],
+ * 'group:<g>' gives every project of group g, a project name gives [value] when it is in `projects`, else [].
+ */
+function muteNames(value, projects) {
+  if (!value) return [];
+  if (value.startsWith('group:')) { const g = value.slice(6); return projects.filter((s) => s.group === g).map((s) => s.name); }
+  return projects.some((s) => s.name === value) ? [value] : [];
+}
+/** Gives true when muteNames(value, projects) is not empty and every one of those projects has `mute: true`. */
+function scopeMuted(value, projects) {
+  const names = muteNames(value, projects);
+  return names.length > 0 && names.every((n) => projects.some((s) => s.name === n && s.mute === true));
+}
+/**
+ * Tells if the alert of the item `it` is muted (its project has `mute: true` in `projects`). An item that left the
+ * lists (`it` is null) still has its project in its key `key` (`<project>/<slug>`).
+ */
+function alertMuted(it, key, projects) {
+  const k = String(key || ''), i = k.indexOf('/');
+  return scopeMuted(it ? it.project : i > 0 ? k.slice(0, i) : k, projects);
+}
+/**
+ * Puts the bell saves of the last 15 s (`local`: name → { on, at }) on the new /api/state list `projects`, so an
+ * answer that started before a save does not bring back the old value. It removes from `local` each save that is
+ * older than 15 s at `now`, whose project is gone, or that `projects` already shows.
+ */
+function applyMuteLocal(projects, local, now) {
+  for (const [name, m] of Object.entries(local)) {
+    const e = projects.find((s) => s.name === name);
+    if (now - m.at > 15000 || !e || !!e.mute === m.on) { delete local[name]; continue; }
+    if (m.on) e.mute = true; else delete e.mute;
+  }
+}
 // --- end project scope ---
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
@@ -345,21 +380,67 @@ const OUT_CLASS = { 'needs-you': 'ok', failed: 'bad', running: 'warn' };
 
 // --- tiny markdown renderer (headings, lists, tables, fences, links, #issues) ---
 function inline(s) {
-  s = esc(s);
+  // \u0000 marks the parts kept below (and md() marks fences with \u0001): a text never brings its own
+  s = esc((s || '').replace(/\u0000/g, ''));
   const codeRe = new RegExp(BT + '([^' + BT + ']+)' + BT, 'g');
   const parts = []; // protect inline code from further replacement
   s = s.replace(codeRe, (m, c) => { parts.push('<code>' + c + '</code>'); return '\u0000' + (parts.length - 1) + '\u0000'; });
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   // esc() leaves " as it is: a link target escapes it, so a URL from a PR title or an agent cannot leave href="…"
   const href = (u) => u.replace(/"/g, '&quot;');
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
-  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
+  // a PR body picture: inline through /api/pr-image when the allow rule passes, else a link with its alt text.
+  // The result is kept like inline code, so the bold, link and #123 steps never change it.
+  // an address (and the alt text, an attribute too) ends at a mark, so a kept part or a fence never lands in an attribute
+  if (CUR_PR_IMG) s = s.replace(/!\[([^\]\u0001]*)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, alt, u) => {
+    const raw = u.replace(/&amp;/g, '&');
+    const src = prImgSrc(raw);
+    const altText = alt.replace(/\u0000(\d+)\u0000/g, (x, i) => parts[+i].replace(/^<code>|<\/code>$/g, ''));
+    parts.push(src
+      ? '<img class="primg" loading="lazy" src="' + src + '" alt="' + altText.replace(/"/g, '&quot;') + '" data-orig="' + href(u) + '">'
+      : '<a href="' + href(u) + '" target="_blank">' + (altText || u) + '</a>');
+    return '\u0000' + (parts.length - 1) + '\u0000';
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
+  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<"'\u0000\u0001]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
   if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g,
     '$1<a href="' + CUR_ISSUES + '$2" target="_blank">#$2</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
 }
+/**
+ * Gives the same-origin address of a PR body picture (`/api/pr-image?...`, with `&amp;` for the HTML attribute),
+ * or '' when no PR is drawn or the address is outside the allow rule. The rule is the twin of prImageTarget()
+ * in apps/dashboard/pr-images.mjs: user-attachments of GitHub, or a file of the PR's own repo (CUR_PR_IMG.repo).
+ */
+function prImgSrc(url) {
+  if (!CUR_PR_IMG || typeof url !== 'string' || url.length > 2048 || url.indexOf('\\') >= 0) return '';
+  let u;
+  try { u = new URL(url); } catch { return ''; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+  const m = url.match(/^https:\/\/[^/?#]+(\/[^?#]*)?([?#][\s\S]*)?$/i);
+  if (!m || !m[1]) return '';
+  const rest = m[2] || '', segs = [];
+  for (const raw of m[1].slice(1).split('/')) {
+    if (!raw) return '';
+    let s;
+    try { s = decodeURIComponent(raw); } catch { return ''; }
+    if (!/^[\w.-]+$/.test(s) || s === '.' || s === '..') return '';
+    segs.push(s);
+  }
+  const own = String(CUR_PR_IMG.repo || '').split('/');
+  const ownOk = own.length === 2 && own[0] && own[1] && segs.length > 1 &&
+    segs[0].toLowerCase() === own[0].toLowerCase() && segs[1].toLowerCase() === own[1].toLowerCase();
+  let ok = false;
+  if (u.hostname === 'github.com' && segs[0] === 'user-attachments')
+    ok = segs.length === 3 && segs[1] === 'assets' && /^[0-9a-f-]{36}$/.test(segs[2]) && !rest;
+  else if (u.hostname === 'github.com')
+    ok = ownOk && segs.length >= 5 && (segs[2] === 'raw' || segs[2] === 'blob') && (!rest || rest === '?raw=true');
+  else if (u.hostname === 'raw.githubusercontent.com') ok = ownOk && segs.length >= 4 && !rest;
+  return ok ? '/api/pr-image?project=' + encodeURIComponent(CUR_PR_IMG.project) + '&amp;number=' + encodeURIComponent(CUR_PR_IMG.number) +
+    '&amp;src=' + encodeURIComponent(url) : '';
+}
 // breaks: a single newline is a line break, as GitHub shows PR and issue text
 function md(src, breaks) {
+  src = (src || '').replace(/[\u0000\u0001]/g, '');   // the marks of the fences and kept parts are never text
   const fences = [];
   // four backslashes: this page is a template literal, and the regex needs \s, not s
   const fenceRe = new RegExp(BT + BT + BT + '([^\\n]*)\\n([\\s\\S]*?)' + BT + BT + BT, 'g');
@@ -476,6 +557,15 @@ const matchesFields = (fields, q) => {
 };
 /** Gives { repo, number } of a GitHub PR link in q ("github.com/<owner>/<repo>/pull/<n>", with or without /files), or null. */
 const prLinkOf = (q) => { const m = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i.exec(String(q || '')); return m ? { repo: m[1].toLowerCase(), number: +m[2] } : null; };
+/** Gives the key of the plan (else the worktree item) whose PR the GitHub link href names
+ *  (".../<owner>/<repo>/pull/<n>" or ".../issues/<n>", which GitHub sends on to the PR), or null. */
+const keyOfPrLink = (href) => {
+  const m = /github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\/(\d+)/i.exec(String(href || ''));
+  if (!m) return null;
+  const repo = m[1].toLowerCase(), n = +m[2];
+  const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
+  return (plans.find(hit) || wts.find(hit) || {}).key || null;
+};
 // the short project tag ("gal-api") and the PR ("#213", its title) count too: they are what the row shows.
 // A pasted PR link finds the plan or worktree of exactly that PR.
 const matchesQ = (p, q) => {
@@ -898,6 +988,9 @@ function renderList() {
       return '<div class="pgrp pcx"' + projStyle(pr) + '><div class="phead pcx" data-toggle="' + escA(pr) + '" draggable="true" data-drag-proj="' +
         escA(pr) + '"' + projStyle(pr) + '><span class="chev">' +
         (closed ? '▸' : '▾') + '</span><span class="pname">' + esc(pr) + '</span>' +
+        (sp.mute ? '<button class="pbtn" data-unmute="' + escA(pr) + '" title="Alerts muted for ' + escA(pr) +
+          ': no sound, no notification. Click to turn them on" aria-label="Turn alerts on for ' + escA(pr) + '"' +
+          (muteBusy ? ' disabled' : '') + '>🔕</button>' : '') +
         (hasLanes ? '<button class="pbtn" data-suggest="' + escA(pr) +
           '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
         '<button class="pbtn" data-vscode="' + escA(pr) + '" title="Open ' + escA(sp.root) +
@@ -972,6 +1065,12 @@ function renderList() {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       post('/api/vscode-project', { project: el.dataset.vscode });
+    }));
+  // the 🔕 on a muted project's header turns its alerts on again; the click must not fold the project card
+  byId('side').querySelectorAll('[data-unmute]').forEach((el) =>
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      muteSave([el.dataset.unmute], false);
     }));
   const allProjNames = state.map((s) => s.name);
   byId('collapseAll').textContent =
@@ -1631,6 +1730,10 @@ function chatBind(p) {
   L.addEventListener('click', async (e) => {
     const j = e.target.closest && e.target.closest('.cjump');
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
+    // a link to the PR of a local plan opens that plan; Cmd or Ctrl-click still opens GitHub
+    const a = e.target.closest && e.target.closest('a[href]');
+    const go = a && !e.metaKey && !e.ctrlKey && !e.shiftKey && keyOfPrLink(a.getAttribute('href'));
+    if (go) { e.preventDefault(); keepTab(go); return openSession(go); }
     const b = e.target.closest && e.target.closest('.ccopy');
     if (!b) return;
     const it = b.dataset.copymsg != null ? c.items[+b.dataset.copymsg] : null;
@@ -2540,8 +2643,130 @@ function splitPrBody(body) {
   const cut = next < 0 ? sheet.length : h + 3 + next;
   return { pre: body.slice(0, s), dec: sheet.slice(0, cut), post: sheet.slice(cut) + after };
 }
-// PR tab: what was unfolded, kept across repaints (plan key -> open)
-const prMoreOpen = {}, prStatusOpen = new Set();
+// --- pr body sections ---
+// A body with the "Checks and details" block (the evidence-first PR body) shows each ## section open
+// and each top-level <details> block folded. The viewer's fold choice per section title is kept here.
+let prSecOpen = {};
+try {
+  const v = JSON.parse(localStorage.getItem('dash-pr-sections') || '{}');
+  if (v && typeof v === 'object' && !Array.isArray(v)) prSecOpen = v;
+} catch {}
+const savePrSec = () => { try { localStorage.setItem('dash-pr-sections', JSON.stringify(prSecOpen)); } catch {} };
+/** Tells if the section `title` starts open: the viewer's saved choice, else open. Only own keys count (`toString` too). */
+const prSecIsOpen = (title) => Object.hasOwn(prSecOpen, title) ? !!prSecOpen[title] : true;
+/**
+ * Splits a PR body into items in body order, or gives null when no top-level line is
+ * `<summary>Checks and details</summary>` (an older body: drawPr() keeps the old layout).
+ * Items: `{ kind: 'text', src }`, `{ kind: 'sec', title, src, dec }` (a top-level `## ` section),
+ * `{ kind: 'checks', text }` (a top-level `Checks: ` line) and `{ kind: 'fold', title, src }` (a top-level
+ * `<details>` block). Fenced code and the inside of a fold are never split. No line moves, so the task boxes
+ * keep the order of taskLines() in server.mjs.
+ */
+function prSections(body) {
+  const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, ''));
+  const fenceRe = new RegExp('^\\s*' + BT + BT + BT);
+  const OPEN = /^<details\b[^>]*>/, CLOSE = /^<\/details>/, SUM = /^<summary>([\s\S]*?)<\/summary>/;
+  // inComment: the lines after the line that opens a multi-line HTML comment, up to the line that closes it
+  // (the same lines that taskLines() in server.mjs skips): they never split, so render() drops the whole comment
+  const CMT_OPEN = '<!-' + '-', CMT_CLOSE = '-' + '->', CMT_ONE = /<!-{2}[\s\S]*?-{2}>/g;
+  // opens: a line that opens a multi-line comment; it is text too, so its heading or tag never splits the body.
+  // A line that closes a comment and opens the next one keeps the comment going, as in taskLines().
+  const inFence = [], inComment = [], opens = []; let fence = false, comment = false;
+  const opensAfter = (s) => s.replace(CMT_ONE, '').includes(CMT_OPEN);
+  lines.forEach((l, i) => {
+    if (comment) {
+      inComment[i] = true;
+      const end = l.indexOf(CMT_CLOSE);
+      if (end >= 0) comment = opensAfter(l.slice(end + 3));
+      return;
+    }
+    if (fenceRe.test(l)) { fence = !fence; inFence[i] = true; return; }
+    inFence[i] = fence;
+    if (!fence && opensAfter(l)) comment = opens[i] = true;
+  });
+  // <details> pairs, outside fences and comments; a stray </details> or an opener with no match is text
+  const closeOf = {}, stack = [];
+  lines.forEach((l, i) => {
+    if (inFence[i] || inComment[i] || opens[i]) return;
+    const t = l.trim();
+    if (OPEN.test(t)) stack.push(i);
+    else if (CLOSE.test(t) && stack.length) closeOf[stack.pop()] = i;
+  });
+  const mark = lines.findIndex((l) => l.includes('<!-' + '- decision-sheet:start'));
+  const items = []; let cur = null, decDone = false, found = false;
+  const add = (l) => { if (!cur) { cur = { kind: 'text', src: [] }; items.push(cur); } cur.src.push(l); };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i], t = l.trim();
+    if (inFence[i] || inComment[i] || opens[i]) { add(l); continue; }
+    if (t === '<summary>Checks and details</summary>') found = true;
+    if (closeOf[i] != null) {
+      const end = closeOf[i], inner = [];
+      let title = (t.replace(OPEN, '').trim().match(SUM) || [])[1];
+      for (let k = i + 1; k < end; k++) {
+        const s = lines[k].trim();
+        if (title == null && !inFence[k] && !inComment[k] && SUM.test(s)) { title = s.match(SUM)[1]; continue; }
+        inner.push(lines[k]);
+      }
+      title = title == null ? 'Details' : title.replace(CMT_ONE, '').trim();
+      if (title === 'Checks and details') found = true;
+      items.push({ kind: 'fold', title, src: inner });
+      cur = null; i = end; continue;
+    }
+    if (/^## /.test(l)) {
+      const dec = !decDone && mark >= 0 && i > mark;
+      if (dec) decDone = true;
+      // a one-line comment in the title or the Checks: line is hidden, as render() hides it in the text
+      cur = { kind: 'sec', title: l.slice(3).replace(CMT_ONE, '').trim(), src: [], dec };
+      items.push(cur); continue;
+    }
+    if (l.startsWith('Checks: ')) { items.push({ kind: 'checks', text: l.replace(CMT_ONE, '').trim() }); cur = null; continue; }
+    add(l);
+  }
+  if (!found) return null;
+  return items.map((it) => it.src ? { ...it, src: it.src.join('\n') } : it);
+}
+/** Gives the tone of the `Checks:` line: 'bad' (a failure), 'warn' (a skip), 'ok' (all passed) or 'dim'. */
+function checksTone(text) {
+  if (/\bfailed\b/i.test(text)) return 'bad';
+  if (/\bskipped\b/i.test(text)) return 'warn';
+  if (/^Checks: all passed\b/.test(text)) return 'ok';
+  return 'dim';
+}
+/**
+ * Makes the renderer of PR body parts: `render(src)` drops HTML comments, draws Markdown and turns each
+ * GitHub task box into a numbered checkbox (disabled when the PR is not open). The numbers run on over
+ * all calls, in call order, as the server counts the boxes; `count()` gives how many there are.
+ */
+function prTaskRender(open) {
+  let n = 0;
+  const render = (src) => {
+    src = src.replace(/<!-{2}[\s\S]*?-{2}>/g, '');   // drop HTML comments, e.g. the decision-sheet markers
+    return src.trim() ? md(src, true).replace(/<li>\[([ xX])\] /g, (m, x) => '<li class="task"><input type="checkbox" aria-label="I agree" data-task="' + (n++) + '"' +
+      (x === ' ' ? '' : ' checked') + (open ? '' : ' disabled') + '>') : '';
+  };
+  return { render, count: () => n };
+}
+/**
+ * Gives the HTML of the prSections() items in body order. `render(src)` is called once per text, sec and
+ * fold item, in item order (the box numbers depend on it). `isOpen(title, def)` tells if a part starts open:
+ * `def` is true for a section, false for a fold.
+ */
+function prBodyHtml(items, render, isOpen) {
+  const attr = (t) => esc(t).replace(/"/g, '&quot;');
+  return items.map((it) => {
+    if (it.kind === 'sec' || it.kind === 'fold') {
+      const sec = it.kind === 'sec';
+      return '<details class="' + (sec ? 'prsec' + (it.dec ? ' prdec' : '') : 'prfold') + '" data-sec="' + attr(it.title) + '"' +
+        (isOpen(it.title, sec) ? ' open' : '') + '><summary>' + inline(it.title) + '</summary>' + render(it.src) + '</details>';
+    }
+    if (it.kind === 'checks') return '<div class="prchecks ' + checksTone(it.text) + '">' + inline(it.text) + '</div>';
+    return it.src.trim() ? render(it.src) : '';
+  }).join('');
+}
+// --- end pr body sections ---
+// PR tab: what was unfolded, kept across repaints (plan key -> open); prFoldOpen: the <details> folds of the
+// new layout (plan key + '\n' + title -> open), in memory only, so they start folded after a reload
+const prMoreOpen = {}, prStatusOpen = new Set(), prFoldOpen = {};
 function drawPr(p) {
   const d = prData[p.key], v = byId('prview');
   if (!v) return;
@@ -2596,8 +2821,15 @@ function drawPr(p) {
     ? (why.length ? ['warn', '!', '<b>Ready to merge</b> <span class="dim">· ' + esc(why.join(' · ')) + '</span>']
       : ['ok', '✓', '<b>Ready to merge</b>'])
     : ['bad', '✕', '<b>Not ready to merge:</b> ' + esc(why.join(' · '))];
-  const parts = splitPrBody(d.body || '');
-  const moreOpen = prMoreOpen[p.key] != null ? prMoreOpen[p.key] : !parts.dec;
+  // the evidence-first body (a top-level "Checks and details" block) gets the section layout; any other body the old one
+  const secs = prSections(d.body || '');
+  const parts = secs ? null : splitPrBody(d.body || '');
+  const moreOpen = parts && (prMoreOpen[p.key] != null ? prMoreOpen[p.key] : !parts.dec);
+  const meta = '<div class="prmeta"><b class="prtitle">' + esc(d.title) + '</b> <span class="dim">#' + d.number + '</span>' +
+    '<span style="flex:1"></span><span class="btns" id="practs"></span></div>';
+  const size = (lead) => '<span class="dim">' + lead + '<code>' + esc(d.baseRefName) + '</code> ← <code>' + esc(d.headRefName) + '</code> · </span>' +
+    '<span class="add">+' + d.additions + '</span> <span class="del">−' + d.deletions + '</span>' +
+    ' <span class="dim">· ' + d.changedFiles + ' files · ' + d.commits + ' commits</span>';
   v.innerHTML =
     (err ? '<div class="merr" role="alert"><b>GitHub refused' + (err.action === 'merge' ? ' the merge' : '') + ':</b> ' +
       esc(err.text) + '</div>' : '') +
@@ -2612,17 +2844,14 @@ function drawPr(p) {
         (rules ? '<label title="You are an admin of this repo: gh pr merge --admin"><input type="checkbox" id="madmin"> Merge as admin, past the branch rules</label>' : '') +
         '<button class="merge" id="mgo"' + (rules ? ' disabled' : '') + '>Merge into ' + esc(d.baseRefName) + '</button></div>' : '') +
       '</div>' : '') +
-    (parts.dec ? '<div class="mdc prbody prdec" id="prdec"></div>' : '') +
-    '<details class="prmore" id="prmore"' + (moreOpen ? ' open' : '') + '><summary>' +
-      (parts.dec ? 'Full PR description' : 'PR description') +
-      ' <span class="dim">· <code>' + esc(d.baseRefName) + '</code> ← <code>' + esc(d.headRefName) + '</code> · </span>' +
-      '<span class="add">+' + d.additions + '</span> <span class="del">−' + d.deletions + '</span>' +
-      ' <span class="dim">· ' + d.changedFiles + ' files · ' + d.commits + ' commits</span></summary>' +
-      '<div class="prmeta"><b class="prtitle">' + esc(d.title) + '</b> <span class="dim">#' + d.number + '</span>' +
-        '<span style="flex:1"></span><span class="btns" id="practs"></span></div>' +
-      '<div class="mdc prbody" id="prbody"></div></details>';
+    (secs ? '<div class="prhead">' + meta + '<div class="prsize">' + size('') + '</div></div>' +
+      '<div class="mdc prbody" id="prbody"></div>'
+    : (parts.dec ? '<div class="mdc prbody prdec" id="prdec"></div>' : '') +
+      '<details class="prmore" id="prmore"' + (moreOpen ? ' open' : '') + '><summary>' +
+        (parts.dec ? 'Full PR description' : 'PR description') + ' ' + size('· ') + '</summary>' +
+        meta + '<div class="mdc prbody" id="prbody"></div></details>');
   byId('mstat')?.addEventListener('toggle', (e) => e.target.open ? prStatusOpen.add(p.key) : prStatusOpen.delete(p.key));
-  byId('prmore').addEventListener('toggle', (e) => { prMoreOpen[p.key] = e.target.open; });
+  byId('prmore')?.addEventListener('toggle', (e) => { prMoreOpen[p.key] = e.target.open; });
   const A = byId('practs');
   if (open) {
     const btn = (label, fn, cls) => {
@@ -2649,18 +2878,39 @@ function drawPr(p) {
   });
   // GitHub task lists: each box writes the description back, like ticking it on github.com.
   // The boxes are numbered in the order of the description, as the server counts them.
-  let n = 0;
-  const render = (src) => {
-    src = src.replace(/<!-{2}[\s\S]*?-{2}>/g, '');   // drop HTML comments, e.g. the decision-sheet markers
-    return src.trim() ? md(src, true).replace(/<li>\[([ xX])\] /g, (m, x) => '<li class="task"><input type="checkbox" aria-label="I agree" data-task="' + (n++) + '"' +
-      (x === ' ' ? '' : ' checked') + (open ? '' : ' disabled') + '>') : '';
-  };
-  const pre = render(parts.pre), dec = render(parts.dec), post = render(parts.post);
-  if (byId('prdec')) byId('prdec').innerHTML = dec;
-  byId('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
+  const { render, count } = prTaskRender(open);
+  // the PR's own repo, for the pictures of its body (not CUR_ISSUES, which other renderers swap for a moment)
+  CUR_PR_IMG = { project: p.project, number: d.number,
+    repo: ((p.issuesUrl || '').match(/github\.com\/([^/]+\/[^/]+)\/issues\/$/) || [])[1] || '' };
+  try {
+    if (secs) {
+      const isOpen = (t, def) => def ? prSecIsOpen(t)
+        : (Object.hasOwn(prFoldOpen, p.key + '\n' + t) && !!prFoldOpen[p.key + '\n' + t]);
+      byId('prbody').innerHTML = prBodyHtml(secs, render, isOpen) || '<p class="dim">No description.</p>';
+    } else {
+      const pre = render(parts.pre), dec = render(parts.dec), post = render(parts.post);
+      if (byId('prdec')) byId('prdec').innerHTML = dec;
+      byId('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
+    }
+  } finally { CUR_PR_IMG = null; }
+  // a section fold choice is saved per title for every PR; the event at insert time repeats the value and saves nothing
+  v.querySelectorAll('details.prsec[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
+    const t = el.dataset.sec;
+    if (el.open !== prSecIsOpen(t)) { prSecOpen[t] = el.open; savePrSec(); }
+  }));
+  v.querySelectorAll('details.prfold[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
+    prFoldOpen[p.key + '\n' + el.dataset.sec] = el.open;
+  }));
+  // a picture that does not load becomes a link to the original address
+  v.querySelectorAll('img.primg').forEach((img) => img.addEventListener('error', () => {
+    const a = document.createElement('a'), orig = img.dataset.orig || '';
+    if (orig.startsWith('https://')) { a.href = orig; a.target = '_blank'; }
+    a.textContent = 'Picture did not load: ' + (img.alt || orig);
+    img.replaceWith(a);
+  }, { once: true }));
   v.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('change', () => {
     v.querySelectorAll('[data-task]').forEach((x) => (x.disabled = true));
-    prAct(p, { action: 'task', index: +el.dataset.task, count: n, was: !el.checked });
+    prAct(p, { action: 'task', index: +el.dataset.task, count: count(), was: !el.checked });
   }));
 }
 // unified diff (gh pr diff) -> [{ path, st: M|A|D|R, hunks: [{ head, lines: [[kind, old, new, text]] }] }]
@@ -4560,9 +4810,9 @@ document.addEventListener('keydown', (e) => {
   // nothing else is open: Esc closes the open plan (not while typing in a box)
   if (selected && !(e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]'))) goHome();
 });
-// a click on a picture in a chat message, or on one waiting to be sent, shows it full size; a click or Esc closes it
+// a click on a picture in a chat message, one waiting to be sent, or one in a PR body shows it full size; a click or Esc closes it
 document.addEventListener('click', (e) => {
-  const im = e.target.closest && e.target.closest('.amsg .cimg img, #cimgs .cimg img, .ctimgs .cimg img');
+  const im = e.target.closest && e.target.closest('.amsg .cimg img, #cimgs .cimg img, .ctimgs .cimg img, .prbody img.primg');
   if (!im) return;
   e.preventDefault(); e.stopPropagation();
   const v = document.createElement('div');
@@ -5138,6 +5388,9 @@ const serverRings = (title, p) => (title === 'The agent asks for permission' && 
   || ((title === 'Run failed' || title === 'Run needs you') && !!SERVER_RINGS.runs && !!(p && p.hasPipeline));
 async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
   if (!await ringsHere(key)) return;
+  // a muted project (registry `mute`) gets no card, no sound and no notification; checkAlerts() still updates
+  // wasBusy, so an unmute does not ring for old changes. After the await, so a mute that lands while it waits counts.
+  if (alertMuted(find(key), key, state)) return;
   if (!document.hasFocus()) { unseen.push(title + ' · ' + body.split(' / ')[0]); paintTitle(); }
   // no card for an answer you are looking at: the plan's chat is open on screen
   if (!(tab === 'chat' && ch && ch.key === key && !document.hidden)) toast(title, body, key, tab, kind);
@@ -5222,6 +5475,8 @@ async function refreshOnce() {
       return;
     }
     state = next;
+    // a bell save of the last 15 s wins over an answer that started before it, until the server state agrees
+    applyMuteLocal(state, muteLocal, Date.now());
     // a picked project or group that is gone falls back to all projects; the next syncUrl() replaces the URL
     const sv = scopeValid(projScope, state);
     if (sv !== projScope) { projScope = sv; saveScope(); }
@@ -6618,16 +6873,27 @@ function drawScopeMenu() {
         : r.kind === 'group' ? '<span class="scopen">☑ ' + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
         : projPill(r.value) + '<span class="scopen">' + esc(r.label) + '</span>') +
       '<span class="scopecnt">' + counts(r.value) + '</span></button>';
+  // a project or group row gets a 🔔 that mutes its alerts; "All projects" has none (the ⋯ menu switch does that)
+  const bell = (r) => {
+    const muted = scopeMuted(r.value, state);
+    const title = muted ? 'Alerts muted for ' + r.label + ': no sound, no notification. Click to turn them on'
+      : r.kind === 'group' ? 'Mute the alerts of every repo in ' + r.label : 'Mute the alerts of ' + r.label;
+    return '<button class="scopebell" data-mute="' + escA(r.value) + '" aria-pressed="' + muted + '"' + (muteBusy ? ' disabled' : '') +
+      ' title="' + escA(title) + '" aria-label="' + escA(title) + '">' + (muted ? '🔕' : '🔔') + '</button>';
+  };
+  const line = (r) => r.kind === 'client' ? row(r) : '<div class="scopeline">' + row(r) + (r.kind === 'all' ? '' : bell(r)) + '</div>';
   let list = M.querySelector('.scoperows');
   if (!list) {
     M.innerHTML = '<input class="scopeq" type="search" autocomplete="off" spellcheck="false" placeholder="Filter projects…" aria-label="Filter projects">' +
       '<div class="scoperows"></div>';
     list = M.querySelector('.scoperows');
   }
-  // a redraw for a state tick gives the focus back to the row that had it
-  const had = list.contains(document.activeElement) ? document.activeElement.dataset.scope : null;
-  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(row).join('') : '<div class="scopecl">No match</div>';
+  // a redraw for a state tick gives the focus back to the row or the bell that had it
+  const act = list.contains(document.activeElement) ? document.activeElement : null;
+  const had = act ? act.dataset.scope : null, hadBell = act ? act.dataset.mute : null;
+  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(line).join('') : '<div class="scopecl">No match</div>';
   if (had != null) [...list.querySelectorAll('[data-scope]')].find((el) => el.dataset.scope === had)?.focus();
+  if (hadBell != null) [...list.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === hadBell)?.focus();
 }
 let ckGen = 0;           // each render takes a number: only the newest request paints
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
@@ -7252,6 +7518,49 @@ async function saveGroups(names, group) {
   return answer(await fetch('/api/registry', { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: reg }) }));
 }
+const MUTE_MAX = 100;   // the most names that one POST /api/mute takes (MUTE_MAX in server.mjs; a test keeps them equal)
+let muteBusy = false;   // one bell save at a time from this page
+let muteLocal = {};     // name → { on, at }: the bell saves of the last 15 s, which refreshOnce() keeps over an older answer
+/**
+ * Mutes (`on`) or unmutes the registered projects `names` through POST /api/mute. While the save is on its way,
+ * every bell and every sidebar 🔕 is disabled. On success the page state and the open picker change at once.
+ */
+async function muteSave(names, on) {
+  if (muteBusy || !names.length) return;
+  muteBusy = true;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.mute : undefined;
+  const btns = () => document.querySelectorAll('[data-mute], [data-unmute]');
+  btns().forEach((b) => { b.disabled = true; });
+  try {
+    // POST /api/mute takes at most MUTE_MAX names: a larger group goes in parts; `done` holds the saved names
+    let r = { ok: true };
+    const done = [];
+    for (let i = 0; r.ok && i < names.length; i += MUTE_MAX) {
+      const part = names.slice(i, i + MUTE_MAX);
+      try {
+        r = await answer(await fetch('/api/mute', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: part, mute: on }) }));
+      } catch (e) { r = { ok: false, output: 'Cannot save the mute: ' + String((e && e.message) || e) }; }
+      if (r.ok) done.push(...part);
+    }
+    if (done.length) {
+      for (const s of state) {
+        if (!done.includes(s.name)) continue;
+        if (on) s.mute = true; else delete s.mute;
+        muteLocal[s.name] = { on, at: Date.now() };
+      }
+      if (!selectionLive()) renderList();
+      if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();
+    }
+    if (!r.ok) alert('⚠️ ' + (r.error || r.output || 'Cannot save the mute.'));
+  } finally {
+    muteBusy = false;
+    btns().forEach((b) => { b.disabled = false; });
+    // a disabled button loses the focus: give it back to the bell that had it
+    if (focused != null) [...document.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === focused)?.focus();
+    setTimeout(refresh, 1200);
+  }
+}
 // drag a project header onto a group box to put the project in that group, or onto a client name to take it out
 let dragProj = null;
 /**
@@ -7594,7 +7903,10 @@ byId('scopemenu').addEventListener('toggle', (e) => {
   M.querySelector('.scopeq').focus();
 });
 byId('scopemenu').addEventListener('input', (e) => { if (e.target.matches('.scopeq')) { scopeMenuQ = e.target.value; drawScopeMenu(); } });
-byId('scopemenu').addEventListener('click', (e) => {
+byId('scopemenu').addEventListener('click', async (e) => {
+  // the 🔔 of a row mutes or unmutes; the menu stays open
+  const bell = e.target.closest('[data-mute]');
+  if (bell) { const v = bell.dataset.mute; await muteSave(muteNames(v, state), !scopeMuted(v, state)); return; }
   const r = e.target.closest('[data-scope]');
   if (!r) return;
   byId('scopemenu').hidePopover();
@@ -7603,7 +7915,9 @@ byId('scopemenu').addEventListener('click', (e) => {
 // arrow keys move between the rows, Enter picks (in the filter box: the first row); Esc closes (the browser does it)
 byId('scopemenu').addEventListener('keydown', (e) => {
   const rows = [...byId('scopemenu').querySelectorAll('[data-scope]')];
-  const i = rows.indexOf(document.activeElement);
+  // a focused 🔔 counts as its own row, so the arrows move to the row above or below it
+  const act = document.activeElement;
+  const i = rows.indexOf(act && act.matches('[data-mute]') ? act.closest('.scopeline')?.querySelector('[data-scope]') : act);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const j = i < 0 ? (e.key === 'ArrowDown' ? 0 : rows.length - 1) : i + (e.key === 'ArrowDown' ? 1 : -1);
