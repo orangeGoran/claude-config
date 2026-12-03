@@ -1429,6 +1429,21 @@ test('skill-1-plan writes a split into the parent plan before the first plan', (
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('skill-1-plan validates before it reports, and gates the report on a round log', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const skill = readFileSync(path.join(repo, '.claude/skills/skill-1-plan/SKILL.md'), 'utf8');
+    const step6 = skill.indexOf('## Step 6'), step7 = skill.indexOf('## Step 7');
+    assert.ok(step6 > 0 && step7 > step6);
+    assert.match(skill.slice(step6, step7), /your next tool call after the save is the Skill call/);
+    const report = skill.slice(step7);
+    assert.match(report, /\*\*Gate\.\*\* Before you write this report, list `\.plans\/\.validations\/`/);
+    assert.match(report, /`<plan-base>-validation-round-<n>\.md` that this session wrote/);
+    assert.match(report, /go back to Step 6 now/);
+    assert.ok(report.indexOf('**Gate.**') < report.indexOf('Show the validation status'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a split gets its own dated parent plan in .plans/, and child plans name it', () => {
   const { dir, repo } = bootstrapRepo();
   try {
@@ -1977,6 +1992,9 @@ test('plan validation runs max 4 rounds with an early stop, with and without Cod
       assert.doesNotMatch(v, /third round/);
       assert.ok(!v.includes('`k` < 2'));
       assert.ok(skillOf(r, 'skill-1-plan').includes('all rounds (max 4; most plans stop earlier)'));
+      // the conductor's --max-rounds <n> goes on to the validation (conductor plan 3b, D13)
+      assert.ok(skillOf(r, 'skill-1-plan').includes('`--max-rounds <n>`'));
+      assert.ok(skillOf(r, 'skill-1-plan').includes('.plans/<plan-file>.md --max-rounds <n>'));
       const agents = readF(r, 'AGENTS.md');
       assert.ok(agents.includes('(max 4 rounds, or `--max-rounds <1-4>`; it stops after a round with no accepted fix and no open regression)'));
       assert.ok(!agents.includes('(max 2 rounds)'));
