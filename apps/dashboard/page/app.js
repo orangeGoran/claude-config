@@ -337,6 +337,40 @@ function scopeOpenSwitch(scope, lastKey, key, project, projects) {
   if (key === lastKey || scopeHas(scope, project, projects)) return null;
   return scopeFor(scope, project, projects);
 }
+/**
+ * Gives the project names that the bell of the picker value `value` changes: '' (all projects) gives [],
+ * 'group:<g>' gives every project of group g, a project name gives [value] when it is in `projects`, else [].
+ */
+function muteNames(value, projects) {
+  if (!value) return [];
+  if (value.startsWith('group:')) { const g = value.slice(6); return projects.filter((s) => s.group === g).map((s) => s.name); }
+  return projects.some((s) => s.name === value) ? [value] : [];
+}
+/** Gives true when muteNames(value, projects) is not empty and every one of those projects has `mute: true`. */
+function scopeMuted(value, projects) {
+  const names = muteNames(value, projects);
+  return names.length > 0 && names.every((n) => projects.some((s) => s.name === n && s.mute === true));
+}
+/**
+ * Tells if the alert of the item `it` is muted (its project has `mute: true` in `projects`). An item that left the
+ * lists (`it` is null) still has its project in its key `key` (`<project>/<slug>`).
+ */
+function alertMuted(it, key, projects) {
+  const k = String(key || ''), i = k.indexOf('/');
+  return scopeMuted(it ? it.project : i > 0 ? k.slice(0, i) : k, projects);
+}
+/**
+ * Puts the bell saves of the last 15 s (`local`: name → { on, at }) on the new /api/state list `projects`, so an
+ * answer that started before a save does not bring back the old value. It removes from `local` each save that is
+ * older than 15 s at `now`, whose project is gone, or that `projects` already shows.
+ */
+function applyMuteLocal(projects, local, now) {
+  for (const [name, m] of Object.entries(local)) {
+    const e = projects.find((s) => s.name === name);
+    if (now - m.at > 15000 || !e || !!e.mute === m.on) { delete local[name]; continue; }
+    if (m.on) e.mute = true; else delete e.mute;
+  }
+}
 // --- end project scope ---
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
@@ -945,6 +979,9 @@ function renderList() {
       return '<div class="pgrp pcx"' + projStyle(pr) + '><div class="phead pcx" data-toggle="' + escA(pr) + '" draggable="true" data-drag-proj="' +
         escA(pr) + '"' + projStyle(pr) + '><span class="chev">' +
         (closed ? '▸' : '▾') + '</span><span class="pname">' + esc(pr) + '</span>' +
+        (sp.mute ? '<button class="pbtn" data-unmute="' + escA(pr) + '" title="Alerts muted for ' + escA(pr) +
+          ': no sound, no notification. Click to turn them on" aria-label="Turn alerts on for ' + escA(pr) + '"' +
+          (muteBusy ? ' disabled' : '') + '>🔕</button>' : '') +
         (hasLanes ? '<button class="pbtn" data-suggest="' + escA(pr) +
           '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
         '<button class="pbtn" data-vscode="' + escA(pr) + '" title="Open ' + escA(sp.root) +
@@ -1019,6 +1056,12 @@ function renderList() {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       post('/api/vscode-project', { project: el.dataset.vscode });
+    }));
+  // the 🔕 on a muted project's header turns its alerts on again; the click must not fold the project card
+  byId('side').querySelectorAll('[data-unmute]').forEach((el) =>
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      muteSave([el.dataset.unmute], false);
     }));
   const allProjNames = state.map((s) => s.name);
   byId('collapseAll').textContent =
@@ -5332,6 +5375,9 @@ const serverRings = (title, p) => (title === 'The agent asks for permission' && 
   || ((title === 'Run failed' || title === 'Run needs you') && !!SERVER_RINGS.runs && !!(p && p.hasPipeline));
 async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
   if (!await ringsHere(key)) return;
+  // a muted project (registry `mute`) gets no card, no sound and no notification; checkAlerts() still updates
+  // wasBusy, so an unmute does not ring for old changes. After the await, so a mute that lands while it waits counts.
+  if (alertMuted(find(key), key, state)) return;
   if (!document.hasFocus()) { unseen.push(title + ' · ' + body.split(' / ')[0]); paintTitle(); }
   // no card for an answer you are looking at: the plan's chat is open on screen
   if (!(tab === 'chat' && ch && ch.key === key && !document.hidden)) toast(title, body, key, tab, kind);
@@ -5416,6 +5462,8 @@ async function refreshOnce() {
       return;
     }
     state = next;
+    // a bell save of the last 15 s wins over an answer that started before it, until the server state agrees
+    applyMuteLocal(state, muteLocal, Date.now());
     // a picked project or group that is gone falls back to all projects; the next syncUrl() replaces the URL
     const sv = scopeValid(projScope, state);
     if (sv !== projScope) { projScope = sv; saveScope(); }
@@ -6812,16 +6860,27 @@ function drawScopeMenu() {
         : r.kind === 'group' ? '<span class="scopen">☑ ' + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
         : projPill(r.value) + '<span class="scopen">' + esc(r.label) + '</span>') +
       '<span class="scopecnt">' + counts(r.value) + '</span></button>';
+  // a project or group row gets a 🔔 that mutes its alerts; "All projects" has none (the ⋯ menu switch does that)
+  const bell = (r) => {
+    const muted = scopeMuted(r.value, state);
+    const title = muted ? 'Alerts muted for ' + r.label + ': no sound, no notification. Click to turn them on'
+      : r.kind === 'group' ? 'Mute the alerts of every repo in ' + r.label : 'Mute the alerts of ' + r.label;
+    return '<button class="scopebell" data-mute="' + escA(r.value) + '" aria-pressed="' + muted + '"' + (muteBusy ? ' disabled' : '') +
+      ' title="' + escA(title) + '" aria-label="' + escA(title) + '">' + (muted ? '🔕' : '🔔') + '</button>';
+  };
+  const line = (r) => r.kind === 'client' ? row(r) : '<div class="scopeline">' + row(r) + (r.kind === 'all' ? '' : bell(r)) + '</div>';
   let list = M.querySelector('.scoperows');
   if (!list) {
     M.innerHTML = '<input class="scopeq" type="search" autocomplete="off" spellcheck="false" placeholder="Filter projects…" aria-label="Filter projects">' +
       '<div class="scoperows"></div>';
     list = M.querySelector('.scoperows');
   }
-  // a redraw for a state tick gives the focus back to the row that had it
-  const had = list.contains(document.activeElement) ? document.activeElement.dataset.scope : null;
-  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(row).join('') : '<div class="scopecl">No match</div>';
+  // a redraw for a state tick gives the focus back to the row or the bell that had it
+  const act = list.contains(document.activeElement) ? document.activeElement : null;
+  const had = act ? act.dataset.scope : null, hadBell = act ? act.dataset.mute : null;
+  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(line).join('') : '<div class="scopecl">No match</div>';
   if (had != null) [...list.querySelectorAll('[data-scope]')].find((el) => el.dataset.scope === had)?.focus();
+  if (hadBell != null) [...list.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === hadBell)?.focus();
 }
 let ckGen = 0;           // each render takes a number: only the newest request paints
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
@@ -7398,6 +7457,49 @@ async function saveGroups(names, group) {
   return answer(await fetch('/api/registry', { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: reg }) }));
 }
+const MUTE_MAX = 100;   // the most names that one POST /api/mute takes (MUTE_MAX in server.mjs; a test keeps them equal)
+let muteBusy = false;   // one bell save at a time from this page
+let muteLocal = {};     // name → { on, at }: the bell saves of the last 15 s, which refreshOnce() keeps over an older answer
+/**
+ * Mutes (`on`) or unmutes the registered projects `names` through POST /api/mute. While the save is on its way,
+ * every bell and every sidebar 🔕 is disabled. On success the page state and the open picker change at once.
+ */
+async function muteSave(names, on) {
+  if (muteBusy || !names.length) return;
+  muteBusy = true;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.mute : undefined;
+  const btns = () => document.querySelectorAll('[data-mute], [data-unmute]');
+  btns().forEach((b) => { b.disabled = true; });
+  try {
+    // POST /api/mute takes at most MUTE_MAX names: a larger group goes in parts; `done` holds the saved names
+    let r = { ok: true };
+    const done = [];
+    for (let i = 0; r.ok && i < names.length; i += MUTE_MAX) {
+      const part = names.slice(i, i + MUTE_MAX);
+      try {
+        r = await answer(await fetch('/api/mute', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: part, mute: on }) }));
+      } catch (e) { r = { ok: false, output: 'Cannot save the mute: ' + String((e && e.message) || e) }; }
+      if (r.ok) done.push(...part);
+    }
+    if (done.length) {
+      for (const s of state) {
+        if (!done.includes(s.name)) continue;
+        if (on) s.mute = true; else delete s.mute;
+        muteLocal[s.name] = { on, at: Date.now() };
+      }
+      if (!selectionLive()) renderList();
+      if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();
+    }
+    if (!r.ok) alert('⚠️ ' + (r.error || r.output || 'Cannot save the mute.'));
+  } finally {
+    muteBusy = false;
+    btns().forEach((b) => { b.disabled = false; });
+    // a disabled button loses the focus: give it back to the bell that had it
+    if (focused != null) [...document.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === focused)?.focus();
+    setTimeout(refresh, 1200);
+  }
+}
 // drag a project header onto a group box to put the project in that group, or onto a client name to take it out
 let dragProj = null;
 /**
@@ -7740,7 +7842,10 @@ byId('scopemenu').addEventListener('toggle', (e) => {
   M.querySelector('.scopeq').focus();
 });
 byId('scopemenu').addEventListener('input', (e) => { if (e.target.matches('.scopeq')) { scopeMenuQ = e.target.value; drawScopeMenu(); } });
-byId('scopemenu').addEventListener('click', (e) => {
+byId('scopemenu').addEventListener('click', async (e) => {
+  // the 🔔 of a row mutes or unmutes; the menu stays open
+  const bell = e.target.closest('[data-mute]');
+  if (bell) { const v = bell.dataset.mute; await muteSave(muteNames(v, state), !scopeMuted(v, state)); return; }
   const r = e.target.closest('[data-scope]');
   if (!r) return;
   byId('scopemenu').hidePopover();
@@ -7749,7 +7854,9 @@ byId('scopemenu').addEventListener('click', (e) => {
 // arrow keys move between the rows, Enter picks (in the filter box: the first row); Esc closes (the browser does it)
 byId('scopemenu').addEventListener('keydown', (e) => {
   const rows = [...byId('scopemenu').querySelectorAll('[data-scope]')];
-  const i = rows.indexOf(document.activeElement);
+  // a focused 🔔 counts as its own row, so the arrows move to the row above or below it
+  const act = document.activeElement;
+  const i = rows.indexOf(act && act.matches('[data-mute]') ? act.closest('.scopeline')?.querySelector('[data-scope]') : act);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const j = i < 0 ? (e.key === 'ArrowDown' ? 0 : rows.length - 1) : i + (e.key === 'ArrowDown' ? 1 : -1);

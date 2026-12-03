@@ -237,6 +237,7 @@ const resolveProject = (p) => {
     name: p.name, client: p.client || 'Default', root, plansDir,
     color: /^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '', short: p.short ? String(p.short).slice(0, 12) : '',
     group: safeGroup(p.group) ? p.group.toLowerCase() : '',
+    mute: p.mute === true,
     watchSubmodules: parseSubPaths(p.watchSubmodules).paths,
     autoUpdatePrs: p.autoUpdatePrs !== false,
     launchers: Array.isArray(p.launchers) ? p.launchers : [],
@@ -701,7 +702,7 @@ const fullState = async () => {
     const health = projectHealth(proj.root, entry);
     const boot = health.checks.find((c) => c.id === 'bootstrap');
     out.push({
-      name: proj.name, client: proj.client, group: proj.group, root: proj.root, plansDir: proj.plansDir,
+      name: proj.name, client: proj.client, group: proj.group, mute: proj.mute, root: proj.root, plansDir: proj.plansDir,
       color: proj.color, short: proj.short,
       hasPipeline: proj.hasPipeline, hasLanes: proj.hasLanes,
       modes: pipelineModes(proj).map(({ flag, ...m }) => m),
@@ -1018,6 +1019,22 @@ const saveLaunchers = (name, launchers) => {
     .slice(0, 12);
   saveRegistry(reg);
   return { ok: true };
+};
+/** The most project names that one POST /api/mute takes; the page (MUTE_MAX in app.js) sends larger groups in parts. */
+const MUTE_MAX = 100;
+/**
+ * Sets `mute: true` (when `on`) or removes `mute` on each registry entry named in `names`, and saves the registry.
+ * The read and the write have no await between them, so two requests do not mix.
+ */
+const saveMute = (names, on) => {
+  const reg = loadRegistry();
+  const set = new Set(names);
+  for (const entry of reg) {
+    if (!set.has(entry.name)) continue;
+    if (on) entry.mute = true;
+    else delete entry.mute;
+  }
+  saveRegistry(reg);
 };
 
 // one registry entry as the settings panel and onboarding submit it → stored shape
@@ -2853,7 +2870,7 @@ const notifierArgsFor = (file, args, extra, custom) => (file === SHIPYARD_NOTIFI
  * Shows a macOS notification of notifyParts() with the first notifier that works (NOTIFIERS: Shipyard with its icon,
  * then terminal-notifier), else osascript. A click opens `query` on the dashboard (not with osascript).
  * `extra` are flags that only Shipyard and a custom DASH_NOTIFIER get (terminal-notifier does not know them);
- * `group` replaces the default group `plans-<query>`. It does not check the watcher lock: notifyMac() does.
+ * `group` replaces the default group `plans-<query>`. It does not check the watcher lock: notifyMac does.
  */
 const notifySend = ({ title, subtitle, message }, query, { extra = [], group } = {}) => {
   if (!canNotify()) return;
@@ -2864,9 +2881,18 @@ const notifySend = ({ title, subtitle, message }, query, { extra = [], group } =
     if (!sent) execFile('osascript', ['-e', `display notification ${JSON.stringify(msg)} with title ${JSON.stringify(title)} subtitle ${JSON.stringify(subtitle)}`], () => {});
   });
 };
-/** Shows a watcher notification (notifySend) only while this server holds the watcher lock (fence). */
-const notifyMac = (parts, query) => {
-  if (!canNotify()) return;
+/**
+ * Tells if the registry entry `name` has `mute: true`. It reads the registry file at send time, so a mute that is
+ * saved while a watcher tick runs counts for the notifications of that tick.
+ */
+const mutedNow = (name) => loadRegistry().some((e) => e.name === name && e.mute === true);
+/**
+ * Shows a watcher notification (notifySend) for the project `proj` only while this server holds the watcher lock
+ * (fence). Sends nothing for a muted project (registry `mute`).
+ */
+const notifyMac = (proj, parts, query) => {
+  // canNotify() first: with notifications off, no registry read
+  if (!proj || !canNotify() || mutedNow(proj.name)) return;
   fence();
   notifySend(parts, query);
 };
@@ -2884,11 +2910,14 @@ const ASK_RUNG_KEPT = 20;
  * an ASK_BUTTONS tool (Bash), 1 to 120 printable ASCII characters with no space at the start or the end, no link,
  * and nothing that redact() hides.
  * A file tool ask shows the tool and the path, with no buttons. Every other ask shows the tool name alone. A conductor's or a lead chat's ask never gets the buttons (its answer needs `group` or `lead`), and its click opens the group's checklist. No watcher lock: only the server that owns the chat sees its ask.
+ * A muted project (registry `mute`, mutedNow()) rings nothing.
  */
 const noteAsk = (ch, id, request) => {
   try {
     if (!canNotify() || !id) return;
     const { proj, slug } = ch;
+    // a muted project (registry `mute`) gets no server notification, also for an ask; the id is not marked as rung
+    if (!proj.isGroup && mutedNow(proj.name)) return;
     const a = loadChat(proj, slug);
     const rung = Array.isArray(a.rung) ? a.rung : [];
     if (rung.includes(id)) return;
@@ -3395,7 +3424,7 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
     const ev = { type: 'pr-update', number: null, branch: null, base, after, result: 'stopped', kind: 'version', reason: redact(reason) };
     addEvents(proj, [ev]);
     // `prupdate` only makes the notifier's group key unique per base, so a second stop does not replace the first
-    notifyMac({ title: (proj.short || proj.name) + ' · PR update stopped · ' + base, subtitle: base,
+    notifyMac(proj, { title: (proj.short || proj.name) + ' · PR update stopped · ' + base, subtitle: base,
       message: ev.reason + '. ' + stopHint('version') }, '?prupdate=' + encodeURIComponent(proj.name + '/' + base));
   };
   // a queue record older than PR_UPDATE_MAX_MS is dropped, also when its base cannot be read (a deleted base branch)
@@ -3445,7 +3474,7 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
     addEvents(proj, [ev]);
     if (result === 'stopped') {
       const slug = branch.slice(5), plan = bySlug.get(slug);
-      notifyMac(notifyParts(proj, slug, { ...plan, pr: { number: e.number } }, 'PR needs a merge', ev.reason + '. ' + stopHint(ev.kind)),
+      notifyMac(proj, notifyParts(proj, slug, { ...plan, pr: { number: e.number } }, 'PR needs a merge', ev.reason + '. ' + stopHint(ev.kind)),
         selQuery(proj, slug));
     }
   };
@@ -3538,8 +3567,13 @@ const watchProject = async (proj, projects, cache) => {
       // state, then events, then notifications (the step 7 rule): a crash can lose an event, never repeat one
       saveWatch(proj, next);
       addEvents(proj, tEv);
+      // the repo belongs to every grouped entry on it: the notification goes out (through the first unmuted one, with
+      // its label) unless every one of them is muted; then `proj`, which is muted, sends nothing. Only a tick with
+      // new issues looks for it, so a quiet tick reads no registry file
+      const voice = tEv.length && canNotify() && projects.find((p) => p.group
+        && (repoOf(p.issuesUrl) || '').toLowerCase() === triRepo.toLowerCase() && !mutedNow(p.name)) || proj;
       for (const e of tEv)
-        notifyMac({ title: [proj.short || proj.name, 'needs triage', '#' + e.number].join(' · '),
+        notifyMac(voice, { title: [voice.short || voice.name, 'needs triage', '#' + e.number].join(' · '),
           subtitle: redact(String(e.title).replace(/\s*https?:\/\/\S+/g, '').trim()),
           message: 'A run could not tell which repo has the defect.' },
         '?checklist=' + encodeURIComponent(proj.group) + '&issue=' + e.number);
@@ -3684,7 +3718,7 @@ const watchProject = async (proj, projects, cache) => {
   for (const k of [...launchedNow.keys()]) if (k.startsWith(proj.name + '/')) launchedNow.delete(k);
   for (const [slug, rec] of Object.entries(next.launched)) launchedNow.set(proj.name + '/' + slug, rec);
   addEvents(proj, events);
-  const note = (slug, what, detail) => notifyMac(notifyParts(proj, slug, bySlug.get(slug), what, detail), selQuery(proj, slug));
+  const note = (slug, what, detail) => notifyMac(proj, notifyParts(proj, slug, bySlug.get(slug), what, detail), selQuery(proj, slug));
   for (const e of events) {
     if (e.type === 'auto-launch') note(e.slug, 'started', e.by === 'conductor' ? 'Started for the conductor' : 'Started by the plans watcher');
     else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.output);
@@ -3698,14 +3732,14 @@ const watchProject = async (proj, projects, cache) => {
   for (const n of newErrors) note(n.slug, 'cannot start by itself', n.reason);
   // a click opens the checklist of the project's group, where the Contracts jump card is
   for (const e of events) if (e.type === 'submodule-behind')
-    notifyMac({ title: [proj.short || proj.name, 'submodule behind'].join(' · '), subtitle: e.path,
+    notifyMac(proj, { title: [proj.short || proj.name, 'submodule behind'].join(' · '), subtitle: e.path,
       message: e.path + ' pin ' + e.pin.slice(0, 7) + ' is behind origin/' + e.branch + ' ' + e.tip.slice(0, 7) },
     // `sub` only makes the notifier's group key unique per path, so a second path does not replace the first
     '?checklist=' + encodeURIComponent(proj.group || '') + '&sub=' + encodeURIComponent(proj.name + '/' + e.path));
   // a click opens the dashboard picked to this project, where the run strip shows the STALE row;
   // the query also makes the notifier's group key unique per project
   for (const e of events) if (e.type === 'upgrade-stale')
-    notifyMac({ title: [proj.short || proj.name, 'upgrade PR stale'].join(' · '), subtitle: 'PR #' + e.number,
+    notifyMac(proj, { title: [proj.short || proj.name, 'upgrade PR stale'].join(' · '), subtitle: 'PR #' + e.number,
       message: 'The templates or the answers changed since PR #' + e.number + '. Start the upgrade again.' },
     '?proj=' + encodeURIComponent(proj.name));
   // 8. the PR update after a merge, last: the state, events and notifications of steps 1 to 7 are out already
@@ -5850,7 +5884,8 @@ const leadState = (name) => {
  */
 const conductorAsk = (b) => {
   const group = String(b.group || '').toLowerCase();
-  if (!groupChatProj(group)) return { code: 400, body: { error: 'bad group' } };
+  const proj = groupChatProj(group);
+  if (!proj) return { code: 400, body: { error: 'bad group' } };
   if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
   const f = askFile(group);
   if (b.clear === true) { CONDUCTOR_IO.remove(f); return { code: 200, body: { ok: true } }; }
@@ -5861,7 +5896,8 @@ const conductorAsk = (b) => {
   let notified = false;
   if (!open && holdsLock() && !process.env.DASH_NO_NOTIFY) {
     try {
-      notifyMac({ title: group + ' · the conductor asks you', subtitle: text.split('\n')[0].slice(0, 80),
+      // proj is the group's chat project: a group is never muted (as noteAsk() for a conductor's ask)
+      notifyMac(proj, { title: group + ' · the conductor asks you', subtitle: text.split('\n')[0].slice(0, 80),
         message: 'Answer in the conductor chat.' }, '?checklist=' + encodeURIComponent(group));
       notified = true;
     } catch (e) { console.log('conductor ' + group + ': cannot notify (' + redact(String(e.message || e)) + ')'); }
@@ -6469,9 +6505,12 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/registry') {
         if (!Array.isArray(b.projects)) return json(res, 400, { error: 'bad registry' });
         const seen = new Set(); const cleaned = []; const warnings = [];
+        const was = new Map(loadRegistry().map((e) => [e.name, e]));
         for (const e of b.projects) {
           const { entry, warning } = cleanEntry(e);
           if (!entry) { warnings.push(warning); continue; }
+          // the mute changes only through POST /api/mute, so a Settings panel opened before a bell click does not undo it
+          if (was.get(e._orig || e.name)?.mute === true) entry.mute = true;
           if (seen.has(entry.name)) { warnings.push('Duplicate name skipped: ' + entry.name); continue; }
           seen.add(entry.name);
           if (warning) warnings.push(warning);
@@ -6489,6 +6528,15 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/launchers') {
         if (!proj) return json(res, 400, { error: 'bad project' });
         return json(res, 200, saveLaunchers(proj.name, Array.isArray(b.launchers) ? b.launchers : []));
+      }
+      // the 🔔 of the project picker: changes only the `mute` key of the named registry entries
+      if (url.pathname === '/api/mute') {
+        const names = b.projects, known = new Set(loadRegistry().map((e) => e.name));
+        if (!(Array.isArray(names) && names.length >= 1 && names.length <= MUTE_MAX
+          && names.every((n) => typeof n === 'string' && safeName(n) && known.has(n)) && typeof b.mute === 'boolean'))
+          return json(res, 400, { error: 'bad mute' });
+        saveMute(names, b.mute);
+        return json(res, 200, { ok: true });
       }
       // the VS Code button on a project header: the main checkout, not a plan's worktree
       if (url.pathname === '/api/vscode-project') {
