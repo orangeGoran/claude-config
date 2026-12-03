@@ -407,14 +407,15 @@ run_commands() {
   return 0
 }
 
-# deletes the suite marks of exactly one slug (a mark of an earlier run never counts);
+# deletes the suite marks of exactly one slug (a mark of an earlier run never counts),
+# and the .tmp-<pid> file that a killed record leaves;
 # the suite part has no "-", so <slug>-suite-other-suite-full.json of another slug stays
 drop_suite_marks() {
   local f rest
-  for f in "$RUNS_DIR/$1"-suite-*.json; do
+  for f in "$RUNS_DIR/$1"-suite-*; do
     [ -e "$f" ] || continue
     rest="${f#"$RUNS_DIR/$1"-suite-}"
-    [[ "$rest" =~ ^[a-z0-9]+(\.pending)?\.json$ ]] && rm -f "$f"
+    [[ "$rest" =~ ^[a-z0-9]+(\.pending)?\.json(\.tmp-[0-9]+)?$ ]] && rm -f "$f"
   done
   return 0
 }

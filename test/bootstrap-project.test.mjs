@@ -2013,8 +2013,9 @@ test('drop_suite_marks deletes the marks of exactly one slug; a fresh launch and
   mkdirSync(runs);
   try {
     const slug = '20261201-090000-demo';
-    const drop = [`${slug}-suite-full.json`, `${slug}-suite-e2e.json`, `${slug}-suite-full.pending.json`];
-    const keep = [`20261201-090001-other-suite-full.json`, `${slug}-suite-other-suite-full.json`, `${slug}.md`, `${slug}-suite-full.json.tmp-1`];
+    // a killed record leaves <mark>.tmp-<pid>: it goes too
+    const drop = [`${slug}-suite-full.json`, `${slug}-suite-e2e.json`, `${slug}-suite-full.pending.json`, `${slug}-suite-full.json.tmp-48211`, `${slug}-suite-full.pending.json.tmp-7`];
+    const keep = [`20261201-090001-other-suite-full.json`, `${slug}-suite-other-suite-full.json`, `${slug}.md`, `${slug}-suite-full.json.tmp-x`, `${slug}-suite-full.json.bak`, `20261201-090001-other-suite-full.json.tmp-1`];
     for (const f of [...drop, ...keep]) writeFileSync(path.join(runs, f), '{}');
     const r = pipelineBash(repo, ['drop_suite_marks'], `RUNS_DIR="$T_RUNS"; drop_suite_marks ${slug}; echo DONE`, { T_RUNS: runs });
     assert.equal(r.status, 0, r.stderr);
