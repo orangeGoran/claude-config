@@ -77,6 +77,8 @@ test('eventLine: one line per event type', () => {
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
     [{ type: 'triage-ticket', number: 3 }, '14:00 acme-api triage-ticket'],
+    [{ type: 'po-answer', project: 'acme-web', slug: 's1', n: 1, ticket: 'example/acme-web#31', choice: 'B', by: 'ana-po' },
+      '14:00 acme-web plan s1: PO answered q1 on example/acme-web#31: B by ana-po'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
 });

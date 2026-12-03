@@ -1294,6 +1294,8 @@
   .ck-cond-on input { flex:none; }
   .ck-cond-narrow { display:none; margin:4px 0 0; }
   @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
+  /* the trusted PO logins field of the Questions box: it fits the drawer at 390 px */
+  .ck-trusted input { max-width:100%; }
   /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
   .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:0 0 8px; }
   .ck-ask > b { display:block; margin-bottom:2px; }

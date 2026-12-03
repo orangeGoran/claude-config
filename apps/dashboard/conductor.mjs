@@ -104,6 +104,7 @@ export function eventLine(e) {
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + ': ' + val(x.reason); break;
+    case 'po-answer': t = p + ' plan ' + val(x.slug) + ': PO answered q' + val(x.n) + ' on ' + val(x.ticket) + ': ' + val(x.choice) + ' by ' + val(x.by); break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
