@@ -1,0 +1,20 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Unattended pipeline runs in bootstrapped projects run a full test suite again only when a
+  file that counts changed since the last green run of that suite. Edits under .plans/ and
+  changelog.d/ and a raise of the version number do not count. Ship skips the full suite
+  after an "Already up to date" merge when nothing changed, and the PR body says that it
+  reused the green run. Projects get this with their bootstrap upgrade.
+internal: |
+  New core script `.claude/scripts/suite-mark.mjs` (`start`, `record`, `check`) and its
+  self-test `suite-mark.selftest.mjs`, with four Commands rows, two allow rules and a run
+  overlay rule. The mark is `<report dir>/<slug>-suite-<suite>.json`: per changed file its
+  git mode and content hash against the merge base, so it survives the commit. `check`
+  exits 0 (unchanged), 1 (changed) or 2 (no mark, bad mark, error). skill-3-test takes
+  `--report <report> --base <base>` and wraps each full command in `start` and `record`;
+  the verify regression gate, the plan's verification commands and the decision-sheet test
+  gate run `check` first; skill-5-ship reuses a suite after "Already up to date" on exit 0.
+  `auto-pipeline.sh`: `drop_suite_marks` on a fresh launch and on `--cleanup`; the launch
+  preflight checks the `suite-mark` allow rule.

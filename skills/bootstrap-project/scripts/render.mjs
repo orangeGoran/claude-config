@@ -382,7 +382,7 @@ export const moduleOn = (p, m) => (DEFAULT_OFF.includes(m) ? p.modules?.[m] === 
 const MODULE_INFO = {
   codex: 'Codex checks the plan a second time with another AI, and the finished code in each verify round (unless pipeline.codexInVerify is false) (.codex/skills/validate-plan, validate-implementation)',
   changelog: 'a changelog entry for each PR, the changelog-entry skill and a GitHub check that blocks a PR without an entry (changelog.d/)',
-  'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked',
+  'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked, and the finish step after the PR opened (skill-6-finish)',
   'test-review': 'an independent review of the tests of a change, with revert checks (test-review skill, test-reviewer agent)',
   'step-gate': 'a hook that blocks "git commit" until the plan steps (implement, test, verify, document) are done',
   'post-edit-lint': 'a hook that runs the lint fixer and the formatter on each file Claude edits',
@@ -455,6 +455,8 @@ const CODEX_ALLOW = ['Bash(command -v codex)', 'Bash(test -x ~/.local/bin/codex)
 // A headless session often writes the full path (/Users/<me>/.local/bin/codex), and a rule
 // does not expand "~": the run overlay also gets the $HOME form (expanded by bash).
 const CODEX_RUN_ALLOW = [...CODEX_ALLOW, 'Bash($HOME/.local/bin/codex exec*)', 'Bash($HOME/.local/bin/codex login status*)'];
+// the suite-mark commands of a run: in the shared allow list and in the run overlay
+const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -577,9 +579,13 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage script: fixed rows, not project commands
+  // the core run-usage and suite-mark scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
-    '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |'];
+    '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
+    '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
+    '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
+    '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+    '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |'];
   const commandsMd = '| What | Command |\n| --- | --- |\n' +
     [...commandRows.map(([k, v]) => `| ${k} | ${str(v) ? code(str(v)) : NA} |`), ...usageRows, ...extraRows].join('\n');
 
@@ -604,6 +610,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     // gh issue list: skill-1-plan reads the open from-pipeline tickets (read only; issue writes are in the "to PR" overlay)
     'Bash(gh issue view*)', 'Bash(gh issue list*)', 'Bash(gh run view*)',
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
+    SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),
@@ -634,6 +641,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // run overlay extras for auto-pipeline.sh (install step + owner extras)
   const installWords = str(st.installCmd).split(/\s+/).slice(0, 2).join(' ');
   const runExtra = [...(installWords ? [`Bash(${installWords}*)`] : []), ...arr(p.pipeline?.runAllow)];
+  // the suite marks of a run (skill-3-test, skill-auto-pipeline, skill-5-ship); the launch preflight checks it
+  runExtra.push(SUITE_MARK_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
   if (moduleOn(p, 'codex')) runExtra.push(...CODEX_RUN_ALLOW);
 
@@ -680,6 +689,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // the evidence step reads its comment back (gh api); the board step reopens a closed ticket
   if (hasTickets) runExtra.push('Bash(gh issue view*)', 'Bash(gh issue comment*)', 'Bash(gh api repos/*/issues/comments/*)');
   if (board) runExtra.push('Bash(gh issue reopen*)', 'Bash(gh project field-list*)', 'Bash(gh project item-list*)', 'Bash(gh project item-edit*)', 'Bash(gh project view*)');
+  // a backend board of the policy without a project board: the finish step reads it and sets the Status (skill-auto-pipeline item 7.5.5b)
+  else if (beRepo && beBoard && moduleOn(p, 'decision-sheet')) runExtra.push('Bash(gh project field-list*)', 'Bash(gh project item-edit*)', 'Bash(gh project view*)');
 
   // hard-rule blocks
   const hardMd = hard.map((h) => `- **${h.title}.** ${h.rule}` + sub(h.details)).join('\n');
@@ -779,7 +790,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     `\`/skill-4-verify\` (\`/code-review\` loop + rule audit${moduleOn(p, 'test-review') ? ', then `/test-review --fix`' : ''})`,
     'plan to `.plans/done/`',
     ...(moduleOn(p, 'decision-sheet') ? ['`/decision-sheet` ("to PR" mode)'] : []),
-    'one commit for the whole plan', '`/skill-5-ship` (draft PR)'].join(' → ');
+    'one commit for the whole plan', '`/skill-5-ship` (draft PR)',
+    ...(moduleOn(p, 'decision-sheet') ? ['`/skill-6-finish`'] : [])].join(' → ');
 
   // a migration that a generator writes has no file name in the plan: these words count too
   const migrationHints = arr(ly.migrationHints).length ? arr(ly.migrationHints).map((x) => str(x)).filter(Boolean) : ['migration:generate'];
@@ -946,6 +958,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     HAS_PO: Boolean(str(po.assignee)),
     POLICY_PO: str(po.assignee),
     HAS_BACKEND_ROUTE: Boolean(beRepo),
+    HAS_BACKEND_BOARD: Boolean(beRepo && beBoard),
     POLICY_BACKEND_REPO_MD: beRepo === 'self' ? 'this repo (`self`)' : (beRepo ? code(beRepo) : 'none'),
     POLICY_BACKEND_LABELS_MD: arr(be.labels).length ? arr(be.labels).map((l) => code(str(l))).join(', ') : 'none',
     POLICY_BACKEND_ASSIGNEE_MD: str(be.assignee) ? code(str(be.assignee)) : 'none',

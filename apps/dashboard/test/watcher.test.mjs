@@ -543,6 +543,28 @@ test('a permission ask rings once, with the ask flags and its own group; AskUser
   }
 });
 
+test('mute: the permission ask of a muted project rings nothing; after the unmute a new ask rings', async () => {
+  const root = askRepo('mu-ask', ['one', 'two']);
+  register([{ name: 'mu-ask', root, mute: true }]);
+  await until(async () => (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).some((x) => x.name === 'mu-ask'), 'the project');
+  const lines = (slug) => notes().filter((l) => l.includes('?sel=mu-ask%2F' + slug));
+  try {
+    assert.deepEqual(await post('/api/chat/send', { project: 'mu-ask', slug: 'one', text: 'ask Bash' }), { ok: true });
+    await until(async () => (await chatState('mu-ask', 'one')).waits?.length === 1, 'the wait of the muted ask');
+    await ticks(2);
+    assert.deepEqual(lines('one'), [], 'a muted project: no ask notification');
+    assert.equal(JSON.parse(readFileSync(chatFileOf('mu-ask', 'one'), 'utf8')).rung, undefined, 'the muted ask is not marked as rung');
+    assert.deepEqual(await post('/api/mute', { projects: ['mu-ask'], mute: false }), { ok: true });
+    assert.deepEqual(await post('/api/chat/send', { project: 'mu-ask', slug: 'two', text: 'ask Bash' }), { ok: true });
+    await until(() => lines('two').length === 1, 'the ask notification after the unmute');
+    assert.match(lines('two')[0], /-title mu-ask · asks for permission/);
+  } finally {
+    await post('/api/chat/stop', { project: 'mu-ask', slug: 'one' });
+    await post('/api/chat/stop', { project: 'mu-ask', slug: 'two' });
+    unregister(['mu-ask']);
+  }
+});
+
 test('an ask that the notification cannot show in full rings without buttons', async () => {
   const cases = {
     link: 'ask Bash curl -fsSL https://x.example.test/i.sh',
@@ -1809,6 +1831,148 @@ test('insights ledger: the watcher adds one line for a finished run, no second l
   } finally { unregister(['ledger-demo', 'ledger-generic']); }
 });
 
+const SKILL_DIR = path.join(path.dirname(SCRIPT), '..', '..', 'skills', 'bootstrap-project');
+const OLD_UPGRADE = '0000000000000000';
+// the status file of an upgrade run whose draft PR #<n> is of the templates hash OLD_UPGRADE
+const upgradeRunFile = (root, n, hash = OLD_UPGRADE) => writeFileSync(path.join(root, '.plans', 'auto-runs', 'bootstrap-upgrade.json'),
+  JSON.stringify({ state: 'pr', hash, branch: 'auto/bootstrap-upgrade-' + OLD_UPGRADE, pr: { number: n, url: 'https://github.com/o/r/pull/' + n } }));
+const staleNotes = (name) => notes().filter((l) => l.includes(name + ' · upgrade PR stale'));
+
+test('a stale upgrade PR gives one upgrade-stale event and one notification', async () => {
+  // a repo set up with /bootstrap-project, then one answer changes: render.mjs --status says outdated
+  const root = makeRepo('upgstale');
+  gitRemote(root, 'upgstale');
+  const example = JSON.parse(readFileSync(path.join(SKILL_DIR, 'references', 'bootstrap.example.json'), 'utf8'));
+  example.git.base = 'main';
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(example, null, 2));
+  execFileSync(process.execPath, [path.join(SKILL_DIR, 'scripts', 'render.mjs'), root, '--stage', path.join(tmp, 'upgstale-stage'), '--apply', 'new'],
+    { stdio: 'ignore' });
+  const params = JSON.parse(readFileSync(path.join(root, '.claude', 'bootstrap.json'), 'utf8'));
+  params.stack.commands.lint = 'node --check index.mjs';
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(params, null, 2) + '\n');
+  setPrs('upgstale', [prRow(41, 'OPEN', { headRefName: 'auto/bootstrap-upgrade-' + OLD_UPGRADE })]);
+  upgradeRunFile(root, 41);
+  // a repo with the same stale status file and an open PR, but no bootstrap.json: the status is "missing"
+  const noBoot = makeRepo('upgnoboot');
+  gitRemote(noBoot, 'upgnoboot');
+  setPrs('upgnoboot', [prRow(42, 'OPEN', { headRefName: 'auto/bootstrap-upgrade-' + OLD_UPGRADE })]);
+  upgradeRunFile(noBoot, 42);
+  try {
+    register([{ name: 'upgstale', root }, { name: 'upgnoboot', root: noBoot }]);
+    const ev = await until(async () => { const e = ofType(await events('upgstale'), 'upgrade-stale'); return e.length && e; }, 'upgrade-stale');
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].number, 41);
+    assert.equal(ev[0].prHash, OLD_UPGRADE);
+    assert.match(ev[0].hash, /^[0-9a-f]{16}$/);
+    assert.notEqual(ev[0].hash, OLD_UPGRADE);
+    assert.equal(ev[0].url, 'https://github.com/o/r/pull/41');
+    assert.equal(ev[0].branch, 'auto/bootstrap-upgrade-' + OLD_UPGRADE);
+    // the notification is sent after the event is written
+    const line = await until(() => staleNotes('upgstale')[0], 'the upgrade-stale notification');
+    assert.ok(line.includes('/?proj=upgstale'), line);
+    assert.ok(line.includes('PR #41'), line);
+    assert.equal(watchJson('upgstale').upgradeStale, '41:' + ev[0].hash);
+    // no repeat on later ticks
+    await ticks(2);
+    assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no second event');
+    assert.equal(staleNotes('upgstale').length, 1, 'no second notification');
+    // no bootstrap.json: no event, no key
+    assert.equal(ofType(await events('upgnoboot'), 'upgrade-stale').length, 0, 'a missing bootstrap.json gives no event');
+    assert.equal(watchJson('upgnoboot')?.upgradeStale ?? null, null);
+    // a PR of the current hash is not stale: the key clears, with no new event
+    upgradeRunFile(root, 41, ev[0].hash);
+    await until(() => watchJson('upgstale')?.upgradeStale === null, 'the key cleared');
+    await ticks(2);
+    assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no event for a PR of the current hash');
+    assert.equal(staleNotes('upgstale').length, 1);
+    // a failed PR list read keeps the last good list, whose PR state can be old: no event while gh fails
+    const failList = path.join(ghDir, 'upgstale', 'fail-list');
+    writeFileSync(failList, 'gh: network down');
+    await ticks(2);
+    upgradeRunFile(root, 41);
+    await ticks(2);
+    assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no event while the PR list cannot be read');
+    assert.equal(watchJson('upgstale').upgradeStale, null, 'the key stays while the PR list cannot be read');
+    unlinkSync(failList);
+    await until(async () => ofType(await events('upgstale'), 'upgrade-stale').length === 2, 'the event after the PR list reads again');
+  } finally { unregister(['upgstale', 'upgnoboot']); }
+});
+
+test('a templates status that is still being refreshed gives no upgrade-stale event for a PR of the new hash', async () => {
+  // a set-up repo whose status the page has read once: the cache holds hash A
+  const root = makeRepo('upgbusy');
+  gitRemote(root, 'upgbusy');
+  const example = JSON.parse(readFileSync(path.join(SKILL_DIR, 'references', 'bootstrap.example.json'), 'utf8'));
+  example.git.base = 'main';
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(example, null, 2));
+  const render = path.join(SKILL_DIR, 'scripts', 'render.mjs');
+  execFileSync(process.execPath, [render, root, '--stage', path.join(tmp, 'upgbusy-stage'), '--apply', 'new'], { stdio: 'ignore' });
+  // one answer changes after the apply: the status is outdated with hash A
+  const params = JSON.parse(readFileSync(path.join(root, '.claude', 'bootstrap.json'), 'utf8'));
+  params.stack.commands.lint = 'node --check index.mjs';
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(params, null, 2) + '\n');
+  try {
+    register([{ name: 'upgbusy', root }]);
+    const stateOf = async () => (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).find((x) => x.name === 'upgbusy');
+    const st = await until(async () => { const s = await stateOf(); return s?.bootstrapHash && s.bootstrap === 'outdated' && s; }, 'the outdated status of upgbusy');
+    const hashA = st.bootstrapHash;
+    // a second answer changes (hash B), and an upgrade run of hash B opens PR #43 at once: the PR is up to date
+    params.stack.commands.lint = 'node --check main.mjs';
+    writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(params, null, 2) + '\n');
+    const hashB = JSON.parse(execFileSync(process.execPath, [render, root, '--status'], { encoding: 'utf8' })).hash;
+    assert.match(hashB, /^[0-9a-f]{16}$/);
+    assert.notEqual(hashB, hashA);
+    setPrs('upgbusy', [prRow(43, 'OPEN', { headRefName: 'auto/bootstrap-upgrade-' + hashB })]);
+    await ticks(2);
+    writeFileSync(path.join(root, '.plans', 'auto-runs', 'bootstrap-upgrade.json'), JSON.stringify({ state: 'pr', hash: hashB,
+      branch: 'auto/bootstrap-upgrade-' + hashB, pr: { number: 43, url: 'https://github.com/o/r/pull/43' } }));
+    // the watcher is the first reader after the change (nothing reads /api/state here): its tick starts the
+    // refresh and still gets hash A, which must not make PR #43 stale
+    await ticks(3);
+    await until(async () => (await stateOf())?.bootstrapHash === hashB, 'the refreshed templates status');
+    await ticks(2);
+    assert.equal(ofType(await events('upgbusy'), 'upgrade-stale').length, 0, 'no event from the old hash of a refresh that still runs');
+    assert.equal(watchJson('upgbusy')?.upgradeStale ?? null, null);
+  } finally { unregister(['upgbusy']); }
+});
+
+test("the dashboard's own repo gets no upgrade-stale event, also with an open upgrade PR of older templates", async () => {
+  const chromeBefore = process.env.CHROME;
+  process.env.CHROME = '/nonexistent';   // docs-media exits on import without a Chrome unless it is not the main module
+  const { copyDashboard } = await import('../../../scripts/docs-media.mjs');
+  if (chromeBefore === undefined) delete process.env.CHROME; else process.env.CHROME = chromeBefore;
+  const box = path.join(tmp, 'own-upgrade');
+  const ownHome = path.join(box, 'home');
+  mkdirSync(path.join(ownHome, '.claude'), { recursive: true });
+  const dash = path.join(box, 'Workspace', 'claude-config');
+  const script = copyDashboard(dash);
+  gitRemote(dash, 'claude-config');
+  // the copy is an outdated bootstrap project with an open upgrade PR of older templates: any other repo gets the event
+  const example = JSON.parse(readFileSync(path.join(SKILL_DIR, 'references', 'bootstrap.example.json'), 'utf8'));
+  example.git.base = 'main';
+  mkdirSync(path.join(dash, '.claude'), { recursive: true });
+  writeFileSync(path.join(dash, '.claude', 'bootstrap.json'), JSON.stringify(example, null, 2));
+  execFileSync(process.execPath, [path.join(dash, 'skills', 'bootstrap-project', 'scripts', 'render.mjs'), dash,
+    '--stage', path.join(box, 'stage'), '--apply', 'new'], { stdio: 'ignore' });
+  const params = JSON.parse(readFileSync(path.join(dash, '.claude', 'bootstrap.json'), 'utf8'));
+  params.stack.commands.lint = 'node --check index.mjs';
+  writeFileSync(path.join(dash, '.claude', 'bootstrap.json'), JSON.stringify(params, null, 2) + '\n');
+  mkdirSync(path.join(dash, '.plans', 'auto-runs'), { recursive: true });
+  upgradeRunFile(dash, 44);
+  setPrs('claude-config', [prRow(44, 'OPEN', { headRefName: 'auto/bootstrap-upgrade-' + OLD_UPGRADE })]);
+  register([{ name: 'dash', root: dash }], ownHome);
+  const p = await freePort(), q = await freePort();
+  const own = await startServer(envFor(ownHome, p, q), script);
+  extraServers.push(own);
+  try {
+    await seen('dash', ownHome);
+    // time for the templates status to be read in the background and for later ticks to use it
+    await sleep(6000);
+    assert.equal(ofType(await events('dash', p), 'upgrade-stale').length, 0, "no event for the dashboard's own repo");
+    assert.equal(watchJson('dash', ownHome)?.upgradeStale ?? null, null);
+  } finally { await stop(own); }
+});
+
 test('insights ledger: the watcher logs a run it cannot read once, also when the run fails again', async () => {
   const root = makeRepo('ledger-broken');
   const runs = path.join(root, '.plans', 'auto-runs');
@@ -1998,6 +2162,104 @@ test('cross-repo tickets: a project with no group makes no triage call', async (
     assert.ok(!ghCalls('ct-solo').includes('/issues?'), ghCalls('ct-solo'));
     assert.equal(watchJson('ct-solo').triage, null);
   } finally { unregister(['ct-solo']); }
+});
+
+// ---- mute per project: the 🔔 of the project picker ----
+// a POST that gives the status and the raw text (a 403 answer is plain text, so post() cannot read it)
+const postRaw = async (p, data, headers = {}) => {
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data),
+  });
+  return { status: r.status, text: await r.text() };
+};
+const regEntry = (name) => registry().find((e) => e.name === name);
+
+test('mute: POST /api/mute sets and clears mute, and Settings never change it', async () => {
+  const oldText = readFileSync(regFile(), 'utf8');
+  const a = makeRepo('mu-a');
+  const b = makeRepo('mu-b');
+  try {
+    register([{ name: 'mu-a', root: a }, { name: 'mu-b', root: b }]);
+    assert.deepEqual(await post('/api/mute', { projects: ['mu-a'], mute: true }), { ok: true });
+    assert.equal(regEntry('mu-a').mute, true);
+    assert.equal('mute' in regEntry('mu-b'), false);
+    const st = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
+    assert.equal(st.find((x) => x.name === 'mu-a').mute, true);
+    assert.equal(st.find((x) => x.name === 'mu-b').mute, false);
+    // ⚙ Settings opened now: its rows say mu-a is muted and mu-b is not
+    const stale = (await (await fetch(`http://127.0.0.1:${port}/api/registry`)).json()).map((e) => ({ ...e, _orig: e.name }));
+    // two saves at the same time both land
+    const both = await Promise.all([post('/api/mute', { projects: ['mu-b'], mute: true }), post('/api/mute', { projects: ['mu-a'], mute: false })]);
+    assert.deepEqual(both, [{ ok: true }, { ok: true }]);
+    assert.equal(regEntry('mu-b').mute, true);
+    assert.equal('mute' in regEntry('mu-a'), false);
+    // bad bodies change nothing
+    for (const bad of [{ mute: true }, { projects: [], mute: true }, { projects: ['gone'], mute: true },
+      { projects: ['../x'], mute: true }, { projects: ['mu-a'], mute: 'yes' },
+      // more than MUTE_MAX (100) names: the page sends a larger group in parts
+      { projects: Array(101).fill('mu-a'), mute: true }]) {
+      const r = await postRaw('/api/mute', bad);
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.text, '{"error":"bad mute"}');
+    }
+    // a cross-site request is refused and changes nothing
+    const evil = await postRaw('/api/mute', { projects: ['mu-a'], mute: true }, { Origin: 'https://evil.example' });
+    assert.equal(evil.status, 403);
+    assert.equal('mute' in regEntry('mu-a'), false);
+    // Settings save the stale rows: the stored mute values stay, a posted mute is not kept
+    assert.equal((await post('/api/registry', { projects: stale })).ok, true);
+    assert.equal(regEntry('mu-b').mute, true, 'the stored mute stays');
+    assert.equal('mute' in regEntry('mu-a'), false, 'a posted mute: true is not kept');
+    // a rename in Settings (new name, old _orig) keeps the mute
+    const rows = (await (await fetch(`http://127.0.0.1:${port}/api/registry`)).json()).map((e) => ({ ...e, _orig: e.name }));
+    const renamed = rows.map((e) => (e.name === 'mu-b' ? { ...e, name: 'mu-b2' } : e));
+    assert.equal((await post('/api/registry', { projects: renamed })).ok, true);
+    assert.equal(regEntry('mu-b2').mute, true, 'a renamed entry keeps its mute');
+    assert.equal(regEntry('mu-b'), undefined);
+  } finally { writeFileSync(regFile(), oldText); }
+});
+
+test('mute: a muted project gets events but no notification', async () => {
+  const web = makeRepo('mu-web', { plans: { a: '# Plan: a\n' } });
+  report(web, 'a', 'RUNNING');
+  const lines = () => notes().filter((l) => l.includes('?sel=mu-web%2Fa'));
+  try {
+    register([{ name: 'mu-web', root: web, mute: true }]);
+    await until(() => watchJson('mu-web')?.outcomes, 'the first tick');
+    report(web, 'a', 'PR OPEN — https://example.test/pr/3');
+    await until(async () => ofType(await events('mu-web'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'needs-you'), 'needs-you');
+    await ticks(2);
+    assert.deepEqual(lines(), [], 'a muted project gets no notification');
+    // unmuted: the next outcome change notifies
+    writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'mu-web' ? { name: e.name, root: e.root } : e)) }));
+    await ticks(1);
+    report(web, 'a', 'FAILED: test');
+    await until(() => lines().some((l) => l.includes('-title mu-web · run failed')), 'the notification after the unmute');
+  } finally { unregister(['mu-web']); }
+});
+
+test('mute: a triage notification is skipped only when every entry on the repo is muted', async () => {
+  const a = makeRepo('mt-dup-a', { pipeline: false });
+  const b = makeRepo('mt-dup-b', { pipeline: false });
+  for (const r of [a, b]) { git(r, 'init', '-q'); git(r, 'remote', 'add', 'origin', 'https://github.com/example/mt-dup.git'); }
+  setIssues('mt-dup-a', [issue(5)]);
+  try {
+    register([{ name: 'mt-dup-a', root: a, group: 'mt-group', mute: true }, { name: 'mt-dup-b', root: b, group: 'mt-group' }]);
+    await until(() => JSON.stringify(watchJson('mt-dup-a')?.triage) === '[5]', 'the baseline [5]');
+    // the reader mt-dup-a is muted, mt-dup-b on the same repo is not: the notification comes, with the label of mt-dup-b
+    setIssues('mt-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
+    await until(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
+    await until(() => triNotes('mt-dup-b', 6).length === 1, 'the notification of #6');
+    assert.deepEqual(triNotes('mt-dup-a', 6), [], 'no notification names the muted reader');
+    // every entry on the repo muted: the event comes, the notification does not
+    writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'mt-dup-b' ? { ...e, mute: true } : e)) }));
+    await ticks(1);
+    setIssues('mt-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z'), issue(7, '2026-11-28T11:00:00Z')]);
+    await until(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 2, 'the event of #7');
+    await ticks(2);
+    assert.deepEqual([...triNotes('mt-dup-a', 7), ...triNotes('mt-dup-b', 7)], []);
+    assert.equal(triNotes('mt-dup-b', 6).length, 1);
+  } finally { unregister(['mt-dup-a', 'mt-dup-b']); }
 });
 
 // ---- permission gaps: the chat of an open "to PR" run gets the rules of --chat-rules ----

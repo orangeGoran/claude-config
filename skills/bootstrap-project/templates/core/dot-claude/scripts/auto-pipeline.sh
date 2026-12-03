@@ -293,15 +293,23 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
+    "Bash(gh issue comment*)", "Bash(gh issue edit*)", "Bash(gh project item-add*)",
     "Bash(gh issue create*)", "Bash(gh label create*)",
     "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]
     + (if $s == "" then [] else ["Bash(git push -u origin auto/" + $s + ")", "Bash(git push origin auto/" + $s + ")",
       "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)')"
+  # gh issue edit is only for --add-assignee (skill-6-finish): in pr mode the run refuses its
+  # other options, so text that the run reads (a ticket comment) cannot retitle or rewrite an issue
+  local pr_deny='[]'
+  [ "${2:-}" = "pr" ] && pr_deny='["Bash(gh issue edit*--title*)", "Bash(gh issue edit*--body*)",
+    "Bash(gh issue edit* -t*)", "Bash(gh issue edit* -b*)", "Bash(gh issue edit* -F*)",
+    "Bash(gh issue edit*--remove*)", "Bash(gh issue edit*--add-label*)", "Bash(gh issue edit* -l*)",
+    "Bash(gh issue edit*--add-project*)", "Bash(gh issue edit*--milestone*)", "Bash(gh issue edit* -m*)"]'
   # rules derived from RUN_EXTRA_ALLOW and local facts, one per line (a rule can hold spaces and *)
   local derived=() rule
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
-  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --args '($repo | ltrimstr("/")) as $r | {
-    permissions: { allow: ([
+  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --args '($repo | ltrimstr("/")) as $r | {
+    permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
       "Bash(git restore*)",
@@ -383,6 +391,8 @@ rule_matches() {
 run_commands() {
   local c
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
+  # the suite marks of the test, verify and ship steps
+  echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
     jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
       || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
@@ -394,6 +404,19 @@ run_commands() {
     echo "QA_ACCOUNT=x node $HOME/.claude/skills/browser-usability-test/scripts/run.mjs /tmp/flow.mjs"
     echo "curl -s -o /dev/null -w %{http_code} https://github.com/user-attachments/assets/x"
   fi
+  return 0
+}
+
+# deletes the suite marks of exactly one slug (a mark of an earlier run never counts),
+# and the .tmp-<pid> file that a killed record leaves;
+# the suite part has no "-", so <slug>-suite-other-suite-full.json of another slug stays
+drop_suite_marks() {
+  local f rest
+  for f in "$RUNS_DIR/$1"-suite-*; do
+    [ -e "$f" ] || continue
+    rest="${f#"$RUNS_DIR/$1"-suite-}"
+    [[ "$rest" =~ ^[a-z0-9]+(\.pending)?\.json(\.tmp-[0-9]+)?$ ]] && rm -f "$f"
+  done
   return 0
 }
 
@@ -713,6 +736,7 @@ if [ "${1:-}" = "--cleanup" ]; then
     echo "Deleted branch $branch"
   fi
   rm -f "$RUNS_DIR/$slug-settings.json"
+  drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
   rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
   if [ -f "$RUNS_DIR/$slug.md" ]; then
@@ -870,6 +894,7 @@ for plan in "${PLANS[@]}"; do
   [ -z "$problem" ] || { echo "SKIP: preflight failed for $slug — $problem"; continue; }
 
   echo "== $slug =="
+  drop_suite_marks "$slug"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
   env_missing=()
