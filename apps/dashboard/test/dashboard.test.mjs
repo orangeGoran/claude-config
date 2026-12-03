@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { planStamp } from '../contracts-jump.mjs';
+import { prImageTarget } from '../pr-images.mjs';
+import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -37,6 +39,14 @@ if (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\?/.test(a[1]))
 else if (a[1] === 'view' || (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/\\d+$/.test(a[1]))) process.stdout.write(JSON.stringify({ body: fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '',
   baseRefName: 'main', headRefName: 'auto/demo-plan' }));
 else if (a[1] === 'edit') fs.writeFileSync(body, fs.readFileSync(0));
+else if (a[0] === 'api' && a[2] === 'Accept: application/vnd.github.html+json') {
+  if (/pulls\\/99$/.test(a[3] || '')) { process.stderr.write('HTTP 502: Bad Gateway'); process.exit(1); }
+  const html = path.join(dir, 'body-' + ((a[3] || '').match(/pulls\\/(\\d+)/) || [])[1] + '.html');
+  if (fs.existsSync(html)) process.stdout.write(fs.readFileSync(html));
+}
+else if (a[0] === 'api' && /\\/contents\\/docs\\/shot\\.png\\?/.test(a[3] || '')) process.stdout.write(fs.readFileSync(path.join(dir, 'shot.png')));
+else if (a[0] === 'api' && /\\/contents\\/docs\\/big\\.png\\?/.test(a[3] || '')) process.stdout.write(fs.readFileSync(path.join(dir, 'big.png')));
+else if (a[0] === 'api' && /\\/contents\\/demo\\/docs\\/shot\\.png\\?ref=auto$/.test(a[3] || '')) { process.stderr.write('HTTP 404: Not Found'); process.exit(1); }
 else if (a[0] === 'api') process.stdout.write('whole file\\n');
 `;
 
@@ -358,7 +368,7 @@ test('the tab icon is the Shipyard icon, cut to its square, and the header has n
 test('an answer still arriving shows as Markdown, with no raw marks', async () => {
   const page = await (await get('/')).text();
   const line = (start) => page.slice(page.indexOf(start), page.indexOf('\n', page.indexOf(start)));
-  const render = new Function(line('const BT =') + '\n' + line('const esc =') + '\nconst CUR_ISSUES = "";\n' +
+  const render = new Function(line('const BT =') + '\n' + line('const esc =') + '\nconst CUR_ISSUES = "";\nlet CUR_PR_IMG = null;\n' +
     page.slice(page.indexOf('function inline('), page.indexOf('// --- rendering ---')) + 'return mdLive;')();
   const BT = '`', FENCE = BT.repeat(3);
   for (const [partial, html] of [
@@ -2537,6 +2547,106 @@ test("shows the PR on the plan's auto/<slug> branch and acts on it through gh", 
   assert.equal(stale.ok, false);
   assert.match(stale.output, /changed on GitHub/);
   assert.equal(readFileSync(body, 'utf8'), '## Decide\n- [x] one\n```\n- [ ] not a box\n```\n1. [ ] two\n');
+
+  // a box inside an HTML comment is not drawn by the page, so the server does not count it either
+  const hidden = '<!-- - [ ] 0. hidden -->\n<!--\n- [ ] 1. hidden\n-->\n';
+  writeFileSync(body, hidden + '- [ ] 2. shown\n');
+  const many = await act({ action: 'task', index: 0, count: 3, was: false });
+  assert.equal(many.ok, false);
+  assert.equal(readFileSync(body, 'utf8'), hidden + '- [ ] 2. shown\n');
+  assert.deepEqual(await act({ action: 'task', index: 0, count: 1, was: false }), { ok: true });
+  assert.equal(readFileSync(body, 'utf8'), hidden + '- [x] 2. shown\n');
+  // the text after the --> that closes a multi-line comment is visible on the page, so its box counts too
+  writeFileSync(body, hidden + '- [x] 2. shown\n<!-- note\nstill hidden\n--> - [ ] 3. after\n');
+  assert.equal((await act({ action: 'task', index: 1, count: 1, was: false })).ok, false);
+  assert.deepEqual(await act({ action: 'task', index: 1, count: 2, was: false }), { ok: true });
+  assert.equal(readFileSync(body, 'utf8'), hidden + '- [x] 2. shown\n<!-- note\nstill hidden\n--> - [x] 3. after\n');
+  // a hidden box on the same line as the visible one: the tick reads and changes only the visible box
+  writeFileSync(body, '<!-- - [x] hidden --> - [ ] 4. visible\n<!-- - [ ] hidden --> - [x] 5. visible\n');
+  assert.deepEqual(await act({ action: 'task', index: 0, count: 2, was: false }), { ok: true });
+  assert.deepEqual(await act({ action: 'task', index: 1, count: 2, was: true }), { ok: true });
+  assert.equal(readFileSync(body, 'utf8'), '<!-- - [x] hidden --> - [x] 4. visible\n<!-- - [ ] hidden --> - [ ] 5. visible\n');
+});
+
+test('/api/pr-image: bad requests, the PR membership check first, the 60 s body_html cache and the own-repo picture', async () => {
+  const ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001', ASSET = 'https://github.com/user-attachments/assets/' + ID;
+  // the log is shared by the whole file; run alone, this test can be the first to call gh
+  const calls = () => existsSync(path.join(ghDir, 'calls.log')) ? readFileSync(path.join(ghDir, 'calls.log'), 'utf8') : '';
+  const htmlCalls = (n) => calls().split('\n').filter((l) => l.startsWith('api -H Accept: application/vnd.github.html+json repos/{owner}/{repo}/pulls/' + (n ?? ''))).length;
+  const img = (q) => get('/api/pr-image?' + q);
+  // bad requests: refused before any gh call
+  const before = htmlCalls();
+  for (const q of ['project=demo&number=7&src=' + encodeURIComponent('https://evil.example/a.png'),
+    'project=demo&number=7x&src=' + encodeURIComponent(ASSET), 'project=../x&number=7&src=' + encodeURIComponent(ASSET),
+    'project=demo&number=7']) {
+    const r = await img(q);
+    assert.equal(r.status, 400, q);
+    assert.deepEqual(await r.json(), { error: 'bad request' });
+  }
+  assert.equal(htmlCalls(), before, 'no body_html read for a bad request');
+
+  // an attachment that is not in the PR: 404, one body_html read, kept for 60 s
+  writeFileSync(path.join(ghDir, 'body-17.html'), '<p>No pictures here.</p>');
+  let r = await img('project=demo&number=17&src=' + encodeURIComponent(ASSET));
+  assert.equal(r.status, 404);
+  assert.deepEqual(await r.json(), { error: 'image not found' });
+  assert.ok(calls().split('\n').includes('api -H Accept: application/vnd.github.html+json repos/{owner}/{repo}/pulls/17 --jq .body_html // ""'));
+  assert.equal(htmlCalls(17), 1);
+  assert.equal((await img('project=demo&number=17&src=' + encodeURIComponent(ASSET))).status, 404);
+  assert.equal(htmlCalls(17), 1, 'the second request uses the kept body_html');
+
+  // membership per PR: the id only as text and in a link is not a picture of the PR; another PR reads its own body
+  writeFileSync(path.join(ghDir, 'body-27.html'), '<p>' + ID + ' <a href="' + ASSET + '">a</a></p>');
+  assert.equal((await img('project=demo&number=27&src=' + encodeURIComponent(ASSET))).status, 404);
+  assert.equal(htmlCalls(27), 1);
+  assert.equal((await img('project=demo&number=28&src=' + encodeURIComponent(ASSET))).status, 404);
+  assert.equal(htmlCalls(28), 1);
+  // a failed body_html read is not kept: the next request reads again
+  assert.equal((await img('project=demo&number=99&src=' + encodeURIComponent(ASSET))).status, 404);
+  assert.equal((await img('project=demo&number=99&src=' + encodeURIComponent(ASSET))).status, 404);
+  assert.equal(htmlCalls(99), 2, 'a failed read is read again');
+
+  // an own-repo picture: a project whose origin is acme/web
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
+  const root = path.join(tmp, 'acme-web');
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'remote', 'add', 'origin', 'git@github.com:acme/web.git');
+  // a 1-pixel PNG (fixed bytes)
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201a0b5c0e50000000049454e44ae426082', 'hex');
+  writeFileSync(path.join(ghDir, 'shot.png'), PNG);
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'acme-web', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const good = 'project=acme-web&number=40&src=' + encodeURIComponent('https://github.com/acme/web/raw/main/docs/shot.png');
+    r = await img(good);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'image/png');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(r.headers.get('cache-control'), 'private, no-cache');
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
+    assert.ok(calls().split('\n').includes('api -H Accept: application/vnd.github.raw repos/acme/web/contents/docs/shot.png?ref=main'),
+      'the owner and repo come from the checked address');
+    // a branch with '/' (auto/demo): one lookup only, ref "auto" and path "demo/docs/shot.png" (plan decision); no file → 404
+    const slashCalls = () => calls().split('\n').filter((l) => l.includes('repos/acme/web/contents/') && l.includes('ref=auto')).length;
+    const s0 = slashCalls();
+    r = await img('project=acme-web&number=40&src=' + encodeURIComponent('https://github.com/acme/web/blob/auto/demo/docs/shot.png?raw=true'));
+    assert.equal(r.status, 404);
+    assert.ok(calls().split('\n').includes('api -H Accept: application/vnd.github.raw repos/acme/web/contents/demo/docs/shot.png?ref=auto'));
+    assert.equal(slashCalls() - s0, 1, 'one gh call, no fallback over longer refs');
+    // a short address is refused (400), never a server error
+    for (const s of ['https://github.com/acme', 'https://raw.githubusercontent.com/acme'])
+      assert.equal((await img('project=acme-web&number=40&src=' + encodeURIComponent(s))).status, 400, s);
+    // a real picture over the 10 MB limit: 404
+    writeFileSync(path.join(ghDir, 'big.png'), Buffer.concat([PNG, Buffer.alloc(10 * 1024 * 1024)]));
+    assert.equal((await img('project=acme-web&number=40&src=' + encodeURIComponent('https://github.com/acme/web/raw/main/docs/big.png'))).status, 404);
+    // the fake gives text for another file: not a picture
+    assert.equal((await img('project=acme-web&number=40&src=' + encodeURIComponent('https://github.com/acme/web/raw/main/docs/other.png'))).status, 404);
+    assert.equal((await img('project=acme-web&number=40&src=' + encodeURIComponent('https://github.com/other/repo/raw/main/docs/shot.png'))).status, 400);
+    // the shared guard refuses another site
+    assert.equal(await raw('GET', '/api/pr-image?' + good, { Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' }), 403);
+  } finally { writeFileSync(reg, was); }
 });
 
 test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, then pulls the main checkout', async () => {
@@ -5108,16 +5218,236 @@ test('the page: a link in Markdown cannot leave its href (a PR title that the co
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
-  const inline = new Function([pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "const CUR_ISSUES = '';", inlineFn].join('\n') + '\nreturn inline;')();
-  // the text of a merge event line, as a conductor answer or a ledger note can repeat it
-  for (const s of ['- 14:00 acme-api PR #7 merged: https://x"onmouseover=alert(1)//', '[open](https://x"onmouseover=alert(1))']) {
+  const inline = new Function([pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "const CUR_ISSUES = '';", 'let CUR_PR_IMG = null;', inlineFn].join('\n') + '\nreturn inline;')();
+  // the text of a merge event line, as a conductor answer or a ledger note can repeat it:
+  // a quote ends the address, so the rest stays text outside the tag
+  for (const s of ['- 14:00 acme-api PR #7 merged: https://x"onmouseover=alert(1)//', '[open](https://x"onmouseover=alert(1))',
+    '[x](https://a.example/" onmouseover="y)', 'see https://a.example/"onmouseover=y', "see https://a.example/'onmouseover=y"]) {
     const h = inline(s);
     assert.doesNotMatch(h, /href="[^"]*"onmouseover/, s);
-    assert.match(h, /href="https:\/\/x&quot;onmouseover=alert\(1/, s);
+    assert.doesNotMatch(h, /<a [^>]*onmouseover/, s);
+    assert.doesNotMatch(h, /href="[^"']*'/, s);
   }
+  assert.match(inline('see https://x"onmouseover=y'), /<a href="https:\/\/x" target="_blank">https:\/\/x<\/a>"onmouseover=y/);
   // a plain link stays a link
   assert.equal(inline('see https://example.test/pull/7'), 'see <a href="https://example.test/pull/7" target="_blank">https://example.test/pull/7</a>');
   assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
+});
+
+// the PR body functions of the page, cut out and run with a fake localStorage
+const prPage = (store = {}) => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
+    pageBlock(src, 'function inline(', '// --- rendering ---'),
+    pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
+    pageBlock(src, '// --- pr body sections ---', '// --- end pr body sections ---')].join('\n');
+  const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml,' +
+    ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { CUR_PR_IMG = v; }, setIssues: (v) => { CUR_ISSUES = v; } };')(ls);
+};
+const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
+const PR_ASSET = 'https://github.com/user-attachments/assets/' + PR_ID;
+const FENCE3 = '`'.repeat(3);
+// a body in the evidence-first order (made-up text)
+const NEW_PR_BODY = [
+  '## Summary', 'Adds a status filter to the list of acme/web.', '',
+  '## Screens', '### 1. The list filters by status (#31)', '**Before:**', '![Before: the list has no filter](' + PR_ASSET + ')', '',
+  '<!-- decision-sheet:start v1 -->', '## Needs you', 'Needs you: none.', '<!-- decision-sheet:end -->', '',
+  '## Findings', 'None', '',
+  '## Architecture', FENCE3 + 'text', 'apps/web/ (changed)', '## not a heading', FENCE3, '',
+  '## After merge', 'Ask ana-po to check the list.', '',
+  'Checks: 1 failed: unit tests', '',
+  '<details>', '<summary>Checks and details</summary>', '',
+  '### Plan', '`.plans/done/20261201-090000-invoice-filter.md`', '',
+  '<!-- decision-sheet:start v1 part=2 -->', '## Decided by policy', '- [x] 1. Decided in the plan: filter resets on page change.',
+  '<!-- decision-sheet:end -->', '', '</details>',
+].join('\n');
+
+test('the page: the PR picture allow rule is the same as the server rule (prImgSrc and prImageTarget)', () => {
+  const t = prPage();
+  for (const [src, repo] of PR_IMAGE_CASES) {
+    t.setIssues('');
+    t.setPr({ project: 'acme-web', number: 40, repo });
+    const page = t.prImgSrc(src), server = prImageTarget(src, repo);
+    assert.equal(page !== '', server !== null, src.slice(0, 120) + ' / ' + repo);
+    if (server) assert.equal(page, '/api/pr-image?project=acme-web&amp;number=40&amp;src=' + encodeURIComponent(src));
+  }
+  t.setPr(null);
+  assert.equal(t.prImgSrc(PR_ASSET), '', 'no PR drawn, no picture');
+});
+
+test('the page: inline() shows PR pictures, keeps them out of later steps and changes nothing outside a PR', () => {
+  const t = prPage();
+  const line = '![Before: the list](' + PR_ASSET + ')';
+  const outside = t.inline(line);
+  t.setIssues('https://github.com/acme/web/issues/');
+  t.setPr({ project: 'acme-web', number: 40, repo: 'acme/web' });
+  const h = t.inline(line);
+  assert.equal((h.match(/<img /g) || []).length, 1);
+  assert.match(h, /^<img class="primg" loading="lazy" src="\/api\/pr-image\?project=acme-web&amp;number=40&amp;src=https%3A%2F%2Fgithub\.com%2Fuser-attachments%2Fassets%2F0b6c2f1e-1111-4a2b-9c3d-000000000001" alt="Before: the list" data-orig="https:\/\/github\.com\/user-attachments\/assets\/0b6c2f1e-1111-4a2b-9c3d-000000000001">$/);
+  assert.doesNotMatch(h, /<a/);
+  assert.equal(t.inline('![x](https://evil.example/a.png)'), '<a href="https://evil.example/a.png" target="_blank">x</a>');
+  const q = t.inline('![a "q" #31](' + PR_ASSET + ')');
+  assert.match(q, /alt="a &quot;q&quot; #31"/);
+  assert.doesNotMatch(q, /<a/);
+  // in code it stays code; code in the alt text is plain text
+  assert.equal(t.inline('`' + line + '`'), '<code>' + line + '</code>');
+  const c = t.inline('![see `a`](' + PR_ASSET + ')');
+  assert.match(c, /alt="see a"/);
+  assert.doesNotMatch(c, /\u0000/);
+  t.setPr(null); t.setIssues('');
+  assert.equal(t.inline(line), outside);
+  assert.equal(outside, '!<a href="' + PR_ASSET + '" target="_blank">Before: the list</a>');
+});
+
+test('the page: a fence or a kept part never lands in an attribute, and a text brings no marks of its own', () => {
+  const t = prPage();
+  t.setPr({ project: 'acme-web', number: 40, repo: 'acme/web' });
+  const evil = '" onmouseover=x a="';
+  for (const src of [
+    '[t](https://a' + FENCE3 + '\n' + evil + '\n' + FENCE3 + ')',                         // a fence inside a link address
+    '![t](' + PR_ASSET + FENCE3 + '\n' + evil + '\n' + FENCE3 + ')',                     // inside a picture address
+    '![a' + FENCE3 + '\n' + evil + '\n' + FENCE3 + '](' + PR_ASSET + ')',                 // inside the alt text
+    'see https://a' + FENCE3 + '\n' + evil + '\n' + FENCE3,                               // after a bare address
+    '[t](https://a\u00010\u0001)\n\n' + FENCE3 + '\n' + evil + '\n' + FENCE3,             // the text's own fence mark
+    '[t](https://a\u00000\u0000) `' + evil + '`',                                         // the text's own kept-part mark
+  ]) {
+    const h = t.md(src, true);
+    assert.doesNotMatch(h, /<(a|img) [^>]*onmouseover/, JSON.stringify(src));
+    assert.doesNotMatch(h, /(href|src|alt|data-orig)="[^"]*<(pre|code)/, JSON.stringify(src));
+    assert.doesNotMatch(h, /[\u0000\u0001]/, JSON.stringify(src));
+  }
+  // a mark with an index that does not exist: no throw
+  assert.doesNotThrow(() => t.inline('![x\u00009\u0000](' + PR_ASSET + ')'));
+  t.setPr(null);
+});
+
+test('the page: prSections splits the evidence-first body, and an older body keeps the old layout', () => {
+  const t = prPage();
+  const items = t.prSections(NEW_PR_BODY);
+  const real = items.filter((i) => i.kind !== 'text');
+  assert.deepEqual(real.map((i) => i.kind), ['sec', 'sec', 'sec', 'sec', 'sec', 'sec', 'checks', 'fold']);
+  assert.deepEqual(real.filter((i) => i.kind === 'sec').map((i) => i.title), ['Summary', 'Screens', 'Needs you', 'Findings', 'Architecture', 'After merge']);
+  assert.deepEqual(real.filter((i) => i.dec).map((i) => i.title), ['Needs you']);
+  const fold = real.find((i) => i.kind === 'fold');
+  assert.equal(fold.title, 'Checks and details');
+  assert.doesNotMatch(fold.src, /<details|<summary|<\/details>/);
+  assert.match(fold.src, /## Decided by policy/);
+  assert.match(real[4].src, /## not a heading/);
+  for (const s of real.filter((i) => i.kind === 'sec')) assert.ok(!s.src.includes('## ' + s.title), s.title);
+  assert.equal(real[6].text, 'Checks: 1 failed: unit tests');
+  // a section after the fold is one more section
+  const more = t.prSections(NEW_PR_BODY + '\n\n## Defects in other repos\n- D1 open.').filter((i) => i.kind !== 'text');
+  assert.deepEqual(more.map((i) => i.kind).slice(-2), ['fold', 'sec']);
+  assert.equal(more.at(-1).title, 'Defects in other repos');
+  // CRLF line ends give the same parts
+  const crlf = t.prSections(NEW_PR_BODY.replace(/\n/g, '\r\n'));
+  assert.deepEqual(crlf.map((i) => [i.kind, i.title]), items.map((i) => [i.kind, i.title]));
+  // older bodies: null, and splitPrBody still finds the decision box
+  const old = ['## Summary', 'x', '## Plan', 'p', '## Verification', 'v', '## Browser test', 'b', '',
+    '<!-- decision-sheet:start v1 -->', '## Your decisions', '- [ ] 1. Ok?', '<!-- decision-sheet:end -->', '## Open points', 'none'].join('\n');
+  assert.equal(t.prSections(old), null);
+  assert.ok(t.splitPrBody(old).dec.startsWith('<!-- decision-sheet:start v1 -->\n## Your decisions'));
+  assert.equal(t.prSections('## Summary\n' + FENCE3 + '\n<details>\n<summary>Checks and details</summary>\n</details>\n' + FENCE3), null);
+});
+
+test('the page: prSections keeps indented fences and survives broken <details> tags', () => {
+  const t = prPage();
+  const fenced = NEW_PR_BODY.replace('## After merge', '  ' + FENCE3 + '\n## not a heading\n- [ ] 9. inside\n  ' + FENCE3 + '\n\n## After merge');
+  const items = t.prSections(fenced).filter((i) => i.kind === 'sec');
+  assert.equal(items.length, 6);
+  const r = t.prTaskRender(true);
+  t.prBodyHtml(t.prSections(fenced), r.render, (x, def) => def);
+  assert.equal(r.count(), 1, 'the fenced box is code');
+  // an opener with no match is text; the sections after it still split
+  const broken = t.prSections('## Summary\nx\n<details>\n<summary>Old</summary>\n## Findings\nf\n<details>\n<summary>Checks and details</summary>\n\nz\n</details>');
+  const kinds = broken.map((i) => i.kind + ':' + (i.title || ''));
+  assert.ok(kinds.includes('sec:Findings'), kinds.join(','));
+  assert.ok(kinds.includes('fold:Checks and details'), kinds.join(','));
+  // a stray </details> before the first heading is text, and the later fold still parses
+  const stray = t.prSections('</details>\n## Summary\nx\n<details>\n<summary>Checks and details</summary>\n\nz\n</details>');
+  assert.equal(stray[0].kind, 'text');
+  assert.match(stray[0].src, /<\/details>/);
+  assert.equal(stray.at(-1).kind, 'fold');
+  // a multi-line HTML comment never splits: its heading, Checks: line, fold and box stay hidden, as taskLines() skips them
+  const hidden = ['## Summary', 'x', '<!--', '## Notes for reviewers', '- [ ] 9. hidden', 'Checks: all passed',
+    '<details>', '<summary>Old</summary>', '</details>', '-->', '## Findings', '- [ ] 0. shown', 'Checks: all passed',
+    '<details>', '<summary>Checks and details</summary>', '', 'z', '</details>'].join('\n');
+  const parts = t.prSections(hidden);
+  assert.deepEqual(parts.map((i) => i.kind + ':' + (i.title || '')), ['sec:Summary', 'sec:Findings', 'checks:', 'fold:Checks and details']);
+  assert.match(parts[0].src, /Notes for reviewers/);
+  const hr = t.prTaskRender(true);
+  const out = t.prBodyHtml(parts, hr.render, (x, def) => true);
+  assert.equal(hr.count(), 1, 'the box in the comment is not drawn');
+  assert.doesNotMatch(out, /Notes for reviewers|hidden|&lt;!--/);
+  assert.equal(t.prSections('## Summary\n<!--\n<details>\n<summary>Checks and details</summary>\n</details>\n-->'), null,
+    'a Checks and details block inside a comment is not the evidence-first body');
+  // a heading line that opens a comment, and a line that closes one comment and opens the next, never split;
+  // a one-line comment in a title or the Checks: line is hidden
+  const tail = '\n<details>\n<summary>Checks and details</summary>\n\nz\n</details>';
+  const opened = t.prSections('## Summary <!-- a\n## Hidden\n- [ ] 9. hidden\n--> x <!-- b\n## Hidden too\n-->\n## Findings <!-- c -->\nCheckS\nChecks: all passed <!-- d -->' + tail);
+  assert.deepEqual(opened.map((i) => i.kind + ':' + (i.title || i.text || '')),
+    ['text:', 'sec:Findings', 'checks:Checks: all passed', 'fold:Checks and details']);
+  const or = t.prTaskRender(true);
+  const oh = t.prBodyHtml(opened, or.render, () => true);
+  assert.equal(or.count(), 0);
+  assert.doesNotMatch(oh, /Hidden|&lt;!--/);
+  assert.match(oh, /<h2[^>]*>Summary\s+x\s*</);
+});
+
+test('the page: checksTone colors the Checks: line', () => {
+  const t = prPage();
+  assert.equal(t.checksTone('Checks: all passed'), 'ok');
+  assert.equal(t.checksTone('Checks: 5 passed, 1 skipped: Codex review'), 'warn');
+  assert.equal(t.checksTone('Checks: 1 failed: unit tests'), 'bad');
+  assert.equal(t.checksTone('Checks: 1 failed: unit tests; 1 skipped: Codex review'), 'bad');
+  assert.equal(t.checksTone('Checks: unknown'), 'dim');
+});
+
+test('the page: prBodyHtml opens the sections, folds the block, keeps the saved choice and numbers the boxes in body order', () => {
+  const t = prPage();
+  const items = t.prSections(NEW_PR_BODY);
+  const html = (isOpen) => t.prBodyHtml(items, t.prTaskRender(true).render, isOpen);
+  const h = html((x, def) => ({ Architecture: false })[x] ?? def);
+  const secs = h.match(/<details class="prsec[^>]*>/g);
+  assert.equal(secs.length, 6);
+  assert.deepEqual(secs.filter((s) => !/ open>$/.test(s)), ['<details class="prsec" data-sec="Architecture">']);
+  assert.match(h, /<details class="prfold" data-sec="Checks and details"><summary>/);
+  assert.deepEqual(h.match(/<details class="prsec prdec[^>]*>/g), ['<details class="prsec prdec" data-sec="Needs you" open>']);
+  assert.match(h, /<div class="prchecks bad">Checks: 1 failed: unit tests<\/div>/);
+  const all = html((x, def) => def);
+  assert.equal((all.match(/<details class="prsec[^>]* open>/g) || []).length, 6);
+  assert.doesNotMatch(all, /class="prfold"[^>]* open/);
+  // box numbers: comment box not counted, fenced box is code, the fold after the sections
+  const body = ['<!-- - [ ] 0. hidden -->', '## Summary', 'x', '<!-- decision-sheet:start v1 -->', '## Needs you', '- [ ] 1. Ok?',
+    '<!-- note', '- [ ] hidden', '--> - [ ] 1b. after the comment',
+    '<!-- decision-sheet:end -->', '## Architecture', FENCE3, '- [ ] code', FENCE3, 'Checks: all passed', '<details>',
+    '<summary>Checks and details</summary>', '', '- [x] 2. a', '- [ ] 3. b', '', '</details>'].join('\n');
+  const r = t.prTaskRender(true);
+  const out = t.prBodyHtml(t.prSections(body), r.render, (x, def) => true);
+  assert.deepEqual([...out.matchAll(/data-task="(\d+)"/g)].map((m) => m[1]), ['0', '1', '2', '3']);
+  assert.ok(out.indexOf('1. Ok?') < out.indexOf('1b. after') && out.indexOf('1b. after') < out.indexOf('2. a'));
+  assert.ok(!out.includes('hidden'));
+  assert.equal(r.count(), 4);
+  // the server's own taskLines() (cut out of server.mjs) counts the same boxes, on the lines that hold them
+  const server = readFileSync(SCRIPT, 'utf8');
+  const taskLines = new Function(pageBlock(server, 'const taskLines = ', '\n};\n') + '\n};\nreturn taskLines;')();
+  const lines = body.split('\n');
+  assert.deepEqual(taskLines(body).map((t) => lines[t.line].slice(t.at)), ['[ ] 1. Ok?', '[ ] 1b. after the comment', '[x] 2. a', '[ ] 3. b']);
+});
+
+test('the page: the saved section choice loads only a plain object and counts only own keys', () => {
+  for (const bad of ['"x"', '[]', 'not json']) assert.deepEqual(prPage({ 'dash-pr-sections': bad }).secs(), {}, bad);
+  const t = prPage({ 'dash-pr-sections': '{"constructor":false}' });
+  assert.equal(t.prSecIsOpen('toString'), true, 'nothing saved: open');
+  assert.equal(t.prSecIsOpen('constructor'), false);
+  const store = {};
+  const s = prPage(store);
+  s.secs().Architecture = false;
+  s.savePrSec();
+  assert.equal(store['dash-pr-sections'], '{"Architecture":false}');
+  assert.equal(prPage(store).prSecIsOpen('Architecture'), false);
 });
 
 test('the page: renderChecklist posts the validation rounds, and the lead buttons switch the chat beside the checklist', async () => {
@@ -5224,7 +5554,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     pick(/^function md\(src, breaks\) \{[\s\S]*?\n\}$/m), inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
@@ -5287,7 +5617,7 @@ test('the page: checklistHtml shows the conductor box with its switch, its count
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
@@ -5318,6 +5648,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const body = [
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
     "let CUR_ISSUES = 'https://github.com/example/other/issues/';",
+    'let CUR_PR_IMG = null;',
     'const seenIssues = [];',
     'const md = (s) => { seenIssues.push(CUR_ISSUES); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
     inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
