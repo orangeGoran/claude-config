@@ -247,6 +247,16 @@
   .runstrip .rp .rst { margin-top:3px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  /* a live row's second line: phase steps, phase name, running time (right), log */
+  .runstrip .rp .rline { display:flex; align-items:center; gap:8px; margin-top:5px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
+  .runstrip .rp .rsteps { display:inline-flex; gap:2px; flex:none; }
+  .runstrip .rp .rsteps i { width:12px; height:4px; border-radius:2px; background:color-mix(in srgb, var(--fg) 16%, transparent); }
+  .runstrip .rp .rsteps i.done { background:var(--run); }
+  .runstrip .rp .rsteps i.now { background:var(--run); animation:rstepPulse 1.6s ease-in-out infinite; }
+  @keyframes rstepPulse { 50% { opacity:.35; } }
+  @media (prefers-reduced-motion: reduce) { .runstrip .rp .rsteps i.now { animation:none; opacity:.6; } }
+  .runstrip .rp .rph { color:var(--fg); white-space:nowrap; }
+  .runstrip .rp .rtime { margin-left:auto; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .runstrip .rp .mini { padding:1px 8px; font-size:calc(10.5px * var(--fs)); border-radius:99px; }
   .runstrip .rp.sel, .runstrip .rp.sel:hover { background:var(--sel); box-shadow:inset 0 0 0 2px var(--accent); }
   /* project look: --ph (hue) or an inline --pc from the registry; status keeps the other borders */

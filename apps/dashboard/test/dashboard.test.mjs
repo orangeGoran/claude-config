@@ -2414,6 +2414,38 @@ const pipeRepo = async (name, describe, plans) => {
 const report = (root, slug, lines) =>
   writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), '# Auto-run: ' + slug + '\n\n' + lines.join('\n') + '\n');
 
+test('a run gives the start of its last pipeline session, else its Launched line, as local time', async () => {
+  const root = await pipeRepo('since-pipe', null, ['relaunched', 'launched-only', 'no-start']);
+  report(root, 'relaunched', ['- **Launched**: 2026-12-01 08:00:00', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 2026-12-01 08:00:01 — pipeline session started (pid 11)', '- 08:30:00 — phase 1 Implement starts',
+    '- 2026-12-01 09:15:30 — pipeline session started (pid 22)']);
+  report(root, 'launched-only', ['- **Launched**: 2026-12-02 10:20:30', '', '## Status: RUNNING']);
+  report(root, 'no-start', ['## Status: RUNNING']);
+  const plans = (await projState('since-pipe')).plans;
+  const at = (slug) => plans.find((p) => p.slug === slug).run.startedAt;
+  assert.equal(at('relaunched'), new Date(2026, 11, 1, 9, 15, 30).toISOString(), 'the last session wins');
+  assert.equal(at('launched-only'), new Date(2026, 11, 2, 10, 20, 30).toISOString());
+  assert.equal(at('no-start'), null);
+});
+
+test('a pipeline run gives its phase from the status chain, and a later "starts" line of a resumed run wins', async () => {
+  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping']);
+  report(root, 'fresh', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING']);
+  report(root, 'tested', ['- **Mode**: pr (to PR)', '', '## Status: TESTED']);
+  // a resume sets the status back to RUNNING; the timeline still says where the run is
+  report(root, 'resumed', ['- **Mode**: commit (full)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 10:00:00 — phase 1 Implement starts', '- 11:00:00 — Implement done; phase 2 Test starts']);
+  report(root, 'verify-mode', ['- **Mode**: verify (stop at verify)', '', '## Status: VERIFIED — AWAITING REVIEW']);
+  report(root, 'shipping', ['- **Mode**: pr (to PR)', '', '## Status: DOCUMENTED', '', '## Timeline', '', '- 12:00:00 — Commit abc; item 7 Ship starts']);
+  const plans = (await projState('phase-pipe')).plans;
+  const ph = (slug) => plans.find((p) => p.slug === slug).run.phase;
+  assert.deepEqual(ph('fresh'), { name: 'Implement', n: 1, of: 5 });
+  assert.deepEqual(ph('tested'), { name: 'Verify', n: 3, of: 5 });
+  assert.deepEqual(ph('resumed'), { name: 'Test', n: 2, of: 5 });
+  assert.deepEqual(ph('verify-mode'), { name: 'Verify', n: 3, of: 3 }, 'the last phase of the mode, not past it');
+  assert.deepEqual(ph('shipping'), { name: 'Ship', n: 5, of: 5 });
+});
+
 test('a plan the launcher skips shows as failed with the reason, though the launcher exits 0', async () => {
   const root = await pipeRepo('skip-pipe', null, ['skip-me', 'skip-me-too']);
   // older output with multi-byte characters must not push the new output out of the slice

@@ -465,6 +465,38 @@ const parseReport = (content) => {
   };
 };
 
+/**
+ * Gives the start of the last pipeline session of a run report as an ISO time, or null.
+ * The last "pipeline session started" line wins (a relaunch adds one); else the `**Launched**` line.
+ * auto-pipeline.sh writes local time (`date '+%Y-%m-%d %H:%M:%S'`), so the time is read as local time.
+ */
+const reportStartedAt = (content) => {
+  const at = [...content.matchAll(/^- (20\d\d-\d\d-\d\d \d\d:\d\d:\d\d) — pipeline session started/gm)].at(-1)?.[1]
+    || (content.match(/^- \*\*Launched\*\*:\s*(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)/m) || [])[1];
+  const t = at ? new Date(at.replace(' ', 'T')) : null;
+  return t && !isNaN(t) ? t.toISOString() : null;
+};
+// The phases of a pipeline run per mode, and the status that closes each one
+// (the status chain of skill-auto-pipeline: RUNNING → IMPLEMENTED → TESTED → VERIFIED → DOCUMENTED → …).
+const PHASES_OF_MODE = {
+  verify: ['Implement', 'Test', 'Verify'],
+  commit: ['Implement', 'Test', 'Verify', 'Document', 'Commit'],
+  pr: ['Implement', 'Test', 'Verify', 'Document', 'Ship'],
+};
+const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
+/**
+ * Gives the phase a pipeline run is in: { name, n, of } (n counts from 1), from its report.
+ * The status names the last phase that ended. A resumed run sets the status back to RUNNING,
+ * so a later "<Phase> starts" line of the timeline wins over it.
+ */
+const reportPhase = (content, status, mode) => {
+  const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
+  let i = PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(status)) + 1;
+  const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
+  if (said) i = Math.max(i, names.indexOf(said[1]));
+  i = Math.min(i, names.length - 1);
+  return { name: names[i], n: i + 1, of: names.length };
+};
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 const pipelineRunInfo = (proj, slug) => {
   const report = path.join(proj.autoRunsDir, slug + '.md');
@@ -476,8 +508,8 @@ const pipelineRunInfo = (proj, slug) => {
   // the launcher writes Outcome only after its own sessions; a chat that later fixes
   // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
-  return { ...r, status, lastEvent: timeline.at(-1) || '',
-    outcome: !stale && r.outcome || outcomeOf(status) };
+  return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
+    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status) };
 };
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
@@ -560,7 +592,7 @@ const genericRunInfo = (proj, slug) => {
   const told = !live && (rep.outcome === 'needs-you' || rep.outcome === 'failed');
   return {
     run: { status: told && rep.status || status, outcome: told ? rep.outcome : outcomeOf(status),
-      links: rep.links,
+      links: rep.links, startedAt: r.startedAt || null,
       lastEvent: (finishedAt ? 'finished ' + finishedAt : 'started ' + r.startedAt) || '' },
     live,
   };

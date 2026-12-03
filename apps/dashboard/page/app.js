@@ -886,9 +886,21 @@ function renderList() {
   const doneRow = (dot) => (p) => stripRow(p, dot, p.run.status || '',
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
+  // a live row: the name, then one line with the phase steps, the phase name, the running time of the last
+  // session (runningFor; runTicker keeps it current) and the log button
+  const liveRow = (p) => {
+    const since = p.run && p.run.startedAt, ph = p.run && p.run.phase, time = runningFor(since);
+    const steps = ph ? '<span class="rsteps" title="' + escA('Phase ' + ph.n + ' of ' + ph.of + ': ' + ph.name) + '">' +
+      Array.from({ length: ph.of }, (_, i) => '<i class="' + (i + 1 < ph.n ? 'done' : i + 1 === ph.n ? 'now' : '') + '"></i>').join('') +
+      '</span><span class="rph">' + esc(ph.name) + '</span>' : '';
+    return '<div class="rp" data-go="' + p.key + '"><span class="dot live"></span><div class="t"><div class="n">' + stripName(p) + '</div>' +
+      '<div class="rline">' + steps + '<span class="rtime"' + (since ? ' data-since="' + escA(since) +
+      '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
+      '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
+  };
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p) : 'setting up…', ''));
-  sh += stripGroup('', '● Running now', sLive, (p) => stripRow(p, 'live', '', '<button class="mini" data-log="' + p.key + '">📄 log</button>'), uLive);
+  sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
@@ -2004,6 +2016,18 @@ const clock = (at) => {
 };
 const took = (ms) => ms < 60000 ? Math.floor(ms / 1000) + 's' : ms < 3600000 ? Math.floor(ms / 60000) + 'm ' + Math.floor(ms % 60000 / 1000) + 's'
   : Math.floor(ms / 3600000) + 'h ' + Math.floor(ms % 3600000 / 60000) + 'm';
+/** Gives the running time since `since` (an ISO time) as "2h 05m" or "46m", or '' when the start is not known. */
+function runningFor(since) {
+  const t = Date.parse(since);
+  if (!t) return '';
+  const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+// the strip draws again only when the state changes, so the running times of its live rows count on here
+setInterval(() => document.querySelectorAll('#runstrip .rtime[data-since]').forEach((el) => {
+  const txt = runningFor(el.dataset.since);
+  if (txt && el.textContent !== txt) el.textContent = txt;
+}), 20000);
 const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.at
   ? 'Started ' + clock(it.at) + ', finished ' + clock(it.end) + ' (' + took(new Date(it.end) - new Date(it.at)) + ')' : clock(it.at)) + '"';
 // a click on the chip opens the text that went with the message
