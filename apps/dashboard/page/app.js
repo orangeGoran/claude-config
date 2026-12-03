@@ -820,7 +820,7 @@ function renderList() {
       (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + escA(sp.name) + '">↻ start again</button>' : '');
     return '<div class="rp' + (key && key === selected ? ' sel' : '') + '" data-upgo="' + escA(key) + '" data-uprep="' + escA(hasReport ? sp.name : '') +
       '" data-hash="' + escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
-      '<div class="t"><div class="n">' + (pr && u.group === 'ok' ? prNumChip(pr) : '') + (key && key === selected ? openMark : '') + projPill(sp.name) +
+      '<div class="t"><div class="n">' + (pr && (u.group === 'ok' || u.stale) ? prNumChip(pr) : '') + (key && key === selected ? openMark : '') + projPill(sp.name) +
       'bootstrap-upgrade-' + esc(String(run.hash || '')) + (up ? chatChip({ ...up, key }) : '') + '</div>' +
       (u.sub ? '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' : '') + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   };
@@ -4143,9 +4143,10 @@ function renderProjectChatDetail(p) {
 }
 /**
  * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:
- * 'live' (it runs), 'bad' (it failed and the project is still outdated) or 'ok' (its draft PR waits for a review,
- * or the PR is merged and the main checkout needs a pull). It uses the same rules as bootstrapRunChip.
- * @returns {{ group: 'live' | 'bad' | 'ok', sub: string } | null}
+ * 'live' (it runs), 'bad' (it failed and the project is still outdated, or its open PR is of older templates:
+ * `stale: true`) or 'ok' (its draft PR waits for a review, or the PR is merged and the main checkout needs a pull).
+ * It uses the same rules as bootstrapRunChip; only the STALE row is the strip's own (the chip then offers a new run).
+ * @returns {{ group: 'live' | 'bad' | 'ok', sub: string, stale?: true } | null}
  */
 function upgradeStripOf(sp) {
   const run = sp && sp.bootstrapRun;
@@ -4157,6 +4158,10 @@ function upgradeStripOf(sp) {
     return { group: 'ok', sub: 'PR MERGED — pull the main checkout (git pull)' };
   if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED')
     return { group: 'ok', sub: 'PR OPEN — ' + run.pr.url };
+  // an open PR of older templates: a new run opens a newer PR and closes this one
+  if (run.state === 'pr' && run.pr && /^[0-9a-f]{16}$/.test(String(run.hash)) && /^[0-9a-f]{16}$/.test(String(sp.bootstrapHash))
+    && run.hash !== sp.bootstrapHash && run.prState === 'OPEN')
+    return { group: 'bad', sub: 'STALE — the templates or the answers changed since PR #' + run.pr.number + '. Start the upgrade again.', stale: true };
   return null;
 }
 function bootstrapRunChip(project, sp, run) {

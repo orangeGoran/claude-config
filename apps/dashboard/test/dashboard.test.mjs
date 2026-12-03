@@ -717,7 +717,20 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }).group, 'ok');
   assert.match(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'MERGED' } }).sub, /pull/);
   assert.equal(of({ bootstrap: 'outdated', bootstrapHash: h, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'CLOSED' } }), null);
-  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: 'b'.repeat(16), bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }), null, 'a PR of older templates hides');
+  // an open PR of older templates is STALE in the bad group (a new run closes it)
+  const nh = 'b'.repeat(16);
+  const stale = of({ bootstrap: 'outdated', bootstrapHash: nh, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } });
+  assert.equal(stale.group, 'bad');
+  assert.equal(stale.stale, true);
+  assert.match(stale.sub, /^STALE — the templates or the answers changed since PR #7\./);
+  for (const prState of ['CLOSED', 'MERGED', undefined])
+    assert.equal(of({ bootstrap: 'outdated', bootstrapHash: nh, bootstrapRun: { state: 'pr', hash: h, pr, prState } }), null, 'older PR ' + prState);
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: null, bootstrapRun: { state: 'pr', hash: h, pr, prState: 'OPEN' } }), null,
+    'a missing current hash is never STALE');
+  assert.equal(of({ bootstrap: 'outdated', bootstrapHash: nh, bootstrapRun: { state: 'pr', pr, prState: 'OPEN' } }), null,
+    'a run with no hash is never STALE');
+  // the stale row shows its PR chip, like an ok row
+  assert.match(page, /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
   // renderList adds the upgrade rows to the groups of the pick
   assert.match(page, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
   assert.match(page, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
