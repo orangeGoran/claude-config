@@ -1,0 +1,11 @@
+kind: added
+audience: internal
+scope: dashboard-conductor
+summary: |
+  A project group can now work in sprints. The conductor turns a pasted priority request into a sprint (a goal, a deadline, ordered tickets, checkpoints, holds and a cut rule) and the owner confirms it with one click in the checklist. The watcher gives the run slots to the plans of the active sprints first, and sends one notification when a checkpoint is reached or missed. A plan joins a sprint with the header line "- **Sprint**: <name>". A ticket that is already in another sprint is noted, not refused.
+internal: |
+  New pure module `apps/dashboard/sprints.mjs` (`parseSprint`, `sprintText`, `setSprintStatus`, `sprintView`, `checkpointChanges`, `slotOrder`, `sprintOverlaps`, `parseSprintLine`, `parseTime`, `parseRef`); `groups.mjs` gets `planRows()` and `buildChain()` rows get `sprint`.
+  Sprint files: `groups/<group>/sprints/<name>.md`; checkpoint state: `groups/<group>/sprint-state.json`; group events: `groups/<group>/events.jsonl`.
+  New routes: `POST /api/sprint` (propose; `{ ok, path, priority, replaced, overlaps }`, 409 for an active or ended sprint), `POST /api/sprint/status` (Confirm / End, owner only, page only), `POST /api/sprint/open`, `GET /api/sprint?group=&name=`. `GET /api/events` takes `group=`. `GET /api/ledger` gets `sprints`.
+  New events `sprint-confirmed`, `sprint-ended`, `sprint-checkpoint`, `sprint-checkpoint-missed` (project `group:<group>`). `watchProject()` step 6 walks `slotOrder()`; `watchTick()` runs `sprintTick()` per group before the conductor delivery.
+  `dash launch` refuses (409) a plan whose sprint is not active, and a plan with no sprint while an active sprint says "everything else waits" (`sprintHold()`); the watcher checks the same rule again before it starts a go plan, and the go list shows it as the held reason. New dash commands `propose-sprint` and `sprint`; `ledger` prints one line per sprint and `events` reads the group events. The conductor intro names the sprint commands and rules.

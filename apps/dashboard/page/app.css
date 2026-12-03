@@ -1304,6 +1304,16 @@
   .ck-go ul { margin:4px 0 0; padding-left:18px; }
   .ck-go details { margin:2px 0 0; }
   @media (max-width: 600px) { .ck-wide { display:none; } }
+  /* the Sprints box: one block per sprint; long ticket lines and buttons wrap, so the drawer never scrolls sideways */
+  .ck-sprint { overflow-wrap:anywhere; }
+  .ck-sprint-t { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+  .ck-box h3 + .ck-sprint-t { border-top:0; padding-top:0; margin-top:0; }
+  .ck-sprint-t ol { margin:4px 0; padding-left:22px; }
+  .ck-sprint-t details { margin:4px 0; }
+  .ck-sprint-t details ul { margin:4px 0 0; padding-left:18px; }
+  .ck-sprint-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .ck-sprint-ask { flex-wrap:wrap; }
+  .ck-cp { margin:2px 0; }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

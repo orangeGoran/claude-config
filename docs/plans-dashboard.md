@@ -490,6 +490,8 @@ The dashboard does not start a plan by itself when:
 
 A plan that the conductor starts with `dash launch` (see [The conductor](#the-conductor)) has no `Waits for:` line: the watcher starts it at its next check as a met plan, with the same rules as above. Its `auto-launch` event has `by: "conductor"`, and its notification says "Started for the conductor".
 
+When a project's group has an active sprint (see [Sprints](#sprints)), the watcher looks at the plans of that sprint first (sprint priority, then ticket order), then at the other plans in slug order. With no active sprint, the order is the slug order.
+
 The dashboard starts a plan by itself only once. When that start fails (for example, the launcher prints `SKIP:`), the dashboard says why in an event and a notification, and does not try again: launch the plan again from the page. A plan that you archive and put back does not start again.
 
 After a merge on GitHub, the dashboard runs `git pull --ff-only` in the main checkout of that repo, when the checkout is on the PR's base branch. It never pulls the dashboard's own repo: pull it and restart the dashboard by hand (see `AGENTS.md`). A PR that you merge with the dashboard's merge button is pulled by the button, not again by the watcher. A failed pull is not tried again: use **📥 Pull**. When a second dashboard with the same HOME merges a PR, two pulls can meet; the slower one then says "Pull by hand". Worktrees stay after a merge until you click **Clean up run**.
@@ -498,7 +500,7 @@ After a merge on GitHub, the dashboard also updates the other open `auto/` PRs o
 
 The dashboard reads at most 10 pages of 100 updated PRs per check. After a very long time with the dashboard off, older updates make no event. A PR merged before the dashboard first saw the project makes no event.
 
-Events are written at most once: a crash can lose an event, but never repeats one or starts a plan twice. `GET /api/events?project=<name>&limit=<n>` gives `{ events: [...] }`, oldest first, the last `limit` (default 200, at most 1000). The events are in `~/.claude/pipeline-dashboard/state/<project>/events.jsonl` (the last 5000 lines):
+Events are written at most once: a crash can lose an event, but never repeats one or starts a plan twice. `GET /api/events?project=<name>&limit=<n>` gives `{ events: [...] }`, oldest first, the last `limit` (default 200, at most 1000). The events are in `~/.claude/pipeline-dashboard/state/<project>/events.jsonl` (the last 5000 lines). The sprint events belong to the group: `GET /api/events?group=<group>` reads `groups/<group>/events.jsonl` (their `project` is `group:<group>`); `project` and `group` together give 400 `bad request`.
 
 | Type | Fields |
 | --- | --- |
@@ -516,6 +518,9 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `submodule-error` | `path`, `reason` |
 | `triage-ticket` | `number`, `title`, `url` |
 | `pr-update` | `number`, `branch`, `base`, `after` (the merged PR), `result` (`updated`, `up-to-date`, `stopped`, `skipped`), `sha`, `version`, `worktree`, `reason`, `kind`, `files` |
+| `sprint-confirmed`, `sprint-ended` | `sprint` (the owner's Confirm or End in the checklist) |
+| `sprint-checkpoint` | `sprint`, `checkpoint` (its text), `id` (the first time the checkpoint is reached) |
+| `sprint-checkpoint-missed` | `sprint`, `checkpoint`, `id` (the first time its time passed before it was reached) |
 
 A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
@@ -531,7 +536,7 @@ To make a group, click **＋ Group these repos** next to a client name in the si
 
 In the sidebar, the projects of a group sit in one box under the group bar, for example **☑ acme-product · 2 tickets · 1 needs you**. "Tickets" counts the tickets that are not done. "Needs you" counts the plans whose step is `needs-you`. The arrow at the left of the bar folds the group, one step for each click: an arrow down shows the projects and their plans, an arrow right shows only the project headers, a double arrow hides the projects (the bar says how many). The page remembers the fold in this browser. A search shows its matches in a hidden group, and a plan that you open from a tab or the palette shows its group again. Click the bar to show the checklist in the big right area. Picking a group in the [project picker](#project-picker) shows its checklist too. With no plan open, the right area shows the checklist of the picked group; with **All projects**, the checklist of the group you picked last; with a single project, no checklist. **☑ Checklist** in the **⋯** menu (or "Checklist" in the ⌘K palette) shows it too. When a single project or another group is picked, a checklist action (the group bar, **☑ Checklist**, View → Checklist in Shipyard, the group form) switches the pick to the group of the checklist; with **All projects**, the pick stays. A `?checklist=<group>` link (the "submodule behind" notification) always picks its group. On a screen of 600 px or less, the checklist opens in the side pane. It updates at each refresh (5 s).
 
-The checklist has five parts, from the top: "Needs you now" (only when the conductor asks you, a lead chat asks you, a plan needs you, a pipeline ticket waits for triage, or the triage tickets cannot be read), "Conductor" (see [The conductor](#the-conductor)), "Tickets", "Goals & rules" and "Questions". Click a plan to open it; click the group bar to go back. When a project of the group watches a submodule, a "Contracts jump" box shows after "Tickets" (see [Contracts jump](#contracts-jump)).
+The checklist has these parts, from the top: "Needs you now" (only when the conductor asks you, a lead chat asks you, a sprint waits for your confirm, a plan needs you, a pipeline ticket waits for triage, or the triage tickets cannot be read), "Conductor" (see [The conductor](#the-conductor)), "Sprints" (only with an active or proposed sprint, or a plan that names a sprint that is not active, see [Sprints](#sprints)), "Tickets", "Goals & rules" and "Questions". A plan row of a sprint shows the chip `sprint <name>`. Click a plan to open it; click the group bar to go back. When a project of the group watches a submodule, a "Contracts jump" box shows after "Tickets" (see [Contracts jump](#contracts-jump)).
 
 The ledger is one Markdown file per group: `~/.claude/pipeline-dashboard/groups/<group>/ledger.md`. People and agents write the goals, holds and notes of the group in it, under `## Goals`, `## Holds` and `## Notes`. "Goals & rules" shows the sections that have text. **✎ Edit** opens the file in VS Code; when the file is missing, it makes it from an empty template first. It never overwrites a file. The dashboard shows at most the first 256 KB. When you rename a group, the dashboard starts a new ledger; the old `groups/<old name>/` folder stays on disk.
 
@@ -555,7 +560,7 @@ Each pipeline launch and resume of a project in a group gets the other GitHub re
 
 When a run cannot tell which repo has the defect, it opens an issue in its own repo with the labels `from-pipeline` and `needs-triage`. "Needs you now" shows one row for each such open issue of the group's repos, newest first, with a "needs triage" chip and a link to the issue. The dashboard reads only issues that have both labels, so an ordinary `needs-triage` issue does not show. It reads each repo once a minute (at most the newest 100 issues of each repo; more shows "A repo has more triage tickets: only its newest 100 are shown."), and only for projects with a group and a GitHub remote. The read follows the repo that gh picks for the folder, as the PR list does; in a fork with an `upstream` remote, that can be `upstream`. The counts of the group bar in the sidebar count plans only, not triage tickets.
 
-`GET /api/ledger?group=<group>` gives the same data as JSON: `group`, `projects`, `ledger` (`path`, `exists`, `text`, `truncated`, and `error` when the file cannot be read), `chain` (`tickets` and `untracked`), `triage` (`items`: `project`, `repo`, `number`, `title`, `url`, `createdAt`; `errors`: `project`, `error`; `full`), `questions` and `conductor` (`on`, `freshAtTokens`, `gen`, `maxRounds`, `queued`, `sending`, `paused`, `live`, `busy`, `asks`, `context`, `ask`, `leads`, `go`, `rounds`: the range of the validation rounds picker). Example: `curl -s 'http://127.0.0.1:4899/api/ledger?group=acme-product'`. A group that no project has gives 400 `{ "error": "bad group" }`. `POST /api/ledger/open` with `{ "group": "<group>" }` makes the file when it is missing and opens it in VS Code; it gives `{ ok, path, created }`. In `/api/state`, each project of a group has `groupInfo`: `{ tickets, needsYou }`, the counts of the group bar.
+`GET /api/ledger?group=<group>` gives the same data as JSON: `group`, `projects`, `ledger` (`path`, `exists`, `text`, `truncated`, and `error` when the file cannot be read), `chain` (`tickets` and `untracked`), `triage` (`items`: `project`, `repo`, `number`, `title`, `url`, `createdAt`; `errors`: `project`, `error`; `full`), `questions` and `conductor` (`on`, `freshAtTokens`, `gen`, `maxRounds`, `queued`, `sending`, `paused`, `live`, `busy`, `asks`, `context`, `ask`, `leads`, `go`, `rounds`: the range of the validation rounds picker) and `sprints` (see [Sprints](#sprints)). Each chain row also has `sprint`: the name of the plan's `Sprint:` line, or null. Example: `curl -s 'http://127.0.0.1:4899/api/ledger?group=acme-product'`. A group that no project has gives 400 `{ "error": "bad group" }`. `POST /api/ledger/open` with `{ "group": "<group>" }` makes the file when it is missing and opens it in VS Code; it gives `{ ok, path, created }`. In `/api/state`, each project of a group has `groupInfo`: `{ tickets, needsYou }`, the counts of the group bar.
 
 The "Questions" part stays empty ("None yet.") until a question source exists.
 
@@ -588,9 +593,10 @@ Example: the group `acme` has `acme-api` and `acme-web`, and its conductor is on
   - the watcher started the plan before (409 `… start it again by hand in the dashboard`), or it has a run report or a worktree (409);
   - no `<slug>-validation-round-<n>.md` log is in `.plans/.validations/` (409 `validate the plan first`);
   - the plan is not on `origin/<base>` after a fetch (409 `push the plan to <base> first`), or the local file differs from it (409 `the local plan differs from origin/<base>: push it first`).
-- **A held go plan**: the go list says why a plan does not start at the next check: `parked`, `proposed`, `has a run or a worktree`, `has Waits for lines`, `has questions for the owner`, or `changed after dash launch` (the local file or `origin/<base>` differs from the pushed content of the `dash launch`; run `dash launch` again after the push). The checklist reads the two git answers of this check again only when the plan file, the repo's `.gitattributes`, or the ref of `origin/<base>` (its loose ref file or `packed-refs`) changed, and never for a file changed in the last 2 seconds; the watcher's start and `dash launch` always ask git. The validation status (READY or open items) is in the lead's report and in the conductor's owner message; the route checks only that a validation log exists.
+- **A held go plan**: the go list says why a plan does not start at the next check: `parked`, `proposed`, `has a run or a worktree`, `has Waits for lines`, `has questions for the owner`, a sprint rule (see [Sprints](#sprints)), or `changed after dash launch` (the local file or `origin/<base>` differs from the pushed content of the `dash launch`; run `dash launch` again after the push). The checklist reads the two git answers of this check again only when the plan file, the repo's `.gitattributes`, or the ref of `origin/<base>` (its loose ref file or `packed-refs`) changed, and never for a file changed in the last 2 seconds; the watcher's start and `dash launch` always ask git. The validation status (READY or open items) is in the lead's report and in the conductor's owner message; the route checks only that a validation log exists.
 - **Owner message**: `dash ask <group> "<text>"` writes the conductor's one open message to you (`groups/<group>/owner-ask.json`), and replaces an open one. You get one macOS notification when no message was open before ("<group> · the conductor asks you"). "Needs you now" shows it first. Your next message to the conductor closes it (a slash command such as `/model` does not); `dash ask <group> --clear` closes it too. The conductor puts all open engineering decisions, the plans to push with their `git add` lines, and the rounds question into this one message.
 - **Validation rounds**: the **Validation rounds** picker (or `dash rounds <group> <1-4|ask>`) sets `maxRounds`. With a number, the conductor adds `--max-rounds <n>` to each `/skill-1-plan` request, and `/skill-1-plan` passes it to `/skill-auto-validate-plan`. With `ask`, the conductor asks you first (it recommends 2 to save tokens, else 4).
+- **Sprints**: the intro tells the conductor to turn a pasted priority request into a sprint with `dash propose-sprint`, to ask you to confirm it, to work the active sprints in priority order, to ask each lead for the `- **Tickets**:` and `- **Sprint**:` header lines, to start no other plan when a sprint says "everything else waits", to keep the holds, to put each `note:` line into its owner message, and to apply the cut rule at a missed checkpoint. It cannot confirm or end a sprint (see [Sprints](#sprints)). `dash launch` also refuses (409) a plan whose sprint is not active, and a plan with no sprint while an active sprint says "everything else waits".
 
 The conductor's chat state is in `groups/<group>/ask/conductor.json`, and its session runs in the folder `groups/<group>/`. The chat routes take `group=<group>&slug=conductor` instead of `project` and `slug`.
 
@@ -598,8 +604,8 @@ The `dash` command talks to the dashboard over HTTP (port `--port`, else `DASH_P
 
 | Command | What it does |
 | --- | --- |
-| `node apps/dashboard/dash.mjs ledger <group> [--json]` | The projects, each ticket with its plans and PRs, the plans with no ticket, the conductor line, the validation rounds, the open owner message, the lead chats, the go plans and `ledger.md` |
-| `node apps/dashboard/dash.mjs events <group> [--limit n]` | The last events of the group's projects (default 50, at most 1000), one line each |
+| `node apps/dashboard/dash.mjs ledger <group> [--json]` | The projects, each ticket with its plans and PRs, the plans with no ticket, the conductor line, the validation rounds, the open owner message, the lead chats, the go plans, one line per sprint and `ledger.md` |
+| `node apps/dashboard/dash.mjs events <group> [--limit n]` | The last events of the group's projects and of the group itself (the sprint events) (default 50, at most 1000), one line each |
 | `node apps/dashboard/dash.mjs plan <project> <slug>` | The text of one plan |
 | `node apps/dashboard/dash.mjs note <group> <text>` | Adds `- <YYYY-MM-DD HH:MM> <text>` under `## Notes` of the group's `ledger.md` |
 | `node apps/dashboard/dash.mjs send <project> [--new] <text>` | Sends work to the lead chat of the project (`POST /api/lead/send`, at most 18,000 characters); prints `sent` |
@@ -607,10 +613,96 @@ The `dash` command talks to the dashboard over HTTP (port `--port`, else `DASH_P
 | `node apps/dashboard/dash.mjs launch <project> <slug>` | Writes the go record of a pushed and validated plan (`POST /api/conductor/launch`); prints `queued: <slug> starts at the next watcher check` and the decisions |
 | `node apps/dashboard/dash.mjs ask <group> <text>` | Writes the conductor's open owner message (`POST /api/conductor/ask`, at most 8,000 characters); `--clear` instead of the text closes it |
 | `node apps/dashboard/dash.mjs rounds <group> <1-4\|ask>` | Sets the validation rounds of the group |
+| `node apps/dashboard/dash.mjs propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits\|runs]` | Writes a proposed sprint (`POST /api/sprint`); prints `proposed: <path> (priority <n>)` or `replaced: …`, then one `note:` line per ticket that is also in another sprint |
+| `node apps/dashboard/dash.mjs sprint <group> <name>` | One sprint: its status, its tickets with their plans, its checkpoints (`[✓]`, `[✗]`, `[missed]`), holds, cut rule and errors |
 
 Example: `node apps/dashboard/dash.mjs launch acme-api 20261201-090000-language-support` prints `queued: 20261201-090000-language-support starts at the next watcher check`, then `Decisions taken for the owner:` and one `- ` line per decision. Example: `node apps/dashboard/dash.mjs note acme Ticket 41 waits for the API` prints `noted`. An answer that is not 200 prints `dash: <status> <error>` and exits 1; a refused write (`{ ok: false, output }`) prints `dash: <output>` and exits 1; a wrong command prints the usage and exits 2.
 
 `POST /api/ledger/note` with `{ "group", "text" }` adds the note: it makes `ledger.md` from the template when the file is missing, and gives `{ ok, path }`. An empty text or a text longer than 4,000 characters gives 400 `{ "error": "bad text" }`. When the file changed during the write, it gives 409 `{ "error": "ledger changed, try again" }`. A file without `## Notes` gets the heading at its end.
+
+## Sprints
+
+A sprint is a short, ordered list of tickets of one group, with a goal, a deadline and checkpoints. The conductor proposes it from your priority request; you confirm it with one click. The watcher then gives the run slots to the plans of the sprint first, and sends one notification each time a checkpoint is reached or missed.
+
+Example (made-up values):
+
+1. You paste in the conductor chat of `acme`: "Today: #41 language support, then #42. If time runs out, #41 first. MUST bugs after that: #50, #51."
+2. The conductor runs `dash propose-sprint acme lang-demo --goal "Language support demo" --deadline "2026-12-01 18:00" --ticket "#41 Language support @acme-api @acme-web" --ticket "#42 Language picker" --ticket "#50 MUST bug" --ticket "#51 MUST bug" --checkpoint "2026-12-01 14:00 #41" --hold "Do not merge acme-web #41 before acme-api #41" --cut "If time runs out, #41 first"`. It prints `proposed: ~/.claude/pipeline-dashboard/groups/acme/sprints/lang-demo.md (priority 1)`, then asks you with `dash ask`.
+3. "Needs you now" shows "Sprint lang-demo waits for your confirm" with **Confirm** and **✎ Edit**. You click **Confirm**: the file gets `- **Status**: active`, and the conductor gets `group:acme sprint lang-demo confirmed by the owner`.
+4. The conductor asks each lead chat for a plan with the header lines `- **Tickets**: #41` and `- **Sprint**: lang-demo` (a ticket of another repo takes the full form `example/acme-api#41`).
+5. At a watcher check with one free slot, the plan of `lang-demo` in `acme-api` starts before a plan of `acme-api` with no sprint.
+6. Both PRs of #41 merge before 14:00. At the next check, the watcher writes `sprint-checkpoint` and sends one notification "acme · sprint lang-demo — Checkpoint reached.". Had #41 not been done at 14:00, the next check writes `sprint-checkpoint-missed` with one notification, and the conductor proposes the cut in its owner message. At 18:00 the deadline (all tickets) is reached or missed in the same way.
+
+### The sprint file
+
+The file is `~/.claude/pipeline-dashboard/groups/<group>/sprints/<name>.md`. The name is 1 to 40 characters of `a-z`, `0-9` and `-`, and starts with a letter or digit. You can edit the file with **✎ Edit**; the dashboard reads it at each request.
+
+```markdown
+# Sprint: lang-demo
+
+- **Status**: proposed
+- **Priority**: 1
+- **Deadline**: 2026-12-01 18:00
+- **Everything else**: waits
+
+## Goal
+
+Language support demo
+
+## Tickets
+
+1. #41 Language support @acme-api @acme-web
+2. #42 Language picker
+3. #50 MUST bug
+4. #51 MUST bug
+
+## Checkpoints
+
+- 2026-12-01 14:00 #41
+
+## Holds
+
+- Do not merge acme-web #41 before acme-api #41
+
+## Cut rule
+
+If time runs out, #41 first
+```
+
+- The header lines come before the first `## ` heading, outside code blocks. `Status` is `proposed`, `active` or `ended`. `Priority` is 1 to 99 (1 first). `Deadline` is `YYYY-MM-DD HH:MM`, the local time of the Mac. `Everything else` is `waits` (default) or `runs`.
+- A ticket is `<n>. <ref> <label> [@<project> …]`; `<ref>` is `#<n>` or `owner/repo#<n>`. At most 50 tickets.
+- A checkpoint is `- <YYYY-MM-DD HH:MM> <ref>, <ref>…` or `- <ref>, <ref>…` (no time). Each ref must be a ticket of the sprint; a time after the deadline is an error. At most 20 checkpoints and 20 holds.
+- A file with errors (a bad header value, a bad ref, a checkpoint ref that is not a ticket, a ticket listed twice, an `@<project>` that is no project of the group, a line under `## Tickets` or `## Checkpoints` that is not an item of that list, for example `2) #42`) still shows, with its errors, and cannot be confirmed. A file larger than 64 KB shows only that error.
+
+### Membership: the Sprint line of a plan
+
+A plan is in a sprint only through its header line `- **Sprint**: <name>`. A plan whose tickets are in a sprint but that has no `Sprint:` line is not in it. A plan whose `Sprint:` line names a sprint that is not active counts as a plan with no sprint for the run slots; the Sprints box lists it under "names a sprint that is not active", also when no sprint is active or proposed.
+
+### Propose, confirm, end
+
+- `POST /api/sprint` (`dash propose-sprint`) with `{ group, name, goal, deadline, tickets, checkpoints?, holds?, cut?, priority?, everythingElse? }` writes the file with the status `proposed`. It gives `{ ok, path, priority, replaced, overlaps }`. A deadline or a checkpoint time in the past gives 400 (`bad deadline`, `bad checkpoints`); a bad value gives 400 `bad <field>` or the first error of the file (also `@<project> is not a project of the group`). The default priority is the highest priority of the group's other active and proposed sprints plus 1 (at most 99), else 1; a replaced proposal keeps its own priority.
+- A proposal replaces only a `proposed` file. A sprint that is `active` or `ended` gives 409 `sprint <name> is <status>: the owner edits it with ✎ Edit`. A file that changed during the write gives 409 `sprint changed, try again`.
+- A ticket that is also in another proposed or active sprint of the group is noted, never refused: `overlaps` lists it, `dash propose-sprint` prints `note: #41 is also in sprint demo (active)` (or `may also be in` when one of the two refs is a bare `#41`), and the Sprints box shows the chip `also in <name>`.
+- Only you confirm and end, in the checklist: `POST /api/sprint/status` with `{ group, name, status: "active" | "ended" }`. **Confirm** needs a proposed sprint with no errors whose deadline and checkpoint times are in the future (else 409 `the sprint has errors: …`, `the deadline has passed: edit it first` or `checkpoint … has passed: edit it first`). **End** works for a proposed or an active sprint. Only the Status line changes. The event `sprint-confirmed` or `sprint-ended` goes to the group only from the dashboard that runs the watcher. `dash` has no command for them.
+- `POST /api/sprint/open` with `{ group, name }` opens the file in VS Code. `GET /api/sprint?group=&name=` gives `{ name, path, text, sprint }`.
+
+### Run slots and "everything else waits"
+
+In each project, the watcher starts the plans of the active sprints of its group first: by sprint priority, then by the position of the plan's first ticket in the sprint, then by slug. The other plans of the project follow in slug order. The projects are checked in registry order, so a plan with no sprint in an earlier project can still take the slot before a sprint plan of a later project. The launch gate and the other start rules do not change.
+
+When an active sprint with no errors and a deadline in the future says `Everything else: waits`, `dash launch` refuses a plan with no sprint (409 `sprint <name> is active and everything else waits: put the plan in a sprint, or start it by hand`). It also refuses a plan whose sprint is proposed, ended, missing or active with errors (409 `the plan's sprint <name> is …`). The watcher checks the same rules again before it starts a plan of `dash launch`, so a sprint that you confirm after the launch holds the plan too; the go list shows the same text as the reason. The watcher still starts `Waits for:` plans, and you can still launch any plan by hand.
+
+Holds and the cut rule are text for the conductor. The dashboard shows them and never acts on them.
+
+### Checkpoints
+
+A checkpoint is reached when each of its tickets is done. A ticket is done when at least one plan of the sprint (active or archived, with its `Sprint:` line) has the ticket, every such plan's step is `done`, and each `@<project>` of the ticket has such a plan. A bare `#41` matches ticket 41 of any repo of the group; `owner/repo#41` matches only that repo. The deadline is one more checkpoint with all tickets.
+
+The watcher checks the active sprints once per check. The first reach of a checkpoint gives one `sprint-checkpoint` event and one notification; the first miss (its time passed, not reached now and never reached before) gives one `sprint-checkpoint-missed` event and one notification; a reach after a miss gives the reach too. The state is in `groups/<group>/sprint-state.json`; it goes when the sprint ends or its file is removed. An edited checkpoint or deadline is a new checkpoint. A click on the notification opens the checklist of the group.
+
+`GET /api/ledger` gives `sprints`: each active and proposed sprint and the 5 newest ended ones, with `name`, `path`, `status`, `priority`, `deadline`, `deadlineText`, `everythingElse`, `goal`, `tickets` (`ref`, `label`, `projects`, `done`, `alsoIn`, `plans`), `checkpoints` (`id`, `at`, `text`, `refs`, `reached`, `missed`, `reachedAt`, `missedAt`), `holds`, `cut`, `errors`, `done` and `others`. A `Sprint:` line that names no file gives one entry with `status: "missing"`.
+
+Sprints run on the base branch only.
 
 ## Contracts jump
 

@@ -3664,3 +3664,74 @@ test('dash launch: go requests at the same time, also from a second dashboard, a
     assert.deepEqual(argsOf(r.root).sort(), ['--to-pr one.md', '--to-pr three.md', '--to-pr two.md']);
   } finally { await stop(second); unregister(['go5']); setLoad(CALM); }
 });
+
+// ---------- sprints: the run slots and the dash launch refusals (conductor plan 3c) ----------
+
+const two2 = (n) => String(n).padStart(2, '0');
+const sprintTime = (d) => d.getFullYear() + '-' + two2(d.getMonth() + 1) + '-' + two2(d.getDate()) + ' ' + two2(d.getHours()) + ':' + two2(d.getMinutes());
+const tomorrow18 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); return sprintTime(d); };
+// a sprint file of group `group`, written by hand (as the owner does with ✎ Edit)
+const writeSprint = (group, name, { status = 'active', deadline = tomorrow18(), ee = 'waits', tickets = ['#41 Language'], checkpoints = [] } = {}) => {
+  const d = path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprints');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(path.join(d, name + '.md'), ['# Sprint', '', '- **Status**: ' + status, '- **Priority**: 1', '- **Deadline**: ' + deadline,
+    '- **Everything else**: ' + ee, '', '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
+    '## Checkpoints', '', ...checkpoints.map((c) => '- ' + c), '', '## Holds', '', '## Cut rule', ''].join('\n'));
+};
+const sprintPlanText = (waits, lines) =>
+  '# Plan: test\n\n- **Base**: main\n' + lines.map((l) => l + '\n').join('') + waits.map((w) => '- **Waits for**: ' + w + '\n').join('') + '\n## Goal\n\nDo it.\n';
+
+for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
+  test('sprints: with sprint s1 ' + status + ', the first free slot goes to ' + first, async () => {
+    const tag = status === 'active' ? 'a' : 'p';
+    const api = makeRepo('api41' + tag, { pipeline: false });
+    setPrs('api41' + tag, [prRow(1, 'MERGED')]);
+    const wait = ['api41' + tag + ' PR #1 merged'];
+    const web = makeRepo('web41' + tag, { plans: {
+      aaa: sprintPlanText(wait, []),
+      zzz: sprintPlanText(wait, ['- **Sprint**: s1', '- **Tickets**: #41']),
+    } });
+    writeSprint('sp41' + tag, 's1', { status });
+    try {
+      register([{ name: 'api41' + tag, root: api }, { name: 'web41' + tag, root: web, group: 'sp41' + tag }]);
+      await until(async () => ofType(await events('web41' + tag), 'wait-met').length === 2, 'two wait-met');
+      const args = await until(() => argsOf(web).length && argsOf(web), 'the first start');
+      assert.equal(args[0], '--to-pr ' + first + '.md');
+      await until(() => argsOf(web).length === 2, 'the second start, at a later tick');
+    } finally { unregister(['api41' + tag, 'web41' + tag]); }
+  });
+}
+
+test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
+  const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
+  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2') });
+  try {
+    await seen('gos');
+    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan');
+    writeSprint('gosg', 's9', { status: 'proposed' });
+    assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
+    rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'gosg', 'sprints', 's9.md'));
+    assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is missing" } });
+    writeSprint('gosg', 's2', { checkpoints: ['#99'] });
+    assert.deepEqual(await launchGo('gos', 'errplan'), { status: 409, body: { error: "the plan's sprint s2 is active with errors" } });
+    writeSprint('gosg', 's1');
+    assert.deepEqual(await launchGo('gos', 'nosprint'), { status: 409, body: { error: 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand' } });
+    for (const s of ['s9plan', 'errplan', 'nosprint']) assert.equal(existsSync(path.join(goDir('gos'), s + '.json')), false, s);
+    const d = dashRun('launch', 'gos', 'nosprint');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 sprint s1 is active and everything else waits/);
+    setLoad(HIGH);   // the queued plans stay in the go list while the tests read it
+    writeSprint('gosg', 's1', { ee: 'runs' });
+    assert.deepEqual((await launchGo('gos', 'runs')).body.queued, true);
+    // the owner sets the sprint to "everything else waits" after the launch: the go plan is held, and does not start
+    writeSprint('gosg', 's1');
+    const waitsWhy = 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand';
+    assert.equal((await goList('gosg')).find((g) => g.slug === 'runs').held, waitsWhy);
+    setLoad(CALM);
+    await ticks(4);
+    assert.deepEqual(argsOf(r.root), [], 'the held go plan did not start');
+    setLoad(HIGH);
+    writeSprint('gosg', 's1', { deadline: sprintTime(new Date(Date.now() - 5 * 60000)) });
+    assert.deepEqual((await launchGo('gos', 'late')).body.queued, true, 'after the deadline the sprint no longer blocks');
+  } finally { setLoad(CALM); unregister(['gos']); }
+});

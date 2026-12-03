@@ -4875,6 +4875,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     ${pick(/^let ckChat = .*$/m)}
     const checklistHtml = (d) => 'G:' + d.group + '/' + d.n;
     const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
     // the conductor chat beside the checklist (a wide screen: matchMedia says no)
     const synced = [];
     const syncChat = (p) => synced.push(p);
@@ -5021,6 +5022,7 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     // each paint gives new buttons, as the real page does
     const checklistHtml = (d, chat) => { leadBtns.length = 0; leadBtns.push(button('acme-api'), button('')); return 'G' + (chat || ''); };
     const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
     const synced = [];
     const syncChat = (p) => synced.push(p);
     const window = { matchMedia: () => ({ matches: false }) };
@@ -5101,7 +5103,8 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const body = [
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
     pick(/^function md\(src, breaks\) \{[\s\S]*?\n\}$/m), inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
-    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    pick(/^function sprintBoxHtml\(list\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
@@ -5164,7 +5167,8 @@ test('the page: checklistHtml shows the conductor box with its switch, its count
   const body = [
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
-    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    pick(/^function sprintBoxHtml\(list\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
@@ -5198,6 +5202,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    pick(/^function sprintBoxHtml\(list\) \{[\s\S]*?\n\}$/m),
     pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => CUR_ISSUES };')(
@@ -5348,6 +5353,118 @@ test('the page: jumpCardHtml shows each state, keeps the unticked boxes and esca
   assert.ok(!tb.includes('<img') && tb.includes('&lt;img src=x'));
   assert.equal(t.jumpCardHtml([], new Set()), '');
   assert.equal(t.jumpCardHtml(undefined, new Set()), '');
+});
+
+// a sprint of GET /api/ledger `sprints` (the Goal example of plan 3c)
+const sprintItem = (over = {}) => ({
+  name: 'lang-demo', path: '~/x/lang-demo.md', status: 'active', priority: 1, deadlineText: '2026-12-01 18:00', everythingElse: 'waits',
+  goal: 'Language support demo',
+  tickets: [
+    { ref: '#41', label: 'Language support', projects: ['acme-api', 'acme-web'], done: true, alsoIn: [], plans: [{ project: 'acme-api', slug: 'a41', step: 'done', pr: null, archived: true }] },
+    { ref: '#42', label: 'Language picker', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-api', slug: 'a42', step: 'needs-you', pr: null, archived: false }] },
+    { ref: '#50', label: 'MUST bug', projects: [], done: false, alsoIn: [], plans: [] },
+    { ref: '#51', label: 'MUST bug', projects: [], done: false, alsoIn: [], plans: [] },
+  ],
+  checkpoints: [
+    { id: '2026-12-01 14:00 #41', text: 'by 2026-12-01 14:00: #41', refs: ['#41'], reached: false, missed: true, reachedAt: null, missedAt: new Date(2026, 11, 1, 14, 1).toISOString() },
+    { id: 'deadline 2026-12-01 18:00', text: 'deadline 2026-12-01 18:00: all tickets', refs: ['#41', '#42', '#50', '#51'], reached: false, missed: false, reachedAt: null, missedAt: null },
+  ],
+  holds: ['Do not merge acme-web #41 before acme-api #41'], cut: 'If time runs out, #41 first', errors: [], done: false, others: [],
+  ...over,
+});
+const sprintPage = () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  const body = [
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';",
+    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    pick(/^function sprintBoxHtml\(list\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+  ].join('\n');
+  return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml };')((name) => '<span class="ppill">' + name + '</span>');
+};
+
+test('the page: sprintBoxHtml shows a sprint, its buttons by status, and escapes every value', () => {
+  const t = sprintPage();
+  const h = t.sprintBoxHtml([sprintItem()]);
+  assert.match(h, /<div class="ck-box ck-sprint"><h3>Sprints<\/h3>/);
+  assert.ok(h.includes('<b>lang-demo</b> <span class="chip ok">active</span>'));
+  assert.ok(h.includes('priority 1 · deadline 2026-12-01 18:00'));
+  const order = ['#41', '#42', '#50', '#51'].map((r) => h.indexOf('<b>' + r + '</b>'));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), 'the four tickets in order');
+  assert.ok(h.includes('<span class="chip ok">✓ done</span>'));
+  assert.ok(h.includes('data-sopen="acme-api/a42"'));
+  assert.ok(h.includes('<span class="chip bad">missed</span> by 2026-12-01 14:00: #41'));
+  assert.ok(h.includes('Do not merge acme-web #41 before acme-api #41') && h.includes('If time runs out, #41 first'));
+  assert.ok(h.includes('data-sprint-act="ended"') && h.includes('data-sprint-act="open"'));
+  assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  assert.ok(h.includes('no plan yet'));
+  const p = t.sprintBoxHtml([sprintItem({ status: 'proposed' })]);
+  assert.ok(p.includes('chip warn">proposed') && p.includes('data-sprint-act="active"'));
+  const e = t.sprintBoxHtml([sprintItem({ status: 'proposed', errors: ['checkpoint #99: <b>x</b>'] })]);
+  assert.ok(!e.includes('data-sprint-act="active"'), 'no Confirm with errors');
+  assert.ok(e.includes('<div class="bad">checkpoint #99: &lt;b&gt;x&lt;/b&gt;</div>'));
+  const bad = '<b>x</b>';
+  const x = t.sprintBoxHtml([sprintItem({ goal: bad, holds: [bad], tickets: [{ ...sprintItem().tickets[2], label: bad }] })]);
+  assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
+  assert.equal(t.sprintBoxHtml([]), '');
+  assert.equal(t.sprintBoxHtml([sprintItem({ status: 'ended' })]), '');
+  // a plan that names a missing sprint shows its warning with no active or proposed sprint
+  const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1' }] }]);
+  assert.ok(miss.includes('<h3>Sprints</h3>') && miss.includes('names a sprint that is not active') && miss.includes('data-sopen="acme-api/p1"'));
+  const also = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })]);
+  assert.ok(also.includes('<span class="chip warn">also in a</span>'));
+});
+
+test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has bindSprintBox');
+  const posts = [], alerts = [], asked = [];
+  let answer = { ok: true }, yes = true, paints = 0;
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', m[0] + '\nreturn { bindSprintBox };')(
+    async (url, data) => { posts.push([url, data]); return answer; },
+    (q) => { asked.push(q); return yes; },
+    (x) => alerts.push(x),
+    () => { paints++; },
+  );
+  const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo')];
+  const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : []) };
+  t.bindSprintBox(body, 'acme');
+  await buttons[0].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active' }]);
+  assert.equal(body._ck, null);
+  assert.equal(paints, 1);
+  yes = false;
+  await buttons[1].on();
+  assert.deepEqual(asked, ['End sprint lang-demo?']);
+  assert.equal(posts.length, 0, 'End without a yes posts nothing');
+  yes = true;
+  await buttons[1].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'ended' }]);
+  answer = { error: 'sprint changed, try again' };
+  await buttons[2].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
+  assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
+  assert.equal(paints, 3);
+});
+
+test('the page: checklistHtml puts a proposed sprint in Needs you now, shows the sprint chip and the Sprints box', () => {
+  const t = sprintPage();
+  const base = (over = {}) => ({ group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...over });
+  const h = t.checklistHtml(base({ sprints: [sprintItem({ status: 'proposed' })] }));
+  const you = h.indexOf('Needs you now');
+  assert.ok(you >= 0 && h.indexOf('Sprint <b>lang-demo</b> waits for your confirm') > you);
+  assert.ok(!h.includes('also in other sprints'));
+  const one = t.checklistHtml(base({ sprints: [sprintItem({ status: 'proposed', tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })] }));
+  assert.ok(one.includes('also in other sprints: 1 tickets'));
+  const row = { project: 'acme-api', slug: 's1', title: 'S1', step: 'planned', pr: null, waits: null, archived: false, sprint: 'lang-demo' };
+  const c = t.checklistHtml(base({ chain: { tickets: [], untracked: [row] } }));
+  assert.ok(c.includes('<span class="chip">sprint lang-demo</span>'));
+  assert.ok(!c.includes('<h3>Sprints</h3>'), 'no sprints field, no Sprints box');
 });
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {

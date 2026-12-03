@@ -1,0 +1,327 @@
+// Pure helpers of the sprints (server.mjs, section "sprints").
+// No imports and no side effects: the server gives the data in, the tests check the result.
+// Guide: docs/plans-dashboard.md, "Sprints".
+
+/** A good sprint name: 1 to 40 characters of `a-z 0-9 -`, starting with a letter or digit. It is also a file name. */
+export const SPRINT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const SPRINT_LINE_RE = /^\s*[-*]\s*\*\*Sprint\*\*:\s*(.+?)\s*$/;
+const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else)\*\*:\s*(.*?)\s*$/;
+const TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+const REF_RE = /^(?:([\w.-]+\/[\w.-]+))?#(\d{1,7})$/;
+const STATUSES = ['proposed', 'active', 'ended'];
+const MAX_TICKETS = 50, MAX_CHECKPOINTS = 20, MAX_HOLDS = 20;
+const TEXT_MAX = 1000, ITEM_MAX = 300;
+
+/** Tells if `s` is a good sprint name (SPRINT_NAME_RE). */
+export function safeSprintName(s) {
+  return typeof s === 'string' && SPRINT_NAME_RE.test(s);
+}
+
+/**
+ * Reads the `- **Sprint**: <name>` line of a plan header (the text before the first `## ` line, outside ``` fences).
+ * Only the first such line counts. Backticks are removed and the name is made lower case.
+ * Returns the name when it is a good sprint name, else null.
+ */
+export function parseSprintLine(content) {
+  let fence = false;
+  for (const line of String(content || '').split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    const m = line.match(SPRINT_LINE_RE);
+    if (!m) continue;
+    const name = m[1].replace(/`/g, '').trim().toLowerCase();
+    return safeSprintName(name) ? name : null;
+  }
+  return null;
+}
+
+/**
+ * Reads a time `YYYY-MM-DD HH:MM` as the local time of this computer. Returns the time in ms,
+ * or null when the text has another form or names a date or time that does not exist (for example `2026-02-30`).
+ */
+export function parseTime(s) {
+  const m = String(s == null ? '' : s).match(TIME_RE);
+  if (!m) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  const t = new Date(y, mo - 1, d, h, mi);
+  if (t.getFullYear() !== y || t.getMonth() !== mo - 1 || t.getDate() !== d || t.getHours() !== h || t.getMinutes() !== mi) return null;
+  return t.getTime();
+}
+
+/**
+ * Reads a ticket ref: `#<n>` or `owner/repo#<n>` (n has 1 to 7 digits).
+ * Returns `{ ref, repo, number }` (`ref` as written, `repo` null for a bare ref), or null.
+ */
+export function parseRef(s) {
+  const m = String(s == null ? '' : s).match(REF_RE);
+  return m ? { ref: m[0], repo: m[1] || null, number: +m[2] } : null;
+}
+
+/** Gives the compare form of a parsed ref: `owner/repo#n` in lower case, or `#n`. */
+const refKey = (r) => (r.repo ? r.repo.toLowerCase() : '') + '#' + r.number;
+
+/** Tells if the parsed ref `r` matches the chain ticket key `key` (D10): a full ref by equality, a bare one by its number. */
+const refMatches = (r, key) => (r.repo ? String(key).toLowerCase() === refKey(r) : String(key).endsWith('#' + r.number));
+
+/**
+ * Reads a sprint file (docs/plans-dashboard.md, "Sprints"). Returns
+ * `{ status, priority, deadline, deadlineText, everythingElse, goal, tickets: [{ ref, repo, number, label, projects }],
+ * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. The header lines come before the first `## ` line;
+ * lines inside ``` fences do not count anywhere. The deadline is one more checkpoint, last, with all tickets.
+ * `errors` holds one plain sentence per problem; a file with errors still gives all the parts it could read.
+ */
+export function parseSprint(text) {
+  const out = {
+    status: null, priority: null, deadline: null, deadlineText: null, everythingElse: 'waits',
+    goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [],
+  };
+  const head = {};
+  // no prototype: a heading such as `## constructor` must not find an inherited value
+  const sections = Object.create(null);
+  let section = null, fence = false;
+  for (const line of String(text || '').split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) { section = line.slice(3).trim().toLowerCase(); sections[section] = sections[section] || []; continue; }
+    if (section == null) {
+      const m = line.match(HEADER_RE);
+      if (m && !(m[1] in head)) head[m[1]] = m[2].replace(/`/g, '').trim();
+      continue;
+    }
+    sections[section].push(line);
+  }
+  const err = (s) => out.errors.push(s);
+  // header
+  const status = (head.Status || '').toLowerCase();
+  if (STATUSES.includes(status)) out.status = status;
+  else err('the Status line is missing or is not proposed, active or ended');
+  if (/^\d{1,2}$/.test(head.Priority || '') && +head.Priority >= 1 && +head.Priority <= 99) out.priority = +head.Priority;
+  else err('the Priority line is missing or is not a number from 1 to 99');
+  const dl = parseTime(head.Deadline);
+  if (dl != null) { out.deadline = dl; out.deadlineText = head.Deadline; }
+  else err('the Deadline line is missing or is not YYYY-MM-DD HH:MM');
+  if ('Everything else' in head) {
+    const ee = head['Everything else'].toLowerCase();
+    if (ee === 'waits' || ee === 'runs') out.everythingElse = ee;
+    else err('the Everything else line is not waits or runs');
+  }
+  const textOf = (k) => (sections[k] || []).map((l) => l.trim()).filter(Boolean).join(' ');
+  const bullets = (k) => (sections[k] || []).map((l) => l.match(/^\s*[-*]\s+(.*?)\s*$/)).filter(Boolean).map((m) => m[1]).filter(Boolean);
+  out.goal = textOf('goal');
+  out.cut = textOf('cut rule');
+  out.holds = bullets('holds');
+  if (out.holds.length > MAX_HOLDS) err('the sprint has more than ' + MAX_HOLDS + ' holds');
+  // a line of a list section that is not an item of that list is an error, never a dropped ticket or checkpoint
+  for (const [k, re, form] of [['tickets', /^\s*\d+\.\s+\S/, '<n>. <ref> <label>'], ['checkpoints', /^\s*[-*]\s+\S/, '- <time> <ref>, <ref>']]) {
+    for (const l of sections[k] || []) if (l.trim() && !re.test(l)) err('the ' + k + ' line "' + l.trim().slice(0, 80) + '" is not "' + form + '"');
+  }
+  // tickets
+  const items = (sections.tickets || []).map((l) => l.match(/^\s*\d+\.\s+(.*?)\s*$/)).filter(Boolean).map((m) => m[1]);
+  const seen = new Set();
+  items.forEach((item, i) => {
+    const words = item.split(/\s+/).filter(Boolean);
+    const r = parseRef(words[0]);
+    if (!r) { err('ticket ' + (i + 1) + ': ' + (words[0] || '(empty)') + ' is not #n or owner/repo#n'); return; }
+    const k = refKey(r);
+    if (seen.has(k)) { err('ticket ' + r.ref + ' is listed twice'); return; }
+    seen.add(k);
+    const rest = words.slice(1);
+    out.tickets.push({
+      ...r,
+      label: rest.filter((w) => !/^@\S+$/.test(w)).join(' '),
+      projects: rest.filter((w) => /^@\S+$/.test(w)).map((w) => w.slice(1)),
+    });
+  });
+  if (!items.length) err('the sprint has no ticket');
+  if (items.length > MAX_TICKETS) err('the sprint has more than ' + MAX_TICKETS + ' tickets');
+  // checkpoints
+  const cps = bullets('checkpoints');
+  if (cps.length > MAX_CHECKPOINTS) err('the sprint has more than ' + MAX_CHECKPOINTS + ' checkpoints');
+  for (const c of cps) {
+    const m = c.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})(?:\s+(.*))?$/);
+    const timeText = m ? m[1] : null;
+    const at = timeText ? parseTime(timeText) : null;
+    if (timeText && at == null) { err('checkpoint ' + c + ': the time is not a real YYYY-MM-DD HH:MM'); continue; }
+    const parts = String(m ? m[2] || '' : c).split(/[\s,]+/).filter(Boolean);
+    const refs = [];
+    let bad = false;
+    for (const p of parts) {
+      const r = parseRef(p);
+      if (!r) { err('checkpoint ' + c + ': ' + p + ' is not #n or owner/repo#n'); bad = true; break; }
+      if (!seen.has(refKey(r))) { err('checkpoint ' + c + ': ' + r.ref + ' is not a ticket of the sprint'); bad = true; break; }
+      refs.push(r.ref);
+    }
+    if (bad) continue;
+    if (!refs.length) { err('checkpoint ' + c + ': it names no ticket'); continue; }
+    if (at != null && dl != null && at > dl) { err('checkpoint ' + c + ': the time is after the deadline'); continue; }
+    out.checkpoints.push({
+      id: (timeText || 'any') + ' ' + refs.join(','),
+      at, text: (timeText ? 'by ' + timeText + ': ' : '') + refs.join(', '), refs,
+    });
+  }
+  if (dl != null && out.tickets.length) {
+    out.checkpoints.push({
+      id: 'deadline ' + out.deadlineText, at: dl,
+      text: 'deadline ' + out.deadlineText + ': all tickets', refs: out.tickets.map((t) => t.ref),
+    });
+  }
+  return out;
+}
+
+/** Tells if `v` is a text value that a sprint file can hold on one line: a string with no line end and no ``` fence, of at most `max` characters. */
+const lineOk = (v, max) => typeof v === 'string' && v.length <= max && !/[\r\n]/.test(v) && !v.includes('```');
+
+/**
+ * Builds the text of a new sprint file from the fields of `POST /api/sprint` (`name`, `goal`, `deadline`, `tickets`,
+ * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`), with the status `proposed`.
+ * Returns the text, or `{ error: 'bad <field>' }` for a field that is not a string (or a list of strings), is too long,
+ * has a line end or a ``` fence, or (goal and cut) starts with `#`.
+ */
+export function sprintText(f) {
+  f = f || {};
+  const text = (v, opt) => (v == null || v === '' ? opt : lineOk(v, TEXT_MAX) && !/^\s*#/.test(v));
+  const list = (v, opt) => (v == null ? opt : Array.isArray(v) && (opt || v.length > 0) && v.every((x) => lineOk(x, ITEM_MAX) && x.trim()));
+  if (!safeSprintName(f.name)) return { error: 'bad name' };
+  if (!text(f.goal, false)) return { error: 'bad goal' };
+  if (!lineOk(f.deadline, 16) || parseTime(f.deadline) == null) return { error: 'bad deadline' };
+  if (!list(f.tickets, false)) return { error: 'bad tickets' };
+  if (!list(f.checkpoints, true)) return { error: 'bad checkpoints' };
+  if (!list(f.holds, true)) return { error: 'bad holds' };
+  if (!text(f.cut, true)) return { error: 'bad cut' };
+  if (!Number.isInteger(f.priority) || f.priority < 1 || f.priority > 99) return { error: 'bad priority' };
+  const ee = f.everythingElse == null ? 'waits' : f.everythingElse;
+  if (ee !== 'waits' && ee !== 'runs') return { error: 'bad everythingElse' };
+  const t = (s) => s.trim();
+  return [
+    '# Sprint: ' + f.name, '',
+    '- **Status**: proposed',
+    '- **Priority**: ' + f.priority,
+    '- **Deadline**: ' + f.deadline,
+    '- **Everything else**: ' + ee, '',
+    '## Goal', '', t(f.goal), '',
+    '## Tickets', '', ...f.tickets.map((x, i) => (i + 1) + '. ' + t(x)), '',
+    '## Checkpoints', '', ...(f.checkpoints || []).map((x) => '- ' + t(x)), ...((f.checkpoints || []).length ? [''] : []),
+    '## Holds', '', ...(f.holds || []).map((x) => '- ' + t(x)), ...((f.holds || []).length ? [''] : []),
+    '## Cut rule', '', ...(f.cut ? [t(f.cut), ''] : []),
+  ].join('\n');
+}
+
+/**
+ * Gives `text` with the value of its first `- **Status**:` header line replaced by `status`; the rest stays byte for byte.
+ * Returns null when the header has no Status line.
+ */
+export function setSprintStatus(text, status) {
+  const lines = String(text).split('\n');
+  let fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    const m = line.match(/^(\s*[-*]\s*\*\*Status\*\*:\s*)(.*?)(\s*)$/);
+    if (m) { lines[i] = m[1] + status + m[3]; return lines.join('\n'); }
+  }
+  return null;
+}
+
+/**
+ * Gives the view of the sprint `name` (a parseSprint() result) for the checklist. `rows` are the planRows() rows of the
+ * group; only rows whose `sprint` is `name` count (D10). Each ticket gets `done` and `plans`; each checkpoint gets
+ * `reached`, `missed`, `reachedAt` and `missedAt` (from `saved`, the sprint's entry of sprint-state.json, or null).
+ * A checkpoint with a `reachedAt` is never `missed`: it was reached once.
+ * The sprint is `done` when its deadline checkpoint is reached.
+ */
+export function sprintView(name, sprint, rows, saved, now) {
+  const own = (rows || []).filter((r) => r.sprint === name);
+  const tickets = sprint.tickets.map((t) => {
+    const match = own.filter((r) => (r.keys || []).some((k) => refMatches(t, k)));
+    const done = match.length > 0 && match.every((r) => r.step === 'done')
+      && (t.projects || []).every((p) => match.some((r) => r.project === p));
+    return { ...t, done, plans: match.map(({ project, slug, step, pr, archived }) => ({ project, slug, step, pr, archived })) };
+  });
+  const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
+  const s = saved || {};
+  const checkpoints = sprint.checkpoints.map((c) => {
+    const reached = c.refs.every((ref) => doneOf.get(refKey(parseRef(ref))) === true);
+    const reachedAt = (s.reached || {})[c.id] || null;
+    return {
+      ...c, reached, missed: c.at != null && now > c.at && !reached && !reachedAt,
+      reachedAt, missedAt: (s.missed || {})[c.id] || null,
+    };
+  });
+  const last = checkpoints.find((c) => c.id.startsWith('deadline '));
+  return { ...sprint, name, tickets, checkpoints, done:last ? last.reached : tickets.length > 0 && tickets.every((t) => t.done) };
+}
+
+/**
+ * Compares the checkpoints of a sprintView() with `saved` (`{ reached: { <id>: at }, missed: { <id>: at } }`).
+ * A checkpoint that is reached and not in `saved.reached` gives a `sprint-checkpoint` event; one whose time passed,
+ * that is not reached and not in `saved.missed` or `saved.reached`, gives a `sprint-checkpoint-missed` event.
+ * Returns `{ state, events }`: `state` is `saved` plus the new ids (ISO time of `now`), `events` are
+ * `{ type, sprint, checkpoint, id }` with the sprint name of `view.name`.
+ */
+export function checkpointChanges(view, saved, now) {
+  const s = saved || {};
+  const state = { reached: { ...(s.reached || {}) }, missed: { ...(s.missed || {}) } };
+  const events = [];
+  const at = new Date(now).toISOString();
+  for (const c of view.checkpoints || []) {
+    if (c.reached && !state.reached[c.id]) {
+      state.reached[c.id] = at;
+      events.push({ type: 'sprint-checkpoint', sprint: view.name, checkpoint: c.text, id: c.id });
+    } else if (!c.reached && c.at != null && now > c.at && !state.missed[c.id] && !state.reached[c.id]) {
+      // a checkpoint reached once stays reached: a later plan for one of its tickets is no miss
+      state.missed[c.id] = at;
+      events.push({ type: 'sprint-checkpoint-missed', sprint: view.name, checkpoint: c.text, id: c.id });
+    }
+  }
+  return { state, events };
+}
+
+/**
+ * Gives the plans in the order of the run slots (D11): first the plans whose `sprint` names one of the active
+ * `sprints` (`[{ name, priority, tickets }]`), by sprint priority, sprint name, the position of the plan's first ticket in
+ * the sprint's tickets (a plan with no listed ticket after the others) and slug; then all other plans in their input order.
+ * `keysOf(plan)` gives the plan's chain ticket keys. Returns a new array; the input is not changed.
+ */
+export function slotOrder(plans, sprints, keysOf) {
+  const byName = new Map((sprints || []).map((s) => [s.name, s]));
+  const first = [], rest = [];
+  for (const p of plans || []) {
+    const s = p.sprint ? byName.get(p.sprint) : null;
+    if (!s) { rest.push(p); continue; }
+    const keys = keysOf(p) || [];
+    const i = (s.tickets || []).findIndex((t) => keys.some((k) => refMatches(t, k)));
+    first.push({ p, s, pos: i < 0 ? Infinity : i });
+  }
+  first.sort((a, b) => a.s.priority - b.s.priority || (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : 0)
+    || a.pos - b.pos || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  return [...first.map((x) => x.p), ...rest];
+}
+
+/**
+ * Gives the tickets of the sprint `name` that are also in another proposed or active sprint of `others`
+ * (`[{ name, status, tickets }]`; ended sprints and `name` itself do not count) (D18). Two refs are the same ticket
+ * when both are equal (lower case), or when one is a bare `#n` and the other a full ref with the same number: that pair
+ * is marked `may: true` (a bare ref can mean any repo of the group).
+ * Returns `[{ ref, sprints: [{ name, status, may? }] }]` in ticket order, only tickets with at least one other sprint.
+ */
+export function sprintOverlaps(name, tickets, others) {
+  const out = [];
+  for (const t of tickets || []) {
+    const hits = [];
+    for (const o of others || []) {
+      if (o.name === name || (o.status !== 'proposed' && o.status !== 'active')) continue;
+      let hit = null;
+      for (const u of o.tickets || []) {
+        if (refKey(t) === refKey(u)) { hit = 'same'; break; }
+        if ((!t.repo || !u.repo) && t.number === u.number) hit = 'may';
+      }
+      if (hit) hits.push(hit === 'may' ? { name: o.name, status: o.status, may: true } : { name: o.name, status: o.status });
+    }
+    if (hits.length) out.push({ ref: t.ref, sprints: hits });
+  }
+  return out;
+}
