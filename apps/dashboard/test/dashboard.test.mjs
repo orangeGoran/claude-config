@@ -4634,6 +4634,25 @@ test("the page: the chat's session tabs", () => {
   assert.match(src, /if \(tabsTitlesOnly\(T\.dataset\.html, tabsHtml\)\)/, 'chatState uses it');
 });
 
+test('the page: a PR link in a chat opens the local plan of that PR; another link stays a link', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
+  assert.ok(m, 'app.js has keyOfPrLink');
+  const plan = { key: 'acme/20260101-000000-demo', pr: { number: 331, url: 'https://github.com/example/acme-api/pull/331' } };
+  const wt = { key: 'acme/wt.fix', kind: 'wt', pr: { number: 40, url: 'https://github.com/example/acme-api/pull/40' } };
+  const other = { key: 'web/20260101-000000-x', pr: { number: 331, url: 'https://github.com/example/acme-web/pull/331' } };
+  const keyOf = new Function('plans', 'wts', m[0] + '\nreturn keyOfPrLink;')([other, plan], [wt]);
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/331'), plan.key, 'the plan of the PR, in its own repo');
+  assert.equal(keyOf('https://github.com/Example/Acme-Api/pull/331/files'), plan.key, 'case and /files do not matter');
+  assert.equal(keyOf('https://github.com/example/acme-api/issues/331'), plan.key, 'an issue link GitHub sends on to the PR');
+  assert.equal(keyOf('https://github.com/example/acme-web/pull/331'), other.key, 'the same number in another repo');
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/40'), wt.key, 'a worktree item when no plan has the PR');
+  assert.equal(keyOf('https://github.com/example/acme-api/pull/999'), null, 'no local plan: the link opens GitHub');
+  assert.equal(keyOf('https://example.test/pull/331'), null);
+  assert.equal(keyOf(null), null);
+  assert.match(src, /keyOfPrLink\(a\.getAttribute\('href'\)\)[\s\S]{0,120}openSession\(go\)/, 'the chat log click uses it');
+});
+
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const m = src.match(/^function revealInSide\(key\) \{[\s\S]*?\n\}$/m);

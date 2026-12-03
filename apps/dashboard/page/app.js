@@ -557,6 +557,15 @@ const matchesFields = (fields, q) => {
 };
 /** Gives { repo, number } of a GitHub PR link in q ("github.com/<owner>/<repo>/pull/<n>", with or without /files), or null. */
 const prLinkOf = (q) => { const m = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i.exec(String(q || '')); return m ? { repo: m[1].toLowerCase(), number: +m[2] } : null; };
+/** Gives the key of the plan (else the worktree item) whose PR the GitHub link href names
+ *  (".../<owner>/<repo>/pull/<n>" or ".../issues/<n>", which GitHub sends on to the PR), or null. */
+const keyOfPrLink = (href) => {
+  const m = /github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\/(\d+)/i.exec(String(href || ''));
+  if (!m) return null;
+  const repo = m[1].toLowerCase(), n = +m[2];
+  const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
+  return (plans.find(hit) || wts.find(hit) || {}).key || null;
+};
 // the short project tag ("gal-api") and the PR ("#213", its title) count too: they are what the row shows.
 // A pasted PR link finds the plan or worktree of exactly that PR.
 const matchesQ = (p, q) => {
@@ -1721,6 +1730,10 @@ function chatBind(p) {
   L.addEventListener('click', async (e) => {
     const j = e.target.closest && e.target.closest('.cjump');
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
+    // a link to the PR of a local plan opens that plan; Cmd or Ctrl-click still opens GitHub
+    const a = e.target.closest && e.target.closest('a[href]');
+    const go = a && !e.metaKey && !e.ctrlKey && !e.shiftKey && keyOfPrLink(a.getAttribute('href'));
+    if (go) { e.preventDefault(); keepTab(go); return openSession(go); }
     const b = e.target.closest && e.target.closest('.ccopy');
     if (!b) return;
     const it = b.dataset.copymsg != null ? c.items[+b.dataset.copymsg] : null;

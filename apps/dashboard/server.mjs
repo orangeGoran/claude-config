@@ -4912,6 +4912,9 @@ const chatIdle = (ch) => {
 // person picked it just now.
 const MODEL_RE = /^[A-Za-z0-9.[\]-]{1,60}$/;
 const chatModel = (m) => (MODEL_RE.test(m || '') ? m : 'default');
+// the mode and the model of a chat: the live chat's, else the ones its record saved last
+const savedModeModel = (ch, a) => ch ? { mode: ch.mode, model: ch.model }
+  : { mode: CHAT_MODES.includes(a.mode) ? a.mode : 'default', model: chatModel(a.model) };
 const applyModeModel = (ch, b, picked) => {
   if (CHAT_MODES.includes(b.mode) && (picked || b.mode !== ch.mode)) {
     ch.mode = b.mode;
@@ -4921,7 +4924,11 @@ const applyModeModel = (ch, b, picked) => {
   if (model !== ch.model) { ch.model = model; chatControl(ch, { subtype: 'set_model', model }).then(() => chatContextRefresh(ch)); }
   chatMetaSave(ch);
 };
+// the chat record keeps the mode and the model too: a chat that closed (idle, restart) starts
+// again in them when the conductor or the lead path opens it without the page (savedModeModel)
 const chatMetaSave = (ch) => {
+  const a = loadChat(ch.proj, ch.slug);
+  if (a.mode !== ch.mode || a.model !== ch.model) saveChat(ch.proj, ch.slug, { ...a, mode: ch.mode, model: ch.model });
   if (!ch.metaFile || !existsSync(ch.metaFile)) return;
   try {
     const m = JSON.parse(readFileSync(ch.metaFile, 'utf8'));
@@ -5028,6 +5035,7 @@ const chatOnLine = (ch, j) => {
   if (bgTrack(ch.bg, j)) chatEmitState(proj, slug);
   if (j.type === 'system' && j.subtype === 'init' && CHAT_MODES.includes(j.permissionMode) && j.permissionMode !== ch.mode) {
     ch.mode = j.permissionMode;
+    chatMetaSave(ch);
     chatEmitState(proj, slug);
   }
   // a message sent during a turn may be answered in that turn or in a turn of its own, so
@@ -5698,8 +5706,8 @@ const conductorDeliverOnce = async (group) => {
     moveLines(CONDUCTOR_IO, qf, sf, r.sent);
     text = r.text;
   }
-  // an open chat keeps the owner's mode and model (D3)
-  const mode = ch ? ch.mode : 'default', model = ch ? ch.model : 'default';
+  // an open chat keeps the owner's mode and model (D3); a closed one gets them back from its record
+  const { mode, model } = savedModeModel(ch, a);
   let r;
   try { r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen }); } catch (e) {
     // a throw after the send: the live chat carries the batch, and its result acks it
@@ -5865,7 +5873,7 @@ const leadSend = async (b) => {
     if (!r.ok) return { code: 200, body: r };
     ch = null;
   }
-  const r = await chatMessage(lp, LEAD_SLUG, { text, mode: ch ? ch.mode : 'default', model: ch ? ch.model : 'default' });
+  const r = await chatMessage(lp, LEAD_SLUG, { text, ...savedModeModel(ch, loadChat(lp, LEAD_SLUG)) });
   return { code: 200, body: r };
 };
 
