@@ -5521,11 +5521,14 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     let ckTab = 'open';
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
+    const boardBtn = { on: null, addEventListener(type, fn) { this.on = fn; } };
+    const prompts = [], answers = [];
+    const prompt = (m, d) => { prompts.push([m, d]); return answers.shift(); };
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain,
         querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : sel === '[data-cktab]' ? tabBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
-      ckEdit: { addEventListener() {} }, ckRounds: rounds,
+      ckEdit: { addEventListener() {} }, ckRounds: rounds, ckBoard: boardBtn,
     };
     const byId = (id) => els[id];
     const selectionIn = () => false;
@@ -5545,13 +5548,17 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     const matchMedia = window.matchMedia;
     const pageNow = 'dashboard';
     const posts = [];
-    const post = async (url, data) => { posts.push([url, data]); return {}; };
-    const alert = (m) => { throw new Error('alert: ' + m); };
+    // postAnswers: the next answers of post() (an Error is thrown); alerts throw unless catchAlerts is on
+    const postAnswers = [], alerts = [];
+    let catchAlerts = false;
+    const post = async (url, data) => { posts.push([url, data]); const a = postAnswers.shift(); if (a instanceof Error) throw a; return a || {}; };
+    const alert = (m) => { if (catchAlerts) return alerts.push(m); throw new Error('alert: ' + m); };
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: () => res({ ok: true, status: 200,
-      text: async () => JSON.stringify({ group: 'acme', conductor: { leads: [{ project: 'acme-api' }] } }) }) }));
+      text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: [{ project: 'acme-api' }] } }) }) }));
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, tabBtns, tabsSeen, saved };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, tabBtns, tabsSeen, saved, boardBtn, prompts, answers,
+      postAnswers, alerts, catchAlerts: (on) => { catchAlerts = on; } };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -5575,6 +5582,28 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  // the board button: a prompt with the current board; Cancel posts nothing, an answer is saved, an empty answer is null
+  const before = t.posts.length;
+  t.answers.push(null);
+  await t.boardBtn.on();
+  assert.deepEqual(t.prompts.at(-1), ['GitHub board of acme as owner/number (empty: none)', 'example/1']);
+  assert.equal(t.posts.length, before, 'Cancel changes nothing');
+  t.answers.push(' example/2 ');
+  await t.boardBtn.on();
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', board: 'example/2' }]);
+  t.answers.push('');
+  await t.boardBtn.on();
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', board: null }]);
+  // a refused save and a failed post each show one alert, and the checklist paints again
+  t.catchAlerts(true);
+  t.answers.push('a/b/1');
+  t.postAnswers.push({ error: 'bad board' });
+  await t.boardBtn.on();
+  t.answers.push('example/3');
+  t.postAnswers.push(new Error('offline'));
+  await t.boardBtn.on();
+  assert.deepEqual(t.alerts, ['⚠️ bad board', '⚠️ Cannot save the board: offline']);
+  t.catchAlerts(false);
   // a Tickets tab paints again with that tab and saves it for the next visit
   assert.equal(t.tabsSeen.at(-1), 'open');
   t.tabBtns[0].on();
@@ -5661,6 +5690,12 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(opts(t.checklistHtml(base(on))), ['ask', '1', '2', '3', '4']);
   assert.deepEqual(opts(t.checklistHtml(base({ ...on, rounds: { min: 2, max: 3 } }))), ['ask', '2', '3'], 'the range comes from the server');
+
+  // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
+  assert.ok(t.checklistHtml(base({ ...on, board: 'example/1' })).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard">Change</button></div>'));
+  assert.ok(t.checklistHtml(base({ ...on, board: null })).includes('<span class="dim">No board</span> <button class="mini" id="ckBoard">Set board</button>'));
+  const xb = t.checklistHtml(base({ ...on, board: '<b>x</b>' }));
+  assert.ok(xb.includes('Board: &lt;b&gt;x&lt;/b&gt;') && !xb.includes('<b>x</b>'), 'the board value is escaped');
 
   const g = t.checklistHtml(base({ ...on, go: [{ project: 'acme-api', slug: '20261201-090000-language-support', at: 'x', decisions: ['D1 <i>one</i>', 'D2 two', '**D3** uses `x.md`'], held: null }] }));
   assert.ok(g.includes('<strong>D3</strong> uses <code>x.md</code>') || g.includes('<b>D3</b> uses <code>x.md</code>'), 'a decision shows its Markdown: ' + g.slice(g.indexOf('D3') - 20, g.indexOf('D3') + 60));

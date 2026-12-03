@@ -215,7 +215,7 @@ test('the delegates are set, and closing the window hides it and keeps the app r
 test('the macOS 14 line compiles with an older SDK, and alert() and confirm() show a hidden window first', () => {
   assert.match(SWIFT, /#if compiler\(>=5\.9\)\s*if #available\(macOS 14\.0, \*\) \{[^}]*inactiveSchedulingPolicy[^}]*\}\s*#endif/);
   assert.match(SWIFT, /func showForPanel\(\) \{[\s\S]{0,120}if !window\.isVisible \{ window\.makeKeyAndOrderFront\(nil\) \}/);
-  for (const panel of ['runJavaScriptAlertPanelWithMessage', 'runJavaScriptConfirmPanelWithMessage']) {
+  for (const panel of ['runJavaScriptAlertPanelWithMessage', 'runJavaScriptConfirmPanelWithMessage', 'runJavaScriptTextInputPanelWithPrompt']) {
     const body = SWIFT.slice(SWIFT.indexOf(panel));
     assert.ok(body.indexOf('showForPanel()') >= 0 && body.indexOf('showForPanel()') < body.indexOf('beginSheetModal'), panel);
   }
@@ -241,6 +241,12 @@ test('confirm() answers true only for OK, the first of the two buttons', () => {
   const body = SWIFT.slice(SWIFT.indexOf('runJavaScriptConfirmPanelWithMessage'));
   assert.match(body, /a\.addButton\(withTitle: "OK"\)\s*a\.addButton\(withTitle: "Cancel"\)/);
   assert.match(body, /beginSheetModal\(for: window\) \{ r in completionHandler\(r == \.alertFirstButtonReturn\) \}/);
+});
+
+test('prompt() gives the field text only for OK, and null for Cancel (the Set board button of the Conductor box)', () => {
+  const body = SWIFT.slice(SWIFT.indexOf('runJavaScriptTextInputPanelWithPrompt'));
+  assert.match(body, /a\.accessoryView = field\s*a\.addButton\(withTitle: "OK"\)\s*a\.addButton\(withTitle: "Cancel"\)/);
+  assert.match(body, /completionHandler\(r == \.alertFirstButtonReturn \? field\.stringValue : nil\)/);
 });
 
 test('the waiting page: cancelled loads skip it, one timer, the failed plan link comes back, 502-504 show it', () => {

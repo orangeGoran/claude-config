@@ -888,7 +888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }.resume()
   }
 
-  // --- the page's alert() and confirm() as native panels
+  // --- the page's alert(), confirm() and prompt() as native panels
 
   /// Shows the hidden window before a panel: a sheet on a hidden window waits unseen, and the page's script waits with it.
   func showForPanel() {
@@ -913,6 +913,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     a.addButton(withTitle: "OK")
     a.addButton(withTitle: "Cancel")
     a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn) }
+  }
+
+  /// The page's prompt(): OK gives the text of the field, Cancel gives nil (null in the page).
+  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+               initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+    showForPanel()
+    let a = NSAlert()
+    a.messageText = prompt
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+    field.stringValue = defaultText ?? ""
+    a.accessoryView = field
+    a.addButton(withTitle: "OK")
+    a.addButton(withTitle: "Cancel")
+    a.window.initialFirstResponder = field
+    a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn ? field.stringValue : nil) }
   }
 }
 

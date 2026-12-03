@@ -7543,7 +7543,10 @@ function checklistHtml(d, ckChat) {
         '<details class="ck-set"><summary>Settings</summary>' +
         '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
           ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
-          '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label></details>' +
+          '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+        // the GitHub Projects board that dash board reads (plan 3c-2): plain text, as the owner can be a user or an organization
+        '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
+        ' <button class="mini" id="ckBoard">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>' +
         '<p class="hint ck-cond-narrow">Open the conductor on a wider screen.</p></div>';
     }
     h += sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null);
@@ -7681,6 +7684,18 @@ async function renderChecklist(byUser) {
       const r = await post('/api/conductor', { group: pick, maxRounds: rounds.value === 'ask' ? null : +rounds.value });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot save the validation rounds: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  });
+  const boardBtn = byId('ckBoard');
+  if (boardBtn) boardBtn.addEventListener('click', async () => {
+    const v = prompt('GitHub board of ' + pick + ' as owner/number (empty: none)', (d.conductor && d.conductor.board) || '');
+    // Cancel changes nothing; an empty answer removes the board
+    if (v === null) return;
+    try {
+      const r = await post('/api/conductor', { group: pick, board: v.trim() || null });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the board: ' + String((e && e.message) || e)); }
     body._ck = null;
     renderChecklist(true);
   });
