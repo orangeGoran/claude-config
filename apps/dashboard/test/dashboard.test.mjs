@@ -241,7 +241,7 @@ before(async () => {
   writeFileSync(path.join(ghDir, 'bin', 'fake-build'), FAKE_BUILD, { mode: 0o755 });
   // written before the server starts: it caches the PR list for a minute
   writeFileSync(path.join(ghDir, 'list.json'), JSON.stringify([
-    { number: 7, headRefName: 'auto/demo-plan', headRefOid: 'abc', isDraft: true, state: 'OPEN', title: 'Demo', url: 'https://github.com/o/r/pull/7' },
+    { number: 7, headRefName: 'auto/demo-plan', headRefOid: 'abc', isDraft: true, state: 'OPEN', title: 'Demo', url: 'https://github.com/o/r/pull/7', createdAt: '2026-11-20T10:00:00Z' },
     { number: 3, headRefName: 'auto/demo-plan', headRefOid: 'old', isDraft: false, state: 'CLOSED', title: 'Older', url: 'https://github.com/o/r/pull/3' },
     { number: 9, headRefName: 'feature/x', headRefOid: 'x', isDraft: false, state: 'OPEN', title: 'By hand', url: 'https://github.com/o/r/pull/9' },
   ]));  mkdirSync(path.join(home, '.claude'), { recursive: true });
@@ -2515,7 +2515,7 @@ test("shows the PR on the plan's auto/<slug> branch and acts on it through gh", 
   const deadline = Date.now() + 10000;
   let p;
   while (!(p = await onlyPlan()).pr && Date.now() < deadline) await sleep(200);
-  assert.deepEqual(p.pr, { number: 7, state: 'OPEN', isDraft: true, title: 'Demo', url: 'https://github.com/o/r/pull/7', head: 'abc', mergedAt: null });
+  assert.deepEqual(p.pr, { number: 7, state: 'OPEN', isDraft: true, title: 'Demo', url: 'https://github.com/o/r/pull/7', head: 'abc', mergedAt: null, createdAt: '2026-11-20T10:00:00Z' });
 
   const act = (b) => post('/api/pr-action', { project: 'demo', slug: 'demo-plan', number: 7, ...b });
   const calls = () => readFileSync(path.join(ghDir, 'calls.log'), 'utf8');
@@ -3565,7 +3565,8 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount };')();
+    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount, ' +
+    'INS_WINDOW_MS, insDur, insTop, insPhaseMinutes, insOutcomes, insLaunchToPr, insPrToMerge, insWaiting, insForecast, insScout };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -3874,6 +3875,149 @@ test('the page: insUsd, insMin and insMedian', async () => {
   assert.equal(m.insMedian([null]), null);
 });
 
+test('the page: insDur gives the duration text of the Speed panel', async () => {
+  const m = await insMath();
+  const min = 60e3, h = 60 * min;
+  assert.equal(m.insDur(null), '–');
+  assert.equal(m.insDur(30e3), '<1 min');
+  assert.equal(m.insDur(40e3), '<1 min');
+  assert.equal(m.insDur(21 * min), '21 min');
+  assert.equal(m.insDur(3 * h + 10 * min), '3 h 10 min');
+  assert.equal(m.insDur(59.6 * min), '1 h 0 min', 'the whole minutes are rounded before the hours split');
+  assert.equal(m.insDur(52 * h), '2 d 4 h');
+  assert.equal(m.insDur(47.9 * h), '2 d 0 h', 'the whole hours are rounded before the days split');
+});
+
+test('the page: insTop lists the most expensive runs with their most expensive phase', async () => {
+  const m = await insMath();
+  const rs = [insRun({ slug: 'one', cost: 1 }), insRun({ slug: 'none', cost: null }),
+    insRun({ slug: 'five', cost: 5, phases: { implement: { cost: 2 }, test: { cost: 3 }, unattributed: { cost: null } } }),
+    insRun({ slug: 'three', cost: 3, pr: { number: 7 } }),
+    ...Array.from({ length: 9 }, (_, i) => insRun({ slug: 'small' + i, cost: 0.5 }))];
+  const top = m.insTop(rs);
+  assert.equal(top.length, 8);
+  assert.deepEqual(top.slice(0, 3).map((t) => t.cost), [5, 3, 1]);
+  assert.ok(!top.some((t) => t.slug === 'none'), 'a run with no cost is left out');
+  assert.deepEqual(top[0].big, { name: 'test', cost: 3 });
+  assert.equal(top[1].big, null, 'a run with phases: {} has no most expensive phase');
+  assert.deepEqual(top[1].pr, { number: 7 });
+  assert.equal(m.insTop(rs, 2).length, 2);
+  // the null-cost run is left out by the cost filter, not only by the cut to 8
+  assert.deepEqual(m.insTop([insRun({ slug: 'none', cost: null }), insRun({ slug: 'one', cost: 1 })]).map((t) => t.slug), ['one']);
+});
+
+test('the page: insPhaseMinutes gives the median wall minutes per phase', async () => {
+  const m = await insMath();
+  const rs = [
+    insRun({ phases: { implement: { wall: 20 }, test: { wall: 5 }, unattributed: { cost: 1, wall: null } } }),
+    insRun({ phases: { implement: { wall: 10 } } }),
+    insRun({ phases: { implement: { wall: 0 } } }),
+  ];
+  assert.deepEqual(m.insPhaseMinutes(rs), [{ name: 'implement', median: 15, n: 2, max: 20 }, { name: 'test', median: 5, n: 1, max: 5 }]);
+  assert.deepEqual(m.insPhaseMinutes([]), []);
+});
+
+test('the page: insOutcomes counts each run in the first kind that matches', async () => {
+  const m = await insMath();
+  const pr = { number: 3 };
+  const rs = [insRun({ outcome: 'failed' }), insRun({ outcome: 'failed', pr }), insRun({ outcome: 'needs-you', pr }),
+    insRun({ outcome: 'needs-you' }), insRun({ outcome: 'running' }), insRun({ outcome: null })];
+  assert.deepEqual(m.insOutcomes(rs), [
+    { k: 'Failed', n: 2 }, { k: 'PR opened', n: 1 }, { k: 'Done, no PR', n: 1 }, { k: 'Ended without a result', n: 1 }, { k: 'No outcome', n: 1 },
+  ], 'a failed run with a PR counts as Failed');
+  assert.deepEqual(m.insOutcomes([insRun({ pr }), insRun({ pr })]), [{ k: 'PR opened', n: 2 }]);
+  assert.deepEqual(m.insOutcomes([]), []);
+});
+
+test('the page: insLaunchToPr takes the PR open time of the plan, not the end of the run', async () => {
+  const m = await insMath();
+  const run = (slug, o = {}) => insRun({ slug, launched: '2026-11-20T10:00:00Z', ended: '2026-11-20T11:30:00Z', pr: { number: 7 }, ...o });
+  const plan = (slug, pr) => ({ key: 'demo-api/' + slug, project: 'demo-api', slug, pr });
+  const rs = [run('good'), run('nopr', { pr: null }), run('nolaunch', { launched: null }), run('carried'), run('nocreated'), run('before'), run('noplan')];
+  const plans = [
+    plan('good', { number: 7, createdAt: '2026-11-20T10:49:00Z' }),
+    plan('nopr', { number: 7, createdAt: '2026-11-20T10:49:00Z' }),
+    plan('nolaunch', { number: 7, createdAt: '2026-11-20T10:49:00Z' }),
+    plan('carried', { number: 8, createdAt: '2026-11-20T10:49:00Z' }),
+    plan('nocreated', { number: 7, createdAt: null }),
+    plan('before', { number: 7, createdAt: '2026-11-20T09:59:00Z' }),
+  ];
+  assert.deepEqual(m.insLaunchToPr(rs, plans), { median: 49 * 60e3, n: 1 });
+  assert.deepEqual(m.insLaunchToPr([], plans), { median: null, n: 0 });
+});
+
+test('the page: insPrToMerge times the merged plan PRs by their merge date', async () => {
+  const m = await insMath();
+  const span = m.insSpan({ days: 30 }, INS_NOW);
+  const plan = (project, pr) => ({ key: project + '/x', project, slug: 'x', pr });
+  const plans = [
+    plan('demo-api', { number: 5, state: 'MERGED', createdAt: '2026-11-10T11:00:00Z', mergedAt: '2026-11-12T11:00:00Z' }),
+    plan('demo-web', { number: 6, state: 'OPEN', createdAt: '2026-11-10T11:00:00Z', mergedAt: null }),
+    plan('demo-web', { number: 7, state: 'MERGED', mergedAt: '2026-11-12T11:00:00Z' }),
+    plan('demo-web', { number: 8, state: 'MERGED', createdAt: daysAgo(42), mergedAt: daysAgo(40) }),
+    { key: 'demo-web/y', project: 'demo-web', slug: 'y', pr: null },
+  ];
+  assert.deepEqual(m.insPrToMerge(plans, { span, off: [] }), { median: 2 * 864e5, n: 1 });
+  assert.equal(m.insPrToMerge(plans, { span: null, off: [] }).n, 2);
+  // a merge time before the open time is a bad record: it is left out
+  const bad = plan('demo-api', { number: 10, state: 'MERGED', createdAt: '2026-11-15T11:00:00Z', mergedAt: '2026-11-14T11:00:00Z' });
+  assert.deepEqual(m.insPrToMerge([...plans, bad], { span, off: [] }), { median: 2 * 864e5, n: 1 });
+  assert.equal(m.insPrToMerge(plans, { span, off: ['demo-api'] }).n, 0);
+  const edge = (t) => [plan('demo-api', { number: 9, state: 'MERGED', createdAt: new Date(t - 3600e3).toISOString(), mergedAt: new Date(t).toISOString() })];
+  assert.equal(m.insPrToMerge(edge(span.from), { span, off: [] }).n, 0, 'a merge exactly at the start is out (the insPick rule)');
+  assert.equal(m.insPrToMerge(edge(span.to), { span, off: [] }).n, 1, 'a merge exactly at the end is in');
+});
+
+test('the page: insWaiting lists the open PRs of the active plans, oldest first', async () => {
+  const m = await insMath();
+  const plan = (slug, pr, o = {}) => ({ key: 'demo-api/' + slug, project: 'demo-api', slug, pr, ...o });
+  const plans = [
+    plan('archived', { number: 1, state: 'OPEN', createdAt: '2026-11-01T10:00:00Z' }, { archived: true }),
+    plan('nodate', { number: 2, state: 'OPEN', createdAt: null }),
+    plan('newer', { number: 3, state: 'OPEN', isDraft: false, createdAt: '2026-11-24T10:00:00Z' }),
+    plan('older', { number: 4, state: 'OPEN', isDraft: true, createdAt: '2026-11-20T10:00:00Z' }),
+    plan('merged', { number: 5, state: 'MERGED', createdAt: '2026-11-19T10:00:00Z' }),
+    plan('web', { number: 6, state: 'OPEN', createdAt: '2026-11-21T10:00:00Z' }, { key: 'demo-web/web', project: 'demo-web' }),
+  ];
+  const w = m.insWaiting(plans, [], INS_NOW);
+  assert.deepEqual(w.map((r) => r.slug), ['older', 'web', 'newer', 'nodate']);
+  assert.deepEqual(w[0], { key: 'demo-api/older', project: 'demo-api', slug: 'older', number: 4, isDraft: true, openMs: INS_NOW - Date.parse('2026-11-20T10:00:00Z') });
+  assert.equal(w[3].openMs, null);
+  assert.deepEqual(m.insWaiting(plans, ['demo-web'], INS_NOW).map((r) => r.slug), ['older', 'newer', 'nodate']);
+});
+
+test('the page: insForecast tells when the plan limit comes at the current pace', async () => {
+  const m = await insMath();
+  const now = INS_NOW, D = 864e5;
+  const w = (o) => ({ name: 'seven_day', pct: 62, resetsAt: now + 4 * D, at: now, ...o });
+  const start = now - 3 * D;
+  assert.deepEqual(m.insForecast(w({}), now), { pct: 62, state: 'before-reset', hitAt: start + (3 * D * 100) / 62, resetsAt: now + 4 * D });
+  assert.equal(m.insForecast(w({ pct: 30 }), now).state, 'lasts');
+  assert.equal(m.insForecast(w({ at: now - 2 * D }), now).state, 'came', 'a reading 2 days old: the limit time is past');
+  assert.equal(m.insForecast(w({ pct: 100 }), now).state, 'reached');
+  assert.equal(m.insForecast(w({ reset: true, pct: 0 }), now).state, 'reset');
+  assert.deepEqual(m.insForecast(w({ resetsAt: 0 }), now), { pct: 62, state: 'unknown', hitAt: null, resetsAt: null });
+  assert.equal(m.insForecast(w({ name: '30_minutes' }), now).state, 'unknown');
+  assert.equal(m.insForecast(w({ pct: 0 }), now).state, 'unknown');
+  assert.equal(m.insForecast(w({ at: start }), now).state, 'unknown', 'a reading at the window start has no pace');
+  assert.equal(m.insForecast({ name: 'five_hour', pct: 24, resetsAt: now + 3600e3 }, now).state, 'lasts', 'no `at`: the reading time is now');
+  assert.equal(m.INS_WINDOW_MS.five_hour, 5 * 3600e3);
+});
+
+test('the page: insScout sums the scout counts of each shown project over all checks', async () => {
+  const m = await insMath();
+  const stats = { 'ci-red': { proposed: 3, confirmed: 2, dismissed: 1, waiting: 0 }, flaky: { proposed: 1, confirmed: 0, dismissed: 0, waiting: 1 } };
+  const projects = [
+    { name: 'demo-api', learn: { stats } },
+    { name: 'demo-web', learn: null },
+    { name: 'scout-only', learn: { stats } },
+    { name: 'quiet-demo', learn: { stats: { x: { proposed: 0, confirmed: 0, dismissed: 0, waiting: 0 } } } },
+  ];
+  const names = ['demo-api', 'demo-web', 'quiet-demo'];
+  assert.deepEqual(m.insScout(projects, names, []), [{ name: 'demo-api', proposed: 4, confirmed: 2, dismissed: 1, waiting: 1 }]);
+  assert.deepEqual(m.insScout(projects, names, ['demo-api']), []);
+});
+
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
   const page = await (await get('/')).text();
   const server = readFileSync(SCRIPT, 'utf8');
@@ -3938,15 +4082,20 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   // the checklist paints in the big right area of the Dashboard, which Insights hides
   assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  renderEmptyDetail\(true\);/);
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
-  assert.match(page, /if \(pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn\) renderInsights\(\); \}/);
-  assert.match(render, /projLook\(''\); insLookDrawn = projLookKey;/);
+  assert.match(page, /if \(pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
+  assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
   const tour = fn('startTour');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
   assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing block comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
   assert.match(page, /body\.insightsview #note, body\.insightsview #notefab \{ display:none; \}/, 'Stats hides the sticky note');
   assert.match(page, /try \{ insF = insFilter\(localStorage\.getItem\('dash-insights'\)\); \} catch \{\}/);
-  assert.match(page, /insF\.off = insToggle\(insF\.off, insNames\(\), c\.dataset\.proj\);/, 'a chip click uses the chip rules');
+  assert.match(page, /insF\.off = \[\.\.\.insOffOutside\(names\), \.\.\.insToggle\(insF\.off, names, c\.dataset\.proj\)\];/, 'a chip click uses the chip rules on the chips that show');
+  assert.match(page, /insF\.off = \[\.\.\.insOffOutside\(names\), \.\.\.\(insGroupOn\(/, 'a group click keeps the hidden chips outside the pick');
+  // a chip click inside a pick keeps the chips that the pick hides (and that still exist) hidden
+  const outside = new Function('insF', 'insNames', 'return ' + /const insOffOutside = (\(names\) => \{[^\n]*\});/.exec(page)[1])(
+    { off: ['demo-api', 'demo-web', 'gone'] }, () => ['demo-api', 'demo-web', 'demo-ops']);
+  assert.deepEqual(outside(['demo-api', 'demo-ops']), ['demo-web']);
   assert.match(render, /const off = insOff\(insF\.off, names\);/);
   // the address: `/` becomes /insights or /dashboard + its query, so a reload and Back keep the page
   assert.match(readUrl, /if \(location\.pathname !== '\/insights'\) history\.replaceState\(null, '', '\/insights'\);/);
@@ -3962,6 +4111,112 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(sw2, /byId\('home'\)\.classList\.add\('anim'\);\n  pageNow === 'insights' \? showDashboard\(\) : showInsights\(\);/);
   assert.match(page, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
   assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
+});
+
+test('the page: the Waiting for you, Scout and Quota panels draw their rows and their empty texts', async () => {
+  const page = await (await get('/')).text();
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n') + '\n}\n';
+  const p = new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
+    "const esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);" +
+    "const escA = (x) => esc(x).replace(/\"/g, '&quot;');" +
+    "const insEmpty = '<p class=\"dim insnone\">No runs in this period.</p>';" +
+    "const USAGE_LONG = { five_hour: '5-hour', seven_day: 'Weekly' };" +
+    "const usageWhen = (ms) => 'T' + ms; const ago = () => '1m ago'; let insScoutData = null;" +
+    fn('insWaitPanel') + fn('insScoutPanel') + fn('insQuotaPanel') +
+    'return { insWaitPanel, insScoutPanel, insQuotaPanel, setScout: (v) => { insScoutData = v; } };')();
+  const look = () => '--ph:205';
+  // Waiting for you: at most 10 rows, then "+N more"; each row opens its plan
+  const rows = Array.from({ length: 12 }, (_, i) => ({ key: 'demo-api/p' + i, project: 'demo-api', slug: 'p' + i, number: i + 1, isDraft: i === 0, openMs: 2 * 3600e3 }));
+  const w = p.insWaitPanel(rows, look);
+  assert.equal(w.split('data-open="').length - 1, 10, 'at most 10 rows');
+  assert.match(w, /\+2 more/);
+  assert.match(w, /data-open="demo-api\/p0" tabindex="0"/);
+  assert.match(w, /#1 · draft/);
+  assert.match(w, /2 h 0 min/);
+  assert.doesNotMatch(p.insWaitPanel(rows.slice(0, 3), look), /more/);
+  assert.match(p.insWaitPanel([], look), /No open PRs\./);
+  // Scout: the three empty texts, then the table
+  const srow = [{ name: 'demo-api', proposed: 4, confirmed: 2, dismissed: 1, waiting: 1 }];
+  assert.match(p.insScoutPanel(srow, [{ name: 'demo-api' }], look), /No scout data\./, 'no good answer yet');
+  p.setScout({ projects: [] });
+  assert.match(p.insScoutPanel([], [], look), /The scout is not set up for any project\./);
+  assert.match(p.insScoutPanel([], [{ name: 'scout-only' }], look), /No scout proposals for the shown projects\./);
+  assert.match(p.insScoutPanel(srow, [{ name: 'demo-api' }], look), /demo-api<\/td><td>4<\/td><td>2<\/td><td>1<\/td><td>1<\/td>/);
+  // Quota: the texts of each forecast state, the reset part only with a reset time, the failed-reading note
+  const now = 1e12, D = 864e5;
+  assert.match(p.insQuotaPanel(null, false, now), /loading…/);
+  assert.match(p.insQuotaPanel(null, true, now), /Cannot read the plan usage\./);
+  const u = { claude: { windows: [
+    { name: 'seven_day', pct: 62, resetsAt: now + 4 * D, at: now },
+    { name: 'five_hour', pct: 24, resetsAt: now + 3 * 3600e3, at: now },
+  ] }, codex: { windows: [{ name: 'seven_day', pct: 30, resetsAt: 0, at: now }], plan: 'plus' } };
+  const q = p.insQuotaPanel(u, false, now);
+  assert.ok(q.indexOf('5-hour') < q.indexOf('Weekly'), 'the 5-hour window first');
+  assert.match(q, new RegExp('62% used\\. At this pace, the limit comes T' + (now - 3 * D + (3 * D * 100) / 62) + '\\. It resets T' + (now + 4 * D) + '\\. · read 1m ago'));
+  assert.match(q, new RegExp('24% used\\. At this pace, it lasts to the reset \\(T' + (now + 3 * 3600e3) + '\\)\\.'));
+  assert.match(q, /30% used\. · read 1m ago/, 'no reset time: no reset part');
+  assert.doesNotMatch(q, /The last reading failed/);
+  assert.match(p.insQuotaPanel(u, true, now), /The last reading failed; these are the numbers read before\./);
+  assert.match(p.insQuotaPanel({ claude: { windows: [] }, codex: { windows: [] } }, false, now), /No reading yet: sign in to Claude Code/);
+  assert.match(p.insQuotaPanel({ claude: { windows: [{ name: 'five_hour', pct: 100, resetsAt: now + 3600e3, at: now }] }, codex: {} }, false, now), /The limit is reached\./);
+});
+
+test('the page: the six plan 3 panels of Insights, the project picker on Insights and the PR open time', async () => {
+  const page = await (await get('/')).text();
+  const server = readFileSync(SCRIPT, 'utf8');
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  const render = fn('renderInsights');
+  // the six panels, in this order after the Plans pipeline
+  const titles = ['Plans pipeline', 'Most expensive runs', 'Run outcomes', 'Speed', 'Quota and forecast', 'Waiting for you', 'Scout'];
+  const at = titles.map((t) => render.indexOf("'" + t + "'"));
+  assert.ok(at.every((i) => i > 0), 'every panel is drawn: ' + at.join(', '));
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'in order');
+  // the plan usage: the last good answer stays, a non-OK answer is a failure, Insights draws again
+  const peek = pageBlock(page, 'const usagePeek = async () => {', '\n};\n');
+  assert.match(page, /let usageNow = null, usageErr = false/);
+  assert.match(peek, /if \(!res\.ok\) throw/);
+  assert.match(peek, /usageErr = true;/);
+  assert.match(peek, /usageErr = false; usageNow = u;/);
+  assert.match(peek, /if \(changed && pageNow === 'insights' && insData\) renderInsights\(\);/);
+  assert.match(render, /insQuotaPanel\(usageNow, usageErr, now\)/);
+  // the scout counts come with every Insights load
+  assert.match(pageBlock(page, 'async function loadInsights(', '\n}\n'), /loadInsScout\(n\);/);
+  const scout = pageBlock(page, 'async function loadInsScout(', '\n}\n');
+  assert.match(scout, /fetch\('\/api\/scout'\)/);
+  assert.match(scout, /if \(!res\.ok \|\| !data \|\| !Array\.isArray\(data\.projects\)\) return;/, 'a non-OK answer keeps the last good counts');
+  assert.match(scout, /if \(n !== insReq\) return;\n    insScoutData = data;/);
+  // the header project picker: the chips are the names of the pick, and every sum leaves out the names outside it
+  assert.match(page, /const insChipNames = \(\) => insNames\(\)\.filter\(\(n\) => scopeHas\(projScope, n, state\)\);/);
+  assert.match(render, /const all = insNames\(\), names = insChipNames\(\);/);
+  assert.match(render, /insHidden = \[\.\.\.off, \.\.\.all\.filter\(\(n\) => !names\.includes\(n\)\)\];/);
+  assert.match(render, /insPick\(runs, \{ span, off: insHidden \}\)/);
+  assert.match(render, /look = \(n\) => insLook\(n, all\)/);
+  assert.match(render, /insFunnel\(insData\.projects \|\| \[\], runs, insHidden\)/);
+  // the PR panels show only the projects that have a chip: a project that /api/state has before the next /api/insights answer is left out
+  assert.match(render, /const pickPlans = plans\.filter\(\(p\) => names\.includes\(p\.project\)\);/);
+  assert.match(render, /insPrToMerge\(pickPlans, \{ span, off: insHidden \}\)/);
+  assert.match(render, /insWaiting\(pickPlans, insHidden, now\)/);
+  const click = pageBlock(page, "byId('insights').addEventListener('click'", '\n});');
+  assert.equal(click.split('insChipNames()').length - 1, 2, 'both chip branches use the chips that show');
+  assert.doesNotMatch(click, /insNames\(\)/);
+  assert.match(fn('scopeSet'), /if \(pageNow === 'insights' && insData\) renderInsights\(\);/);
+  // a PR that opens or merges, or a new pick, draws Insights again
+  const key = pageBlock(page, 'const insPrKey = () =>', ';\n');
+  for (const k of ['projScope', 'archived', 'isDraft', 'createdAt', 'mergedAt']) assert.match(key, new RegExp(k), 'insPrKey holds ' + k);
+  // a project that joins or leaves the picked group changes the chips, so the group of each project is in the key too
+  assert.match(key, /state\.map\(\(s\) => s\.name \+ ':' \+ \(s\.group \|\| ''\)\)/);
+  assert.match(render, /fa\.dataset\.open != null \? '\[data-open="' \+ CSS\.escape\(fa\.dataset\.open\) \+ '"\]'/);
+  // a Waiting for you row opens its plan, by a click and by Enter
+  assert.match(click, /const w = e\.target\.closest\('\[data-open\]'\);\n  if \(w && find\(w\.dataset\.open\)\) return openSession\(w\.dataset\.open\);/);
+  const keys = pageBlock(page, "byId('insights').addEventListener('keydown'", '\n});');
+  assert.match(keys, /e\.key !== 'Enter' && e\.key !== ' '/);   // Enter or Space, as on a Board card
+  assert.match(keys, /closest\('\[data-open\]'\)/);
+  assert.match(keys, /openSession\(w\.dataset\.open\)/);
+  assert.match(fn('insWaitPanel'), /<tr class="inswait" data-open="' \+ escA\(r\.key\) \+ '" tabindex="0"/);
+  // the server: the plan PR has the time it opened; PR_JQ reads it once, the watcher adds only the change time
+  assert.match(pageBlock(server, 'const PR_JQ', 'const listPrs'), /createdAt: \.created_at/);
+  assert.match(pageBlock(server, 'const refreshPrList', 'const prsFor'), /createdAt: p\.createdAt \|\| null \};/);
+  assert.doesNotMatch(/^const WATCH_PR_JQ = .*$/m.exec(server)[0], /createdAt/);
 });
 
 test('two state builds that overlap: an archived plan that names its branch still hides its worktree', async () => {
