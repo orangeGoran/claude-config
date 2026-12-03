@@ -18,14 +18,25 @@ export const MESSAGE_MAX = 18000;
 export const FAILS_TO_PAUSE = 3;
 /** The text of the notes turn before a fresh session. */
 export const SAVE_NOTES_TEXT = 'Your session ends after this turn. Save the open points, the state of each ticket and your next steps with dash note, one note per point. Do nothing else.';
+/** The slug of a project's lead chat. The chat routes take `lead` (the project name) and this slug. */
+export const LEAD_SLUG = 'lead';
+/** The one condition of a plan that the conductor started with dash launch (the watcher starts it as a met plan). */
+export const GO_CONDITION = 'conductor go';
+/** The lowest number of validation rounds that a group can set. */
+export const ROUNDS_MIN = 1;
+/** The highest number of validation rounds that a group can set. */
+export const ROUNDS_MAX = 4;
 
 const VALUE_MAX = 200;
 const PROJECTS_SHOWN = 20;
+const BULLET_MAX = 300;
+const BULLETS_MAX = 50;
 
 /**
- * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen }`.
+ * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds }`.
  * `on` is true only for `true`. `freshAtTokens` is `raw.freshAtTokens` when it is an integer from FRESH_AT_MIN to
  * FRESH_AT_MAX, else FRESH_AT_DEFAULT. `gen` is `raw.gen` when it is a whole number of 0 or more, else 0.
+ * `maxRounds` is `raw.maxRounds` when it is an integer from ROUNDS_MIN to ROUNDS_MAX, else null (ask the owner).
  */
 export function conductorSettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
@@ -34,7 +45,13 @@ export function conductorSettings(raw) {
     on: r.on === true,
     freshAtTokens: Number.isInteger(f) && f >= FRESH_AT_MIN && f <= FRESH_AT_MAX ? f : FRESH_AT_DEFAULT,
     gen: Number.isInteger(r.gen) && r.gen >= 0 ? r.gen : 0,
+    maxRounds: validRounds(r.maxRounds) ? r.maxRounds : null,
   };
+}
+
+/** Tells if `n` is a number of validation rounds that a group can set: an integer from ROUNDS_MIN to ROUNDS_MAX. */
+export function validRounds(n) {
+  return Number.isInteger(n) && n >= ROUNDS_MIN && n <= ROUNDS_MAX;
 }
 
 /**
@@ -47,8 +64,8 @@ export function needsFresh(used, limit, base) {
 
 // one value of an event line: at most VALUE_MAX characters, with no line ends
 const val = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, VALUE_MAX);
-// the local time HH:MM of an ISO time, or '--:--' when it is not a time
-const hhmm = (at) => {
+/** Gives the local time HH:MM of the ISO time `at`, or '--:--' when it is not a time. */
+export const hhmm = (at) => {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return '--:--';
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
@@ -72,7 +89,18 @@ export function eventLine(e) {
     case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met'; break;
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
-    case 'auto-launch': t = p + ' plan ' + val(x.slug) + ' started by itself (' + val(x.mode) + ')'; break;
+    case 'auto-launch':
+      t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')';
+      break;
+    case 'lead-reply': {
+      // the tickets that the lead created come before the reply text, so a long reply never hides them
+      const made = (Array.isArray(x.tickets) ? x.tickets : []).slice(0, TICKETS_MAX)
+        .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
+      t = p + (x.ok ? ' lead chat done' : ' lead chat failed (' + val(x.subtype) + ')')
+        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '') + ': ' + val(x.text);
+      break;
+    }
+    case 'lead-asks': t = p + ' lead chat asks you: ' + val(x.tool); break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + ': ' + val(x.reason); break;
@@ -115,23 +143,128 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
 /**
  * Gives the intro of a new conductor session: who it is (the conductor of `group`), the group's `projects`
  * (at most 20 names, then "and <n> more"), the `dash` commands (`dashCmd` is the full command, with `--port`),
- * what it may do (read and advise, write only with dash note) and that a repeated event line is not a new event.
+ * what it may do (act only with the dash commands, never push, merge or change a repo itself), the validation rounds
+ * rule, and that a repeated event line is not a new event.
  */
 export function introText({ group, projects, dashCmd }) {
   const names = (Array.isArray(projects) ? projects : []).map(String);
   const shown = names.slice(0, PROJECTS_SHOWN).join(', ') + (names.length > PROJECTS_SHOWN ? ' and ' + (names.length - PROJECTS_SHOWN) + ' more' : '');
   return [
     'You are the conductor of the project group ' + group + '. Its projects: ' + shown + '.',
-    'The dashboard sends you the events of these projects (merged PRs, run outcomes, plans that started). You read and advise the owner.',
+    'The dashboard sends you the events of these projects (merged PRs, run outcomes, plans that started, lead chat replies). You give work to the lead chats, start plans and ask the owner.',
     'Run each dash command as: ' + dashCmd + ' <command>',
+    'Run one dash command per call, written out in full: no shell variables, pipes or &&.',
     'The commands:',
-    '- ledger ' + group + ' — the checklist: tickets, plans, PRs, and ledger.md. Run it first.',
+    '- ledger ' + group + ' — the checklist: tickets, plans, PRs, ledger.md, the validation rounds, the lead chats. Run it first.',
     '- events ' + group + ' [--limit n] — the last events of the group.',
     '- plan <project> <slug> — the text of one plan.',
     '- note ' + group + ' "<text>" — adds one line under ## Notes of ledger.md.',
-    'You write only with dash note. You do not launch, push or merge, and you do not change a repo.',
+    '- send <project> [--new] "<text>" — work for the lead chat of a project. Quote the text. One request at a time: wait for its lead-reply event. --new starts a new lead session; use it for each new ticket. To plan, write: Run /skill-1-plan for: <request> --max-rounds <n>. A question that the lead may not decide comes back under ## Questions for the owner: put it in your owner message, and send the answer back to the lead.',
+    '- lead <project> — the lead chat state and its full last reply. Run it after each lead-reply event: the event line holds only the start of the reply.',
+    '- launch <project> <slug> — the watcher starts a pushed and validated plan at its next check. Put the decisions that it prints into your owner message.',
+    '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the plans to push with their validation status and git add lines, and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
+    '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',
+    'You act only with these dash commands. You never push, merge or change a repo yourself. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
+    'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
+    'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',
     'An event line that you saw before is not a new event: a delivery can repeat lines.',
   ].join('\n');
+}
+
+/**
+ * Gives the intro of a new lead chat session (D9): it is the lead chat of `project` in group `group`; the conductor
+ * sends it work; a request that names a skill runs with the Skill tool (with `--max-rounds <n>` in its arguments);
+ * how it handles questions (safe ones under `## Decisions taken for the owner`, unsafe ones under
+ * `## Questions for the owner`); it never commits, pushes, merges or launches, and writes only below `.plans/`; it creates
+ * a ticket (`gh issue create`) for work in another repo of the group, `repos` (`[{ project, repo }]`); each turn ends
+ * with a short report, with a `Tickets created:` line when it created tickets.
+ */
+export function leadIntroText({ project, group, repos = [] }) {
+  const list = (Array.isArray(repos) ? repos : []).filter((r) => r && r.repo).map((r) => r.repo + ' (' + r.project + ')');
+  return [
+    'You are the lead chat of the project ' + project + ' in the project group ' + group + '. The conductor of the group sends you work.',
+    'When a request names a skill (for example /skill-1-plan …), run that skill with the Skill tool, and give it the rest of the request as its arguments, --max-rounds <n> included.',
+    'The owner\'s standing answer replaces the question queue of the skills: never wait in this chat for an answer.',
+    '- A safe engineering question: take your recommended option, and add a bullet under ## Decisions taken for the owner of the plan (the choice and a one-line reason).',
+    '- A question that you may not decide (data loss, security or access, a breaking contract, production impact, or a fact that only the owner or the PO has): add a bullet under ## Questions for the owner of the plan (the question, the options, your recommendation), and name it in your report.',
+    'When the conductor sends you an answer, move it to ## Decisions taken for the owner and remove its question bullet. Write ## Questions for the owner only when it has a question.',
+    'You never commit, push, merge or launch. You write only plan files below .plans/: a hook refuses every other file edit, so you never change code yourself.',
+    list.length
+      ? 'When work belongs to another repo of the group, or is outside the request, create a ticket for it with one command: gh issue create --repo <owner/repo> --title "<title>" --body "<one paragraph>". The repos of the group: ' + list.join(', ') + '. The conductor then gives each ticket to the lead chat of its repo, which plans it.'
+      : 'This group has no GitHub repo, so you cannot create tickets: name such work in your report.',
+    'End each turn with a short report: the plan file, the validation status that /skill-auto-validate-plan gave, the decisions taken, and the questions for the owner (or none). When you created tickets, the report has one line: ' + TICKETS_LINE + ' <owner/repo#n>, <owner/repo#n>.',
+  ].join('\n');
+}
+
+/** The start of the report line of a lead chat that names the tickets it created (see createdTickets). */
+export const TICKETS_LINE = 'Tickets created:';
+/** The most tickets that one lead reply gives to the conductor. */
+export const TICKETS_MAX = 10;
+const TICKET_REF_RE = /\b([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#(\d{1,7})\b/g;
+
+/**
+ * Gives the tickets that the lead reply `text` names on its last `Tickets created:` line (any case, also as a list
+ * item or in bold): each `owner/repo#n` once, owner and repo in lower case, at most TICKETS_MAX. Example:
+ * `Tickets created: example/acme-web#12, example/acme-api#7` → ['example/acme-web#12', 'example/acme-api#7'].
+ */
+export function createdTickets(text) {
+  const lines = String(text || '').split('\n').filter((l) => /^[\s*_>+-]*tickets created\b/i.test(l.replace(/\*\*/g, '')));
+  if (!lines.length) return [];
+  const refs = [];
+  for (const m of lines.at(-1).matchAll(TICKET_REF_RE)) {
+    const ref = m[1].toLowerCase() + '#' + m[2];
+    if (!refs.includes(ref)) refs.push(ref);
+  }
+  return refs.slice(0, TICKETS_MAX);
+}
+
+// a top-level list item at column 0: `- `, `* `, `+ ` or `1. ` / `1) `; group 1 is its marker with the space
+const BULLET_RE = /^([-*+] |\d{1,9}[.)] )/;
+
+// the top-level bullets of the first `## <title>` section of `text`, outside ``` fences (see ownerDecisions); the
+// title matches in any case and with a colon at its end, so `## Questions for the Owner:` still holds the plan
+const sectionBullets = (text, title) => {
+  const lines = String(text || '').split('\n');
+  const hs = headings(lines);
+  const want = '## ' + title.toLowerCase();
+  const at = hs.findIndex((i) => lines[i].trim().replace(/\s*:$/, '').replace(/\s+/g, ' ').toLowerCase() === want);
+  if (at < 0) return [];
+  const end = at + 1 < hs.length ? hs[at + 1] : lines.length;
+  const out = [];
+  let cur = null, fence = false;
+  for (let i = hs[at] + 1; i < end; i++) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) { fence = !fence; if (cur != null) cur += ' ' + l.trim(); continue; }
+    const m = fence ? null : BULLET_RE.exec(l);
+    if (m) { if (cur != null) out.push(cur); cur = l.slice(m[1].length).trim(); continue; }
+    if (cur == null) continue;
+    if (!fence && !l.trim()) { out.push(cur); cur = null; continue; }
+    if (fence || /^\s/.test(l)) cur += ' ' + l.trim();
+    else { out.push(cur); cur = null; }
+  }
+  if (cur != null) out.push(cur);
+  return out.slice(0, BULLETS_MAX).map((b) => b.replace(/\s+/g, ' ').trim().slice(0, BULLET_MAX));
+};
+
+/**
+ * Gives the top-level bullets of the first `## Decisions taken for the owner` section of the plan text `text`
+ * (outside ``` fences, up to the next `## ` heading). A bullet is a line that starts with `- `, `* `, `+ ` or a number
+ * and `. ` or `) ` at column 0, so a question in any list style holds the plan; its indented next lines join it with a
+ * space. Each text has no marker, is cut to 300 characters; at most 50. No section → [].
+ */
+export function ownerDecisions(text) {
+  return sectionBullets(text, 'Decisions taken for the owner');
+}
+
+// a bullet that says there is no question: `None`, `none.`, `N/A`, `-`
+const NO_QUESTION_RE = /^(none|n\/a|-+)\.?$/i;
+
+/**
+ * Gives the bullets of the first `## Questions for the owner` section of the plan text `text`, as ownerDecisions().
+ * A bullet that only says there is no question (`- None`, `- N/A`) is not a question.
+ */
+export function ownerQuestions(text) {
+  return sectionBullets(text, 'Questions for the owner').filter((b) => !NO_QUESTION_RE.test(b));
 }
 
 /** Gives the JSON values of the lines of file `f`, read with `io.read` (`''` for a missing file). Bad lines are skipped. */

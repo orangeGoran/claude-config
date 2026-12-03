@@ -493,7 +493,8 @@ function visiblePlans() {
 function archivedMatches() {
   const q = byId('q').value.toLowerCase();
   // an upgrade chat whose PR is merged or closed is archived too
-  return [...plans, ...ups, ...pcs].filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key) && scopeHas(projScope, p.project, state))
+  // archived project chats are only in the 💬 list: the sidebar holds plans and worktrees
+  return [...plans, ...ups].filter((p) => p.archived && (q ? matchesQ(p, q) : selected === p.key) && scopeHas(projScope, p.project, state))
     .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
 }
 // Project look: every project gets a color and a short tag, so cards from different projects
@@ -683,32 +684,6 @@ const wtSectionHtml = (proj, list) => {
     (working ? '<span class="chip live">● ' + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map(wtItemHtml).join(''));
 };
-// ---- chats section: the project chats of the ⌘N sheet (a chat in the repo root with no plan file) ----
-/** Gives the project chats of the pick that match the sidebar search. */
-function visibleChats() {
-  const q = byId('q').value.toLowerCase();
-  return pcs.filter((c) => scopeHas(projScope, c.project, state) &&
-    (!q.trim() || matchesFields([c.title, c.slug, c.project, projLook(c.project).short, c.client], q)));
-}
-/** Gives the sidebar row of project chat `c`; `withProject` adds its project pill (the 📦 Archived list mixes projects). */
-const pchatItemHtml = (c, withProject) => `
-    <div class="item pchatrow ${selected === c.key ? 'sel' : ''} ${c.chatting ? 'live' : ''}" data-key="${escA(c.key)}"${selected === c.key ? ' aria-current="true"' : ''}>
-      <div class="t">
-        <div class="name">${selected === c.key ? openMark : ''}💬 ${withProject ? projPill(c.project) : ''}${esc(c.title)}</div>
-        <div class="chiprow"><span class="chip">${c.type === 'plan' ? 'New plan' : 'Question'}</span>${chatChip(c)}${c.archived ? '<span class="chip">📦 archived</span>' : ''}${c.createdAt ? '<span class="chip">' + esc(ago(c.createdAt)) + '</span>' : ''}</div>
-      </div>
-      <div class="dot ${c.chatWaits ? 'warn' : c.chatting ? 'live' : ''}"></div>
-    </div>`;
-/** Gives the Chats section of project `proj` in the sidebar, folded by `collapsedProjects` ('chat:' + proj). */
-const pchatSectionHtml = (proj, list) => {
-  if (!list.length) return '';
-  const closed = collapsedProjects.has('chat:' + proj);
-  const working = list.filter((c) => c.chatting).length;
-  return '<div class="wthead" data-chatfold="' + escA(proj) + '" title="Chats about this project, started with ＋ (New session)">' +
-    '<span class="chev">' + (closed ? '▸' : '▾') + '</span>Chats' +
-    (working ? '<span class="chip live">● ' + working + '</span>' : '') +
-    '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map((c) => pchatItemHtml(c, false)).join(''));
-};
 /** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
 function drawChatsBtn() {
   const live = pcs.filter((c) => !c.archived);
@@ -877,9 +852,8 @@ function renderList() {
   const filtering = byId('q').value;
   const arch = archivedMatches();
   const visWts = visibleWts();
-  const visPcs = visibleChats().filter((c) => !c.archived);
   const shownProjs = state.filter((s) => scopeHas(projScope, s.name, state) && (!filtering || vis.some((p) => p.project === s.name)
-    || visWts.some((w) => w.project === s.name) || visPcs.some((c) => c.project === s.name)));
+    || visWts.some((w) => w.project === s.name)));
   const clients = [...new Set(shownProjs.map((s) => s.client))];
   byId('side').innerHTML = !state.length
     ? '<div class="emptyproj" style="padding:18px 16px">No projects on the dashboard yet.<br><br>' +
@@ -943,12 +917,11 @@ function renderList() {
         '</span></div>' + (closed ? '' : (items.length ? planRows(items, foldedParents, selected, !!filtering, picked).map((r) => itemHtml(r.p, false, r)).join('')
           : filtering ? '' : '<div class="emptyproj">' + (projPlans.length ? 'All plans are archived.'
             : 'No plans yet — add a <code>.md</code> file to <code>' + esc(sp.plansDir) + '</code>.') + '</div>') +
-          wtSectionHtml(pr, visWts.filter((w) => w.project === pr)) +
-          pchatSectionHtml(pr, visPcs.filter((c) => c.project === pr))) + '</div>';
+          wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
     }
   }).join('') + (arch.length ? '<div class="ghead">📦 Archived' + (filtering ? ' — ' + arch.length + ' match' +
     (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
-    arch.map((p) => p.kind === 'chat' ? pchatItemHtml(p, true) : itemHtml(p, true)).join('') + '</div>' : '');
+    arch.map((p) => itemHtml(p, true)).join('') + '</div>' : '');
   byId('side').querySelectorAll('[data-guide]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1021,12 +994,6 @@ function renderList() {
   byId('side').querySelectorAll('.wthead[data-wtfold]').forEach((el) =>
     el.addEventListener('click', () => {
       const k = 'wt:' + el.dataset.wtfold;
-      collapsedProjects.has(k) ? collapsedProjects.delete(k) : collapsedProjects.add(k);
-      saveCollapsed(); renderList();
-    }));
-  byId('side').querySelectorAll('.wthead[data-chatfold]').forEach((el) =>
-    el.addEventListener('click', () => {
-      const k = 'chat:' + el.dataset.chatfold;
       collapsedProjects.has(k) ? collapsedProjects.delete(k) : collapsedProjects.add(k);
       saveCollapsed(); renderList();
     }));
@@ -1507,15 +1474,17 @@ function bindPrTabs(p) {
 // in the diff or the plan go with the next message. The panel lives outside #detail, so
 // opening another file or tab does not touch it.
 // a worktree item's sessions run outside the dashboard: they have resume commands, not the chat panel
-// a group's conductor chat (p.group) always has one: its first message starts the session;
+// a group's conductor chat (p.group) and a project's lead chat (p.lead) always have one: the first message starts the session;
 // the chat of an upgrade run always has its session (the server lists it only then)
-const hasChat = (p) => !!(p && (p.group || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
-/** Gives the fields that name a chat in a request body: `{ group, slug }` for a conductor, else `{ project, slug }`. */
-const chatWho = (p) => (p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
+const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
+/** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
+const chatNoPlan = (p) => !!(p && (p.group || p.lead));
+/** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
+const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
 const chatQs = (p) => Object.entries(chatWho(p)).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-/** Gives the key of a chat's commands and models in chatMetas: `group:<group>` for a conductor, else the project. */
-const chatMetaKey = (p) => (p.group ? 'group:' + p.group : p.project);
+/** Gives the key of a chat's commands and models in chatMetas: `lead:<project>`, `group:<group>` for a conductor, else the project. */
+const chatMetaKey = (p) => (p.lead ? 'lead:' + p.lead : p.group ? 'group:' + p.group : p.project);
 // the modes are the server's; only their names on the picker are the page's
 const CHAT_MODE_NAMES = { default: 'Ask before edits', acceptEdits: 'Edit automatically', plan: 'Plan mode', auto: 'Auto' };
 const CHAT_MODES = /*@CHAT_MODES*/[].map((m) => [m, CHAT_MODE_NAMES[m] || m]);
@@ -1590,7 +1559,8 @@ function chatBind(p) {
   const C = byId('chat');
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
-    '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+    '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat of ' + p.lead) + '">' + esc(p.lead) + ' lead</span>'
+      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -1973,8 +1943,8 @@ function chatState(st) {
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
   const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy,
-    // a conductor has no runs: its newest own session is its main tab
-    c.p.group ? 'session' : 'run');
+    // a conductor or a lead chat has no runs: its newest own session is its main tab
+    chatNoPlan(c.p) ? 'session' : 'run');
   // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
   // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
   const T = byId('ctabs');
@@ -2092,7 +2062,7 @@ async function chatSendMsg(command) {
   if (!c || (!text && !imgs.length)) return;
   byId('cmenu').hidden = true;
   // a conductor chat takes no selected lines: it has no plan file and no worktree (D10)
-  const s = command || c.p.group ? null : chatSel;
+  const s = command || chatNoPlan(c.p) ? null : chatSel;
   // shown at once; the session log has it only when the agent reads it
   const mine = { text, from: c.total, queued: !!c.st.busy,
     sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
@@ -2271,7 +2241,7 @@ function chatPickFromEditor(e, side, file, s) {
 }
 document.addEventListener('mouseup', (e) => {
   // a conductor chat takes no selected lines (D10): no chip that the send then drops
-  if (!ch || ch.p.group || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
+  if (!ch || chatNoPlan(ch.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
   setTimeout(() => {
     const s = window.getSelection(), t = s ? String(s) : '';
     if (!t.trim()) { if (chatSel && chatSel.from === 'dom') setChatSel(null); return; }
@@ -4642,9 +4612,9 @@ function renderEmptyDetail(byUser) {
   const pickGroup = projScope.startsWith('group:') ? projScope.slice(6) : null;
   if (pickGroup) checkGroup = pickGroup;
   const checklist = !boardOn && ckGroups(state).length && (!projScope || pickGroup);
-  // a group checklist keeps its conductor chat (renderChecklist shows it); else the chat area is hidden
+  // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
   // on Insights the right area is hidden: its chat stream closes too
-  if (!checklist || pageNow === 'insights' || (ch && !ch.p.group)) syncChat(null);
+  if (!checklist || pageNow === 'insights' || (ch && !chatNoPlan(ch.p))) syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
   document.body.classList.remove('review');
@@ -5066,8 +5036,9 @@ function openFromAlert(key, tab) {
 // the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
 function revealInSide(key) {
   const p = find(key);
-  if (!p) return;
-  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : p.kind === 'chat' ? [p.project, 'chat:' + p.project] : [p.project];
+  // a project chat has no sidebar row: it is in its tab and the 💬 list
+  if (!p || p.kind === 'chat') return;
+  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
   const g = (state.find((s) => s.name === p.project) || {}).group;
   if (g) folds.push('grp:' + g);   // a hidden group shows its projects again
   if (folds.some((f) => collapsedProjects.has(f))) { folds.forEach((f) => collapsedProjects.delete(f)); saveCollapsed(); }
@@ -5613,7 +5584,7 @@ function paletteRowHtml(p) {
 const palettePrTab = (tab) => { prTab[selected] = tab; lastPrDraw = null; renderDetail(false); };
 const openHasPr = () => { const p = find(selected); return !!(p && p.pr); };
 const PALETTE_ACTIONS = [
-  { id: 'new', label: 'New session: ask, plan or launch', keys: IS_MAC ? '⌃N' : 'Alt+N', run: () => openNewSession() },
+  { id: 'new', label: 'New session: ask or plan', keys: IS_MAC ? '⌃N' : 'Alt+N', run: () => openNewSession() },
   { id: 'chats', label: 'Chats: show all', run: () => openSearch('chat') },
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
@@ -6792,13 +6763,16 @@ function bindJumpCard(body) {
   }));
 }
 /**
- * Gives the HTML of the checklist for the GET /api/ledger answer `d`.
+ * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the project whose lead chat shows
+ * beside the checklist (then the Conductor box has a Conductor button to go back), or null for the conductor chat.
  * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
-function checklistHtml(d) {
+function checklistHtml(d, ckChat) {
   const keep = CUR_ISSUES; CUR_ISSUES = '';
   try {
+    const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+    const leadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle');
     const row = (r) => '<div class="ck-row">' + projPill(r.project) +
       '<a href="#" data-sopen="' + escA(r.project + '/' + r.slug) + '">' + inline(r.title || r.slug) + '</a>' +
       '<span class="' + (CK_CHIP[r.step] || 'chip') + '">' + esc(String(r.step).replace(/-/g, ' ')) + '</span>' +
@@ -6819,8 +6793,16 @@ function checklistHtml(d) {
     // the open pipeline tickets with needs-triage: a run could not tell which repo has the defect
     const T = d.triage || { items: [], errors: [] };
     const tItems = T.items || [], tErrors = T.errors || [];
-    if (you.length || tItems.length || tErrors.length) {
-      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' + you.map(row).join('') +
+    // the conductor's one open owner message comes first, then the lead chats that wait for a permission answer
+    const K0 = d.conductor || {}, ask = K0.ask, leadAsks = (K0.leads || []).filter((l) => l.asks);
+    if (ask || leadAsks.length || you.length || tItems.length || tErrors.length) {
+      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' +
+        // breaks: the owner message keeps its lines (a git add line must not run into the text)
+        (ask ? '<div class="ck-ask"><b>The conductor asks you</b>' + md(String(ask.text || ''), true) +
+          '<span class="dim">since ' + esc(hm(ask.at)) + ' · answer in the conductor chat</span></div>' : '') +
+        leadAsks.map((l) => '<div class="ck-row ck-lead">' + projPill(l.project) + '<span>' + esc(l.project) + ' lead chat asks you</span>' +
+          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '">Open</button></div>').join('') +
+        you.map(row).join('') +
         // an issue title is text from anyone who can open an issue: escaped, no links
         tItems.map((i) => '<div class="ck-row ck-triage">' + projPill(i.project) + '<span class="chip warn">needs triage</span>' +
           '<a href="' + escA(i.url) + '" target="_blank">#' + esc(String(i.number)) + '</a> ' + esc(i.title) + '</div>').join('') +
@@ -6836,6 +6818,23 @@ function checklistHtml(d) {
         '<div class="dim">' + esc(String(K.queued || 0)) + ' events wait' + esc(ctx) + '</div>' +
         (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
         (K.asks ? '<div><span class="chip bad">asks you</span></div>' : '') +
+        // the validation rounds that the conductor adds to each /skill-1-plan request (ask: it asks the owner first);
+        // the range comes from the server (K.rounds), so the page and the server always accept the same numbers
+        '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
+          ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
+          '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+        // ck-wide: a lead chat shows only beside the checklist, so a screen of 600 px or less hides these buttons
+        (ckChat ? '<div class="ck-wide"><button class="mini" data-lead="">Conductor</button> <span class="dim">' + esc(ckChat) + ' lead chat shows beside the checklist</span></div>' : '') +
+        (K.leads || []).map((l) => '<div class="ck-lead">' + esc(l.project) + ' lead: ' +
+          '<span class="' + (l.asks ? 'chip bad' : 'dim') + '">' + esc(leadState(l)) + '</span> ' +
+          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '">Open</button></div>').join('') +
+        ((K.go || []).length ? '<div class="ck-go"><b>Started by the conductor</b><ul>' + K.go.map((g) => {
+          const ds = g.decisions || [];
+          return '<li>' + esc(g.project + ' ' + g.slug) + ' · ' + esc(String(ds.length)) + ' decisions taken for you · ' +
+            (g.held ? '<span class="chip warn">held: ' + esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') +
+            // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
+            (ds.length ? '<details><summary>Decisions</summary><ul>' + ds.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul></details>' : '') + '</li>';
+        }).join('') + '</ul></div>' : '') +
         '<p class="hint ck-cond-narrow">Open the conductor on a wider screen.</p></div>';
     }
     h += '<div class="ck-box"><h3>Tickets</h3>';
@@ -6867,6 +6866,8 @@ function checklistHtml(d) {
     return h + '</div>';
   } finally { CUR_ISSUES = keep; }
 }
+// the project whose lead chat shows beside the checklist (null: the conductor chat), and the group it was opened in
+let ckChat = null, ckChatGroup = null;
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
 const ckDrawer = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === CK_DRAWER;
@@ -6938,14 +6939,34 @@ async function renderChecklist(byUser) {
     paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + esc(err) + '</div></div>');
     return;
   }
-  const key = want + '|' + text;
-  // the conductor chat shows beside the checklist in the big right area, as a plan's chat beside the plan (D8)
-  // on a screen of 600 px or less there is no room for it: the conductor box says so; Insights hides the right area
+  const d = JSON.parse(text);
+  // the lead chat shown stays only while the pick is the same group and the project is one of its leads
+  if (ckChat && (ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || []).some((l) => l.project === ckChat))) ckChat = null;
+  const key = want + '|' + (ckChat || '') + '|' + text;
+  // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
+  // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
+  // Insights hides the right area
   if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
-    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+    : ckChat ? { key: 'lead:' + ckChat + '/lead', lead: ckChat, slug: 'lead' }
+      : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
-  paint(checklistHtml(JSON.parse(text)));
+  paint(checklistHtml(d, ckChat));
+  const rounds = byId('ckRounds');
+  if (rounds) rounds.addEventListener('change', async () => {
+    try {
+      const r = await post('/api/conductor', { group: pick, maxRounds: rounds.value === 'ask' ? null : +rounds.value });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the validation rounds: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  });
+  body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
+    ckChat = btn.dataset.lead || null;
+    ckChatGroup = pick;
+    body._ck = null;
+    renderChecklist(true);
+  }));
   const cond = byId('ckCond');
   if (cond) cond.addEventListener('change', async () => {
     try {
@@ -7016,14 +7037,6 @@ function sheetProjects(state, scope, openProject, has) {
   const names = state.map((s) => s.name).filter((n) => has(scope, n, state));
   return names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
 }
-/**
- * Gives true when plan `p` can start now from the sheet: in the Ready column (`col(p)`), not archived, no worktree,
- * no unmet `Waits for`, no chat that still answers (a launch would cut it, as the watcher's auto-launch knows), and its project can launch.
- */
-function readyToLaunch(p, col) {
-  return col(p) === 'ready' && !p.archived && !p.worktree && !p.chatting && (!p.waits || p.waits.every((w) => w.met)) &&
-    (p.hasPipeline ? true : (p.launchers || []).length > 0);
-}
 /** Gives true for the key that opens the sheet: ⌃N on macOS, Alt+N on another system (its browsers keep Ctrl+N). */
 function newKeyOf(e, isMac) {
   if (e.code !== 'KeyN' || e.metaKey || e.shiftKey) return false;
@@ -7044,7 +7057,7 @@ async function waitForItem(key, refresh, find, wait) {
   return !!find(key);
 }
 // --- end new session sheet ---
-const NEW_CHOICES = [['ask', 'Ask about the project'], ['plan', 'New plan'], ['launch', 'Launch a ready plan']];
+const NEW_CHOICES = [['ask', 'Ask about the project'], ['plan', 'New plan']];
 let sheetBusy = false;
 // the typed text, the picked project and the pasted images of the open sheet: a switch to another choice keeps them; a new open starts empty
 let sheetDraft = { text: '', proj: '', imgs: [] };
@@ -7065,36 +7078,25 @@ function openNewSession(choice, text) {
   const projs = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
   const head = '<h3 id="newdlgt">New session</h3><div class="newchoices" role="group" aria-label="What to start">' +
     NEW_CHOICES.map(([id, label]) => '<button type="button" data-choice="' + id + '" aria-pressed="' + (id === pick) + '">' + esc(label) + '</button>').join('') + '</div>';
-  let body;
-  if (pick === 'launch') {
-    const rows = plans.filter((p) => scopeHas(projScope, p.project, state) && readyToLaunch(p, boardCol));
-    body = rows.length ? '<div class="newready">' + rows.map((p) => '<div class="newrow" data-key="' + escA(p.key) + '">' + projPill(p.project) +
-      '<span class="nrt" title="' + escA(p.file) + '">' + esc(tabTitle(p)) + '</span><span class="chip">' + esc(modeLabel(p)) + '</span>' +
-      '<button class="primary" type="button" data-launch="' + escA(p.key) + '">▶ Launch</button><p class="bad" hidden></p></div>').join('') + '</div>'
-      : '<p class="dim">No ready plan can start now.</p>';
-    body += '<div class="newf-acts"><button type="button" id="newcancel">Close</button></div>';
-  } else {
-    const plan = pick === 'plan';
-    const projOf = (n) => state.find((s) => s.name === n) || {};
-    const firstOk = plan ? projs.find((n) => projOf(n).hasPlanSkill) : projs[0];
-    body = '<form id="newform" class="newform">' +
-      (projs.length ? '<label class="newf-proj">Project <select id="newproj">' + projs.map((n) => {
-        const off = plan && !projOf(n).hasPlanSkill;
-        return '<option value="' + escA(n) + '"' + (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : '') +
-          (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
-      }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
-      '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
-        (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
-      '<div id="newimgs" class="cimgs"></div>' +
-      '<p class="bad" id="newerr" hidden></p>' +
-      '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
-      '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
-        (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
-  }
+  const plan = pick === 'plan';
+  const projOf = (n) => state.find((s) => s.name === n) || {};
+  const firstOk = plan ? projs.find((n) => projOf(n).hasPlanSkill) : projs[0];
+  const body = '<form id="newform" class="newform">' +
+    (projs.length ? '<label class="newf-proj">Project <select id="newproj">' + projs.map((n) => {
+      const off = plan && !projOf(n).hasPlanSkill;
+      return '<option value="' + escA(n) + '"' + (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : '') +
+        (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
+    }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
+    '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
+      (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
+    '<div id="newimgs" class="cimgs"></div>' +
+    '<p class="bad" id="newerr" hidden></p>' +
+    '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
+    '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
+      (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
   D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
   byId('newcancel').addEventListener('click', () => D.close());
-  D.querySelectorAll('[data-launch]').forEach((el) => el.addEventListener('click', () => sheetLaunch(el)));
   const ta = byId('newtext'), sel = byId('newproj');
   if (sel && [...sel.options].some((o) => o.value === sheetDraft.proj && !o.disabled)) sel.value = sheetDraft.proj;
   if (sel) sel.addEventListener('change', () => { sheetDraft.proj = sel.value; });
@@ -7122,7 +7124,7 @@ function openNewSession(choice, text) {
     ta.addEventListener('keydown', (e) => { if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); } });
   }
   if (!D.open) D.showModal();
-  (ta || D.querySelector('[data-launch]') || byId('newcancel')).focus();
+  (ta || byId('newcancel')).focus();
 }
 /** Adds the image files `files` to the sheet's draft, scaled as in the chat box; a sheet opened again meanwhile keeps its own. */
 async function sheetAddImgs(files) {
@@ -7176,31 +7178,6 @@ async function sheetStart(type) {
   if (!await waitForItem(key, refresh, find, (ms) => new Promise((res) => setTimeout(res, ms))))
     return alert('The chat started. Open it from the Chats section of ' + project + ' when it shows.');
   openSession(key); keepTab(key); focusChat();
-}
-/** Launches the plan of a sheet row as ▶ Launch now does; the sheet closes only when the server accepts it. */
-async function sheetLaunch(btnEl) {
-  const p = find(btnEl.dataset.launch), row = btnEl.closest('.newrow'), bad = row.querySelector('.bad');
-  if (!p) return;
-  btnEl.disabled = true; bad.hidden = true;
-  // not post(): it alerts a refusal, and the row shows the refusal itself
-  const send = async (url, data) => answer(await fetch(url, { method: 'POST',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }));
-  let r;
-  try {
-    r = p.hasPipeline
-      ? await send('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] })
-      : await send('/api/launch-generic', { project: p.project, slug: p.slug, launcher: +modeOf(p) });
-  } catch (e) { r = { error: String((e && e.message) || e) }; }
-  if (r && r.ok) {
-    if (r.output) alert('✅ ' + r.output);
-    byId('newdlg').close();
-    picked.delete(p.key); renderBar();
-    afterLaunch();
-    openSession(p.key);
-    return;
-  }
-  btnEl.disabled = false;
-  bad.textContent = (r && (r.output || r.error)) || 'The launch did not start.'; bad.hidden = false;
 }
 byId('newdlg').addEventListener('click', (e) => {
   const out = e.target === e.currentTarget && newDownOut && outsideOf(e.currentTarget, e);

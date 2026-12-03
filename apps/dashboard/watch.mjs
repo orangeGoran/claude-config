@@ -178,3 +178,34 @@ export function redact(text) {
     .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-)[A-Za-z0-9_-]+/g, '[redacted]')
     .slice(0, 500);
 }
+
+/** A file that changed this recently is never cached: it can change again with the same stat (git's "racy clean" rule). */
+export const RACY_MS = 2000;
+
+/**
+ * Gives a cache for values that depend on files, as git's index does: `get(key, files, compute)` gives the saved
+ * value of `key` while the stat (inode, size, change and modify time) of each of `files` stays the same, else it
+ * calls `compute()` and saves its result. It never caches when none of `files` exists (nothing to watch), when one
+ * of them changed less than RACY_MS ago, or when `compute()` gives null. The stats are read before `compute()`, so a
+ * change during the computation shows at the next call. `io` is `{ stat(f) → { ino, size, mtimeMs, ctimeMs } | null,
+ * now() → ms }`. At `max` entries the cache starts again empty.
+ */
+export function statMemo(io, { max = 500 } = {}) {
+  const memo = new Map();
+  return async (key, files, compute) => {
+    const stats = files.map((f) => io.stat(f));
+    if (!stats.some(Boolean)) return compute();
+    const now = io.now();
+    const sig = stats.map((s) => (s ? [s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':') : '-')).join('|');
+    const racy = stats.some((s) => s && now - Math.max(s.mtimeMs, s.ctimeMs) < RACY_MS);
+    const hit = memo.get(key);
+    if (hit && hit.sig === sig && !racy) return hit.value;
+    const value = await compute();
+    if (racy || value == null) memo.delete(key);
+    else {
+      if (memo.size >= max) memo.clear();
+      memo.set(key, { sig, value });
+    }
+    return value;
+  };
+}
