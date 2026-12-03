@@ -91,8 +91,10 @@
   /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
   @media (max-width:600px) {
     header.mainhd { flex-wrap:wrap; }
-    .mainhd .hdl { width:auto; }
+    .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
     #hdtabs { min-width:0; }
+    /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
+    aside { max-width:calc(100vw - 80px); }
   }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
   .mainhd .hdnote { display:none; }
@@ -1292,6 +1294,16 @@
   .ck-cond-on input { flex:none; }
   .ck-cond-narrow { display:none; margin:4px 0 0; }
   @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
+  /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
+  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:0 0 8px; }
+  .ck-ask > b { display:block; margin-bottom:2px; }
+  .ck-ask > .dim { display:block; margin-top:2px; }
+  .ck-rounds { display:flex; align-items:center; gap:8px; margin:4px 0; }
+  .ck-lead { display:flex; align-items:center; gap:6px; margin:2px 0; }
+  .ck-go { margin:6px 0 0; }
+  .ck-go ul { margin:4px 0 0; padding-left:18px; }
+  .ck-go details { margin:2px 0 0; }
+  @media (max-width: 600px) { .ck-wide { display:none; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

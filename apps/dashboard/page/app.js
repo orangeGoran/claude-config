@@ -1474,15 +1474,17 @@ function bindPrTabs(p) {
 // in the diff or the plan go with the next message. The panel lives outside #detail, so
 // opening another file or tab does not touch it.
 // a worktree item's sessions run outside the dashboard: they have resume commands, not the chat panel
-// a group's conductor chat (p.group) always has one: its first message starts the session;
+// a group's conductor chat (p.group) and a project's lead chat (p.lead) always have one: the first message starts the session;
 // the chat of an upgrade run always has its session (the server lists it only then)
-const hasChat = (p) => !!(p && (p.group || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
-/** Gives the fields that name a chat in a request body: `{ group, slug }` for a conductor, else `{ project, slug }`. */
-const chatWho = (p) => (p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
+const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
+/** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
+const chatNoPlan = (p) => !!(p && (p.group || p.lead));
+/** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
+const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
 const chatQs = (p) => Object.entries(chatWho(p)).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-/** Gives the key of a chat's commands and models in chatMetas: `group:<group>` for a conductor, else the project. */
-const chatMetaKey = (p) => (p.group ? 'group:' + p.group : p.project);
+/** Gives the key of a chat's commands and models in chatMetas: `lead:<project>`, `group:<group>` for a conductor, else the project. */
+const chatMetaKey = (p) => (p.lead ? 'lead:' + p.lead : p.group ? 'group:' + p.group : p.project);
 // the modes are the server's; only their names on the picker are the page's
 const CHAT_MODE_NAMES = { default: 'Ask before edits', acceptEdits: 'Edit automatically', plan: 'Plan mode', auto: 'Auto' };
 const CHAT_MODES = /*@CHAT_MODES*/[].map((m) => [m, CHAT_MODE_NAMES[m] || m]);
@@ -1557,7 +1559,8 @@ function chatBind(p) {
   const C = byId('chat');
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
-    '<div class="chead"><b>Chat</b>' + (p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+    '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat of ' + p.lead) + '">' + esc(p.lead) + ' lead</span>'
+      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -1940,8 +1943,8 @@ function chatState(st) {
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
   const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy,
-    // a conductor has no runs: its newest own session is its main tab
-    c.p.group ? 'session' : 'run');
+    // a conductor or a lead chat has no runs: its newest own session is its main tab
+    chatNoPlan(c.p) ? 'session' : 'run');
   // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
   // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
   const T = byId('ctabs');
@@ -2059,7 +2062,7 @@ async function chatSendMsg(command) {
   if (!c || (!text && !imgs.length)) return;
   byId('cmenu').hidden = true;
   // a conductor chat takes no selected lines: it has no plan file and no worktree (D10)
-  const s = command || c.p.group ? null : chatSel;
+  const s = command || chatNoPlan(c.p) ? null : chatSel;
   // shown at once; the session log has it only when the agent reads it
   const mine = { text, from: c.total, queued: !!c.st.busy,
     sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
@@ -2238,7 +2241,7 @@ function chatPickFromEditor(e, side, file, s) {
 }
 document.addEventListener('mouseup', (e) => {
   // a conductor chat takes no selected lines (D10): no chip that the send then drops
-  if (!ch || ch.p.group || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
+  if (!ch || chatNoPlan(ch.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
   setTimeout(() => {
     const s = window.getSelection(), t = s ? String(s) : '';
     if (!t.trim()) { if (chatSel && chatSel.from === 'dom') setChatSel(null); return; }
@@ -4604,9 +4607,9 @@ function renderEmptyDetail(byUser) {
   const pickGroup = projScope.startsWith('group:') ? projScope.slice(6) : null;
   if (pickGroup) checkGroup = pickGroup;
   const checklist = !boardOn && ckGroups(state).length && (!projScope || pickGroup);
-  // a group checklist keeps its conductor chat (renderChecklist shows it); else the chat area is hidden
+  // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
   // on Insights the right area is hidden: its chat stream closes too
-  if (!checklist || pageNow === 'insights' || (ch && !ch.p.group)) syncChat(null);
+  if (!checklist || pageNow === 'insights' || (ch && !chatNoPlan(ch.p))) syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
   document.body.classList.remove('review');
@@ -6755,13 +6758,16 @@ function bindJumpCard(body) {
   }));
 }
 /**
- * Gives the HTML of the checklist for the GET /api/ledger answer `d`.
+ * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the project whose lead chat shows
+ * beside the checklist (then the Conductor box has a Conductor button to go back), or null for the conductor chat.
  * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
-function checklistHtml(d) {
+function checklistHtml(d, ckChat) {
   const keep = CUR_ISSUES; CUR_ISSUES = '';
   try {
+    const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+    const leadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle');
     const row = (r) => '<div class="ck-row">' + projPill(r.project) +
       '<a href="#" data-sopen="' + escA(r.project + '/' + r.slug) + '">' + inline(r.title || r.slug) + '</a>' +
       '<span class="' + (CK_CHIP[r.step] || 'chip') + '">' + esc(String(r.step).replace(/-/g, ' ')) + '</span>' +
@@ -6782,8 +6788,16 @@ function checklistHtml(d) {
     // the open pipeline tickets with needs-triage: a run could not tell which repo has the defect
     const T = d.triage || { items: [], errors: [] };
     const tItems = T.items || [], tErrors = T.errors || [];
-    if (you.length || tItems.length || tErrors.length) {
-      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' + you.map(row).join('') +
+    // the conductor's one open owner message comes first, then the lead chats that wait for a permission answer
+    const K0 = d.conductor || {}, ask = K0.ask, leadAsks = (K0.leads || []).filter((l) => l.asks);
+    if (ask || leadAsks.length || you.length || tItems.length || tErrors.length) {
+      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' +
+        // breaks: the owner message keeps its lines (a git add line must not run into the text)
+        (ask ? '<div class="ck-ask"><b>The conductor asks you</b>' + md(String(ask.text || ''), true) +
+          '<span class="dim">since ' + esc(hm(ask.at)) + ' · answer in the conductor chat</span></div>' : '') +
+        leadAsks.map((l) => '<div class="ck-row ck-lead">' + projPill(l.project) + '<span>' + esc(l.project) + ' lead chat asks you</span>' +
+          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '">Open</button></div>').join('') +
+        you.map(row).join('') +
         // an issue title is text from anyone who can open an issue: escaped, no links
         tItems.map((i) => '<div class="ck-row ck-triage">' + projPill(i.project) + '<span class="chip warn">needs triage</span>' +
           '<a href="' + escA(i.url) + '" target="_blank">#' + esc(String(i.number)) + '</a> ' + esc(i.title) + '</div>').join('') +
@@ -6799,6 +6813,23 @@ function checklistHtml(d) {
         '<div class="dim">' + esc(String(K.queued || 0)) + ' events wait' + esc(ctx) + '</div>' +
         (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
         (K.asks ? '<div><span class="chip bad">asks you</span></div>' : '') +
+        // the validation rounds that the conductor adds to each /skill-1-plan request (ask: it asks the owner first);
+        // the range comes from the server (K.rounds), so the page and the server always accept the same numbers
+        '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
+          ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
+          '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+        // ck-wide: a lead chat shows only beside the checklist, so a screen of 600 px or less hides these buttons
+        (ckChat ? '<div class="ck-wide"><button class="mini" data-lead="">Conductor</button> <span class="dim">' + esc(ckChat) + ' lead chat shows beside the checklist</span></div>' : '') +
+        (K.leads || []).map((l) => '<div class="ck-lead">' + esc(l.project) + ' lead: ' +
+          '<span class="' + (l.asks ? 'chip bad' : 'dim') + '">' + esc(leadState(l)) + '</span> ' +
+          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '">Open</button></div>').join('') +
+        ((K.go || []).length ? '<div class="ck-go"><b>Started by the conductor</b><ul>' + K.go.map((g) => {
+          const ds = g.decisions || [];
+          return '<li>' + esc(g.project + ' ' + g.slug) + ' · ' + esc(String(ds.length)) + ' decisions taken for you · ' +
+            (g.held ? '<span class="chip warn">held: ' + esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') +
+            // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
+            (ds.length ? '<details><summary>Decisions</summary><ul>' + ds.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul></details>' : '') + '</li>';
+        }).join('') + '</ul></div>' : '') +
         '<p class="hint ck-cond-narrow">Open the conductor on a wider screen.</p></div>';
     }
     h += '<div class="ck-box"><h3>Tickets</h3>';
@@ -6830,6 +6861,8 @@ function checklistHtml(d) {
     return h + '</div>';
   } finally { CUR_ISSUES = keep; }
 }
+// the project whose lead chat shows beside the checklist (null: the conductor chat), and the group it was opened in
+let ckChat = null, ckChatGroup = null;
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
 const ckDrawer = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === CK_DRAWER;
@@ -6901,14 +6934,34 @@ async function renderChecklist(byUser) {
     paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + esc(err) + '</div></div>');
     return;
   }
-  const key = want + '|' + text;
-  // the conductor chat shows beside the checklist in the big right area, as a plan's chat beside the plan (D8)
-  // on a screen of 600 px or less there is no room for it: the conductor box says so; Insights hides the right area
+  const d = JSON.parse(text);
+  // the lead chat shown stays only while the pick is the same group and the project is one of its leads
+  if (ckChat && (ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || []).some((l) => l.project === ckChat))) ckChat = null;
+  const key = want + '|' + (ckChat || '') + '|' + text;
+  // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
+  // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
+  // Insights hides the right area
   if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
-    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+    : ckChat ? { key: 'lead:' + ckChat + '/lead', lead: ckChat, slug: 'lead' }
+      : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
-  paint(checklistHtml(JSON.parse(text)));
+  paint(checklistHtml(d, ckChat));
+  const rounds = byId('ckRounds');
+  if (rounds) rounds.addEventListener('change', async () => {
+    try {
+      const r = await post('/api/conductor', { group: pick, maxRounds: rounds.value === 'ask' ? null : +rounds.value });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the validation rounds: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  });
+  body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
+    ckChat = btn.dataset.lead || null;
+    ckChatGroup = pick;
+    body._ck = null;
+    renderChecklist(true);
+  }));
   const cond = byId('ckCond');
   if (cond) cond.addEventListener('change', async () => {
     try {
