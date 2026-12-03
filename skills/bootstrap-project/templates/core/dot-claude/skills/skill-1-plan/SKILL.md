@@ -24,6 +24,9 @@ Run shell commands bare: one command per call, no pipes, `&&`, redirection or he
 - **Read each ticket in full.** `gh issue view <n> --comments` for each ticket the work covers, and for each ticket its body or comments name as a follow-up or a part (for example a backend ticket). The body is not enough: owner decisions, QA reviews ("NOK", "Expected", "Actual") and added "Done when" lines are often only in comments. Every such decision and every failed review point becomes a line of the plan's **Done when** section, with its source (body, or the comment date and author). A later comment wins over an earlier one; write the one that wins.
 @@END@@
 - **Open pipeline tickets.** `gh issue list --label from-pipeline --state open --json number,title,url,labels --limit 100`. A pipeline run of another repo opened these. Skip the ones that also have the label `needs-triage` (they wait for triage) and list them in one line. When the list has 100 items, write "100 or more open pipeline tickets: only the newest 100 were read" in the overview. For each one that this work touches or that has the same cause (the same endpoint, field or screen), read it in full (`gh issue view <n> --comments`), merge it into this plan, and name it on the plan's `Tickets:` line. Do not make a second plan for a ticket that this plan covers. A failed command (no GitHub remote, gh not logged in) → write "no pipeline tickets read: <reason>" in the overview and continue.
+@@IF MOD_DECISION_SHEET@@
+  Also skip the ones that have a backend label of the `Backend issues:` line of `.claude/decision-policy.md` (`policy.backend.labels`, when the file names labels): the backend team works them.
+@@END@@
 - **Reuse a sibling.** Find the features that do the same thing on another screen or in another module. When one already has the component, hook or service, the plan's first step makes it shared, and no step copies it.
 @@IF HAS_BROWSER_TEST@@
 - **Live data.** When a screen shows data that has events (the contracts, an event source or an existing listener name them), the plan has a step for the listener, and the Browser test section checks the update in a second tab.
@@ -343,6 +346,7 @@ Run `/skill-auto-validate-plan` on the saved plan yourself. Do not ask first.
 
 - Validation is part of this skill, not a next step for the owner. Do not end the turn after you save the plan: your next tool call after the save is the Skill call. A long chat, a big plan or a ready commit message is not a reason to stop.
 - Use the Skill tool: `skill: "skill-auto-validate-plan"`, `args: ".plans/<plan-file>.md"`. Always pass the plan path, so it cannot pick a different plan.
+- When `$ARGUMENTS` has `--max-rounds <n>` (for example, from the conductor of the plans dashboard), take it out of the request and pass it on: `args: ".plans/<plan-file>.md --max-rounds <n>"`.
 - Follow it to the end: all rounds (max 4; most plans stop earlier), the owner questions, and its final report.
 - Ask its owner questions through the question queue, in the decision format: show the list first, then one question per message. Never use AskUserQuestion for them. Do not guess.
 - Skip this step only in these cases, and say in one line why:

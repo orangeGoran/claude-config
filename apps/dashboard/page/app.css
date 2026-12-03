@@ -97,8 +97,10 @@
   /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
   @media (max-width:600px) {
     header.mainhd { flex-wrap:wrap; }
-    .mainhd .hdl { width:auto; }
+    .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
     #hdtabs { min-width:0; }
+    /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
+    aside { max-width:calc(100vw - 80px); }
   }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
   .mainhd .hdnote { display:none; }
@@ -1257,13 +1259,9 @@
   .newform textarea { box-sizing:border-box; width:100%; min-height:96px; font:inherit; padding:8px 10px; resize:vertical; }
   .newf-acts { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; flex-wrap:wrap; }
   .newf-acts .hint { margin:0 auto 0 0; }
-  .newready { display:flex; flex-direction:column; gap:6px; max-height:50vh; overflow:auto; }
-  .newrow { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; flex-wrap:wrap; }
-  .newrow .nrt { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
-  .newrow .bad { flex-basis:100%; margin:2px 0 0; }
-  #newerr, .newrow .bad { color:var(--bad); }
+  #newerr { color:var(--bad); }
   /* a project chat title is a sentence: it wraps between words (.item .name and h2.fname break inside words, for file names) */
-  .pchatrow .name, h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
+  h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
@@ -1302,6 +1300,16 @@
   .ck-cond-on input { flex:none; }
   .ck-cond-narrow { display:none; margin:4px 0 0; }
   @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
+  /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
+  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:0 0 8px; }
+  .ck-ask > b { display:block; margin-bottom:2px; }
+  .ck-ask > .dim { display:block; margin-top:2px; }
+  .ck-rounds { display:flex; align-items:center; gap:8px; margin:4px 0; }
+  .ck-lead { display:flex; align-items:center; gap:6px; margin:2px 0; }
+  .ck-go { margin:6px 0 0; }
+  .ck-go ul { margin:4px 0 0; padding-left:18px; }
+  .ck-go details { margin:2px 0 0; }
+  @media (max-width: 600px) { .ck-wide { display:none; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }
