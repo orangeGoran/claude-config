@@ -1912,8 +1912,8 @@ const loadSprintState = (group) => {
 
 /**
  * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
- * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `others` (the
- * active plans whose Sprint line names it while it is not active) and, per ticket, `alsoIn` (sprintOverlaps()).
+ * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
+ * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps()).
  * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
  * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
  */
@@ -1924,7 +1924,9 @@ const sprintsState = (group, st, { all = false } = {}) => {
   const files = loadSprints(group);
   const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
     .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
-  const othersOf = (name) => rows.filter((r) => r.sprint === name && !r.archived).map((r) => ({ project: r.project, slug: r.slug }));
+  // a done plan of an ended sprint is history, not a warning: only the plans that can still run count
+  const open = (r) => !r.archived && r.step !== 'done';
+  const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
   const list = files.map((s) => {
     const v = sprintView(s.name, s.sprint, rows, saved[s.name], now);
     const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
@@ -1932,12 +1934,14 @@ const sprintsState = (group, st, { all = false } = {}) => {
       ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
       tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [] })),
       others: s.sprint.status === 'active' ? [] : othersOf(s.name),
+      // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
+      endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
     };
   });
   const have = new Set(files.map((s) => s.name));
-  for (const name of new Set(rows.filter((r) => r.sprint && !r.archived && !have.has(r.sprint)).map((r) => r.sprint)))
+  for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
     list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
-      goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, others: othersOf(name) });
+      goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
   const rank = (s) => (s.status === 'active' ? 0 : s.status === 'proposed' ? 1 : s.status === 'ended' ? 3 : 2);
   const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 3 ? b.mtime - a.mtime : 0)

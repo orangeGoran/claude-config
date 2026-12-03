@@ -239,7 +239,7 @@ export function sprintView(name, sprint, rows, saved, now) {
     const match = own.filter((r) => (r.keys || []).some((k) => refMatches(t, k)));
     const done = match.length > 0 && match.every((r) => r.step === 'done')
       && (t.projects || []).every((p) => match.some((r) => r.project === p));
-    return { ...t, done, plans: match.map(({ project, slug, step, pr, archived }) => ({ project, slug, step, pr, archived })) };
+    return { ...t, done, plans: match.map(({ project, slug, title, step, pr, archived }) => ({ project, slug, title: title || '', step, pr, archived })) };
   });
   const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
   const s = saved || {};

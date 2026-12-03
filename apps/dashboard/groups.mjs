@@ -176,7 +176,7 @@ export function buildChain(projects, now, staleMs) {
 
 /**
  * Gives one row per plan (active and archived) of the `/api/state` project objects `projects`:
- * `{ project, slug, step, pr, sprint, archived, keys }`. `step` comes from planStep(), `pr` is `{ number, state, url }`
+ * `{ project, slug, title, step, pr, sprint, archived, keys }`. `title` is the plan title or '', `step` comes from planStep(), `pr` is `{ number, state, url }`
  * or null, `sprint` is the name of the plan's `Sprint:` line or null, and `keys` are the ticketKey() keys of its tickets,
  * without repeats. Unlike buildChain(), an archived plan always gives a row (the sprint "done" rule needs it).
  */
@@ -190,7 +190,7 @@ export function planRows(projects, now, staleMs) {
         if (!keys.includes(k)) keys.push(k);
       }
       out.push({
-        project: proj.name, slug: p.slug, step: planStep(p, now, staleMs),
+        project: proj.name, slug: p.slug, title: p.title || '', step: planStep(p, now, staleMs),
         pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
         sprint: p.sprint || null, archived: !!p.archived, keys,
       });

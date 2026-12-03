@@ -140,6 +140,8 @@ test('sprintView: done tickets, the sprint filter, @project, ref matches and che
   assert.equal(by('#42').done, false);
   assert.equal(by('#50').done, false);
   assert.deepEqual(by('#50').plans, []);
+  assert.deepEqual(by('#42').plans, [{ project: 'acme-api', slug: 'a42', title: '', step: 'needs-you', pr: null, archived: false }], 'a plan with no title gives an empty title');
+  assert.equal(sprintView('lang-demo', s, [{ ...rows[2], title: 'Language picker' }], null, at - 1).tickets[1].plans[0].title, 'Language picker');
   assert.equal(v.checkpoints[0].reached, true);
   assert.equal(v.checkpoints[0].reachedAt, null);
   assert.equal(v.done, false);

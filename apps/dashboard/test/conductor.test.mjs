@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import {
   readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch,
-  renameSync, utimesSync,
+  renameSync, utimesSync, statSync,
 } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -1878,6 +1878,10 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     // End: the state entry of the sprint goes, also with no active sprint left
     assert.deepEqual((await setStatus(p, w.g, 'demo', 'ended')).body, { ok: true, status: 'ended' });
     assert.equal((await groupEvents(p, w.g)).filter((e) => e.type === 'sprint-ended' && e.sprint === 'demo').length, 1);
+    // the merged (done) plan of the ended sprint is history, not a "names a sprint that is not active" warning
+    const endedDemo = await ledgerSprint(p, w.g, 'demo');
+    assert.deepEqual(endedDemo.others, []);
+    assert.ok(Math.abs(Date.parse(endedDemo.endedAt) - statSync(f).mtimeMs) < 1000, 'endedAt is the time of the End: ' + endedDemo.endedAt);
     await until(() => !readJson(path.join(groupDir(w.g, h), 'sprint-state.json'))?.demo, 'the clean-up of the demo state', 2 * TICK + 20000);
     assert.equal((await setStatus(p, w.g, 'demo', 'active')).status, 409, 'ended → active is refused');
     // a new sprint of the same name starts with no state: its reach gives a new event
@@ -2016,7 +2020,8 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
   writeFileSync(path.join(tmp, 'repos', w.api, '.plans', 'pg-1.md'), sprintPlan('ghost', 41));
   const ghost = await until(async () => ledgerSprint(port, w.g, 'ghost'), 'the missing entry');
   assert.equal(ghost.status, 'missing');
-  assert.deepEqual(ghost.others, [{ project: w.api, slug: 'pg-1' }]);
+  assert.deepEqual(ghost.others.map(({ project, slug }) => ({ project, slug })), [{ project: w.api, slug: 'pg-1' }]);
+  assert.equal(typeof ghost.others[0].title, 'string', 'the warning row has the plan title');
   // Confirm: the deadline rules, errors, @project of no repo of the group
   writeSprint(w.g, 'gone', sprintFileText({ status: 'proposed', deadline: ago(5) }));
   assert.deepEqual((await setStatus(port, w.g, 'gone', 'active')).body, { error: 'the deadline has passed: edit it first' });

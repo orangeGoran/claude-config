@@ -1312,8 +1312,17 @@
   .ck-jump .mini { margin-top:6px; }
   .ck-push { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:calc(11.5px * var(--fs)); }
   /* the conductor box: its chat shows beside the checklist; on a narrow screen the box says to use a wider one */
-  .ck-cond-on { display:flex; align-items:center; gap:8px; margin:0 0 4px; cursor:pointer; }
-  .ck-cond-on input { flex:none; }
+  .ck-cond-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ck-cond-top h3 { margin:0; }
+  .ck-switch { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  .ck-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .ck-switch i { position:relative; width:32px; height:18px; border-radius:99px; background:var(--line); flex:none; transition:background .15s; }
+  .ck-switch i::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--fg); transition:left .15s; }
+  .ck-switch input:checked + i { background:var(--ok); }
+  .ck-switch input:checked + i::after { left:16px; }
+  .ck-switch input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-set { margin:6px 0 0; }
+  .ck-set > summary { cursor:pointer; color:var(--dim); }
   .ck-cond-narrow { display:none; margin:4px 0 0; }
   @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
   /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
@@ -1322,6 +1331,7 @@
   .ck-ask > .dim { display:block; margin-top:2px; }
   .ck-rounds { display:flex; align-items:center; gap:8px; margin:4px 0; }
   .ck-lead { display:flex; align-items:center; gap:6px; margin:2px 0; }
+  .ck-cond-top .ck-lead { display:inline-flex; margin:0; }
   .ck-go { margin:6px 0 0; }
   .ck-go ul { margin:4px 0 0; padding-left:18px; }
   .ck-go details { margin:2px 0 0; }
@@ -1330,12 +1340,81 @@
   .ck-sprint { overflow-wrap:anywhere; }
   .ck-sprint-t { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
   .ck-box h3 + .ck-sprint-t { border-top:0; padding-top:0; margin-top:0; }
-  .ck-sprint-t ol { margin:4px 0; padding-left:22px; }
   .ck-sprint-t details { margin:4px 0; }
   .ck-sprint-t details ul { margin:4px 0 0; padding-left:18px; }
-  .ck-sprint-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .ck-sprint-btns { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px; }
   .ck-sprint-ask { flex-wrap:wrap; }
-  .ck-cp { margin:2px 0; }
+  .ck-sprint-top { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; }
+  .ck-sprint-n { font-size:calc(15px * var(--fs)); }
+  .ck-sprint-goal { color:var(--dim); margin:2px 0 10px; }
+  /* the Next line of a sprint: what happens next and who acts, with at most one main button */
+  .ck-next-step { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:0 0 12px; padding:8px 10px; border-radius:8px;
+                  border-left:3px solid var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
+  .ck-next-step > span:not(.ck-next-btns) { flex:1 1 220px; min-width:0; }
+  .ck-next-btns { display:flex; flex-wrap:wrap; gap:6px; }
+  /* the progress bar: done tickets green, tickets in progress blue */
+  .ck-bar { position:relative; height:8px; background:var(--panel); border:1px solid var(--line); border-radius:99px; overflow:hidden; }
+  .ck-bar i { position:absolute; top:0; bottom:0; left:0; }
+  .ck-bar .ck-bar-done { background:var(--ok); }
+  .ck-bar .ck-bar-go { background:var(--run); opacity:.5; }
+  .ck-barline { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; font-size:calc(12px * var(--fs)); color:var(--dim); margin:4px 0 6px; }
+  .ck-soon { color:var(--warn); }
+  /* the time line: checkpoints and the deadline on one axis, with "now" */
+  .ck-line { position:relative; height:96px; margin:18px 10px 4px; }
+  .ck-axis, .ck-past { position:absolute; left:0; top:9px; height:2px; background:var(--line); }
+  .ck-axis { right:0; }
+  .ck-past { background:var(--dim); }
+  .ck-now { position:absolute; top:-6px; height:30px; width:2px; margin-left:-1px; background:var(--accent); }
+  .ck-now span { position:absolute; top:-15px; left:50%; transform:translateX(-50%); white-space:nowrap; font-size:calc(10.5px * var(--fs)); color:var(--accent); }
+  .ck-mk { position:absolute; top:0; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; text-align:center;
+           font-size:calc(11.5px * var(--fs)); line-height:1.3; white-space:nowrap; }
+  .ck-mk.ck-l { transform:none; align-items:flex-start; text-align:left; margin-left:-9px; }
+  .ck-mk.ck-r { transform:translateX(-100%); align-items:flex-end; text-align:right; margin-left:9px; }
+  .ck-mk.ck-low .ck-mk-t { margin-top:30px; }
+  .ck-dot { width:18px; height:18px; border-radius:50%; border:2px solid var(--dim); background:var(--bg); display:grid; place-items:center;
+            font-size:calc(10px * var(--fs)); margin-bottom:3px; box-sizing:border-box; }
+  .ck-dot.ok, .ck-mk-s.ok { color:var(--ok); border-color:var(--ok); }
+  .ck-dot.bad, .ck-mk-s.bad { color:var(--bad); border-color:var(--bad); }
+  .ck-dot.warn, .ck-mk-s.warn { color:var(--warn); border-color:var(--warn); }
+  .ck-mk-s { color:var(--dim); }
+  /* the tickets of a sprint: one status per ticket, its plans below */
+  .ck-tks { margin:6px 0; }
+  .ck-tk { display:grid; grid-template-columns:18px auto 1fr auto; align-items:center; gap:2px 8px; padding:5px 6px;
+           border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tk:first-child { border-top:0; }
+  .ck-tk.ck-next { background:color-mix(in srgb, var(--run) 9%, transparent); border-radius:6px; }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
+  .ck-tk-l { min-width:0; }
+  .ck-tk > .chip { justify-self:end; }
+  .ck-tk-sub { grid-column:3 / -1; display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(12px * var(--fs)); }
+  .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
+  /* the ⋯ menu of a sprint: End is in it, away from the everyday buttons */
+  .ck-sp { flex:1; }
+  .ck-menu { position:relative; }
+  .ck-menu > summary { list-style:none; cursor:pointer; display:inline-block; }
+  .ck-menu > summary::-webkit-details-marker { display:none; }
+  .ck-menu-pop { position:absolute; right:0; bottom:calc(100% + 4px); z-index:5; padding:4px; background:var(--panel); border:1px solid var(--line);
+                 border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  .ck-menu-pop button { white-space:nowrap; }
+  .ck-danger { color:var(--bad); }
+  /* the status row on top of the checklist */
+  .ck-strip { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:10px; margin:0 0 14px; }
+  .ck-stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:0; }
+  .ck-stat-n { font-size:calc(20px * var(--fs)); font-weight:600; line-height:1.3; }
+  .ck-stat-l { color:var(--dim); font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  .ck-stat.hot { border-color:var(--warn); } .ck-stat.hot .ck-stat-n { color:var(--warn); }
+  .ck-stat.bad { border-color:var(--bad); } .ck-stat.bad .ck-stat-n { color:var(--bad); }
+  .ck-stat.calm .ck-stat-n { color:var(--ok); }
+  /* the Tickets tabs and the folded sprint history */
+  .ck-tabs { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 8px; }
+  .ck-tabs .mini { border-radius:99px; }
+  .ck-tabs .mini.cur { border-color:var(--accent); color:var(--accent); }
+  .ck-hist > summary { cursor:pointer; }
+  .ck-hrow { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:6px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+  .ck-hist > summary + .ck-hrow { margin-top:8px; }
+  .ck-hrow .mini { margin-left:auto; }
+  @media (max-width: 600px) { .ck-strip { grid-template-columns:repeat(2, minmax(0, 1fr)); } .ck-line { margin-left:4px; margin-right:4px; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

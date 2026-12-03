@@ -189,7 +189,7 @@ test('planRows: archived rows always, one key per ticket, the same key for #41 a
   ];
   const rows = planRows(projects, NOW, STALE);
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows[0], { project: 'acme-api', slug: '20261120-100000-old-41', step: 'done', pr: null, sprint: 'lang-demo', archived: true, keys: ['example/acme-api#41'] });
+  assert.deepEqual(rows[0], { project: 'acme-api', slug: '20261120-100000-old-41', title: 'old-41', step: 'done', pr: null, sprint: 'lang-demo', archived: true, keys: ['example/acme-api#41'] });
   assert.deepEqual(rows[1].keys, ['example/acme-api#42', 'example/acme-api#43']);
   assert.equal(rows[1].sprint, null);
   assert.deepEqual(rows[2].keys, rows[0].keys);
