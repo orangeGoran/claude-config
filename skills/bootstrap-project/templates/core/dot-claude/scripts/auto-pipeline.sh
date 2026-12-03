@@ -383,6 +383,8 @@ rule_matches() {
 run_commands() {
   local c
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
+  # the suite marks of the test, verify and ship steps
+  echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
     jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
       || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
@@ -394,6 +396,18 @@ run_commands() {
     echo "QA_ACCOUNT=x node $HOME/.claude/skills/browser-usability-test/scripts/run.mjs /tmp/flow.mjs"
     echo "curl -s -o /dev/null -w %{http_code} https://github.com/user-attachments/assets/x"
   fi
+  return 0
+}
+
+# deletes the suite marks of exactly one slug (a mark of an earlier run never counts);
+# the suite part has no "-", so <slug>-suite-other-suite-full.json of another slug stays
+drop_suite_marks() {
+  local f rest
+  for f in "$RUNS_DIR/$1"-suite-*.json; do
+    [ -e "$f" ] || continue
+    rest="${f#"$RUNS_DIR/$1"-suite-}"
+    [[ "$rest" =~ ^[a-z0-9]+(\.pending)?\.json$ ]] && rm -f "$f"
+  done
   return 0
 }
 
@@ -713,6 +727,7 @@ if [ "${1:-}" = "--cleanup" ]; then
     echo "Deleted branch $branch"
   fi
   rm -f "$RUNS_DIR/$slug-settings.json"
+  drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
   rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
   if [ -f "$RUNS_DIR/$slug.md" ]; then
@@ -870,6 +885,7 @@ for plan in "${PLANS[@]}"; do
   [ -z "$problem" ] || { echo "SKIP: preflight failed for $slug — $problem"; continue; }
 
   echo "== $slug =="
+  drop_suite_marks "$slug"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
   env_missing=()

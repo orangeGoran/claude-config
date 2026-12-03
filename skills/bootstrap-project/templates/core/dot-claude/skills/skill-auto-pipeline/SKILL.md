@@ -80,11 +80,11 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
 @@IF MOD_DECISION_SHEET@@
    - If it reports open questions, apply the policy now (**Needs decision**, item 1), before the Test phase, so test and verify check the steps of option A. Go to **Needs decision** only for the questions that are left.
-2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (it applies the policy first, item 1).
+2. **Test** — invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`. It writes the missing tests, runs the scoped fix loop and one full run as evidence, and records each green full run (`suite-mark.mjs`). Copy its summary under `## Tests`, and its `suite mark` lines into the Timeline. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (it applies the policy first, item 1).
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
    - If it reports open questions, go to **Needs decision**.
-2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision**.
+2. **Test** — invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`. It writes the missing tests, runs the scoped fix loop and one full run as evidence, and records each green full run (`suite-mark.mjs`). Copy its summary under `## Tests`, and its `suite mark` lines into the Timeline. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision**.
 @@END@@
 @@IF HAS_BROWSER_TEST@@
    - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR body's `## Findings` as `open` lines.
@@ -98,8 +98,15 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
    - It also runs `/test-review --fix`. Copy its `## Summary for the PR` under `## Test review`.
    - A `POSSIBLE PRODUCTION BUG` from the test review does not stop the run. A revert check that did not put a file back byte for byte (its `git hash-object` before and after differ) does: set `FAILED: test-review`, name the file under `## Diagnosis`, and end the session.
 @@END@@
-   - If its review loop (with the lint run after it) or its test review changed a file, run the full test command once (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") as a regression gate. Start it in the background with a 2-hour limit, as `/skill-3-test` Step 3 says. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "@@PLAN_VERIFY@@" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: run it again after that round.
-   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree).
+   - If its review loop (with the lint run after it) or its test review changed a file, the full test command (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") is the regression gate. First run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → do not run it; Timeline `regression gate: skipped — <its output>`. Exit 1 or 2 → run it once: start it in the background with a 2-hour limit, as `/skill-3-test` Step 3 says. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "@@PLAN_VERIFY@@" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: check and run it again after that round. Each full run here is wrapped in suite marks:
+@@IF HAS_VERSION_BUMP@@
+     - Right before the full command, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@`. Do not edit a file while it runs.
+@@END@@
+@@IFNOT HAS_VERSION_BUMP@@
+     - Right before the full command, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base>`. Do not edit a file while it runs.
+@@END@@
+     - Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record full --report <report>`. Timeline `suite mark: full recorded (<n> files)` or `suite mark: full not recorded (<reason>)`. A failed run records nothing.
+   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree). A "Test (full)" or "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check full --report <report>` (for "Test (full)") or `node .claude/scripts/suite-mark.mjs check e2e --report <report>` (for "Test (end to end)") does not exit 0; exit 0 → Timeline `<row>: skipped — <its output>`. When it runs, it is wrapped in `start` and `record` as in the regression gate (suite `full` or `e2e`).
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
    - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see that section). It is not an open item and not a "deferred" item.
 @@IF MOD_DECISION_SHEET@@
@@ -196,7 +203,16 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 @@END@@
       Then take the tree mark again.
    4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → run the sheet check (above), then write `decision sheet: done (<status>, <n> questions (the Needs you items), <path>; tree: <mark>)`. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
-   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it), run the sheet check, then write `decision sheet: done (<status>, <n> questions (the Needs you items), <n> fixed, <path>; tree: <mark>)`.
+   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). Before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`: exit 0 → do not run it, Timeline `test gate: Test (full) skipped — <its output>`. Exit 1 or 2 → run it, wrapped in suite marks:
+@@IF HAS_VERSION_BUMP@@
+      - Right before it, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@`. Do not edit a file while it runs.
+@@END@@
+@@IFNOT HAS_VERSION_BUMP@@
+      - Right before it, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base>`. Do not edit a file while it runs.
+@@END@@
+      - Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record full --report <report>`. Timeline `suite mark: full recorded (<n> files)` or `suite mark: full not recorded (<reason>)`. A failed run records nothing.
+
+      A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it), run the sheet check, then write `decision sheet: done (<status>, <n> questions (the Needs you items), <n> fixed, <path>; tree: <mark>)`.
    6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), run the sheet check, then write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
    7. **After a failed gate.** Do not run the sheet again (its sheet file and its fixes are there). Run item 5.5 (Test gate) again on the files that `decision sheet: gate failed` names.
 @@END@@
