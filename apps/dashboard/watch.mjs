@@ -127,6 +127,34 @@ export function sameConditions(a, b) {
   return a.every((x, i) => textOf(x) === textOf(b[i]));
 }
 
+const UPGRADE_HASH = /^[0-9a-f]{16}$/;
+
+/**
+ * Tells if the open upgrade PR of a project is stale, and if that is new since the last tick.
+ * `savedKey` is the last key (`<pr number>:<templates hash>`) or null. `run` is the upgrade run status
+ * (with `prState` from the PR list) or null. `bs` is the bootstrap status, or null when it is not known.
+ * Returns `{ key, event }`: the key to save, and the event fields `{ number, url, branch, prHash, hash }`
+ * or null. A confirmed non-stale state clears the key. A fact that is not known keeps the saved key
+ * and gives no event, so a later tick does not send the same event again.
+ */
+export function upgradeStale(savedKey, run, bs) {
+  const isRun = run != null && typeof run === 'object';
+  const bsHash = bs && UPGRADE_HASH.test(String(bs.hash)) ? bs.hash : null;
+  // confirmed not stale: clear
+  if (bs?.state === 'ok'
+    || (isRun && run.state !== 'pr')
+    || (isRun && (run.prState === 'MERGED' || run.prState === 'CLOSED'))
+    || (isRun && bs?.state === 'outdated' && bsHash && run.hash === bsHash)) return { key: null, event: null };
+  const number = run?.pr?.number;
+  if (isRun && Number.isInteger(number) && run.prState === 'OPEN' && UPGRADE_HASH.test(String(run.hash))
+    && bs?.state === 'outdated' && bsHash && run.hash !== bsHash) {
+    const key = number + ':' + bsHash;
+    return { key, event: key === savedKey ? null : { number, url: run.pr.url, branch: run.branch, prHash: run.hash, hash: bsHash } };
+  }
+  // a fact is not known: keep
+  return { key: savedKey ?? null, event: null };
+}
+
 /** Returns the last `max` lines of `text`. A final line end stays. */
 export function capLines(text, max) {
   const s = String(text || '');
@@ -149,4 +177,35 @@ export function redact(text) {
     .replace(/([A-Za-z0-9_.-]*(?:token|secret|password|key)[A-Za-z0-9_.-]*)=([^\s&]+)/gi, '$1=[redacted]')
     .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-)[A-Za-z0-9_-]+/g, '[redacted]')
     .slice(0, 500);
+}
+
+/** A file that changed this recently is never cached: it can change again with the same stat (git's "racy clean" rule). */
+export const RACY_MS = 2000;
+
+/**
+ * Gives a cache for values that depend on files, as git's index does: `get(key, files, compute)` gives the saved
+ * value of `key` while the stat (inode, size, change and modify time) of each of `files` stays the same, else it
+ * calls `compute()` and saves its result. It never caches when none of `files` exists (nothing to watch), when one
+ * of them changed less than RACY_MS ago, or when `compute()` gives null. The stats are read before `compute()`, so a
+ * change during the computation shows at the next call. `io` is `{ stat(f) → { ino, size, mtimeMs, ctimeMs } | null,
+ * now() → ms }`. At `max` entries the cache starts again empty.
+ */
+export function statMemo(io, { max = 500 } = {}) {
+  const memo = new Map();
+  return async (key, files, compute) => {
+    const stats = files.map((f) => io.stat(f));
+    if (!stats.some(Boolean)) return compute();
+    const now = io.now();
+    const sig = stats.map((s) => (s ? [s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':') : '-')).join('|');
+    const racy = stats.some((s) => s && now - Math.max(s.mtimeMs, s.ctimeMs) < RACY_MS);
+    const hit = memo.get(key);
+    if (hit && hit.sig === sig && !racy) return hit.value;
+    const value = await compute();
+    if (racy || value == null) memo.delete(key);
+    else {
+      if (memo.size >= max) memo.clear();
+      memo.set(key, { sig, value });
+    }
+    return value;
+  };
 }

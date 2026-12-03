@@ -4,7 +4,7 @@
 //   node --test apps/dashboard/test/conductor.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import {
   readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch,
 } from 'node:fs';
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT,
-  conductorSettings, needsFresh, eventLine, batchText, introText, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
 } from '../conductor.mjs';
 
 // ---------- pure helpers ----------
@@ -28,12 +28,16 @@ test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md h
 });
 
 test('conductorSettings: defaults, kept values and bad values', () => {
-  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0 };
+  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0, maxRounds: null };
   for (const raw of [undefined, null, {}, { on: 'yes' }, 'x']) assert.deepEqual(conductorSettings(raw), off, JSON.stringify(raw));
   assert.equal(conductorSettings({ gen: 3 }).gen, 3);
   assert.equal(conductorSettings({ gen: -1 }).gen, 0);
   assert.equal(conductorSettings({ gen: 1.5 }).gen, 0);
-  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0 });
+  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0, maxRounds: null });
+  assert.equal(conductorSettings({ maxRounds: 1 }).maxRounds, 1);
+  assert.equal(conductorSettings({ maxRounds: 2 }).maxRounds, 2);
+  assert.equal(conductorSettings({ maxRounds: 4 }).maxRounds, 4);
+  for (const m of [0, 5, 2.5, '2', null, true]) assert.equal(conductorSettings({ maxRounds: m }).maxRounds, null, String(m));
   for (const f of [49999, 1000001, 2.5, '200000']) assert.equal(conductorSettings({ freshAtTokens: f }).freshAtTokens, 200000, String(f));
   assert.equal(conductorSettings({ freshAtTokens: 50000 }).freshAtTokens, 50000);
   assert.equal(conductorSettings({ freshAtTokens: 1000000 }).freshAtTokens, 1000000);
@@ -65,9 +69,15 @@ test('eventLine: one line per event type', () => {
     [{ type: 'wait-reset', slug: 'alpha', was: ['x'], conditions: ['y'] }, '14:00 acme-api plan alpha: Waits for changed, checked again'],
     [{ type: 'wait-error', slug: 'a-b', reason: 'unknown plan' }, '14:00 acme-api plan a-b: Waits for error: unknown plan'],
     [{ type: 'auto-launch', slug: 'a-b', mode: 'pr' }, '14:00 acme-api plan a-b started by itself (pr)'],
+    [{ type: 'auto-launch', slug: 'a-b', mode: 'pr', by: 'conductor' }, '14:00 acme-api plan a-b started for the conductor (pr)'],
+    [{ type: 'lead-reply', ok: true, subtype: 'success', text: 'Plan saved\nREADY' }, '14:00 acme-api lead chat done: Plan saved READY'],
+    [{ type: 'lead-reply', ok: false, subtype: 'error_max_turns', text: 'stopped' }, '14:00 acme-api lead chat failed (error_max_turns): stopped'],
+    [{ type: 'lead-asks', tool: 'Write' }, '14:00 acme-api lead chat asks you: Write'],
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
+    [{ type: 'upgrade-stale', number: 333, prHash: 'fd64aab7de8d5137', hash: 'c17f8d6bae708870' },
+      '14:00 acme-api upgrade PR #333 is stale: the templates or the answers changed (fd64aab7 → c17f8d6b), start the upgrade again'],
     [{ type: 'triage-ticket', number: 3 }, '14:00 acme-api triage-ticket'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
@@ -79,9 +89,9 @@ test('eventLine: values are cut to 200 characters and have no line ends', () => 
   const long = eventLine({ at: at(9, 5), project: 'acme-api', type: 'pr-opened', number: 1, title: 'x'.repeat(300) });
   assert.ok(long.endsWith(': ' + 'x'.repeat(200)));
   const big = 'y'.repeat(300);
-  for (const type of ['pr-merged', 'run-outcome', 'wait-error', 'auto-launch-failed', 'submodule-behind', 'submodule-error', big]) {
+  for (const type of ['pr-merged', 'run-outcome', 'wait-error', 'auto-launch-failed', 'submodule-behind', 'submodule-error', 'upgrade-stale', big]) {
     const e = { at: at(9, 5), type, project: big, number: big, title: big, pull: big, slug: big, outcome: big, previous: big,
-      reason: big, mode: big, output: big, path: big, pin: big, tip: big };
+      reason: big, mode: big, output: big, path: big, pin: big, tip: big, prHash: big, hash: big };
     const line = eventLine(e);
     assert.ok(line.length <= 1200, type.slice(0, 20) + ': ' + line.length);
     assert.doesNotMatch(line, /\n/);
@@ -124,15 +134,84 @@ test('introText: names the group, the projects and the commands', () => {
   const dashCmd = 'node /x/apps/dashboard/dash.mjs --port 4911';
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
-    'dash note', 'do not launch', 'not a new event'])
+    'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
+    '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
+    'no AI attribution', 'lead-asks event', 'do not put it in your owner message'])
     assert.ok(t.includes(s), s);
+  assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
   const longCmd = 'node /' + 'd'.repeat(200) + '/apps/dashboard/dash.mjs --port 4911';
   const big = introText({ group: 'acme', projects, dashCmd: longCmd });
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  assert.ok(big.length < 2000, String(big.length));
+  assert.ok(big.length < 4000, String(big.length));
+});
+
+test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
+  const t = leadIntroText({ project: 'acme-api', group: 'acme' });
+  for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
+    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
+    assert.ok(t.includes(s), s);
+});
+
+test('leadIntroText: the .plans/ limit, the ticket command with the group repos, and the Tickets created line', () => {
+  const t = leadIntroText({ project: 'acme-api', group: 'acme', repos: [{ project: 'acme-api', repo: 'example/acme-api' }, { project: 'acme-web', repo: 'example/acme-web' }] });
+  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE])
+    assert.ok(t.includes(s), s);
+  const none = leadIntroText({ project: 'acme-api', group: 'acme' });
+  assert.ok(none.includes('cannot create tickets') && !none.includes('gh issue create'), 'a group with no GitHub repo');
+});
+
+test('createdTickets: the refs of the last Tickets created line, lower case, once, at most 10', () => {
+  assert.deepEqual(createdTickets('Plan: .plans/x.md\nTickets created: example/acme-web#12, Example/Acme-API#7'), ['example/acme-web#12', 'example/acme-api#7']);
+  assert.deepEqual(createdTickets('- **Tickets created:** example/acme-web#12 and example/acme-web#12'), ['example/acme-web#12'], 'a bold list item, a repeat');
+  assert.deepEqual(createdTickets('tickets created: example/a#1\nlater\nTickets created: example/b#2'), ['example/b#2'], 'the last line counts');
+  assert.deepEqual(createdTickets('See example/acme-web#12.\nTickets created: none'), [], 'a ref on another line does not count');
+  assert.deepEqual(createdTickets('Tickets created: #12, acme-web#3'), [], 'only the owner/repo#n form');
+  assert.deepEqual(createdTickets(''), []);
+  assert.deepEqual(createdTickets(null), []);
+  const many = 'Tickets created: ' + Array.from({ length: 12 }, (_, i) => 'example/r#' + (i + 1)).join(', ');
+  assert.equal(createdTickets(many).length, 10);
+});
+
+test('eventLine: a lead reply names its tickets before the reply text; the conductor intro says how to route them', () => {
+  const l = eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'x'.repeat(300),
+    tickets: [{ ref: 'example/acme-web#12', project: 'acme-web' }, { ref: 'other/lib#3', project: null }] });
+  assert.ok(l.startsWith('09:05 acme-api lead chat done (tickets created: example/acme-web#12 for acme-web, other/lib#3 for no project of the group): '), l);
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'ok 1' }), '09:05 acme-api lead chat done: ok 1');
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: false, subtype: 'error_during_execution', text: 'no' }),
+    '09:05 acme-api lead chat failed (error_during_execution): no');
+  const i = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  assert.ok(i.includes('tickets created') && i.includes('Run /skill-1-plan for: <owner/repo#n>'), 'the routing rule');
+});
+
+test('ownerDecisions and ownerQuestions: bullets, joined lines, fences, section ends, cuts', () => {
+  const plan = [
+    '# Plan: x', '', '## Decisions taken for the owner', '',
+    '- D1 first', '- D2 second', '  continues here', '- D3 third', '',
+    '```', '## Questions for the owner', '- fenced, not a question', '```', '',
+    '## Questions for the owner', '', '- Q1 one?', '- Q2 two?', '', '## Steps', '', '- not a decision',
+  ].join('\n');
+  assert.deepEqual(ownerDecisions(plan), ['D1 first', 'D2 second continues here', 'D3 third']);
+  assert.deepEqual(ownerQuestions(plan), ['Q1 one?', 'Q2 two?']);
+  assert.deepEqual(ownerDecisions('# Plan\n\n## Steps\n\n- a\n'), []);
+  assert.deepEqual(ownerQuestions(''), []);
+  assert.deepEqual(ownerDecisions('```\n## Decisions taken for the owner\n- x\n```\n'), [], 'a fenced heading does not count');
+  const long = ownerDecisions('## Decisions taken for the owner\n\n- ' + 'z'.repeat(400) + '\n');
+  assert.equal(long[0].length, 300);
+  const many = ownerDecisions('## Decisions taken for the owner\n\n' + Array.from({ length: 60 }, (_, i) => '- d' + i).join('\n') + '\n');
+  assert.equal(many.length, 50);
+  assert.equal(many[49], 'd49');
+  // a question in another list style still holds the plan; bold text and a "None." sentence are no bullet
+  assert.deepEqual(ownerQuestions('## Questions for the owner\n\n* Q1 star?\n+ Q2 plus?\n1. Q3 number?\n2) Q4 paren?\n**not a bullet**\n'),
+    ['Q1 star?', 'Q2 plus?', 'Q3 number?', 'Q4 paren?']);
+  assert.deepEqual(ownerQuestions('## Questions for the owner\n\nNone.\n'), []);
+  // a "none" bullet is no question; a heading in another case or with a colon still holds the plan
+  assert.deepEqual(ownerQuestions('## Questions for the owner\n\n- None\n- n/a.\n'), []);
+  assert.deepEqual(ownerQuestions('## Questions for the Owner:\n\n- Q1 drop the old table?\n- None of the rows move?\n'),
+    ['Q1 drop the old table?', 'None of the rows move?']);
+  assert.deepEqual(ownerDecisions('## decisions taken for the owner\n\n- D1 none\n'), ['D1 none']);
 });
 
 test('noteEdit: append, insert before the next heading, fences, and a missing heading', () => {
@@ -309,6 +388,10 @@ else process.stdout.write('{}');
 //   exit-at-start  claude exits at once
 //   slow-context   get_context_usage answers after 2 s
 //   ctx.txt        the totalTokens of get_context_usage (default 1000)
+//   ask-tool       each turn asks one can_use_tool permission for Write, and ends only after its answer
+//   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
+//   reply.txt      the text of each result (default `ok <n>`)
+// A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const dir = path.join(process.env.FAKE_CLAUDE_DIR, path.basename(process.cwd()));
@@ -332,9 +415,10 @@ const endTurn = (ok) => {
   turn = null;
   let sub = ok ? 'success' : 'error_during_execution';
   if (has('fail-next')) { try { fs.unlinkSync(f('fail-next')); } catch {} sub = 'error_during_execution'; }
-  out({ type: 'result', subtype: sub, is_error: sub !== 'success', session_id: sid, total_cost_usd: 0 });
+  out({ type: 'result', subtype: sub, is_error: sub !== 'success', session_id: sid, total_cost_usd: 0, result: has('reply.txt') ? fs.readFileSync(f('reply.txt'), 'utf8') : 'ok ' + seq, uuid: 'r-' + sid + '-' + seq });
   if (t.own && t.later) setTimeout(() => { if (!turn) startTurn(); }, 500);
 };
+const waiting = () => has('hold') || has('hold-own') || !!(turn && turn.ask);
 const startTurn = () => {
   turn = { own: has('hold-own'), later: false, timer: null };
   if (has('late-init')) return setTimeout(turnLines, 1500);
@@ -344,10 +428,28 @@ const turnLines = () => {
   out({ type: 'system', subtype: 'init', session_id: sid, permissionMode: 'default' });
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start' } });
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }] } });
-  if (!has('hold') && !has('hold-own')) return endTurn(true);
-  turn.timer = setInterval(() => { if (!has('hold') && !has('hold-own')) endTurn(true); }, 100);
+  if (has('ask-tool')) {
+    turn.ask = 'ask-' + sid + '-' + seq;
+    out({ type: 'control_request', request_id: turn.ask, request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'x.md' } } });
+  }
+  if (!waiting()) return endTurn(true);
+  turn.timer = setInterval(() => { if (!waiting()) endTurn(true); }, 100);
 };
 const handle = (j) => {
+  if (j.type === 'control_response') {
+    const id = j.response && j.response.request_id;
+    log({ answer: id });
+    if (turn && turn.ask === id) {
+      turn.ask = null;
+      // ask-twice: a second card in the same turn, after the answer to the first
+      if (has('ask-twice') && !turn.second) {
+        turn.second = true;
+        turn.ask = id + '-b';
+        out({ type: 'control_request', request_id: turn.ask, request: { subtype: 'can_use_tool', tool_name: 'Edit', input: { file_path: 'y.md' } } });
+      }
+    }
+    return;
+  }
   if (j.type === 'control_request') {
     const r = j.request || {};
     log({ control: r.subtype, mode: r.mode, model: r.model });
@@ -449,12 +551,13 @@ const groupDir = (g, h = home) => path.join(h, '.claude', 'pipeline-dashboard', 
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const lineCount = (f) => (existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter((l) => l.trim()).length : 0);
 // the relays of the chats of a group (or of every chat) of a server: their socket paths, from the chat meta files
-const relaySocks = (h, p, g = null) => {
+// `who` instead of a group: the exact meta `project` (for example `lead:<project>`)
+const relaySocks = (h, p, g = null, who = null) => {
   const d = path.join(h, '.claude', 'pipeline-dashboard', 'chats', String(p));
   const out = [];
   for (const f of existsSync(d) ? readdirSync(d) : []) {
     const m = readJson(path.join(d, f));
-    if (m && m.sock && (!g || m.project === 'group:' + g)) out.push(m.sock);
+    if (m && m.sock && (who ? m.project === who : !g || m.project === 'group:' + g)) out.push(m.sock);
   }
   return out;
 };
@@ -469,13 +572,18 @@ const killRelay = (sock) => new Promise((resolve) => {
  * A made-up group `g` with two repos `<g>-api` and `<g>-web` in the HOME `h` of the server on port `p`.
  * `<g>-api` has the open PRs 1 to 30. merge(n, …) merges them in one write and waits for the events.
  */
-const world = async (g, { h = home, p = port, plans = {} } = {}) => {
+const world = async (g, { h = home, p = port, plans = {}, github = false } = {}) => {
   const api = g + '-api', web = g + '-web';
   const rows = Array.from({ length: 30 }, (_, i) => prRow(i + 1, 'OPEN'));
   for (const name of [api, web]) {
     const root = path.join(tmp, 'repos', name);
     mkdirSync(path.join(root, '.plans'), { recursive: true });
     if (name === api) for (const [slug, text] of Object.entries(plans)) writeFileSync(path.join(root, '.plans', slug + '.md'), text);
+    // github: the repo gets a GitHub origin (example/<name>), so the dashboard knows its repo
+    if (github) {
+      execFileSync('git', ['init', '-q', root]);
+      execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/example/' + name + '.git']);
+    }
     setPrs(name, name === api ? rows : []);
   }
   register([{ name: api, root: path.join(tmp, 'repos', api), group: g }, { name: web, root: path.join(tmp, 'repos', web), group: g }], h);
@@ -512,6 +620,34 @@ const world = async (g, { h = home, p = port, plans = {} } = {}) => {
     batches: (n) => w.users().filter((u) => u.includes('PR #' + n + ' merged')),
   };
   return w;
+};
+
+/**
+ * The lead chat of the `<g>-api` repo of the world `w` (conductor plan 3b). Its fake claude folder is named after the
+ * repo folder (the cwd of a lead chat is the repo root).
+ */
+const leadOf = (w, { h = home, p = port } = {}) => {
+  const cdir = path.join(claudeDir, w.api);
+  mkdirSync(cdir, { recursive: true });
+  const log = () => (existsSync(path.join(cdir, 'log.jsonl')) ? readFileSync(path.join(cdir, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((x) => JSON.parse(x)) : []);
+  const l = {
+    cdir, log,
+    root: path.join(tmp, 'repos', w.api),
+    starts: () => log().filter((x) => x.start),
+    users: () => log().filter((x) => x.user != null).map((x) => x.user),
+    mark: (name, on = true) => { if (on) writeFileSync(path.join(cdir, name), ''); else rmSync(path.join(cdir, name), { force: true }); },
+    send: (text, extra = {}, at = p) => call(at, '/api/lead/send', { method: 'POST', body: { project: w.api, text, ...extra } }),
+    chat: async () => (await call(p, '/api/chat?lead=' + w.api + '&slug=lead')).body,
+    idle: () => until(async () => { const c = await l.chat(); return c.live && !c.busy && !(c.waits || []).length; }, 'an idle lead chat of ' + w.api),
+    file: () => path.join(h, '.claude', 'pipeline-dashboard', 'state', w.api, 'lead', 'ask', 'lead.json'),
+    state: () => readJson(l.file()) || {},
+    events: async (type) => (await call(p, '/api/events?project=' + w.api + '&limit=1000')).body.events.filter((e) => e.type === type),
+    end: async () => {
+      for (const s of relaySocks(h, p, null, 'lead:' + w.api)) await killRelay(s);
+      await until(async () => !(await l.chat()).live, 'the end of the lead chat of ' + w.api);
+    },
+  };
+  return l;
 };
 
 before(async () => {
@@ -583,7 +719,7 @@ test('e2e: on, the wake-up of a stopped chat, and one batch for two events', asy
   await w.idle();
   const r = await w.on(true);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000 } });
+  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null } });
   await w.end();
   await w.merge(3, 4);
   const users = await until(() => w.users().length === 2 && w.users(), 'the batch');
@@ -1211,10 +1347,11 @@ test('e2e: a restart with no relay: the batch goes back and is sent in a resumed
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
 });
 
-const dash = (...args) => new Promise((resolve) => {
-  execFile(process.execPath, [DASH, '--port', String(port), ...args], { env: { ...process.env, DASH_PORT: '' } },
+const dashAt = (p, ...args) => new Promise((resolve) => {
+  execFile(process.execPath, [DASH, '--port', String(p), ...args], { env: { ...process.env, DASH_PORT: '' } },
     (e, stdout, stderr) => resolve({ code: e ? e.code : 0, stdout, stderr }));
 });
+const dash = (...args) => dashAt(port, ...args);
 
 test('e2e: dash.mjs reads the checklist, the events and a plan, and adds a note', async () => {
   const slug = '20261129-100000-invoice-export';
@@ -1282,4 +1419,329 @@ test('e2e: POST /api/ledger/note: the template, the Notes section, a missing hea
   assert.deepEqual((await call(port, '/api/ledger/note', { method: 'POST', body: { group: 'nobody', text: 'x' } })).body, { error: 'bad group' });
   assert.equal((await call(port, '/api/ledger/note', { method: 'POST', body: { group: w.g, text: 'x' }, headers: { Origin: 'https://evil.example' } })).status, 403);
   unlinkSync(f);
+});
+
+// ---------- lead chats, the owner message and the validation rounds (conductor plan 3b) ----------
+
+test('e2e: dash send starts the lead chat in the repo root with the lead intro; --new starts a new session; a plan named lead.md stays apart', async () => {
+  const w = await world('cd-lead', { plans: { lead: '# Plan: lead\n\n## Goal\n\nx\n' } });
+  const l = leadOf(w);
+  const intro = leadIntroText({ project: w.api, group: w.g });
+  // the repo's own allow rules (D7): a made-up rule in the repo's settings
+  mkdirSync(path.join(l.root, '.claude'), { recursive: true });
+  writeFileSync(path.join(l.root, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }));
+  let r = await dash('send', w.api, '/skill-1-plan #41 --max-rounds 2');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'sent');
+  await l.idle();
+  const [first] = l.starts();
+  assert.equal(l.starts().length, 1);
+  assert.equal(first.cwd, l.root, 'a lead chat runs in the repo root');
+  assert.equal(first.start[first.start.indexOf('--permission-mode') + 1], 'default');
+  assert.ok(first.start.indexOf('--allowedTools') >= 0 && first.start.slice(first.start.indexOf('--allowedTools')).includes('Bash(npm test)'),
+    'a lead chat gets the allow rules of its repo: ' + JSON.stringify(first.start));
+  assert.ok(!first.start.includes(DASH_RULE), 'a lead chat gets no dash rule');
+  assert.ok(!first.start.includes('--resume'));
+  assert.deepEqual(l.users(), [intro + '\n\n/skill-1-plan #41 --max-rounds 2'], 'the intro comes first, also before a slash command');
+  r = await dash('send', w.api, 'second');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 2, 'the second message');
+  assert.equal(l.users()[1], 'second', 'the same session gets no second intro');
+  await l.idle();
+  r = await dash('send', w.api, '--new', 'next');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 3, 'the message of the new session');
+  assert.equal(l.starts().length, 2);
+  assert.ok(!l.starts()[1].start.includes('--resume'), '--new starts a new session');
+  assert.equal(l.users()[2], intro + '\n\nnext');
+  await l.idle();
+  const st = l.state();
+  assert.equal(st.root, true);
+  assert.ok(st.own.includes('ses-1') && st.own.includes('ses-2'), JSON.stringify(st.own));
+  assert.equal(existsSync(path.join(home, '.claude', 'pipeline-dashboard', 'state', w.api, 'ask', 'lead.json')), false, 'the plan chat state of lead.md is not written');
+  await l.end();
+});
+
+test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group repos; its created tickets reach the conductor with their project', async () => {
+  const w = await world('cd-ltk', { github: true });
+  const l = leadOf(w);
+  await w.on(true);
+  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: none\nTickets created: example/' + w.web + '#12, other/lib#3');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
+  assert.deepEqual(ev.tickets, [{ ref: 'example/' + w.web + '#12', project: w.web }, { ref: 'other/lib#3', project: null }]);
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web + ', other/lib#3 for no project of the group)')),
+    'the conductor gets the tickets', 20000);
+  const [first] = l.starts();
+  const si = first.start.indexOf('--settings');
+  assert.ok(si >= 0, 'a lead chat gets the hook settings: ' + JSON.stringify(first.start));
+  const hook = JSON.parse(first.start[si + 1]).hooks.PreToolUse[0];
+  assert.equal(hook.matcher, 'Edit|Write|MultiEdit|NotebookEdit');
+  assert.ok(hook.hooks[0].command.includes('lead-guard.mjs') && hook.hooks[0].command.endsWith("'" + l.root + "'"), hook.hooks[0].command);
+  const allow = first.start.slice(first.start.indexOf('--allowedTools'));
+  for (const name of [w.api, w.web]) assert.ok(allow.includes('Bash(gh issue create --repo example/' + name + ' *)'), name);
+  assert.ok(l.users()[0].includes('example/' + w.web + ' (' + w.web + ')'), 'the intro names the group repos');
+  // the conductor chat gets no guard and no ticket rule
+  const cs = w.starts()[0].start;
+  assert.ok(!cs.includes('--settings') && !cs.some((x) => String(x).includes('gh issue create')), JSON.stringify(cs));
+  await l.idle();
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: the lead reply comes back as an event to the conductor, and dash lead prints it', async () => {
+  const w = await world('cd-lreply');
+  const l = leadOf(w);
+  await w.on(true);
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
+  assert.equal(ev.ok, true);
+  assert.equal(ev.subtype, 'success');
+  assert.equal(ev.text, 'ok 1');
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done: ok 1')), 'the conductor gets the reply', 20000);
+  await l.idle();
+  const r = await dash('lead', w.api);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, new RegExp('^lead ' + w.api + ': idle\n'));
+  assert.match(r.stdout, /\(done\):\nok 1\n$/);
+  assert.deepEqual(l.state().lastReply.text, 'ok 1');
+  assert.equal((await l.events('lead-reply')).length, 1, 'one event per result');
+  // a permission card of the lead reaches the conductor too
+  l.mark('ask-tool');
+  assert.equal((await l.send('write it')).body.ok, true);
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat asks you: Write')), 'the conductor gets the lead-asks event', 20000);
+  await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead' } });
+  l.mark('ask-tool', false);
+  await l.idle();
+  await l.end();
+  assert.match((await dash('lead', w.api)).stdout, /: closed\n/);
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: a busy lead chat refuses dash send; a permission card gives one lead-asks event and shows in the checklist', async () => {
+  const w = await world('cd-lbusy');
+  const l = leadOf(w);
+  l.mark('hold');
+  assert.equal((await l.send('first')).body.ok, true);
+  await until(async () => (await l.chat()).busy, 'the busy lead chat');
+  const busy = await l.send('second');
+  assert.equal(busy.status, 200);
+  assert.deepEqual(busy.body, { ok: false, output: 'The lead chat of ' + w.api + ' is working. Wait for its lead-reply event.' });
+  const r = await dash('send', w.api, 'third');
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /dash: The lead chat of cd-lbusy-api is working/);
+  l.mark('hold', false);
+  await l.idle();
+  assert.equal(l.users().length, 1, 'the refused texts were not sent');
+
+  l.mark('ask-tool');
+  assert.equal((await l.send('write it')).body.ok, true);
+  await until(async () => ((await w.cond()).leads.find((x) => x.project === w.api) || {}).asks, 'the lead asks in the checklist');
+  const asks = await until(async () => { const e = await l.events('lead-asks'); return e.length && e; }, 'the lead-asks event');
+  assert.deepEqual(asks.map((e) => e.tool), ['Write']);
+  assert.match((await dash('ledger', w.g)).stdout, new RegExp('lead ' + w.api + ': asks you\n'));
+  assert.equal((await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead' } })).body.ok, true);
+  await l.idle();
+  assert.equal((await l.events('lead-asks')).length, 1);
+
+  // a second card in the same turn gives no second event (D10: the first card of a turn); the next turn gives one
+  l.mark('ask-twice');
+  assert.equal((await l.send('write two files')).body.ok, true);
+  const firstCard = await until(async () => { const c = await l.chat(); return c.waits.length === 1 && c.waits[0].tool === 'Write' && c.waits[0]; }, 'the first card');
+  assert.equal((await call(port, '/api/chat/answer', { method: 'POST', body: { lead: w.api, slug: 'lead', id: firstCard.id, allow: true } })).body.ok, true);
+  await until(async () => { const c = await l.chat(); return c.waits.length === 1 && c.waits[0].tool === 'Edit'; }, 'the second card');
+  await sleep(1000);
+  assert.deepEqual((await l.events('lead-asks')).map((e) => e.tool), ['Write', 'Write'], 'one event for this turn, at its first card');
+  l.mark('ask-tool', false);
+  l.mark('ask-twice', false);
+  await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead' } });
+  await l.idle();
+  await l.end();
+});
+
+test('e2e: a restart keeps the lead chat, with no second lead-asks or lead-reply event', async () => {
+  const w = await world('cd-lrestart');
+  const l = leadOf(w);
+  await l.send('first');
+  await l.idle();
+  await until(async () => (await l.events('lead-reply')).length === 1, 'the first lead-reply');
+  l.mark('ask-tool');
+  await l.send('write it');
+  await until(async () => (await l.events('lead-asks')).length === 1, 'the lead-asks event');
+  await stop(server);
+  server = await startServer(envFor(home, port));
+  await until(async () => { const c = await l.chat(); return c.live && c.busy; }, 'the reattached lead chat (lead: meta)');
+  await sleep(2500);
+  assert.equal((await l.events('lead-asks')).length, 1, 'the replay of the turn adds no lead-asks');
+  assert.equal((await l.events('lead-reply')).length, 1, 'the replayed result adds no lead-reply');
+  await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead' } });
+  l.mark('ask-tool', false);
+  await until(async () => !(await l.chat()).busy, 'the stopped turn');
+  const replies = (await l.events('lead-reply')).length;
+  await stop(server);
+  server = await startServer(envFor(home, port));
+  await until(async () => (await l.chat()).live, 'the reattached lead chat');
+  await sleep(2500);
+  assert.equal((await l.events('lead-reply')).length, replies, 'a restart after a turn adds no second lead-reply');
+  await l.end();
+});
+
+test('e2e: a lead turn that ends while the dashboard is down gives its lead-reply after the restart', async () => {
+  const w = await world('cd-ldown');
+  const l = leadOf(w);
+  l.mark('hold');
+  assert.equal((await l.send('first')).body.ok, true);
+  await until(async () => l.users().length === 1 && (await l.chat()).session, 'the lead turn runs');
+  await stop(server);
+  // the turn ends with no dashboard: the relay keeps its result and sends it at the reconnect, before the watcher lock
+  l.mark('hold', false);
+  await sleep(500);
+  server = await startServer(envFor(home, port));
+  const ev = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply after the restart');
+  assert.deepEqual(ev.map((e) => e.text), ['ok 1']);
+  await sleep(2500);
+  assert.equal((await l.events('lead-reply')).length, 1, 'one event for the result');
+  await l.end();
+});
+
+test('e2e: a lead event that waits in the lead chat state survives a restart and is added once at the next tick', async () => {
+  const w = await world('cd-lwait');
+  const l = leadOf(w);
+  await stop(server);
+  // a reply whose key was saved, but whose event was not written yet when the dashboard stopped
+  mkdirSync(path.dirname(l.file()), { recursive: true });
+  writeFileSync(l.file(), JSON.stringify({ root: true, lastResultKey: 'r-x-1',
+    pending: [{ at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'waited' }] }));
+  server = await startServer(envFor(home, port));
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the waiting lead-reply');
+  assert.equal(ev.text, 'waited');
+  await until(() => (l.state().pending || []).length === 0, 'the empty waiting list');
+  await sleep(2 * TICK + 500);
+  assert.equal((await l.events('lead-reply')).length, 1, 'added once');
+  assert.equal(l.state().lastResultKey, 'r-x-1');
+});
+
+test('e2e: the lead and conductor action routes: bad input, cross-site requests, and a second dashboard', async () => {
+  const w = await world('cd-lroutes');
+  const soloRoot = path.join(tmp, 'repos', 'cd-lroutes-solo');
+  mkdirSync(soloRoot, { recursive: true });
+  register([{ name: 'cd-lroutes-solo', root: soloRoot }]);
+  const send = (body) => call(port, '/api/lead/send', { method: 'POST', body });
+  assert.deepEqual(await send({ project: 'nobody', text: 'x' }), { status: 400, body: { error: 'bad project' } });
+  assert.deepEqual(await send({ project: 'cd-lroutes-solo', text: 'x' }), { status: 400, body: { error: 'bad project' } }, 'a project with no group');
+  assert.deepEqual(await send({ project: w.api, text: '  ' }), { status: 400, body: { error: 'bad text' } });
+  assert.deepEqual(await send({ project: w.api, text: 'x'.repeat(18001) }), { status: 400, body: { error: 'bad text' } });
+  assert.equal((await call(port, '/api/chat?lead=' + w.api + '&slug=other')).status, 400);
+  assert.equal((await call(port, '/api/chat?lead=nobody&slug=lead')).status, 400);
+  assert.equal((await call(port, '/api/chat?lead=cd-lroutes-solo&slug=lead')).status, 400);
+  assert.equal((await call(port, '/api/chat?group=' + w.g + '&lead=' + w.api + '&slug=lead')).status, 400);
+  assert.equal((await call(port, '/api/chat?lead=' + w.api + '&slug=lead')).status, 200);
+  assert.equal((await call(port, '/api/chat/send', { method: 'POST', body: { lead: w.api, slug: 'conductor', text: 'x' } })).status, 400);
+  assert.deepEqual(await call(port, '/api/lead?project=nobody'), { status: 400, body: { error: 'bad project' } });
+  assert.deepEqual((await call(port, '/api/lead?project=' + w.api)).body, { project: w.api, live: false, busy: false, asks: false, lastReply: null });
+  assert.deepEqual(await call(port, '/api/conductor/ask', { method: 'POST', body: { group: 'nobody', text: 'x' } }), { status: 400, body: { error: 'bad group' } });
+  const evil = { Origin: 'https://evil.example' };
+  for (const [r, body] of [['/api/lead/send', { project: w.api, text: 'x' }], ['/api/conductor/ask', { group: w.g, text: 'x' }],
+    ['/api/conductor/launch', { project: w.api, slug: 'x' }]])
+    assert.equal((await call(port, r, { method: 'POST', body, headers: evil })).status, 403, r);
+  const p2 = await freePort();
+  const second = await startServer(envFor(home, p2));
+  try {
+    const no = { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' };
+    assert.deepEqual((await call(p2, '/api/lead/send', { method: 'POST', body: { project: w.api, text: 'x' } })).body, no);
+    assert.deepEqual((await call(p2, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x' } })).body, no);
+    assert.deepEqual((await call(p2, '/api/chat/send', { method: 'POST', body: { lead: w.api, slug: 'lead', text: 'x' } })).body, no);
+    const rounds = await call(p2, '/api/conductor', { method: 'POST', body: { group: w.g, maxRounds: 2 } });
+    assert.equal(rounds.status, 200);
+    assert.equal(rounds.body.conductor.maxRounds, 2);
+    assert.deepEqual(relaySocks(home, p2), [], 'the second server started no chat');
+  } finally { await stop(second); }
+  assert.deepEqual(leadOf(w).log(), [], 'no lead chat started');
+});
+
+test('e2e: dash ask writes one owner message with one notification; an owner message to the conductor closes it', async () => {
+  const h = newHome('home-ask');
+  const p = await freePort();
+  const notifyLog = path.join(tmp, 'ask-notify.log');
+  const notifier = path.join(tmp, 'ask-notifier');
+  writeFileSync(notifier, '#!/bin/sh\necho "$*" >> "$NOTIFY_LOG"\n', { mode: 0o755 });
+  const srv = await startServer(envFor(h, p, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: notifier, NOTIFY_LOG: notifyLog }));
+  try {
+    const w = await world('cd-ask', { h, p });
+    const f = path.join(groupDir(w.g, h), 'owner-ask.json');
+    let r = await dashAt(p, 'ask', w.g, 'Push the plan');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'asked');
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask.text, 'Push the plan');
+    r = await dashAt(p, 'ask', w.g, 'Push the plan, then I start it');
+    assert.equal(r.stdout.trim(), 'asked');
+    const ask = (await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask;
+    assert.equal(ask.text, 'Push the plan, then I start it', 'a second ask replaces the text');
+    assert.ok(!Number.isNaN(Date.parse(ask.at)));
+    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /owner ask open since \d\d:\d\d\n/);
+    await until(() => existsSync(notifyLog), 'the notification');
+    await sleep(1000);
+    const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
+    assert.equal(calls.length, 1, 'one notification for two asks');
+    assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    assert.deepEqual(await call(p, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x'.repeat(8001) } }), { status: 400, body: { error: 'bad text' } });
+    assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: '/model' } })).body.ok, true);
+    assert.equal(existsSync(f), true, 'a slash command is no answer: the ask stays open');
+    assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: 'done' } })).body.ok, true);
+    assert.equal(existsSync(f), false, 'an owner message closes the ask');
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask, null);
+    await dashAt(p, 'ask', w.g, 'again');
+    assert.equal(existsSync(f), true);
+    r = await dashAt(p, 'ask', w.g, '--clear');
+    assert.equal(r.stdout.trim(), 'cleared', r.stderr);
+    assert.equal(existsSync(f), false);
+    for (const s of relaySocks(h, p, w.g)) await killRelay(s);
+  } finally { await stop(srv); }
+});
+
+test('e2e: a delivery of events to the conductor leaves the owner message open', async () => {
+  const w = await world('cd-askdel');
+  await w.on(true);
+  await w.send('warm');
+  await w.idle();
+  const f = path.join(groupDir(w.g), 'owner-ask.json');
+  assert.equal((await dash('ask', w.g, 'Push the plan')).stdout.trim(), 'asked');
+  await w.merge(3);
+  await until(() => w.batches(3).length === 1, 'the delivered batch');
+  await w.idle();
+  assert.equal(existsSync(f), true, 'only an owner message closes the ask, not a delivery');
+  assert.equal((await w.cond()).ask.text, 'Push the plan');
+  await w.end();
+  await w.on(false);
+});
+
+test('e2e: dash rounds and POST /api/conductor maxRounds set the validation rounds of the group', async () => {
+  const w = await world('cd-rounds');
+  const f = path.join(groupDir(w.g), 'conductor.json');
+  let r = await dash('rounds', w.g, '2');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'rounds: 2');
+  assert.equal(readJson(f).maxRounds, 2);
+  assert.match((await dash('ledger', w.g)).stdout, /validation rounds: 2\n/);
+  r = await dash('rounds', w.g, 'ask');
+  assert.equal(r.stdout.trim(), 'rounds: ask');
+  assert.equal(readJson(f).maxRounds, null);
+  assert.match((await dash('ledger', w.g)).stdout, /validation rounds: ask\n/);
+  for (const bad of ['5', '0', 'two']) {
+    r = await dash('rounds', w.g, bad);
+    assert.equal(r.code, 2, bad);
+    assert.match(r.stderr, /usage:/);
+  }
+  const before = readFileSync(f, 'utf8');
+  for (const m of [0, 5, 2.5, '2']) {
+    const x = await w.on(false, { maxRounds: m });
+    assert.deepEqual(x, { status: 400, body: { error: 'bad maxRounds' } }, String(m));
+  }
+  assert.equal(readFileSync(f, 'utf8'), before, 'a bad value saves nothing');
+  assert.equal((await w.on(false, { maxRounds: 4 })).body.conductor.maxRounds, 4);
+  assert.equal((await w.cond()).maxRounds, 4);
 });

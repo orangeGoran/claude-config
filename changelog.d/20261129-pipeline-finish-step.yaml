@@ -1,0 +1,20 @@
+kind: added
+audience: internal
+scope: pipeline
+summary: |
+  A "to PR" run now finishes its own follow-up after the draft PR opens. It fixes
+  the deferred review findings, asks the PO on the ticket, opens the backend issues
+  of the decision policy, merges the base branch, tests again and updates the PR.
+  The owner can also run it alone with /skill-6-finish <PR#>.
+internal: |
+  New template skill `skill-6-finish` in the `decision-sheet` module (Part 1 deferred
+  findings, Part 2 policy actions, Part 3 merge of the base, Part 4 rebuild and push).
+  `skill-auto-pipeline` gets item 7.6 "Finish"; item 7.5 sets `RUNNING` again, routes
+  `D<n>` lines of kind `backend` and `follow-up` by `.claude/decision-policy.md`, runs a
+  duplicate check (`gh issue list --search`) and adds a backend issue to the board.
+  The "to PR" overlay of `auto-pipeline.sh` gets `gh issue comment`, `gh issue edit` and
+  `gh project item-add`, and run-only deny rules that refuse every `gh issue edit` option except
+  `--add-assignee`; `verify.mjs` `issue-allow` also fails on a shared
+  `gh project item-add` rule, and `manual-only` checks `skill-6-finish`. Each comment
+  carries a marker (`<!-- po-q id=… -->`, `<!-- skill-6-finish id=… -->`), so a resume
+  does not post twice. Projects get it with `/bootstrap-project --upgrade`.

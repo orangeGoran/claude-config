@@ -55,7 +55,7 @@ Example: upgrade PR #333 of `acme-api` opens at 21:16 with the templates hash `f
     - the PR state is not known: `bootstrapRunOf()` reads `prState` from the PR list (`server.mjs:1198`), which is empty after a start until the first good `gh` read (`server.mjs:2222`);
     - the run status cannot be read: `writeStatus()` rewrites the file in place (`upgrade-run.mjs:101-107`), so a read during a write gives `run = null`;
     - the run record has no valid `hash` (not 16 hex characters) or no `pr.number`.
-  - Known limits (accepted): an upgrade PR that is not in the PR list that `gh` reads keeps an unknown state and gets no event; a failed `gh` read keeps the old PR states (`server.mjs:2222`), so a PR closed during a `gh` outage can give one event.
+  - Known limits (accepted): an upgrade PR that is not in the PR list that `gh` reads keeps an unknown state and gets no event; while a `gh` read fails, the old PR states stay (`server.mjs:2222`), so the step sends no event until `gh` reads the list again (owner decision on PR #43: no event from a value that can be old).
 
 ## Affected files
 
