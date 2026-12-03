@@ -5831,6 +5831,7 @@ const PALETTE_ACTIONS = [
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
+  { id: 'fleet', label: 'Fleet', run: () => byId('fleetBtn').click() },
   { id: 'note', label: 'Sticky note: show or hide', run: () => byId('noteBtn').click() },
   { id: 'settings', label: 'Settings', run: () => openSettings() },
   { id: 'guide', label: 'Add project', run: () => openGuide(1) },
@@ -6772,6 +6773,76 @@ async function renderScout() {
 let scoutRawOpen = false;
 let scoutAboutOpen = null;   // null: open until the first run, then folded; after a click, what you chose
 byId('scoutBtn').addEventListener('click', () => (byId('logpane').classList.contains('open') && byId('logtitle').textContent === SCOUT_TITLE ? closeLog() : openScout()));
+
+// --- 🚢 Fleet drawer: the bootstrap upgrade wave of the current templates — the canary, each project's run and PR,
+// and Start wave, Pause/Resume, Retry canary, Next canary. Data: GET /api/fleet. Guide: docs/plans-dashboard.md, "Fleet waves".
+const FLEET_TITLE = '🚢 fleet';
+let fleetTimer = null;   // the one reload timer of the drawer
+const fleetShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === FLEET_TITLE;
+/** Opens the 🚢 Fleet drawer in the side pane and draws it. */
+function openFleet() {
+  closeLog(); setBack(null);
+  byId('logtitle').textContent = FLEET_TITLE;
+  byId('logpane').classList.add('open');
+  byId('logbody').innerHTML = '<div class="setup">loading…</div>';
+  renderFleet();
+}
+const FLEET_TONE = { merged: 'ok', pr: 'ok', same: 'ok', 'up-to-date': 'ok', running: 'warn', starting: 'warn', waiting: 'warn',
+  failed: 'bad', closed: 'bad', 'status-error': 'bad' };
+/**
+ * Draws the Fleet drawer from GET /api/fleet: the templates and wave head, the buttons, and one row per project that
+ * the project picker holds. While the drawer is open, it draws again every 5 s with one timer (fleetTimer).
+ */
+async function renderFleet() {
+  clearTimeout(fleetTimer); fleetTimer = null;
+  if (!fleetShowing()) return;
+  let f;
+  try { f = await (await fetch('/api/fleet')).json(); } catch { f = null; }
+  if (!fleetShowing()) return;
+  clearTimeout(fleetTimer);
+  fleetTimer = setTimeout(renderFleet, 5000);
+  const body = byId('logbody');
+  // an error answer (for example HTTP 500 with { error }) has no project list: the same message as no answer
+  if (!f || !Array.isArray(f.projects)) { body.innerHTML = '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>'; return; }
+  const w = f.wave;
+  const btn = (action, label) => '<button class="hdbtn" data-fleet="' + escA(action) + '">' + esc(label) + '</button>';
+  let h = '<div class="fl-head"><div>Templates <code>' + esc(f.templatesHash || '?') + '</code>' +
+    (f.ready ? '' : ' · <span class="fl-bad">Templates: ' + esc(f.why) + '</span>') + '</div>';
+  if (w) {
+    h += '<div>Wave <code>' + esc(w.hash) + '</code> · ' + esc(w.stage) + (w.canary ? ' · canary <b>' + esc(w.canary) + '</b>' : '') + '</div>';
+    if (w.why) h += '<div class="fl-bad">' + esc(w.why) + '</div>';
+    if (w.collect && w.collect.output) h += '<div class="dim">Collector: ' + esc(w.collect.output) + '</div>';
+  } else h += '<div class="dim">No wave yet. Baseline <code>' + esc(f.baseline || '?') + '</code>: a later template change starts one.</div>';
+  if (f.paused) h += '<div class="fl-warn">Paused: no new start. Live runs go on.</div>';
+  h += '<div class="fl-btns">' + btn(f.paused ? 'resume' : 'pause', f.paused ? 'Resume' : 'Pause');
+  if (f.ready && (!w || w.hash !== f.templatesHash || w.stage === 'superseded')) h += btn('start', 'Start wave');
+  const canary = w && w.canary ? w.members[w.canary] : null;
+  if (w && w.stage === 'blocked' && canary && canary.state === 'failed') h += btn('retry', 'Retry canary');
+  if (w && w.stage === 'blocked') h += btn('next', 'Next canary');
+  h += '</div></div>';
+  const rows = f.projects.filter((r) => scopeHas(projScope, r.name, state));
+  h += '<table class="fl-table"><thead><tr><th>Project</th><th>Role</th><th>State</th><th>PR</th><th>Files</th></tr></thead><tbody>';
+  for (const r of rows) {
+    const pr = r.pr && r.pr.url ? '<a href="' + escA(r.pr.url) + '" target="_blank" rel="noopener">#' + esc(String(r.pr.number)) + '</a>'
+      : r.pr ? '#' + esc(String(r.pr.number)) : '';
+    h += '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.role || '') + '</td><td><span class="fl-state ' + (FLEET_TONE[r.state] || '') + '"' +
+      (r.error ? ' title="' + escA(r.error) + '"' : '') + '>' + esc(r.state) + '</span>' +
+      (r.error ? '<div class="dim fl-err">' + esc(r.error) + '</div>' : '') + '</td><td>' + pr + '</td><td>' +
+      (r.differ != null ? esc(String(r.differ)) : '') + '</td></tr>';
+  }
+  h += '</tbody></table>';
+  const hidden = f.projects.length - rows.length;
+  if (hidden) h += '<div class="dim">' + hidden + ' project' + (hidden === 1 ? '' : 's') + ' hidden by the picker</div>';
+  body.innerHTML = h;
+  body.querySelectorAll('[data-fleet]').forEach((el) => el.addEventListener('click', async () => {
+    el.disabled = true;
+    // a request that fails (the server restarts) still reloads the drawer, so the button does not stay off
+    try { await post('/api/fleet', { action: el.dataset.fleet }); }
+    catch { alert('⚠️ The dashboard did not answer. Try again in a few seconds.'); }
+    renderFleet();
+  }));
+}
+byId('fleetBtn').addEventListener('click', () => (fleetShowing() ? closeLog() : openFleet()));
 
 // --- ☑ Checklist: one group of repos — what needs you, each ticket with its plans and PRs, the goals and rules
 // (ledger.md) and the questions. It fills the big right area when no plan is open; the group bar in the sidebar opens it.
@@ -8216,6 +8287,11 @@ if (new URLSearchParams(location.search).get('settings')) openSettings();
 if (new URLSearchParams(location.search).get('scout')) {
   const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
   scoutWhenPainted();
+}
+// a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
+if (new URLSearchParams(location.search).get('fleet')) {
+  const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
+  fleetWhenPainted();
 }
 // a click on a "submodule behind" notification: the checklist of that group (the first group when it is gone).
 // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry

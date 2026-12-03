@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  A template change now upgrades every project by itself. After you pull new
+  bootstrap templates, the dashboard upgrades one project first, then the
+  others after you merge its PR, then starts the template updates collector.
+  The new Fleet drawer shows each project's state and PR, with Start wave,
+  Pause, Retry canary and Next canary.
+internal: |
+  New `apps/dashboard/fleet.mjs` (pure wave rules) and a fleet step in the
+  watcher tick (`fleetTick()` in `server.mjs`). State file
+  `~/.claude/pipeline-dashboard/bootstrap-fleet.json`. New routes
+  `GET /api/fleet` and `POST /api/fleet { action }` (start, pause, resume,
+  retry, next; only the dashboard that runs the watcher acts). New events
+  `wave-launch` and `wave-launch-failed`. The first tick records a baseline
+  and starts nothing; a wave starts only from templates that are committed on
+  the base branch and pushed. At most 2 upgrade runs at a time. Test settings
+  `DASH_WAVE_TEMPLATES` and `DASH_UPGRADE_RUN`. The background `git status`
+  runs with `--no-optional-locks`. Guide: docs/plans-dashboard.md,
+  "Fleet waves". After the merge, restart the dashboard (AGENTS.md).

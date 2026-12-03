@@ -403,6 +403,44 @@ A click starts `skills/bootstrap-project/scripts/collect-run.mjs <repo>` in the 
 
 The PR body names the projects by alias (`P1`, `P2`, …), because claude-config is public. The **📄** button on the header opens the run report `.plans/auto-runs/bootstrap-collect-<hash>.md`: the result, the alias table (alias, project folder, upgrade PR), the updates that were left out and why, and the command that continues the Claude session. When the run fails, the chip says **collect failed**; a click starts again. When the last run left its branch unfinished (for example committed and not pushed), the chip says **resume collect ▶**; a click publishes the branch or records its PR first. After the merge, run `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup bootstrap-collect-<hash>`. The log is `.plans/auto-runs/bootstrap-collect.log`, and the status is `.plans/auto-runs/bootstrap-collect.json`.
 
+## Fleet waves
+
+A template change upgrades every project by itself, one project first. You merge a template PR on claude-config and pull the main checkout. On the next watcher tick (at most 1 minute), the dashboard sees a new templates hash, starts the upgrade run of one project (the canary), and starts the other projects after you merge the canary PR. After the last run of the wave, it starts the template updates collector.
+
+Example: the templates hash becomes `3f9c0a11d2e4b876`. Three projects are outdated: `api` (4 changed files), `web` (9) and `docs-site` (31). The dashboard starts `api` and notifies "Fleet · canary-pr — merge PR #12 to start the other 2 projects". You merge PR #12. On the next tick, `docs-site` and `web` start. When both runs end, the collector starts, and the wave is done.
+
+**What starts a wave.** The dashboard computes the hash of `skills/bootstrap-project/templates` (in its own checkout) on each watcher tick. A wave starts only when the templates are committed on the base branch of the checkout (`git.base` of `.claude/bootstrap.json`), the folder has no uncommitted, untracked or ignored file, and `HEAD` is on `origin/<base>` (the local ref; the dashboard does not fetch). The watcher never pulls the dashboard's own repo: a wave starts after you pull.
+
+**The baseline.** The first tick after the install records the current hash as the baseline and starts nothing, also when the templates are not ready. Only a later hash starts a wave by itself. **Start wave** in the drawer starts a wave for the current hash at the next tick (for example, for the projects that are outdated on the day of the install). A wave starts when the hash is ready and differs from the hash of the newest wave, so a revert to an older hash starts a wave too.
+
+**Members.** Every registered project with a GitHub origin, other than the dashboard's own repo, whose bootstrap status is `outdated` when the wave starts. The wave waits until each project's status was checked again after the new hash showed. A project that becomes outdated later, or that you register later, is not a member: its "bootstrap update" chip works as before.
+
+**The canary.** The member with the fewest changed files, ties by name. A member whose run of these templates already runs or has a PR (a run you started with the chip, or an open upgrade PR of the same rendered files) is the canary first, with no new run.
+
+**Canary ends.** PR merged: the other members start. Nothing to change (`same`, or "nothing to upgrade"): the next canary starts. Run failed (also a bootstrap status error at the start): the wave is blocked; use **Retry canary** (the same project again, after a fix) or **Next canary**. PR closed: the wave is blocked; closing the PR is your no for that project, so only **Next canary** works. A rejected canary keeps its state for the wave. When no project is left to try and none merged, the wave is blocked ("no project left to try as canary"), unless every member had nothing to change.
+
+**The other projects.** At most 2 upgrade runs of a wave run at the same time. A failed run does not stop the others. A run counts for a member when it has the wave's templates (or the same rendered files) and started after the start of the member, so a run you start with the chip during the wave counts. A live run of older templates holds the member until it ends.
+
+**The collector.** After every member ended (PR open, merged, closed, nothing to change, failed or skipped), the dashboard starts the [template updates collector](#collect-template-updates) for the wave's hash once. Any answer ends the wave: the drawer shows it (for example "nothing to collect" or "a collect run is already live"). The **Collect template updates** chip stays the way to start it by hand.
+
+**Pause.** **Pause** stops new starts (canary, other projects, collector); live runs go on. The switch stays across restarts. **Resume** continues. While the templates are not ready, or are not the wave's templates (an edit in progress), the wave also starts nothing new: an upgrade run renders the live templates.
+
+**A newer hash.** A new hash supersedes every wave that is not done, also a blocked one. A superseded wave starts nothing more and does not start the collector; its live runs go on, and the next upgrade run of the project replaces their PRs ("Replaced by #<new>").
+
+**The drawer.** ⋯ → **🚢 Fleet** opens it in the side pane. It shows the templates hash (and why the templates are not ready), the newest wave (hash, stage, canary, the block reason, the collector answer), the buttons, and one row per project: role, state, PR link and files count. It follows the project picker and says how many projects it hides. It reloads every 5 s while it is open. A project that is not a member shows `self`, `no-github`, `no-bootstrap`, `status-error`, `up-to-date` or `not-in-wave`.
+
+**Notifications.** "Fleet · canary-pr", "Fleet · blocked", "Fleet · collect" and "Fleet · done", each once. A click opens the drawer. A notification about the canary is not sent when its project is muted; the collect and done notifications belong to the whole wave and are always sent. Each start writes a `wave-launch` event to the project's events, and a failed start a `wave-launch-failed` event.
+
+**The state.** One file, `~/.claude/pipeline-dashboard/bootstrap-fleet.json` (the newest 20 waves), written only by the dashboard that runs the watcher. A file that cannot be read stops the fleet: the drawer says so, and you fix or delete the file. The buttons work only in the dashboard that runs the watcher; another dashboard answers "The fleet runs in the dashboard that runs the watcher". With the watcher off (`DASH_WATCH_MS=0`), a button writes the file but nothing starts; two such dashboards that act in the same moment can lose one action.
+
+**Shapes.** Every time is an ISO string.
+
+- The file: `{ v: 1, baseline, paused, seen: { hash, at } | null, force: <hash> | null, waves: [wave] }` (oldest first). `force` is the hash that Start wave asked for.
+- A wave: `{ hash, startedAt, endedAt, stage, canary, retry, why, collect, notified, members }`. `stage` is `canary`, `followers`, `collect`, `done`, `blocked` or `superseded`. `retry` is the project that Retry canary starts next. `collect` is `null` or `{ at, ok, output }`. `notified` holds the keys of the notices that went out.
+- A member (by project name): `{ root, differ, renderHash, tried, state, launchedAt, endedAt, pr: { number, url } | null, error, skipRun }`. `state` is `waiting`, `starting`, `running`, `pr`, `merged`, `closed`, `same`, `failed` or `skipped`.
+- `GET /api/fleet` gives `{ templatesHash, ready, why, paused, baseline, wave, projects: [{ name, role, state, pr, differ, error }] }`.
+- `POST /api/fleet { action }` takes `start`, `pause`, `resume`, `retry` or `next`, and gives `{ ok: true }` or `{ ok: false, output }`. Another action gives 400.
+
 ## Chat with the agent
 
 A plan with a Claude session always has a chat panel on the right of Files changed and the plan; there is no button to open or close it (drag its left edge to resize it). It works like the Claude Code panel in VS Code. The panel talks to the Claude session that ran the plan, in the plan's own folder (its worktree, or the repo root for a generic project), so the agent has its whole history: the plan, the files it read and what it decided. Ask why it did something, or tell it to do something, for example "merge develop into this branch". The panel stays open when you change files or tabs. Drag its left edge to resize it (double-click puts it back). This browser remembers whether it is open and how wide it is.
@@ -517,6 +555,8 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `submodule-behind` | `path`, `branch`, `pin`, `tip`, `upstream` |
 | `submodule-error` | `path`, `reason` |
 | `upgrade-stale` | `number`, `url`, `branch`, `prHash`, `hash` |
+| `wave-launch` | `hash` (the templates hash of the [fleet wave](#fleet-waves)), `role` (`canary` or `follower`) |
+| `wave-launch-failed` | `hash`, `output` |
 | `triage-ticket` | `number`, `title`, `url` |
 | `pr-update` | `number`, `branch`, `base`, `after` (the merged PR), `result` (`updated`, `up-to-date`, `stopped`, `skipped`), `sha`, `version`, `worktree`, `reason`, `kind`, `files` |
 
@@ -685,6 +725,8 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the server sends no macOS notifications (watcher events and permission asks) |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |
+| `DASH_WAVE_TEMPLATES` | the templates folder whose hash and git state start a [fleet wave](#fleet-waves) (default: `skills/bootstrap-project/templates` of the dashboard's checkout); for tests |
+| `DASH_UPGRADE_RUN` | the script that a bootstrap upgrade starts (default: `skills/bootstrap-project/scripts/upgrade-run.mjs`); for tests |
 | `DASH_RELATED_REPOS` | not a setting: the dashboard sets it for each pipeline launch and resume, to the other GitHub repos of the project's group (JSON), or to empty. `auto-pipeline.sh` gives it to the run as `--related=<file>` |
 | `DASH_LOCAL_REPOS` | not a setting: the dashboard sets it for each pipeline launch, resume and chat-rules call, to the roots of the other projects of the group, one per line. `auto-pipeline.sh` gives the run read-only `git -C <root>` rules for them |
 | `DASH_NOTIFIER` | the notifier program the watcher and the permission asks call with `-title`, `-subtitle`, `-message`, `-open` and `-group` (default: Shipyard, then `terminal-notifier`, else `osascript`). Shipyard and a `DASH_NOTIFIER` also get `-askProject`, `-askSlug` and `-askId` for an ask with Allow and Deny |
