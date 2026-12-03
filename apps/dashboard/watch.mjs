@@ -127,6 +127,34 @@ export function sameConditions(a, b) {
   return a.every((x, i) => textOf(x) === textOf(b[i]));
 }
 
+const UPGRADE_HASH = /^[0-9a-f]{16}$/;
+
+/**
+ * Tells if the open upgrade PR of a project is stale, and if that is new since the last tick.
+ * `savedKey` is the last key (`<pr number>:<templates hash>`) or null. `run` is the upgrade run status
+ * (with `prState` from the PR list) or null. `bs` is the bootstrap status, or null when it is not known.
+ * Returns `{ key, event }`: the key to save, and the event fields `{ number, url, branch, prHash, hash }`
+ * or null. A confirmed non-stale state clears the key. A fact that is not known keeps the saved key
+ * and gives no event, so a later tick does not send the same event again.
+ */
+export function upgradeStale(savedKey, run, bs) {
+  const isRun = run != null && typeof run === 'object';
+  const bsHash = bs && UPGRADE_HASH.test(String(bs.hash)) ? bs.hash : null;
+  // confirmed not stale: clear
+  if (bs?.state === 'ok'
+    || (isRun && run.state !== 'pr')
+    || (isRun && (run.prState === 'MERGED' || run.prState === 'CLOSED'))
+    || (isRun && bs?.state === 'outdated' && bsHash && run.hash === bsHash)) return { key: null, event: null };
+  const number = run?.pr?.number;
+  if (isRun && Number.isInteger(number) && run.prState === 'OPEN' && UPGRADE_HASH.test(String(run.hash))
+    && bs?.state === 'outdated' && bsHash && run.hash !== bsHash) {
+    const key = number + ':' + bsHash;
+    return { key, event: key === savedKey ? null : { number, url: run.pr.url, branch: run.branch, prHash: run.hash, hash: bsHash } };
+  }
+  // a fact is not known: keep
+  return { key: savedKey ?? null, event: null };
+}
+
 /** Returns the last `max` lines of `text`. A final line end stays. */
 export function capLines(text, max) {
   const s = String(text || '');
