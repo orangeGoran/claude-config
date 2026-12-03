@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { plistScript } from './restart.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
@@ -2600,7 +2600,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null,
+  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null,
     prBases: {}, prUpdates: {}, prStops: {}, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
@@ -2935,6 +2935,26 @@ const checkWatchedSubs = async (proj, saved, next, events, cache, projects, tick
       next.subs[subPath].notedTip = r.tip;
     }
   }
+};
+/**
+ * Watcher step 5c: checks if the open upgrade PR of `proj` is stale (the templates or the answers changed
+ * since the PR) and writes `next.upgradeStale`. A new PR and templates hash gives one `upgrade-stale` event.
+ * The templates status is read only when the project has an open upgrade PR (a merged or closed PR clears
+ * the key with no status, so no render.mjs run every 10 minutes for an old PR); a status that a refresh may
+ * still change counts as not known, so the saved key stays. A failed PR list read keeps the last good list,
+ * so its PR state can be old: the step then keeps the saved key and gives no event.
+ */
+const checkUpgradeStale = (proj, saved, next, events) => {
+  if (proj.root === DASH_REPO || prLists[proj.root]?.error) return;
+  const run = bootstrapRunOf(proj.root);
+  let bs = null;
+  if (run?.state === 'pr' && run.prState === 'OPEN') {
+    bs = bootstrapStatus(proj.root);
+    if (bootstrapCache.get(proj.root)?.busy) bs = null;
+  }
+  const { key, event } = upgradeStale(saved.upgradeStale ?? null, run, bs);
+  if (event) events.push({ type: 'upgrade-stale', ...event });
+  next.upgradeStale = key;
 };
 // an auto-start only merges with the owner: "to PR" when the project has it, else its default mode
 const autoMode = (proj) => {
@@ -3454,6 +3474,8 @@ const watchProject = async (proj, projects, cache) => {
   for (const ek of Object.keys(next.errors)) if (!errorsNow.has(ek)) delete next.errors[ek];
   // 5b. watched submodules (registry watchSubmodules): one fetch per path, one event per new upstream tip
   await checkWatchedSubs(proj, saved, next, events, cache, projects, tickAt);
+  // 5c. a stale upgrade PR: one event per new PR and templates hash
+  checkUpgradeStale(proj, saved, next, events);
   // 6. auto-starts, when the launch gate is open (one per tick)
   if (proj.hasPipeline) {
     const now = Date.now(), startedNow = new Set();
@@ -3523,6 +3545,12 @@ const watchProject = async (proj, projects, cache) => {
       message: e.path + ' pin ' + e.pin.slice(0, 7) + ' is behind origin/' + e.branch + ' ' + e.tip.slice(0, 7) },
     // `sub` only makes the notifier's group key unique per path, so a second path does not replace the first
     '?checklist=' + encodeURIComponent(proj.group || '') + '&sub=' + encodeURIComponent(proj.name + '/' + e.path));
+  // a click opens the dashboard picked to this project, where the run strip shows the STALE row;
+  // the query also makes the notifier's group key unique per project
+  for (const e of events) if (e.type === 'upgrade-stale')
+    notifyMac({ title: [proj.short || proj.name, 'upgrade PR stale'].join(' · '), subtitle: 'PR #' + e.number,
+      message: 'The templates or the answers changed since PR #' + e.number + '. Start the upgrade again.' },
+    '?proj=' + encodeURIComponent(proj.name));
   // 8. the PR update after a merge, last: the state, events and notifications of steps 1 to 7 are out already
   const queued = Object.keys(next.prBases).length || Object.keys(next.prUpdates).length;
   // off, or no auto-pipeline.sh any more: the queue is cleared, so it does not stay in watch.json for ever

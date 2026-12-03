@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  When the bootstrap-project templates or the project's answers change while an upgrade PR is open, the dashboard now says that the PR is stale. The run strip shows the PR under "✕ Stopped, blocked or failed" with STALE and "↻ start again", the watcher writes one `upgrade-stale` event for the conductor, and the owner gets one macOS notification. The dashboard never starts the new upgrade run by itself.
+internal: |
+  watch.mjs: new pure helper upgradeStale(savedKey, run, bs) gives { key, event }: it clears the key only when the PR is confirmed not stale, and keeps it when a fact is not known (no status, a status refresh still running, unknown PR state, a run with no valid hash or PR number). server.mjs: watcher step 5c checkUpgradeStale() skips the dashboard's own repo and a project whose PR list read failed (its PR states can be old), reads the templates status only for an open upgrade PR, saves watch.json upgradeStale ("<pr number>:<hash>", default null) and pushes the event { number, url, branch, prHash, hash }; step 7 sends one notification that opens /?proj=<project>. conductor.mjs eventLine() has the upgrade-stale line (also printed by dash.mjs events). page/app.js upgradeStripOf() gives { group: 'bad', stale: true } for an open PR of older templates, and the row shows its PR chip. Tests in apps/dashboard/test/watch.test.mjs, conductor.test.mjs, dashboard.test.mjs and watcher.test.mjs.
