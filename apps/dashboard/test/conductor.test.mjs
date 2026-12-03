@@ -76,6 +76,8 @@ test('eventLine: one line per event type', () => {
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
+    [{ type: 'upgrade-stale', number: 333, prHash: 'fd64aab7de8d5137', hash: 'c17f8d6bae708870' },
+      '14:00 acme-api upgrade PR #333 is stale: the templates or the answers changed (fd64aab7 → c17f8d6b), start the upgrade again'],
     [{ type: 'triage-ticket', number: 3 }, '14:00 acme-api triage-ticket'],
     [{ type: 'po-answer', project: 'acme-web', slug: 's1', n: 1, ticket: 'example/acme-web#31', choice: 'B', by: 'ana-po' },
       '14:00 acme-web plan s1: PO answered q1 on example/acme-web#31: B by ana-po'],
@@ -89,9 +91,9 @@ test('eventLine: values are cut to 200 characters and have no line ends', () => 
   const long = eventLine({ at: at(9, 5), project: 'acme-api', type: 'pr-opened', number: 1, title: 'x'.repeat(300) });
   assert.ok(long.endsWith(': ' + 'x'.repeat(200)));
   const big = 'y'.repeat(300);
-  for (const type of ['pr-merged', 'run-outcome', 'wait-error', 'auto-launch-failed', 'submodule-behind', 'submodule-error', big]) {
+  for (const type of ['pr-merged', 'run-outcome', 'wait-error', 'auto-launch-failed', 'submodule-behind', 'submodule-error', 'upgrade-stale', big]) {
     const e = { at: at(9, 5), type, project: big, number: big, title: big, pull: big, slug: big, outcome: big, previous: big,
-      reason: big, mode: big, output: big, path: big, pin: big, tip: big };
+      reason: big, mode: big, output: big, path: big, pin: big, tip: big, prHash: big, hash: big };
     const line = eventLine(e);
     assert.ok(line.length <= 1200, type.slice(0, 20) + ': ' + line.length);
     assert.doesNotMatch(line, /\n/);

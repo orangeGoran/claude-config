@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, statMemo, RACY_MS } from '../watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -186,6 +186,62 @@ test('sameConditions: the same texts in the same order only', () => {
   assert.equal(sameConditions(['a', 'b'], ['a', 'c']), false, 'one other text');
   assert.equal(sameConditions(null, ['a']), false, 'not an array');
   assert.equal(sameConditions(['a'], { text: 'a' }), false, 'not an array');
+});
+
+const OLD_H = '0000000000000000', NEW_H = 'c17f8d6bae708870', NEWER_H = 'aaaaaaaaaaaaaaaa';
+const upRun = (extra = {}) => ({ state: 'pr', hash: OLD_H, branch: 'auto/bootstrap-upgrade-' + OLD_H,
+  pr: { number: 41, url: 'https://github.com/o/r/pull/41' }, prState: 'OPEN', ...extra });
+const outdated = (hash = NEW_H) => ({ state: 'outdated', differ: 2, saved: true, hash });
+
+test('upgradeStale: an open PR of older templates gives one event and the key', () => {
+  assert.deepEqual(upgradeStale(null, upRun(), outdated()), { key: '41:' + NEW_H, event: {
+    number: 41, url: 'https://github.com/o/r/pull/41', branch: 'auto/bootstrap-upgrade-' + OLD_H, prHash: OLD_H, hash: NEW_H } });
+  assert.deepEqual(upgradeStale('41:' + NEW_H, upRun(), outdated()), { key: '41:' + NEW_H, event: null }, 'no repeat');
+  const second = upgradeStale('41:' + NEW_H, upRun(), outdated(NEWER_H));
+  assert.equal(second.key, '41:' + NEWER_H);
+  assert.equal(second.event?.hash, NEWER_H, 'a second new templates hash gives a new event');
+});
+
+test('upgradeStale: A → B → A gives an event again (only the last key is kept)', () => {
+  let key = null;
+  const step = (h) => { const r = upgradeStale(key, upRun(), outdated(h)); key = r.key; return r.event; };
+  assert.ok(step(NEW_H));
+  assert.ok(step(NEWER_H));
+  assert.ok(step(NEW_H));
+  assert.equal(step(NEW_H), null);
+});
+
+test('upgradeStale: a fact that is not known keeps the saved key and gives no event', () => {
+  // the saved key is of another hash than the one the stale rule would give, so a wrong "stale" shows as a new key
+  const saved = '41:' + NEWER_H;
+  const keep = {
+    'no status': [upRun(), null],
+    'status error': [upRun(), { state: 'error', error: 'x' }],
+    'status missing': [upRun(), { state: 'missing' }],
+    'outdated with no hash': [upRun(), { state: 'outdated', differ: 1, saved: true }],
+    'no run': [null, outdated()],
+    'unknown PR state': [upRun({ prState: undefined }), outdated()],
+    'run with no hash': [upRun({ hash: undefined }), outdated()],
+    'run with a bad hash': [upRun({ hash: 'xyz' }), outdated()],
+    'PR with no number': [upRun({ pr: { url: 'https://github.com/o/r/pull/41' } }), outdated()],
+  };
+  for (const [why, [run, bs]] of Object.entries(keep))
+    assert.deepEqual(upgradeStale(saved, run, bs), { key: saved, event: null }, why);
+  assert.deepEqual(upgradeStale(undefined, null, null), { key: null, event: null }, 'no saved key gives null');
+});
+
+test('upgradeStale: a confirmed non-stale state clears the key', () => {
+  const saved = '41:' + NEW_H;
+  const clear = {
+    'same hash': [upRun({ hash: NEW_H }), outdated()],
+    merged: [upRun({ prState: 'MERGED' }), outdated()],
+    closed: [upRun({ prState: 'CLOSED' }), outdated()],
+    failed: [{ state: 'failed', hash: NEWER_H, error: 'x' }, outdated()],
+    running: [{ state: 'running', hash: NEW_H, pid: 1 }, outdated()],
+    'status ok': [upRun(), { state: 'ok', differ: 0, saved: true, hash: NEW_H }],
+  };
+  for (const [why, [run, bs]] of Object.entries(clear))
+    assert.deepEqual(upgradeStale(saved, run, bs), { key: null, event: null }, why);
 });
 
 // the page's autoChips() from app.js, with its helpers: the sidebar rows and the board cards use it
