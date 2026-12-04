@@ -52,7 +52,11 @@ else if (a[0] === 'api') process.stdout.write('whole file\\n');
 
 // stands in for `claude -p` in stream-json mode: answers the protocol's first question, then
 // each message, writes its own transcript, and asks permission before `git merge`
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
 const note = (l) => fs.appendFileSync(path.join(process.env.FAKE_GH_DIR, 'claude-calls.log'), l + '\\n');
@@ -398,7 +402,7 @@ const pageBlock = (page, from, to) => {
 test('session tabs: open, close, number, step, prune, load and the closed stack', async () => {
   const page = await (await get('/')).text();
   const t = new Function(pageBlock(page, '// --- session tabs ---', '// --- end session tabs ---') +
-    'return { tabsOpen, tabsPreview, tabsClose, tabAt, tabStep, tabsPrune, tabsShown, tabsLoad, closedPush, tabsMove };')();
+    'return { tabsOpen, tabsPreview, tabsClose, tabAt, tabStep, tabsPrune, tabsShown, tabsLoad, closedPush, tabsMove, mruTouch, tabsByUse, switchStart, viewsLoad };')();
   // a dragged tab goes before or after the tab it is dropped on
   const abcd = ['a', 'b', 'c', 'd'];
   assert.deepEqual(t.tabsMove(abcd, 'd', 'a', false), ['d', 'a', 'b', 'c'], 'tab 4 to the first place');
@@ -451,6 +455,43 @@ test('session tabs: open, close, number, step, prune, load and the closed stack'
 
   assert.deepEqual(t.tabsLoad('["a","b","a",3]'), ['a', 'b']);
   for (const bad of ['{"a":1}', 'nope', null]) assert.deepEqual(t.tabsLoad(bad), [], String(bad));
+});
+
+test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views, close others in the pick', async () => {
+  const page = await (await get('/')).text();
+  const t = new Function(pageBlock(page, '// --- session tabs ---', '// --- end session tabs ---') +
+    'return { mruTouch, tabsByUse, switchStart, viewsLoad, tabsCloseMany };')();
+  // the last opened tab goes first, an older copy goes away, the list keeps 50 keys
+  assert.deepEqual(t.mruTouch(['a', 'b', 'c'], 'c'), ['c', 'a', 'b']);
+  const same = ['a', 'b'];
+  assert.equal(t.mruTouch(same, 'a'), same, 'the first key keeps the same list, so nothing is saved');
+  const fifty = Array.from({ length: 60 }, (_, i) => 'k' + i).reduce(t.mruTouch, []);
+  assert.equal(fifty.length, 50);
+  assert.equal(fifty[0], 'k59');
+
+  // the strip is a, b, c, d; you opened c, then a: Ctrl+Tab lists a, c, then the never-opened b, d
+  const list = t.tabsByUse(['a', 'b', 'c', 'd'], ['a', 'c', 'gone']);
+  assert.deepEqual(list, ['a', 'c', 'b', 'd'], 'a closed tab in the recent list does not show');
+  assert.equal(t.switchStart(list, 'a', false), 1, 'one Ctrl+Tab goes back to the tab you had before');
+  assert.equal(t.switchStart(list, 'a', true), 3, 'Ctrl+Shift+Tab starts at the oldest tab');
+  assert.equal(t.switchStart(list, null, false), 0, 'with no tab open, the newest tab');
+  assert.equal(t.switchStart(['a'], 'a', false), 0, 'one tab: it stays');
+  assert.equal(t.switchStart([], 'a', false), -1);
+
+  // each tab keeps its Plan or Files view and its open file; closed tabs and bad entries go away
+  const raw = JSON.stringify({ 'demo/a': { tab: 'files', file: 'src/app.js' }, 'demo/b': { tab: 'plan', file: 7 },
+    'demo/gone': { tab: 'files', file: 'x' }, 'demo/c': { file: 'y' } });
+  assert.deepEqual(t.viewsLoad(raw, ['demo/a', 'demo/b', 'demo/c']),
+    { 'demo/a': { tab: 'files', file: 'src/app.js' }, 'demo/b': { tab: 'plan', file: null } });
+  for (const bad of ['nope', '[1]', 'null', null]) assert.deepEqual(t.viewsLoad(bad, ['demo/a']), {}, String(bad));
+
+  // right-click > Close others: only the tabs of the project pick close; the "+N other" tabs (old/x) stay
+  const all = ['demo/a', 'old/x', 'demo/b', 'demo/c'], pick = ['demo/a', 'demo/b', 'demo/c'];
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/b', 'others'), { tabs: ['old/x', 'demo/b'], closed: ['demo/a', 'demo/c'] });
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/a', 'right'), { tabs: ['demo/a', 'old/x'], closed: ['demo/b', 'demo/c'] });
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/c', 'right').closed, [], 'the last tab has nothing to its right');
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/a', 'all').tabs, ['old/x']);
+  assert.deepEqual(t.tabsCloseMany(all, pick, 'old/x', 'others'), { tabs: all, closed: [] }, 'a hidden tab closes nothing');
 });
 
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
@@ -645,6 +686,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
   const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n  };');
   assert.ok(ck.indexOf("u.delete('checklist')") >= 0 && ck.indexOf('history.replaceState') < ck.indexOf("scopeSet('group:' + ckq)"));
+  // a "PO answered" link (&q=<id>) shows the Sprint view with the Questions fold open, before the checklist paints
+  assert.match(ck, /if \(u\.get\('q'\)\) \{ ckView = 'sprint'; ckFolds\.set\('questions', true\); \}\n\s*showChecklist\(ckq\);/);
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
@@ -912,7 +955,9 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
   assert.match(page, /const searchHook = \(\) => \{ if \(!keysOwned\(\)\) openSearch\(\); \};/);
   // Ctrl+Tab opens the next tab and Ctrl+Shift+Tab the previous one, in the gated global key listener
-  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return nextSession\(e\.shiftKey \? -1 : 1\); \}/);
+  assert.match(page, /if \(e\.ctrlKey && !e\.metaKey && !e\.altKey && e\.key === 'Tab'\) \{ e\.preventDefault\(\); return tabSwStep\(e\.shiftKey\); \}/);
+  assert.match(page, /if \(tabSw && e\.key === 'Control'\) tabSwEnd\(true\)/, 'letting go of Ctrl opens the highlighted tab');
+  assert.match(page, /<div id="tabmenu" class="hdmenu" popover="manual" role="menu"/, 'the right-click menu of a tab: manual, so the mouse up of the right-click does not close it');
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });
@@ -2374,6 +2419,38 @@ const pipeRepo = async (name, describe, plans) => {
 };
 const report = (root, slug, lines) =>
   writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), '# Auto-run: ' + slug + '\n\n' + lines.join('\n') + '\n');
+
+test('a run gives the start of its last pipeline session, else its Launched line, as local time', async () => {
+  const root = await pipeRepo('since-pipe', null, ['relaunched', 'launched-only', 'no-start']);
+  report(root, 'relaunched', ['- **Launched**: 2026-12-01 08:00:00', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 2026-12-01 08:00:01 — pipeline session started (pid 11)', '- 08:30:00 — phase 1 Implement starts',
+    '- 2026-12-01 09:15:30 — pipeline session started (pid 22)']);
+  report(root, 'launched-only', ['- **Launched**: 2026-12-02 10:20:30', '', '## Status: RUNNING']);
+  report(root, 'no-start', ['## Status: RUNNING']);
+  const plans = (await projState('since-pipe')).plans;
+  const at = (slug) => plans.find((p) => p.slug === slug).run.startedAt;
+  assert.equal(at('relaunched'), new Date(2026, 11, 1, 9, 15, 30).toISOString(), 'the last session wins');
+  assert.equal(at('launched-only'), new Date(2026, 11, 2, 10, 20, 30).toISOString());
+  assert.equal(at('no-start'), null);
+});
+
+test('a pipeline run gives its phase from the status chain, and a later "starts" line of a resumed run wins', async () => {
+  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping']);
+  report(root, 'fresh', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING']);
+  report(root, 'tested', ['- **Mode**: pr (to PR)', '', '## Status: TESTED']);
+  // a resume sets the status back to RUNNING; the timeline still says where the run is
+  report(root, 'resumed', ['- **Mode**: commit (full)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 10:00:00 — phase 1 Implement starts', '- 11:00:00 — Implement done; phase 2 Test starts']);
+  report(root, 'verify-mode', ['- **Mode**: verify (stop at verify)', '', '## Status: VERIFIED — AWAITING REVIEW']);
+  report(root, 'shipping', ['- **Mode**: pr (to PR)', '', '## Status: DOCUMENTED', '', '## Timeline', '', '- 12:00:00 — Commit abc; item 7 Ship starts']);
+  const plans = (await projState('phase-pipe')).plans;
+  const ph = (slug) => plans.find((p) => p.slug === slug).run.phase;
+  assert.deepEqual(ph('fresh'), { name: 'Implement', n: 1, of: 5 });
+  assert.deepEqual(ph('tested'), { name: 'Verify', n: 3, of: 5 });
+  assert.deepEqual(ph('resumed'), { name: 'Test', n: 2, of: 5 });
+  assert.deepEqual(ph('verify-mode'), { name: 'Verify', n: 3, of: 3 }, 'the last phase of the mode, not past it');
+  assert.deepEqual(ph('shipping'), { name: 'Ship', n: 5, of: 5 });
+});
 
 test('a plan the launcher skips shows as failed with the reason, though the launcher exits 0', async () => {
   const root = await pipeRepo('skip-pipe', null, ['skip-me', 'skip-me-too']);
@@ -5132,7 +5209,9 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     ${pick(/^const ckPick = .*$/m)}
     ${pick(/^let ckChat = .*$/m)}
     const checklistHtml = (d) => 'G:' + d.group + '/' + d.n;
+    const paintCkChats = () => {};   // the chat tabs: the chat-tabs test covers them
     const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
     // the conductor chat beside the checklist (a wide screen: matchMedia says no)
     const synced = [];
     const syncChat = (p) => synced.push(p);
@@ -5284,7 +5363,7 @@ const prPage = (store = {}) => {
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
     pageBlock(src, '// --- pr body sections ---', '// --- end pr body sections ---')].join('\n');
   const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
-  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml,' +
+  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml, prLabelNotes,' +
     ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { CUR_PR_IMG = v; }, setIssues: (v) => { CUR_ISSUES = v; } };')(ls);
 };
 const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
@@ -5446,6 +5525,30 @@ test('the page: checksTone colors the Checks: line', () => {
   assert.equal(t.checksTone('Checks: unknown'), 'dim');
 });
 
+// the harnesses cut out one block each, so a name declared twice across the file passes them; the browser then runs no script at all
+test('the page: app.js parses as a whole', () => {
+  const file = path.join(path.dirname(SCRIPT), 'page', 'app.js');
+  assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }));
+});
+
+test('the page: a section puts each bold label on its own line and folds the other customer-note locales', () => {
+  const t = prPage();
+  const body = ['## Summary', 'Adds a status filter.', '', '**Developer note:** The filter reads `status`.', '',
+    '**Customer note (en):** The list has a filter.', '', '**Customer note (de):** Die Liste hat einen Filter.', '',
+    '**Customer note (hr):** Popis ima filtar.', '', 'Checks: all passed', '<details>', '<summary>Checks and details</summary>', '',
+    '**Plan:** in the fold', '', '</details>'].join('\n');
+  const h = t.prBodyHtml(t.prSections(body), t.prTaskRender(true).render, () => true);
+  assert.match(h, /<p>Adds a status filter\.<\/p>/);
+  assert.match(h, /<div class="prnote"><div class="prnote-k">Developer note<\/div><p>The filter reads <code>status<\/code>\.<\/p><\/div>/);
+  assert.match(h, /<div class="prnote-k">Customer note \(en\)<\/div><p>The list has a filter\.<\/p><\/div>\n<details class="prlangs"><summary>Customer note in de, hr<\/summary>/);
+  assert.equal((h.match(/class="prlangs"/g) || []).length, 1);
+  assert.ok(h.indexOf('Customer note in de, hr') < h.indexOf('Die Liste') && h.indexOf('Die Liste') < h.indexOf('Popis ima'));
+  // the "Checks and details" fold stays as it is
+  assert.match(h, /<p><b>Plan:<\/b> in the fold<\/p>/);
+  // one customer note: no fold
+  assert.doesNotMatch(t.prLabelNotes('<p><b>Customer note (en):</b> x</p>'), /prlangs/);
+});
+
 test('the page: prBodyHtml opens the sections, folds the block, keeps the saved choice and numbers the boxes in body order', () => {
   const t = prPage();
   const items = t.prSections(NEW_PR_BODY);
@@ -5491,7 +5594,7 @@ test('the page: the saved section choice loads only a plain object and counts on
   assert.equal(prPage(store).prSecIsOpen('Architecture'), false);
 });
 
-test('the page: renderChecklist posts the validation rounds, and the lead buttons switch the chat beside the checklist', async () => {
+test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat beside the checklist', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = `
@@ -5499,13 +5602,17 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     const CK_DRAWER = '☑ checklist';
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     const button = (lead) => ({ dataset: { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
-    const leadBtns = [];
+    const leadBtns = [], saved = [];
+    const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain,
-        querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
+      // the conductor bar under the chat tabs: its rounds picker
+      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : null), querySelectorAll: () => [] },
+      // the chat tabs above the chat: their buttons are the lead buttons
+      ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
-      ckEdit: { addEventListener() {} }, ckRounds: rounds,
+      ckEdit: { addEventListener() {} },
     };
     const byId = (id) => els[id];
     const selectionIn = () => false;
@@ -5515,8 +5622,14 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     ${pick(/^const ckPick = .*$/m)}
     ${pick(/^let ckChat = .*$/m)}
     // each paint gives new buttons, as the real page does
-    const checklistHtml = (d, chat) => { leadBtns.length = 0; leadBtns.push(button('acme-api'), button('')); return 'G' + (chat || ''); };
+    const checklistHtml = (d, chat) => 'G' + (chat || '');
+    const ckCondBarHtml = (K) => 'B';
+    const ckFolds = new Map();
+    const ckChatTabsHtml = (K, chat) => { leadBtns.length = 0; leadBtns.push(button('acme-api'), button('')); return 'T:' + (K.leads || []).length + ':' + (chat || ''); };
+    ${pick(/^function paintCkChats\(K, pick, body\) \{[\s\S]*?\n\}$/m)}
+    ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
     const synced = [];
     const syncChat = (p) => synced.push(p);
     const window = { matchMedia: () => ({ matches: false }) };
@@ -5529,7 +5642,7 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: () => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: 'acme', conductor: { leads: [{ project: 'acme-api' }] } }) }) }));
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, saved };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -5537,12 +5650,15 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
   const p = t.renderChecklist(true);
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
-  // Open on the acme-api lead line: the lead chat shows beside the checklist, and the paint knows it
+  assert.equal(t.els.ckchats.innerHTML, 'T:1:', 'the chat tabs show above the conductor chat');
+  assert.equal(t.els.ckchats.hidden, false);
+  // the acme-api lead tab: the lead chat shows beside the checklist, its tab is the current one, and the paint knows it
   t.leadBtns[0].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api</div>');
-  // Conductor goes back
+  assert.equal(t.els.ckchats.innerHTML, 'T:1:acme-api');
+  // the Conductor tab goes back
   t.leadBtns[1].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
@@ -5553,6 +5669,7 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  assert.equal(t.els.ckcond.innerHTML, 'B', 'the conductor bar shows under the chat tabs');
 });
 
 test('the page: ✓ Save of the trusted logins posts the split list, and a failed save alerts and keeps the typed text', async () => {
@@ -5582,6 +5699,8 @@ test('the page: ✓ Save of the trusted logins posts the split list, and a faile
     let paints = 0;
     const checklistHtml = () => { paints++; els.ckTrusted = field(); return 'G' + paints; };
     const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
+    const paintCkChats = () => {};
     const syncChat = () => {};
     const window = { matchMedia: () => ({ matches: false }) };
     const matchMedia = window.matchMedia;
@@ -5682,9 +5801,10 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const body = [
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     pick(/^function md\(src, breaks\) \{[\s\S]*?\n\}$/m), inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
-    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const t = new Function('projPill', body + '\nreturn { checklistHtml, ckCondBarHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, conductor });
   const on = { on: true, freshAtTokens: 200000, queued: 0, sending: 0, paused: false, live: false, busy: false, asks: false, context: null,
@@ -5694,39 +5814,46 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const you = a.indexOf('Needs you now'), asked = a.indexOf('The conductor asks you');
   assert.ok(you >= 0 && asked > you, 'the ask shows in Needs you now');
   assert.ok(!a.includes('<b>now</b>') && a.includes('&lt;b&gt;now&lt;/b&gt;'), 'the ask text is escaped');
-  assert.ok(a.includes('since 09:40 · answer in the conductor chat'));
+  assert.ok(a.includes('<span class="ck-ask-at" title="since 09:40 · answer in the conductor chat">09:40</span>'), 'the time of the ask, with its help in the tooltip');
+  assert.ok(a.includes('<button class="mini ck-wide" data-ck-reply="1">Reply in chat</button>'), 'Reply in chat, hidden on a narrow screen');
   const two = t.checklistHtml(base({ ...on, ask: { at: 'x', text: 'Push the plan.\ngit add -- .plans/a.md' } }));
   assert.ok(two.includes('Push the plan.<br>git add -- .plans/a.md'), 'the owner message keeps its lines');
+  // a long message in one paragraph: its first item shows, the rest folds; each lettered item gets its own line
+  const long = '4 Dec 09:32. (A) Please confirm sprint intec. ' + 'x'.repeat(150) + ' (B) Push three plans. ' + 'y'.repeat(150) + ' (C) Six PRs wait.';
+  const lg = t.checklistHtml(base({ ...on, ask: { at: 'x', text: long } }));
+  assert.ok(lg.includes('<div class="ck-ask-sum">4 Dec 09:32.</div>'), 'the first line is the summary');
+  assert.ok(lg.includes('<details class="ck-ask-more" data-ckfold="ask"><summary>Show the whole message (4 lines)</summary>'));
+  assert.ok(lg.includes('<br>(A) Please confirm sprint intec.') && lg.includes('<br>(B) Push three plans.') && lg.includes('<br>(C) Six PRs wait.'));
+  assert.ok(lg.indexOf('ck-ask-more') < lg.indexOf('data-ck-reply'), 'Reply in chat sits beside the fold');
 
   const leads = [{ project: 'acme-api', live: true, busy: true, asks: true }, { project: 'acme-web', live: false, busy: false, asks: false }];
   const l = t.checklistHtml(base({ ...on, leads }));
   assert.ok(l.includes('acme-api lead chat asks you'), 'a lead that asks shows in Needs you now');
   assert.match(l, /<button class="mini ck-wide" data-lead="acme-api">Open<\/button>/);
-  assert.ok(!/data-lead="[^"]*"/.test(l.replace(/<button class="mini ck-wide" data-lead="[^"]*">/g, '')), 'every lead button is hidden on a narrow screen');
-  assert.equal((l.match(/<div class="ck-lead">/g) || []).length, 2, 'one lead line per project');
-  assert.match(l, /acme-api lead: <span class="chip bad">asks you<\/span>/);
-  assert.match(l, /acme-web lead: <span class="dim">closed<\/span>/);
-  assert.ok(!l.includes('data-lead=""'), 'no Conductor button while the conductor chat shows');
-  assert.match(t.checklistHtml(base({ ...on, leads }), 'acme-api'), /<div class="ck-wide"><button class="mini" data-lead="">Conductor<\/button>/);
+  assert.ok(!/data-lead="[^"]*"/.test(l.replace(/<button class="mini ck-wide" data-lead="[^"]*"[^>]*>/g, '')), 'every lead button is hidden on a narrow screen');
+  assert.ok(!l.includes('ck-lead-st') && !t.ckCondBarHtml({ ...on, leads }).includes('acme-web'), 'the lead states are only on the chat tabs');
+  assert.ok(!t.checklistHtml(base({ ...on, leads }), 'acme-api').includes('data-lead=""'), 'no Conductor button in the checklist: the Conductor tab goes back');
   const idle = t.checklistHtml(base({ ...on, leads: [{ project: 'acme-api', live: true, busy: false, asks: false }] }));
-  assert.match(idle, /acme-api lead: <span class="dim">idle<\/span>/);
   assert.ok(!idle.includes('Needs you now'), 'an idle lead needs nothing');
+  assert.ok(idle.includes('<div class="ck-box ck-calm">Nothing needs you now.</div>'));
 
-  assert.match(t.checklistHtml(base({ ...on, maxRounds: 2 })), /<option value="2" selected>2<\/option>/);
-  assert.match(t.checklistHtml(base(on)), /<select id="ckRounds"><option value="ask" selected>ask<\/option>/);
+  // the conductor bar above the conductor chat: rounds, the go list (the checklist has no conductor box)
+  assert.ok(!t.checklistHtml(base(on)).includes('ckRounds'));
+  assert.match(t.ckCondBarHtml({ ...on, maxRounds: 2 }), /<option value="2" selected>2<\/option>/);
+  assert.match(t.ckCondBarHtml(on), /<select id="ckRounds"><option value="ask" selected>ask<\/option>/);
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(opts(t.checklistHtml(base(on))), ['ask', '1', '2', '3', '4']);
-  assert.deepEqual(opts(t.checklistHtml(base({ ...on, rounds: { min: 2, max: 3 } }))), ['ask', '2', '3'], 'the range comes from the server');
+  assert.deepEqual(opts(t.ckCondBarHtml(on)), ['ask', '1', '2', '3', '4']);
+  assert.deepEqual(opts(t.ckCondBarHtml({ ...on, rounds: { min: 2, max: 3 } })), ['ask', '2', '3'], 'the range comes from the server');
 
-  const g = t.checklistHtml(base({ ...on, go: [{ project: 'acme-api', slug: '20261201-090000-language-support', at: 'x', decisions: ['D1 <i>one</i>', 'D2 two', '**D3** uses `x.md`'], held: null }] }));
+  const g = t.ckCondBarHtml({ ...on, go: [{ project: 'acme-api', slug: '20261201-090000-language-support', at: 'x', decisions: ['D1 <i>one</i>', 'D2 two', '**D3** uses `x.md`'], held: null }] });
   assert.ok(g.includes('<strong>D3</strong> uses <code>x.md</code>') || g.includes('<b>D3</b> uses <code>x.md</code>'), 'a decision shows its Markdown: ' + g.slice(g.indexOf('D3') - 20, g.indexOf('D3') + 60));
-  assert.ok(g.includes('Started by the conductor'));
-  assert.ok(g.includes('acme-api 20261201-090000-language-support · 3 decisions taken for you'));
+  assert.ok(g.includes('<summary>Started by the conductor (1) · Settings</summary>') && g.includes('<span class="ppill">acme-api</span><span class="ck-yt" title="20261201-090000-language-support">20261201-090000-language-support</span>'));
+  assert.ok(g.includes('<details><summary>3 decisions taken for you</summary>'));
   assert.ok(g.includes('starts at the next check'));
   assert.ok(g.includes('D1 &lt;i&gt;one&lt;/i&gt;') && g.includes('D2 two'));
-  const held = t.checklistHtml(base({ ...on, go: [{ project: 'acme-api', slug: 's', at: 'x', decisions: [], held: 'parked' }] }));
+  const held = t.ckCondBarHtml({ ...on, go: [{ project: 'acme-api', slug: 's', at: 'x', decisions: [], held: 'parked' }] });
   assert.ok(held.includes('held: parked') && !held.includes('starts at the next check'));
-  assert.ok(!t.checklistHtml(base(on)).includes('ck-go'), 'no go plans, no go list');
+  assert.ok(!t.ckCondBarHtml(on).includes('ck-go') && t.ckCondBarHtml(on).includes('<summary>Settings</summary>'), 'no go plans, no go list');
 });
 
 test('the page: every chat request names its chat through chatWho, chatQs or chatMetaKey', () => {
@@ -5738,30 +5865,33 @@ test('the page: every chat request names its chat through chatWho, chatQs or cha
   assert.doesNotMatch(rest, /chatMetas\[[\w.]*\.project\]/, 'chatMetas is keyed by the project by hand');
 });
 
-test('the page: checklistHtml shows the conductor box with its switch, its counts and its state', () => {
+test('the page: ckCondBarHtml shows the conductor bar with its state, its switch, its counts and its fold; the checklist has no conductor box', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
   const body = [
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
-    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const t = new Function('projPill', body + '\nreturn { checklistHtml, ckCondBarHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...(conductor ? { conductor } : {}) });
   const on = { on: true, freshAtTokens: 200000, queued: 2, sending: 0, paused: false, live: false, busy: false, asks: false, context: { used: 41000, max: 1000000 } };
-  const h = t.checklistHtml(base(on));
-  assert.match(h, /<div class="ck-box ck-cond"><h3>Conductor<\/h3>/);
-  assert.match(h, /<input type="checkbox" id="ckCond" checked>/);
+  const h = t.ckCondBarHtml(on);
+  assert.ok(h.startsWith('<div class="ck-cond-top"><span class="ck-cond-name"><i class="ckdot off" aria-hidden="true"></i><b>Conductor</b></span><span class="ck-cond-st">closed</span>'));
+  assert.ok(t.ckCondBarHtml({ ...on, live: true, busy: true }).includes('<i class="ckdot busy" aria-hidden="true"></i><b>Conductor</b></span><span class="ck-cond-st">working</span>'), 'the state of the conductor chat');
+  assert.match(h, /<input type="checkbox" id="ckCond" checked aria-label="Conductor on: it gets the events of this group and starts by itself"><i aria-hidden="true"><\/i>on<\/label>/);
   assert.ok(h.includes('2 events wait'));
-  assert.ok(h.includes('41000/200000'));
-  assert.ok(h.includes('Open the conductor on a wider screen'));
+  assert.ok(h.includes('title="41000/200000 tokens: the conductor starts a fresh chat at the limit">context 21%</span>'), 'the context in percent, the numbers in the tooltip');
+  assert.ok(h.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Settings</summary><label class="ck-rounds">'), 'the rounds picker folds away');
   assert.ok(!h.includes('paused —') && !h.includes('asks you'));
-  assert.ok(t.checklistHtml(base({ ...on, paused: true })).includes('paused — send the conductor a message to go on'));
-  assert.ok(t.checklistHtml(base({ ...on, asks: true })).includes('asks you'));
-  assert.match(t.checklistHtml(base({ ...on, on: false })), /<input type="checkbox" id="ckCond">/);
-  assert.ok(!t.checklistHtml(base(null)).includes('ckCond'), 'no conductor field, no box');
+  assert.ok(t.ckCondBarHtml({ ...on, paused: true }).includes('paused — send the conductor a message to go on'));
+  assert.ok(t.ckCondBarHtml({ ...on, asks: true }).includes('<span class="chip bad">asks you</span>'));
+  assert.match(t.ckCondBarHtml({ ...on, on: false }), /<input type="checkbox" id="ckCond" aria-label="[^"]+"><i aria-hidden="true"><\/i>off<\/label>/);
+  assert.equal(t.ckCondBarHtml(null), '', 'no conductor field, no bar');
+  assert.ok(!t.checklistHtml(base(on)).includes('ckCond') && !t.checklistHtml(base(on)).includes('ck-cond'), 'the checklist has no conductor box');
   const x = t.checklistHtml(base(on, '<b>x</b>'));
   assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
 });
@@ -5780,6 +5910,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^const CK_QSTATE = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick),
     pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => CUR_ISSUES };')(
@@ -5806,17 +5937,11 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!h.includes('<select'), 'no group picker: the group bars in the sidebar pick the group');
   assert.ok(h.includes('<h2>☑ acme-product</h2>'));
   assert.ok(h.includes('acme-api · acme-web — updates every 5 s'));
-  // "Needs you now" comes first and lists a plan in two tickets once
-  const you = h.slice(h.indexOf('Needs you now'), h.indexOf('<h3>Tickets</h3>'));
-  assert.ok(h.indexOf('Needs you now') < h.indexOf('<h3>Tickets</h3>'));
+  // "Needs you now" lists a plan in two tickets once, with its PR; a waiting plan is in no list (no Tickets box)
+  const you = h.slice(h.indexOf('Needs you now'), h.indexOf('data-ckv="sprint"'));
   assert.equal(you.split('data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
-  assert.ok(!you.includes('invoice-screen'), 'a waiting plan is not in "Needs you now"');
-  // the ticket shows its number and repo name and links the issue; the plan rows link the plan and the PR
-  assert.ok(h.includes('<a href="https://github.com/example/acme-api/issues/41" target="_blank" title="example/acme-api#41">#41</a> <span class="dim">· acme-api</span>'));
-  assert.ok(h.includes('data-sopen="acme-web/20261127-110000-invoice-screen"'));
-  assert.match(h, /<span class="chip warn">needs you<\/span>/);
-  assert.match(h, /<a href="https:\/\/example\.test\/pull\/7"[^>]*>PR #7<\/a> <span class="dim">open<\/span>/);
-  assert.ok(h.includes('waits for acme-api PR #7 merged ✗'));
+  assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7 ↗</a>'));
+  assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
   assert.ok(h.includes('<div class="dim">No PO questions on the tickets of this group yet.</div>'));
   assert.ok(!h.includes('None yet. Questions from agents'));
   assert.ok(h.includes('id="ckEdit"'));
@@ -5832,7 +5957,9 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
       qi({ id: 's1-q2', n: 2, state: 'unclear', note: 'the answer names both 2A and 2B' }),
       qi({ state: 'answered', answer: { choice: 'B', by: 'ana-po', at: '2026-12-01T11:00:00Z', url: 'https://github.com/example/acme-web/issues/31#issuecomment-2' } }),
     ] } }));
-  const qbox = qh.slice(qh.indexOf('<h3>Questions</h3>'));
+  // the Questions part is a fold of the Sprint view, with the count of its rows
+  assert.ok(qh.includes('data-ckfold="questions"><summary><h3>Questions <span class="dim">(3)</span></h3></summary>'), 'a closed fold with its count');
+  const qbox = qh.slice(qh.indexOf('<h3>Questions'));
   for (const s of ['<span class="chip ok">answered 1B</span> by <a href="https://github.com/example/acme-web/issues/31#issuecomment-2" target="_blank">ana-po</a>',
     '(shipped: A)', '<span class="chip warn">check after push</span>', '<span class="chip bad">blocking</span>',
     '<a href="https://github.com/example/acme-web/issues/31" target="_blank" title="example/acme-web#31">#31</a>',
@@ -5843,7 +5970,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     assert.ok(qbox.includes(s), 'Questions box: ' + s);
   assert.ok(!qbox.includes('No PO questions'), 'items: no empty text');
   assert.ok(!/id="ckTrusted"[^>]*maxlength/.test(qbox), 'no maxlength on the field');
-  assert.ok(!qh.slice(0, qh.indexOf('<h3>Tickets</h3>')).includes('Default sort'), 'questions are not in "Needs you now"');
+  assert.ok(qh.indexOf('data-ckv="sprint"') > 0 && !qh.slice(0, qh.indexOf('data-ckv="sprint"')).includes('Default sort'), 'questions are not in the Now view');
   // the shipped choice is not repeated when the answer is the shipped one
   assert.ok(!t.checklistHtml(goal({ questions: { items: [qi({ state: 'answered', answer: { choice: 'A', by: 'ana-po', at: 'x', url: 'u' } })] } })).includes('(shipped:'));
   assert.match(t.checklistHtml(goal({ questions: { items: [qi({ kind: 'for-information', state: 'info' })] } })), /<span class="chip">for information<\/span>/);
@@ -5873,25 +6000,20 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!h.includes(OTHER + '41'));
   // nothing waits for the owner: no "Needs you now" part
   assert.ok(!t.checklistHtml(goal({ chain: { tickets: [], untracked: [] } })).includes('Needs you now'));
-  assert.match(t.checklistHtml(goal({ chain: { tickets: [], untracked: [] } })), /No plans in this group yet/);
+  assert.match(t.checklistHtml(goal({ chain: { tickets: [], untracked: [] } })), /Nothing needs you now\./);
 
   const bad = '<img src=x onerror=alert(1)>';
   const q = 'https://github.com/x/y"onmouseover="a/issues/41';
-  const x = t.checklistHtml(goal({ group: bad, projects: [{ name: bad }], chain: { tickets: [{ key: 'x/y#41', url: q, done: true, plans: [
-    { project: 'acme-api', slug: 's1', title: bad, step: 'failed', pr: { number: 9, state: 'OPEN', url: q }, waits: [{ text: bad, met: true, error: bad }], archived: false },
-  ] }], untracked: [{ project: 'acme-web', slug: 's2', title: 'Loose', step: 'planned', pr: null, waits: null, archived: false }] } }));
+  const x = t.checklistHtml(goal({ group: bad, projects: [{ name: bad }], chain: { tickets: [{ key: 'x/y#41', url: q, done: false, plans: [
+    { project: 'acme-api', slug: 's1', title: bad, step: 'needs-you', pr: { number: 9, state: 'OPEN', url: q }, waits: null, archived: false },
+  ] }], untracked: [] } }));
   assert.ok(!x.includes('<img'), 'markup is escaped');
   assert.ok(!x.includes('onmouseover="'), 'a " in a URL is &quot;');
-  // the escaped values are still shown: the title, the wait text with its ✓ and its error in parentheses, both URLs
+  // the escaped values are still shown: the group name, the title and the PR URL
   const shownBad = '&lt;img src=x onerror=alert(1)&gt;';
   assert.ok(x.includes('<h2>☑ ' + shownBad + '</h2>'), 'the group name is shown, escaped');
-  assert.ok(x.includes('data-sopen="acme-api/s1">' + shownBad + '</a>'), 'the title is shown, escaped');
-  assert.ok(x.includes(shownBad + ' ✓ (' + shownBad + ')'), 'the wait text, its ✓ and its error are shown, escaped');
-  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank" title="x/y#41">#41</a>'), 'the ticket URL is kept, escaped');
-  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank" title="OPEN">PR #9</a>'), 'the PR URL is kept, escaped');
-  assert.match(x, /<span class="chip bad">failed<\/span>/);
-  assert.match(x, /✓ done/);
-  assert.match(x, /<b>No ticket<\/b>/);
+  assert.ok(x.includes('data-sopen="acme-api/s1"') && x.split(shownBad).length > 2, 'the title is shown, escaped');
+  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank">PR #9 ↗</a>'), 'the PR URL is kept, escaped');
 
   for (const ledger of [{ path: '~/x', exists: false, text: '', truncated: false },
     { path: '~/x', exists: true, text: '# Ledger: acme-product\n\nGoals, holds and notes of this group. x\n\n## Goals\n\n## Holds\n\n## Notes\n', truncated: false }])
@@ -5900,21 +6022,21 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(err.includes('Cannot read the ledger: &lt;EACCES&gt;'));
   assert.match(t.checklistHtml(goal({ ledger: { path: '~/x', exists: true, text: '## Goals\n\nA\n', truncated: true } })), /larger than 256 KB/);
   assert.equal(t.cur(), OTHER, 'CUR_ISSUES is back after each call');
-  // the Contracts jump box sits after Tickets and before Goals, only when the answer has watched paths
+  // the Contracts jump box is at the end of the Now view, only when the answer has watched paths
   assert.ok(!h.includes('Contracts jump'), 'no contracts: no box');
   const j = t.checklistHtml(goal({ contracts: [{ project: 'acme-web', path: 'contracts', branch: 'main', pin: 'a'.repeat(40), tip: 'b'.repeat(40),
     state: 'now', recommended: [], drafts: [], blockers: [] }] }));
-  assert.ok(j.indexOf('<h3>Tickets</h3>') < j.indexOf('<h3>Contracts jump</h3>') && j.indexOf('<h3>Contracts jump</h3>') < j.indexOf('Goals &amp; rules'));
+  assert.ok(j.indexOf('Needs you now') < j.indexOf('<h3>Contracts jump</h3>') && j.indexOf('<h3>Contracts jump</h3>') < j.indexOf('data-ckv="sprint"'));
   // needs-triage pipeline tickets: rows in "Needs you now", also when no plan needs the owner
   assert.ok(!h.includes('ck-triage'), 'no triage field: no triage row');
   const empty = { tickets: [], untracked: [] };
   const tr = t.checklistHtml(goal({ chain: empty, triage: {
     items: [{ project: 'acme-web', repo: 'acme/web', number: 89, title: '<b>Total</b> is null', url: 'https://github.com/acme/web/issues/89' }],
     errors: [{ project: 'acme-api', error: 'HTTP 502 <x>' }], full: true } }));
-  const box = tr.slice(0, tr.indexOf('<h3>Tickets</h3>'));
-  for (const s of ['Needs you now', 'ck-triage', '<span class="chip warn">needs triage</span>', 'href="https://github.com/acme/web/issues/89"', '>#89</a>',
+  const box = tr.slice(0, tr.indexOf('data-ckv="sprint"'));
+  for (const s of ['Needs you now', 'ck-triage', '<b>Triage (1)</b>', 'href="https://github.com/acme/web/issues/89"', '>#89 ↗</a>',
     '&lt;b&gt;Total&lt;/b&gt; is null', 'acme-api: HTTP 502 &lt;x&gt;', 'A repo has more triage tickets: only its newest 100 are shown.'])
-    assert.ok(box.includes(s), 'before Tickets: ' + s);
+    assert.ok(box.includes(s), 'in the Now view: ' + s);
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
   assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
     'no plan and no triage ticket: no box');
@@ -5973,6 +6095,441 @@ test('the page: jumpCardHtml shows each state, keeps the unticked boxes and esca
   assert.ok(!tb.includes('<img') && tb.includes('&lt;img src=x'));
   assert.equal(t.jumpCardHtml([], new Set()), '');
   assert.equal(t.jumpCardHtml(undefined, new Set()), '');
+});
+
+// the sprint view parts of app.js that sprintBoxHtml() and checklistHtml() call, for the page harnesses
+const ckSprintParts = (pick) => [
+  pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m), pick(/^const ckLeadState = .*$/m),
+  pick(/^const CK_ASK_SHORT = .*$/m), pick(/^function ckAskLines\(text\) \{[\s\S]*?\n\}$/m), pick(/^function ckAskHtml\(text, since\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckView = 'now';",
+  pick(/^const CK_SOON_MS = .*$/m), pick(/^function ckSpan\(ms\) \{[\s\S]*?\n\}$/m),
+  pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
+  pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
+  pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
+  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintTicketHtml\(t, n\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
+  pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
+  pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
+].join('\n');
+// a sprint of GET /api/ledger `sprints` (the Goal example of plan 3c)
+const sprintItem = (over = {}) => ({
+  name: 'lang-demo', path: '~/x/lang-demo.md', status: 'active', priority: 1, deadline: +new Date(2026, 11, 1, 18, 0), deadlineText: '2026-12-01 18:00', everythingElse: 'waits',
+  goal: 'Language support demo',
+  tickets: [
+    { ref: '#41', label: 'Language support', projects: ['acme-api', 'acme-web'], done: true, alsoIn: [], plans: [{ project: 'acme-api', slug: 'a41', step: 'done', pr: null, archived: true }] },
+    { ref: '#42', label: 'Language picker', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-api', slug: 'a42', step: 'needs-you', pr: null, archived: false }] },
+    { ref: '#50', label: 'MUST bug', projects: [], done: false, alsoIn: [], plans: [] },
+    { ref: '#51', label: 'MUST bug', projects: [], done: false, alsoIn: [], plans: [] },
+  ],
+  checkpoints: [
+    { id: '2026-12-01 14:00 #41', at: +new Date(2026, 11, 1, 14, 0), text: 'by 2026-12-01 14:00: #41', refs: ['#41'], reached: false, missed: true, reachedAt: null, missedAt: new Date(2026, 11, 1, 14, 1).toISOString() },
+    { id: 'deadline 2026-12-01 18:00', at: +new Date(2026, 11, 1, 18, 0), text: 'deadline 2026-12-01 18:00: all tickets', refs: ['#41', '#42', '#50', '#51'], reached: false, missed: false, reachedAt: null, missedAt: null },
+  ],
+  holds: ['Do not merge acme-web #41 before acme-api #41'], cut: 'If time runs out, #41 first', errors: [], done: false, others: [],
+  ...over,
+});
+const sprintPage = () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  const body = [
+    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
+    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+  ].join('\n');
+  return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
+};
+
+test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, sections, Next card, footer, escaped', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
+  const h = t.sprintBoxHtml([sprintItem()], now);
+  assert.ok(h.startsWith('<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3><div class="ck-box ck-sprint">'));
+  // the header: name with its status dot, status, priority and time left, the missed checkpoint, ✎ Edit and the ⋯ menu
+  assert.ok(h.includes('<span class="ck-sp-name"><i class="ck-sdot ok" aria-hidden="true"></i>lang-demo</span><span class="chip ok">active</span><span class="ck-sp-meta">priority 1 · 3 h left</span>'));
+  assert.ok(h.includes('<span class="ck-sp-meta bad">#41 missed</span>'));
+  assert.ok(h.includes('data-sprint-act="open"'));
+  assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
+  assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  // the pills: All and one per section that has tickets, with the done count on the right
+  assert.ok(h.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="all" data-sprint="lang-demo">All (4)</button>'));
+  assert.ok(h.includes('data-sprint-tab="you" data-sprint="lang-demo">Needs you (1)</button>') && h.includes('data-sprint-tab="plan" data-sprint="lang-demo">Needs plan (2)</button>') &&
+    h.includes('data-sprint-tab="done" data-sprint="lang-demo">Done (1)</button>') && !h.includes('data-sprint-tab="going"'), 'no pill for an empty section');
+  assert.ok(h.includes('<span class="ck-pills-r">1/4 done · 1 in progress</span>'));
+  // progress: 1 of 4 done (25 %), #42 has a plan that is not done (25 % in progress)
+  assert.ok(h.includes('aria-valuemax="4" aria-valuenow="1"'));
+  assert.ok(h.includes('<i class="ck-bar-done" style="width:25.0%"></i><i class="ck-bar-go" style="left:25.0%;width:25.0%"></i>'));
+  // the time line: ✗ for the missed checkpoint, ○/◎/! for the ones ahead, and the now mark
+  assert.ok(h.includes('<div class="ck-now"'));
+  assert.ok(h.includes('<span class="ck-dot bad" aria-hidden="true">✗</span><span class="ck-mk-t">#41 · 14:00</span><span class="ck-mk-s bad">missed 14:01</span>'));
+  assert.ok(h.includes('<span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s">in 3 h</span>'), 'the deadline is 3 h ahead: ◎, not "soon"');
+  assert.ok(!h.includes('✗ deadline'), 'a checkpoint ahead is never shown as failed');
+  const soon = t.sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 16, 30));
+  assert.ok(soon.includes('<span class="ck-dot warn" aria-hidden="true">!</span><span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s warn">in 1 h 30 min</span>'));
+  // the sections in their order: needs you, needs plan, done; the Next card (#42 needs you) is on top of its section
+  const at = (x) => h.indexOf(x);
+  assert.ok(at('<div class="ck-sec ck-sec-you">') < at('<div class="ck-sec ck-sec-plan">') && at('<div class="ck-sec ck-sec-plan">') < at('<div class="ck-sec ck-sec-done">'));
+  assert.ok(h.includes('<b>Needs you (1)</b><span class="ck-sec-hint">open the plan to unblock it</span></div><div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
+    '<span class="ck-tk-ref">#42</span><b class="ck-nx-l">Language picker</b><span class="ck-nx-who warn">you</span></div><div class="ck-nx-say">Plan “a42” needs you.</div>'));
+  assert.equal(h.split('<span class="ck-tk-ref">#42</span>').length, 2, 'the Next ticket is not listed again in its section');
+  // one row per ticket: number, ref, label, the repos on the right
+  assert.ok(h.includes('<span class="ck-tk-n">1</span><span class="ck-tk-ref">#41</span><span class="ck-tk-l">Language support</span><span class="ck-tk-r"><span class="chip ok">✓ done</span></span>'));
+  assert.ok(h.includes('<span class="ck-tk-n">3</span><span class="ck-tk-ref">#50</span><span class="ck-tk-l">MUST bug</span><span class="ck-tk-r" title="No plan yet for these repos"><span class="dim">no plan yet</span></span>'));
+  assert.ok(h.includes('data-sopen="acme-api/a42">a42</a>') || h.includes('“a42”'), 'a plan with no title shows its slug');
+  const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', title: 'Picker <b>UI</b>', step: 'running' }] }] })], now);
+  assert.ok(titled.includes('<div class="ck-sec ck-sec-going">'), 'a running plan: in progress');
+  assert.ok(titled.includes('data-sopen="acme-api/a42">Picker &lt;b&gt;UI&lt;/b&gt;</a> <span class="chip warn">running</span>'), 'in progress names the step');
+  // #41 of two repos with only the api plan: needs a plan, and the right side names the repo with no plan
+  const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
+  assert.ok(half.includes('<span class="ck-tk-r" title="No plan yet for these repos"><span class="ppill">acme-web</span></span>'));
+  assert.ok(half.includes('data-sopen="acme-api/a41">a41</a> <span class="chip ok">done</span>'), 'a plan whose step is not the section shows its step');
+  // a filter shows one section; a filter whose section is empty shows all
+  t.ckSprintTab.set('lang-demo', 'plan');
+  const f = t.sprintBoxHtml([sprintItem()], now);
+  assert.ok(f.includes('<div class="ck-sec ck-sec-plan">') && !f.includes('ck-sec-you') && !f.includes('ck-sec-done') && f.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="plan"'));
+  t.ckSprintTab.set('lang-demo', 'failed');
+  assert.ok(t.sprintBoxHtml([sprintItem()], now).includes('ck-sec-you'), 'an empty section filter shows all');
+  t.ckSprintTab.clear();
+  // the footer: holds and cut rule, the deadline and "everything else"
+  assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));
+  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
+  // Confirm only before the first checkpoint time (the server refuses it later): 10:00, before the 14:00 checkpoint
+  const early = +new Date(2026, 11, 1, 10, 0);
+  const p = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], early);
+  assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
+  assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
+  // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
+  assert.ok(p.includes('Confirm</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
+  assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
+  const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
+    others: [{ project: 'acme-web', slug: 'w1', title: 'Web one' }, { project: 'acme-web', slug: 'w2', title: '' }] })], early);
+  assert.ok(runs.includes('and their plans start before any other plans. You push the plans and merge the PRs;'));
+  // the plans that name a proposed sprint wait for its Confirm: one heading, no "not active" warning per plan
+  assert.ok(runs.includes('<div class="ck-other-h"><b>Waiting for Confirm (2)</b> <span class="dim">these plans name this sprint but no ticket of it; they can launch after Confirm</span></div>'));
+  // a waiting plan that already shows under its ticket is not listed again
+  const dup = t.sprintBoxHtml([sprintItem({ status: 'proposed', others: [{ project: 'acme-api', slug: 'a42', title: '' }] })], now);
+  assert.ok(!dup.includes('Waiting for Confirm') && dup.split('data-sopen="acme-api/a42"').length === 2);
+  assert.ok(runs.includes('<div class="ck-row ck-other ck-wait"><span class="ppill">acme-web</span><a href="#" data-sopen="acme-web/w1">Web one</a></div>') && !runs.includes('which is not active'));
+  assert.ok(!t.sprintBoxHtml([sprintItem()], now).includes('ck-confirm'), 'an active sprint has no Confirm list');
+  assert.ok(!p.includes('ck-nx ck-nx-t') && p.includes('<div class="ck-nx">'), 'a proposed sprint marks no ticket as next');
+  const e = t.sprintBoxHtml([sprintItem({ status: 'proposed', errors: ['checkpoint #99: <b>x</b>'] })], now);
+  assert.ok(!e.includes('data-sprint-act="active"'), 'no Confirm with errors');
+  assert.ok(e.includes('<div class="bad">checkpoint #99: &lt;b&gt;x&lt;/b&gt;</div>'));
+  const bad = '<b>x</b>';
+  const x = t.sprintBoxHtml([sprintItem({ name: bad, goal: bad, cut: bad, holds: [bad], tickets: [{ ...sprintItem().tickets[2], label: bad }] })], now);
+  assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
+  assert.equal(t.sprintBoxHtml([], now), '');
+  assert.equal(t.sprintBoxHtml([sprintItem({ status: 'ended' })], now), '', 'an ended sprint is only in the history');
+  // the go plans that the sprint holds
+  const go = [{ project: 'acme-web', slug: 'footer', held: 'sprint lang-demo is active and everything else waits: put the plan in a sprint, or start it by hand' },
+    { project: 'acme-web', slug: 'other', held: 'parked' }];
+  const held = t.sprintBoxHtml([sprintItem()], now, go);
+  assert.ok(held.includes('<summary>Held by this sprint (1 plan)</summary>') && held.includes('data-sopen="acme-web/footer"') && !held.includes('acme-web/other'));
+  // a plan that names a missing sprint shows its warning (its title) with no active or proposed sprint
+  const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
+  assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which is not active</span>'));
+  const endedOther = t.sprintBoxHtml([sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
+  assert.ok(endedOther.includes('data-sopen="acme-api/p2">p2</a>') && !endedOther.includes('ck-bar'), 'an ended sprint with a live plan: only the warning');
+  const also = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })], now);
+  assert.ok(also.includes('<span class="chip warn">also in a</span>'));
+  // no checkpoint with a time, or only the deadline (the header names it): no time line
+  assert.equal(t.sprintLineHtml(sprintItem({ checkpoints: [] }), now), '');
+  assert.equal(t.sprintLineHtml(sprintItem({ checkpoints: sprintItem().checkpoints.filter((c) => String(c.id).startsWith('deadline ')) }), now), '');
+});
+
+test('the page: sprintBucket puts each ticket in one section', () => {
+  const t = sprintPage();
+  const tk = (over) => ({ ref: '#1', projects: [], done: false, plans: [], ...over });
+  const p = (step, project = 'acme-api') => ({ project, slug: 's-' + step, step });
+  assert.equal(t.sprintBucket(tk({ done: true, plans: [p('needs-you')] })), 'done');
+  assert.equal(t.sprintBucket(tk({ plans: [p('running'), p('needs-you', 'acme-web')] })), 'you', 'needs you wins');
+  assert.equal(t.sprintBucket(tk({ plans: [p('closed')] })), 'failed');
+  assert.equal(t.sprintBucket(tk()), 'plan');
+  assert.equal(t.sprintBucket(tk({ projects: ['acme-api', 'acme-web'], plans: [p('running')] })), 'plan', 'a repo with no plan');
+  assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('waiting', 'acme-web')] })), 'going');
+  assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('done', 'acme-web')] })), 'planned');
+  assert.equal(t.sprintBucket(tk({ plans: [p('done')] })), 'going', 'its plans are done, it waits for its last merge');
+});
+
+test('the page: sprintNextHtml says what happens next and who acts, with at most one main button', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 10, 0);   // before the 14:00 checkpoint
+  const on = { on: true }, off = { on: false };
+  const fresh = (over = {}) => sprintItem({ checkpoints: sprintItem().checkpoints.map((c) => ({ ...c, missed: false, missedAt: null })), ...over });
+  const tk = (over) => ({ ref: '#41', label: 'L', projects: [], done: false, alsoIn: [], plans: [], ...over });
+  const next = (s, cond = on) => t.sprintNextHtml(s, now, cond);
+  const mains = (h) => (h.match(/class="mini primary"/g) || []).length;
+  // proposed: confirm (the Confirm button is in the card), or fix the errors first
+  assert.ok(next(fresh({ status: 'proposed' })).includes('Check the 4 tickets and the deadline (2026-12-01 18:00), then click Confirm.'));
+  // a proposed sprint whose deadline or checkpoint time has passed: the server would refuse Confirm, so the line says ✎ Edit first
+  const lateDl = next(fresh({ status: 'proposed', deadline: now - 1 }));
+  assert.ok(lateDl.includes('The deadline has passed, so Confirm is refused. Change the time in the file first.') && lateDl.includes('data-sprint-act="open"'));
+  const lateCp = next(fresh({ status: 'proposed', checkpoints: [{ ...sprintItem().checkpoints[0], at: now - 1 }, sprintItem().checkpoints[1]] }));
+  assert.ok(lateCp.includes('A checkpoint time has passed, so Confirm is refused.'));
+  assert.ok(next(fresh({ status: 'proposed', errors: ['x'] })).includes('data-sprint-act="open"'));
+  assert.equal(next(fresh({ status: 'ended' })), '');
+  // active with errors: ✎ Edit
+  assert.ok(next(fresh({ errors: ['x'] })).includes('Fix the errors in the file') && next(fresh({ errors: ['x'] })).includes('data-sprint-act="open"'));
+  // every ticket done: End sprint is the main button
+  const done = next(fresh({ tickets: [tk({ done: true })] }));
+  assert.ok(done.includes('All 1 tickets are done') && done.includes('<button class="mini primary" data-sprint-act="ended" data-sprint="lang-demo">End sprint…</button>'));
+  // the conductor is off: turn it on (before any plan rule); no conductor field: the rule is skipped
+  const o = next(fresh({ tickets: [tk()] }), off);
+  assert.ok(o.includes('Nobody works on this sprint: the conductor is off.') && o.includes('<button class="mini primary" data-ck-cond-on="1">Turn on the conductor</button>'));
+  assert.ok(!next(fresh({ tickets: [tk()] }), null).includes('data-ck-cond-on'));
+  // a plan that needs you, in any ticket: Open plan
+  const you = next(fresh({ tickets: [tk({ plans: [{ project: 'acme-api', slug: 'a1', title: 'Run <b>it</b>', step: 'running' }] }),
+    tk({ ref: '#42', plans: [{ project: 'acme-web', slug: 'w2', title: 'Picker', step: 'needs-you' }] })] }));
+  assert.ok(you.includes('<span class="ck-nx-tag">Next · item 2</span><span class="ck-tk-ref">#42</span>') && you.includes('Plan “Picker” needs you.') && you.includes('<button class="mini primary" data-sopen="acme-web/w2">Open plan</button>'));
+  // a missed checkpoint: the cut rule, the answer is in the conductor chat
+  const late = t.sprintNextHtml(sprintItem({ tickets: [tk()] }), +new Date(2026, 11, 1, 15, 0), on);
+  assert.ok(late.includes('#41 missed — cut rule: If time runs out, #41 first. The conductor proposes the cut'));
+  // the first open ticket has no plan for a project: the card says what the leads and the conductor do now
+  const needT = { tickets: [tk({ done: true }), tk({ ref: '#42', projects: ['acme-api', 'acme-web'], plans: [{ project: 'acme-api', slug: 'a2', step: 'running' }] })] };
+  const lead = (st) => ({ on: true, live: true, busy: false, leads: [{ project: 'acme-web', live: st !== 'closed', busy: st === 'working', asks: st === 'asks' }] });
+  // nobody works on it: you act; the Open button of the lead is the main button
+  const need = next(fresh(needT), lead('idle'));
+  assert.ok(need.includes('<span class="ck-tk-ref">#42</span>') && need.includes('<span class="ck-nx-who warn">you</span>') &&
+    need.includes('Nobody asked the acme-web lead for a plan yet, and the conductor is idle. Tell the conductor to plan #42, or open the lead and run /skill-1-plan for #42.'));
+  assert.ok(need.includes('<button class="mini primary ck-wide ck-lead-btn" data-lead="acme-web"><span class="ppill">acme-web</span>Open acme-web lead</button>') && !need.includes('data-lead="acme-api"'));
+  assert.ok(next(fresh(needT), { ...lead('closed'), live: false }).includes('and the conductor chat is closed.'));
+  // the lead writes the plan: nothing to do
+  const w = next(fresh(needT), lead('working'));
+  assert.ok(w.includes('<span class="ck-nx-who run">lead</span>') && w.includes('The acme-web lead writes the plan for #42 now. Nothing to do: the plan shows here when it is saved.') && mains(w) === 0);
+  // the conductor sends the request now: nothing to do
+  assert.ok(next(fresh(needT), { ...lead('idle'), busy: true }).includes('The conductor is working: it sends the plan request to the acme-web lead.'));
+  // the lead waits for your answer
+  assert.ok(next(fresh(needT), lead('asks')).includes('The acme-web lead waits for your answer in its chat. Open it and answer, so the plan for #42 can go on.'));
+  // no lead data: only who must write the plan
+  assert.ok(next(fresh(needT)).includes('No plan yet for #42: the acme-web lead must write one.'));
+  assert.ok(next(fresh({ tickets: [tk()] })).includes('No plan yet for #41: the lead of its repo must write one.'));
+  // a card about one ticket; its buttons go on their own row under the text
+  assert.ok(need.startsWith('<div class="ck-nx ck-nx-t">'));
+  const two = next(fresh({ tickets: [tk({ ref: '#43', projects: ['acme-api', 'acme-web'], plans: [] })] }));
+  assert.ok(two.includes('<div class="ck-nx-btns"><button class="mini ck-wide ck-lead-btn" data-lead="acme-api">') && two.includes('data-lead="acme-web"'));
+  // plans on their way: the steps, no button
+  const way = next(fresh({ tickets: [tk({ plans: [{ project: 'acme-api', slug: 'a', step: 'waiting' }, { project: 'acme-web', slug: 'w', step: 'running' }] })] }));
+  assert.ok(way.includes('On its way: acme-web running, acme-api waiting.') && way.includes('<span class="ck-nx-who run">on its way</span>') && mains(way) === 0);
+  assert.ok(next(fresh({ tickets: [tk({ plans: [{ project: 'acme-api', slug: 'a', step: 'done' }] })] })).includes('Its plans are done'));
+  for (const h of [done, o, you, late, need, way]) assert.ok(mains(h) <= 1, 'at most one main button: ' + h);
+  // a card about the whole sprint comes after the goal and the progress line, and the checklist passes its conductor
+  const card = t.sprintBoxHtml([fresh({ tickets: [tk()] })], now, [], off);
+  assert.ok(card.indexOf('Language support demo') < card.indexOf('ck-bar') && card.indexOf('ck-bar') < card.indexOf('<div class="ck-nx"><div class="ck-nx-top"><span class="ck-nx-tag">Next</span><span class="ck-nx-who warn">you</span>'));
+  const base = { group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' }, chain: { tickets: [], untracked: [] }, questions: { items: [] } };
+  const live = sprintItem({ deadline: Date.now() + 864e5, checkpoints: [], tickets: [tk()] });
+  assert.ok(t.checklistHtml({ ...base, sprints: [live], conductor: { on: false, leads: [], go: [] } }).includes('data-ck-cond-on="1"'));
+  assert.ok(!t.checklistHtml({ ...base, sprints: [live], conductor: { on: true, leads: [], go: [] } }).includes('data-ck-cond-on'));
+  // escaped
+  assert.ok(!next(fresh({ tickets: [tk({ ref: '<b>x</b>' })] })).includes('<b>x</b>'));
+});
+
+test('the page: ckSpan and ckWhen give short times', () => {
+  const t = sprintPage();
+  const m = 60000;
+  assert.deepEqual([45 * m, 200 * m, 20 * 60 * m, 72 * 60 * m, 10].map(t.ckSpan), ['45 min', '3 h 20 min', '20 h', '3 days', '1 min']);
+  const now = +new Date(2026, 11, 3, 15, 0);   // Thursday
+  assert.equal(t.ckWhen(+new Date(2026, 11, 3, 9, 5), now), '09:05');
+  assert.equal(t.ckWhen(+new Date(2026, 11, 4, 12, 0), now), 'Fri 12:00');
+  assert.equal(t.ckWhen(+new Date(2026, 11, 24, 12, 0), now), '24 Dec 12:00');
+  assert.equal(t.ckWhen('x', now), '');
+});
+
+test('the page: sprintHistoryHtml folds the ended sprints, with their results and no "also in" chips', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 15, 0);
+  assert.equal(t.sprintHistoryHtml([sprintItem()], now), '', 'no ended sprint, no history');
+  const ended = sprintItem({ status: 'ended', endedAt: new Date(2026, 11, 1, 12, 36).toISOString(),
+    tickets: sprintItem().tickets.map((x) => ({ ...x, alsoIn: [{ name: 'try-me', status: 'active' }] })),
+    checkpoints: [{ ...sprintItem().checkpoints[0], missed: false, reached: true, reachedAt: new Date(2026, 11, 1, 12, 30).toISOString() }, sprintItem().checkpoints[1]] });
+  const h = t.sprintHistoryHtml([sprintItem(), ended], now);
+  assert.ok(h.startsWith('<details class="ck-box ck-hist" data-ckfold="hist"><summary><b>Sprint history</b> <span class="dim">(1)</span></summary>'));
+  assert.ok(h.includes('<b>lang-demo</b> <span class="chip">ended 12:36</span>'));
+  assert.ok(h.includes('1 of 4 tickets done · #41 ✓ · ended before the deadline'));
+  assert.ok(h.includes('data-sprint-act="open" data-sprint="lang-demo"'));
+  assert.ok(!h.includes('also in'), 'an ended sprint has no overlap chips');
+  const missed = t.sprintHistoryHtml([sprintItem({ status: 'ended', endedAt: null, checkpoints: [sprintItem().checkpoints[0], { ...sprintItem().checkpoints[1], missed: true }] })], now);
+  assert.ok(missed.includes('<span class="chip">ended</span>') && missed.includes('#41 missed · deadline missed'));
+  assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', name: '<b>x</b>' })], now).includes('<b>x</b>'));
+});
+
+test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has bindSprintBox');
+  const posts = [], alerts = [], asked = [];
+  let answer = { ok: true }, yes = true, paints = 0;
+  const ckSprintTab = new Map();
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', m[0] + '\nreturn { bindSprintBox };')(
+    async (url, data) => { posts.push([url, data]); return answer; },
+    (q) => { asked.push(q); return yes; },
+    (x) => alerts.push(x),
+    () => { paints++; },
+    ckSprintTab,
+  );
+  const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo')];
+  const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
+  const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
+  const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
+  t.bindSprintBox(body, 'acme');
+  await buttons[0].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active' }]);
+  assert.equal(body._ck, null);
+  assert.equal(paints, 1);
+  yes = false;
+  await buttons[1].on();
+  assert.deepEqual(asked, ['End sprint lang-demo?']);
+  assert.equal(posts.length, 0, 'End without a yes posts nothing');
+  yes = true;
+  await buttons[1].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'ended' }]);
+  answer = { error: 'sprint changed, try again' };
+  await buttons[2].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
+  assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
+  assert.equal(paints, 3);
+  // Turn on the conductor (the Next line of a sprint): the same post as the switch
+  answer = { ok: true };
+  await condBtn.on();
+  assert.deepEqual(posts.pop(), ['/api/conductor', { group: 'acme', on: true }]);
+  assert.equal(paints, 4);
+  // a filter pill keeps its section for the sprint and paints again, with no post
+  body._ck = 'x';
+  pill.on();
+  assert.equal(ckSprintTab.get('lang-demo'), 'plan');
+  assert.equal(body._ck, null);
+  assert.equal(paints, 5);
+  assert.equal(posts.length, 0);
+});
+
+test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
+  const t = sprintPage();
+  const base = (over = {}) => ({ group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...over });
+  const day = 864e5, at = (ms) => ({ at: Date.now() + ms });
+  const future = (over = {}) => sprintItem({ deadline: Date.now() + 2 * day, deadlineText: '2099-01-01 18:00',
+    checkpoints: [{ ...sprintItem().checkpoints[0], ...at(day), missed: false, missedAt: null }, { ...sprintItem().checkpoints[1], ...at(2 * day) }], ...over });
+  const h = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })] }));
+  const you = h.indexOf('Needs you now');
+  assert.ok(you >= 0 && h.indexOf('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00</span>') > you);
+  assert.ok(h.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">Confirm</button>'));
+  assert.ok(!h.includes('also in other sprints'));
+  const one = t.checklistHtml(base({ sprints: [future({ status: 'proposed', tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })] }));
+  assert.ok(one.includes('also in other sprints: 1 tickets'));
+  const err = t.checklistHtml(base({ sprints: [future({ status: 'proposed', errors: ['x', 'y'] })] }));
+  assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="active"'));
+  // the status row: needs you (1, hot), no active sprint: the open tickets, the running plans
+  assert.ok(h.indexOf('<div class="ck-strip">') < you, 'the status row comes first');
+  // the cards: what is going on at a glance
+  assert.ok(h.includes('<div class="ck-stat hot"><span class="ck-stat-n">1</span><span class="ck-stat-l">needs you</span></div>'));
+  assert.ok(!h.includes('running</span>') && !h.includes('open tickets') && !h.includes('data-ckview="tickets"'), 'no running plans card and no Tickets view');
+  // the cards only show facts; two tabs under them switch the view (Now is the current one)
+  assert.ok(!/<button class="ck-stat/.test(h) && !h.includes('ck-stat" data-ckview'), 'a status card is not a button');
+  assert.ok(h.includes('<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist"><button class="ck-pill cur" role="tab" aria-selected="true" data-ckview="now">Now</button>' +
+    '<button class="ck-pill" role="tab" aria-selected="false" data-ckview="sprint">Sprint</button></div>'));
+  // an active sprint: its done count and its next checkpoint; a missed one wins
+  const a = t.checklistHtml(base({ sprints: [future()] }));
+  assert.ok(a.includes('<div class="ck-stat calm"><span class="ck-stat-n">0</span><span class="ck-stat-l">needs you</span></div>'));
+  assert.ok(a.includes('<div class="ck-stat"><span class="ck-stat-n">1 / 4</span><span class="ck-stat-l">sprint lang-demo done</span></div>'));
+  assert.ok(a.includes('<div class="ck-stat"><span class="ck-stat-n">in 24 h</span><span class="ck-stat-l">next checkpoint · #41</span></div>'), a.slice(a.indexOf('ck-strip'), a.indexOf('ck-strip') + 900));
+  const late = t.checklistHtml(base({ sprints: [sprintItem()] }));
+  assert.ok(late.includes('<div class="ck-stat bad"><span class="ck-stat-n">missed</span><span class="ck-stat-l">#41 · sprint lang-demo</span></div>'));
+  // no sprints field: no Sprints box and no history, but the Sprint view (goals, questions) and a "no active sprint" card
+  const c = t.checklistHtml(base());
+  assert.ok(!c.includes('>Sprints</h3>') && !c.includes('Sprint history'), 'no sprints field, no Sprints box');
+  assert.ok(c.includes('<div class="ck-stat"><span class="ck-stat-n">—</span><span class="ck-stat-l">no active sprint</span></div>'));
+  assert.ok(c.indexOf('<div class="ck-view" data-ckv="sprint" hidden>') < c.indexOf('Goals &amp; rules'), 'the goals are in the Sprint view');
+  // the history is in the Sprint view, after the sprint cards
+  const hist = t.checklistHtml(base({ sprints: [future(), sprintItem({ name: 'old', status: 'ended' })] }));
+  assert.ok(hist.indexOf('>Sprints</h3>') < hist.indexOf('Sprint history') && hist.indexOf('Sprint history') < hist.indexOf('Goals &amp; rules'));
+  // two views: Now (Needs you now), Sprint (the sprints, the history, the goals and the questions); only Now shows
+  const order = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })], conductor: { on: true, leads: [], go: [] } }));
+  const at2 = (x) => order.indexOf(x);
+  assert.ok(at2('<div class="ck-view" data-ckv="now">') < at2('Needs you now') && at2('Needs you now') < at2('<div class="ck-view" data-ckv="sprint" hidden>') &&
+    at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('Goals &amp; rules') < at2('<h3>Questions'),
+    'the views and their parts');
+  assert.ok(!order.includes('data-ckv="tickets"') && !order.includes('<h3>Tickets</h3>'), 'no Tickets view');
+  // a proposed sprint and no active one: a "sprint proposed" card
+  assert.ok(order.includes('<div class="ck-stat hot"><span class="ck-stat-n">1</span><span class="ck-stat-l">sprint proposed</span></div>'));
+  // the Now view ends with one line of the active sprint: its count, what is next and Open sprint
+  const nowLine = t.checklistHtml(base({ sprints: [future()] }));
+  assert.ok(nowLine.includes('<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint lang-demo</b><span class="dim">1/4 done · ') && /1\/4 done · [^<]+ left<\/span>/.test(nowLine) &&
+    nowLine.includes('<button class="mini" data-ckview="sprint">Open sprint</button>') && nowLine.includes('<b>Next:</b> <span class="ck-tk-ref">#42</span> Language picker <span class="ck-nx-who warn">you</span>'));
+  assert.ok(nowLine.indexOf('ck-nowsp') < nowLine.indexOf('data-ckv="sprint"'), 'the sprint line is in the Now view');
+});
+
+test('the page: checklistHtml groups Needs you now by action, sorts the merges by sprint item, and folds the goals and questions', () => {
+  const t = sprintPage();
+  const pr = (n) => ({ number: n, state: 'OPEN', url: 'https://example.test/pull/' + n });
+  const r = (slug, over = {}) => ({ project: 'acme-web', slug, title: 'T ' + slug, step: 'needs-you', pr: null, waits: null, archived: false, ...over });
+  const m9 = r('m9', { pr: pr(9) }), m3 = r('m3', { pr: pr(3) }), m5 = r('m5', { pr: pr(5) }), rv = r('rv');
+  const done = r('old', { step: 'done', pr: { number: 2, state: 'MERGED', url: 'https://example.test/pull/2' } });
+  const parent = r('par', { step: 'planned', parent: true });
+  // m9 is item 1 of the active sprint, m5 item 2; m3 is in no sprint
+  const sprint = sprintItem({ deadline: Date.now() + 864e5, checkpoints: [], tickets: [
+    { ref: '#41', label: 'A', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-web', slug: 'm9', step: 'needs-you', pr: null, archived: false }] },
+    { ref: '#42', label: 'B', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-web', slug: 'm5', step: 'needs-you', pr: null, archived: false }] },
+  ] });
+  const d = { group: 'acme', projects: [{ name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' }, questions: { items: [] }, sprints: [sprint],
+    chain: { tickets: [{ key: 'x/y#41', url: null, done: false, plans: [parent, m9, done] }], untracked: [m3, m5, rv] } };
+  const h = t.checklistHtml(d);
+  const you = h.slice(h.indexOf('Needs you now'), h.indexOf('>Sprints</h3>'));
+  // the title with its count and where the items come from; one pill and one section per action
+  assert.ok(you.startsWith('Needs you now <span class="ck-cnt">4</span></h3><span class="ck-you-scope">lang-demo + backlog</span>'));
+  assert.ok(you.includes('data-ck-you-tab="all">All (4)</button>') && you.includes('data-ck-you-tab="merge">Merge (3)</button>') && you.includes('data-ck-you-tab="review">Review plan (1)</button>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first</span></div>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-review"><div class="ck-sec-h"><b>Review a plan (1)</b>'));
+  assert.ok(!you.includes('ck-ask') && !you.includes('ck-ysec-confirm') && !you.includes('ck-ysec-triage') && !you.includes('data-ck-you-tab="answer"'), 'an empty kind does not show');
+  // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
+  const order = ['m9', 'm5', 'm3'].map((x) => you.indexOf('data-sopen="acme-web/' + x + '"'));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], 'the merge order: ' + order);
+  assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
+    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9 ↗</a></div>'));
+  // the plan with no open PR is in Review a plan, with a Review button and no PR link
+  assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
+  // a pill shows one kind; a pill of a kind with no items shows all
+  t.setYouTab('review');
+  const onlyRv = t.checklistHtml(d);
+  assert.ok(onlyRv.includes('ck-ysec-review') && !onlyRv.includes('ck-ysec-merge') && onlyRv.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-ck-you-tab="review">'));
+  t.setYouTab('confirm');
+  assert.ok(t.checklistHtml(d).includes('ck-ysec-merge'), 'an empty kind shows all');
+  t.setYouTab('all');
+  // a planned (parent) plan and a done plan are in no list: the checklist has no Tickets box
+  assert.ok(!h.includes('acme-web/par') && !h.includes('acme-web/old'));
+  // the reference parts fold: closed by default, open after the owner opens them (ckOpenAttr reads ckFolds)
+  assert.ok(h.includes('<details class="ck-box ck-fold" data-ckfold="goals"><summary><h3>Goals &amp; rules'));
+  assert.ok(h.includes('<details class="ck-box ck-fold" data-ckfold="questions"><summary><h3>Questions <span class="dim">(0)</span></h3>'));
+});
+
+test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function('projPill', [pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
+    pick(/^const ckLeadState = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
+    'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
+  assert.equal(t.ckOpenAttr('goals', false), '');
+  assert.equal(t.ckOpenAttr('you-merge', true), ' open');
+  t.ckFolds.set('goals', true); t.ckFolds.set('you-merge', false);
+  assert.equal(t.ckOpenAttr('goals', false), ' open', 'the owner opened it');
+  assert.equal(t.ckOpenAttr('you-merge', true), '', 'the owner closed it');
+  const K = { live: true, busy: false, asks: false, leads: [
+    { project: 'acme-api', live: false, busy: false, asks: false }, { project: 'acme-web', live: true, busy: true, asks: false },
+    { project: 'acme-e2e', live: true, busy: false, asks: true }] };
+  const h = t.ckChatTabsHtml(K, null);
+  assert.ok(h.startsWith('<button class="cktab cur" data-lead="" aria-pressed="true" title="idle"><i class="ckdot idle" aria-hidden="true"></i>Conductor</button>'));
+  assert.ok(h.includes('<button class="cktab" data-lead="acme-api" aria-pressed="false" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button>'));
+  assert.ok(h.includes('data-lead="acme-web" aria-pressed="false" title="working"><i class="ckdot busy"'));
+  assert.ok(h.includes('data-lead="acme-e2e" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
+  const w = t.ckChatTabsHtml(K, 'acme-web');
+  assert.ok(w.includes('<button class="cktab cur" data-lead="acme-web" aria-pressed="true"') && w.includes('<button class="cktab" data-lead="" aria-pressed="false"'), 'the lead tab is the current one');
+  assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
+  assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');
+  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: '<b>x</b>', live: false }] }, null).includes('data-lead="<b>'), 'the project is escaped in the attribute');
 });
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {

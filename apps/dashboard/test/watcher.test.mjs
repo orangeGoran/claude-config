@@ -76,7 +76,11 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.
 // A message "ask <tool> [<command>]" also asks for permission: request id req-<tool>-<n>, input.command = <command>
 // (default git status).
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 require('fs').appendFileSync(require('path').join(process.env.FAKE_GH_DIR, 'claude-calls.log'), process.argv.slice(2).join(' ') + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 let held = false, buf = '', asks = 0;
@@ -4031,12 +4035,16 @@ const goRepo = (name, group, plans) => {
   git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'remote', 'add', 'origin', origin);
+  // the dashboard commits with the repo's own identity (dash push)
+  git(root, 'config', 'user.name', 'Ana Example');
+  git(root, 'config', 'user.email', 'ana@example.test');
   git(root, 'commit', '-q', '--allow-empty', '-m', 'start');
   git(root, 'push', '-q', '-u', 'origin', 'main');
   setPrs(name, []);
   register([{ name, root, group }]);
   return {
     root,
+    origin,
     push: (...slugs) => { git(root, 'add', ...slugs.map((s) => '.plans/' + s + '.md')); git(root, 'commit', '-qm', 'plans'); git(root, 'push', '-q'); },
     validate: (...slugs) => {
       mkdirSync(path.join(root, '.plans', '.validations'), { recursive: true });
@@ -4086,7 +4094,7 @@ test('dash launch: the watcher starts a pushed and validated go plan at its next
 
 test('dash launch: the refusals write no go record, and a plan with no go and no Waits for line never starts', async () => {
   const r = goRepo('go2', 'go2g', {
-    unpushed: goPlan(), edited: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(),
+    asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(),
     waits: planText(['go2 PR #1 merged']), parkd: goPlan(), ran: goPlan(), failed: goPlan(), quiet: goPlan(),
   });
   const gen = makeRepo('go2gen', { plans: { a: goPlan() }, pipeline: false });
@@ -4094,9 +4102,8 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
   register([{ name: 'go2gen', root: gen, group: 'go2g' }, { name: 'go2solo', root: solo }]);
   try {
     await seen('go2');
-    r.push('edited', 'asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet');
-    r.validate('unpushed', 'edited', 'asks', 'waits', 'parkd', 'ran', 'failed', 'quiet');
-    r.edit('edited', goPlan() + '\nlocal edit\n');
+    r.push('asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet');
+    r.validate('asks', 'waits', 'parkd', 'ran', 'failed', 'quiet');
     park('go2', 'parkd');
     report(r.root, 'ran', 'RUNNING');
     // a launch of the watcher that failed before; the watcher keeps it in watch.json
@@ -4107,8 +4114,6 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
       return false;
     }, 'the failed launch in watch.json');
     const want = [
-      ['go2', 'unpushed', 409, 'push the plan to main first'],
-      ['go2', 'edited', 409, 'the local plan differs from origin/main: push it first'],
       ['go2', 'asks', 409, 'the plan has questions for the owner'],
       ['go2', 'novalid', 409, 'validate the plan first'],
       ['go2', 'waits', 409, 'the plan waits for its Waits for lines: the watcher starts it when they are met'],
@@ -4133,6 +4138,84 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ project: 'go2', slug: 'quiet' }) });
     assert.equal(cross.status, 403);
   } finally { unregister(['go2', 'go2gen', 'go2solo']); }
+});
+
+test('dash push: commits only the plan and its logs on the base branch and pushes them; dash launch pushes first', async () => {
+  const r = goRepo('gop', 'gopg', { fresh: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(), later: goPlan() });
+  const onOrigin = (rel) => { try { return git(r.root, 'rev-parse', 'origin/main:' + rel); } catch { return null; } };
+  try {
+    await seen('gop');
+    r.validate('fresh', 'asks', 'later');
+    writeFileSync(path.join(r.root, 'notes.txt'), 'work in progress\n');
+    let d = dashRun('push', 'gop', 'fresh');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^pushed: [0-9a-f]+ docs\(plans\): add fresh plan\n$/);
+    assert.deepEqual(git(r.root, 'show', '--name-only', '--format=', 'origin/main').split('\n').sort(),
+      ['.plans/.validations/fresh-validation-round-1.md', '.plans/fresh.md']);
+    assert.equal(onOrigin('.plans/fresh.md'), git(r.root, 'hash-object', '.plans/fresh.md'));
+    assert.match(git(r.root, 'status', '--porcelain'), /\?\? notes\.txt/, 'the other changes stay');
+    assert.equal(dashRun('push', 'gop', 'fresh').stdout, 'already on origin: fresh\n');
+    // refusals: questions for the owner, no validation log, another branch, local commits that are not on origin
+    d = dashRun('push', 'gop', 'asks');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: the plan has questions for the owner/);
+    assert.match(dashRun('push', 'gop', 'novalid').stderr, /dash: validate the plan first/);
+    r.edit('fresh', goPlan() + '\nchanged\n');
+    git(r.root, 'checkout', '-q', '-b', 'side');
+    assert.match(dashRun('push', 'gop', 'fresh').stderr, /is on side, not main: push the plan by hand/);
+    git(r.root, 'checkout', '-q', 'main');
+    git(r.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    assert.match(dashRun('push', 'gop', 'fresh').stderr, /main in .* has 1 commits that are not on origin/);
+    git(r.root, 'reset', '-q', '--hard', 'HEAD~1');
+    assert.equal(onOrigin('.plans/asks.md'), null);
+    // origin moved on: the push brings main up to date first
+    const other = path.join(tmp, 'gop-other');
+    git(tmp, 'clone', '-q', r.origin, other);
+    git(other, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'from elsewhere');
+    git(other, 'push', '-q', 'origin', 'main');
+    r.edit('fresh', goPlan() + '\nchanged\n');
+    d = dashRun('push', 'gop', 'fresh');
+    assert.match(d.stdout, /docs\(plans\): update fresh plan/, d.stderr);
+    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): update fresh plan\nfrom elsewhere');
+    // dash launch pushes a validated plan that is not on origin
+    assert.equal((await launchGo('gop', 'later')).status, 200);
+    assert.equal(onOrigin('.plans/later.md'), git(r.root, 'hash-object', '.plans/later.md'));
+  } finally { unregister(['gop']); }
+});
+
+test('dash launch: a plan that it cannot push waits for the owner\'s push, and the watcher starts it after a push from another clone', async () => {
+  const r = goRepo('go8', 'go8g', { later: goPlan(['W1 only']), edited: goPlan() });
+  try {
+    await seen('go8');
+    r.validate('later', 'edited');
+    // a local commit that is not on origin: dash push refuses, so the owner pushes by hand
+    git(r.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    const d = dashRun('launch', 'go8', 'later');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^queued: later waits for the push \(main in .* has 1 commits that are not on origin: push the plan by hand\): ask the owner to push it/);
+    const body = (await launchGo('go8', 'edited')).body;
+    assert.equal(body.waitsForPush, true);
+    const rec = JSON.parse(readFileSync(path.join(goDir('go8'), 'later.json'), 'utf8'));
+    assert.deepEqual([rec.push, rec.blob, rec.decisions], [true, git(r.root, 'hash-object', '.plans/later.md'), ['W1 only']]);
+    r.edit('edited', goPlan() + '\nchanged after the launch\n');
+    await ticks(3);
+    assert.deepEqual(argsOf(r.root), [], 'no plan starts before the push');
+    assert.deepEqual((await goList('go8g')).map((g) => [g.slug, g.held]).sort(),
+      [['edited', 'changed after dash launch'], ['later', 'waits for the push to origin/main']]);
+    // the owner pushes the plan from another clone: only the watcher's fetch can see it
+    const other = path.join(tmp, 'go8-other');
+    git(tmp, 'clone', '-q', r.origin, other);
+    mkdirSync(path.join(other, '.plans'), { recursive: true });
+    writeFileSync(path.join(other, '.plans', 'later.md'), readFileSync(path.join(r.root, '.plans', 'later.md')));
+    git(other, 'add', '.plans/later.md');
+    git(other, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '-m', 'plan');
+    git(other, 'push', '-q', 'origin', 'main');
+    assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the start after the push'), ['--to-pr later.md']);
+    const ev = await until(async () => { const e = ofType(await events('go8'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(ev.map((e) => [e.slug, e.by]), [['later', 'conductor']]);
+    await ticks(2);
+    assert.deepEqual(argsOf(r.root), ['--to-pr later.md'], 'the edited plan does not start');
+  } finally { unregister(['go8']); }
 });
 
 test('dash launch: the gate holds a go plan; a plan parked after the go waits; dash launch prints the decisions', async () => {
@@ -4254,4 +4337,75 @@ test('dash launch: go requests at the same time, also from a second dashboard, a
     await until(() => argsOf(r.root).length === 3, 'three starts');
     assert.deepEqual(argsOf(r.root).sort(), ['--to-pr one.md', '--to-pr three.md', '--to-pr two.md']);
   } finally { await stop(second); unregister(['go5']); setLoad(CALM); }
+});
+
+// ---------- sprints: the run slots and the dash launch refusals (conductor plan 3c) ----------
+
+const two2 = (n) => String(n).padStart(2, '0');
+const sprintTime = (d) => d.getFullYear() + '-' + two2(d.getMonth() + 1) + '-' + two2(d.getDate()) + ' ' + two2(d.getHours()) + ':' + two2(d.getMinutes());
+const tomorrow18 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); return sprintTime(d); };
+// a sprint file of group `group`, written by hand (as the owner does with ✎ Edit)
+const writeSprint = (group, name, { status = 'active', deadline = tomorrow18(), ee = 'waits', tickets = ['#41 Language'], checkpoints = [] } = {}) => {
+  const d = path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprints');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(path.join(d, name + '.md'), ['# Sprint', '', '- **Status**: ' + status, '- **Priority**: 1', '- **Deadline**: ' + deadline,
+    '- **Everything else**: ' + ee, '', '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
+    '## Checkpoints', '', ...checkpoints.map((c) => '- ' + c), '', '## Holds', '', '## Cut rule', ''].join('\n'));
+};
+const sprintPlanText = (waits, lines) =>
+  '# Plan: test\n\n- **Base**: main\n' + lines.map((l) => l + '\n').join('') + waits.map((w) => '- **Waits for**: ' + w + '\n').join('') + '\n## Goal\n\nDo it.\n';
+
+for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
+  test('sprints: with sprint s1 ' + status + ', the first free slot goes to ' + first, async () => {
+    const tag = status === 'active' ? 'a' : 'p';
+    const api = makeRepo('api41' + tag, { pipeline: false });
+    setPrs('api41' + tag, [prRow(1, 'MERGED')]);
+    const wait = ['api41' + tag + ' PR #1 merged'];
+    const web = makeRepo('web41' + tag, { plans: {
+      aaa: sprintPlanText(wait, []),
+      zzz: sprintPlanText(wait, ['- **Sprint**: s1', '- **Tickets**: #41']),
+    } });
+    writeSprint('sp41' + tag, 's1', { status });
+    try {
+      register([{ name: 'api41' + tag, root: api }, { name: 'web41' + tag, root: web, group: 'sp41' + tag }]);
+      await until(async () => ofType(await events('web41' + tag), 'wait-met').length === 2, 'two wait-met');
+      const args = await until(() => argsOf(web).length && argsOf(web), 'the first start');
+      assert.equal(args[0], '--to-pr ' + first + '.md');
+      await until(() => argsOf(web).length === 2, 'the second start, at a later tick');
+    } finally { unregister(['api41' + tag, 'web41' + tag]); }
+  });
+}
+
+test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
+  const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
+  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2') });
+  try {
+    await seen('gos');
+    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan');
+    writeSprint('gosg', 's9', { status: 'proposed' });
+    assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
+    rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'gosg', 'sprints', 's9.md'));
+    assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is missing" } });
+    writeSprint('gosg', 's2', { checkpoints: ['#99'] });
+    assert.deepEqual(await launchGo('gos', 'errplan'), { status: 409, body: { error: "the plan's sprint s2 is active with errors" } });
+    writeSprint('gosg', 's1');
+    assert.deepEqual(await launchGo('gos', 'nosprint'), { status: 409, body: { error: 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand' } });
+    for (const s of ['s9plan', 'errplan', 'nosprint']) assert.equal(existsSync(path.join(goDir('gos'), s + '.json')), false, s);
+    const d = dashRun('launch', 'gos', 'nosprint');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 sprint s1 is active and everything else waits/);
+    setLoad(HIGH);   // the queued plans stay in the go list while the tests read it
+    writeSprint('gosg', 's1', { ee: 'runs' });
+    assert.deepEqual((await launchGo('gos', 'runs')).body.queued, true);
+    // the owner sets the sprint to "everything else waits" after the launch: the go plan is held, and does not start
+    writeSprint('gosg', 's1');
+    const waitsWhy = 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand';
+    assert.equal((await goList('gosg')).find((g) => g.slug === 'runs').held, waitsWhy);
+    setLoad(CALM);
+    await ticks(4);
+    assert.deepEqual(argsOf(r.root), [], 'the held go plan did not start');
+    setLoad(HIGH);
+    writeSprint('gosg', 's1', { deadline: sprintTime(new Date(Date.now() - 5 * 60000)) });
+    assert.deepEqual((await launchGo('gos', 'late')).body.queued, true, 'after the deadline the sprint no longer blocks');
+  } finally { setLoad(CALM); unregister(['gos']); }
 });

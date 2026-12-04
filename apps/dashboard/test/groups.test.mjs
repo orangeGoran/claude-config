@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from '../groups.mjs';
+import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, planRows, workRows } from '../groups.mjs';
 
 test('groups.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../groups.mjs', import.meta.url), 'utf8');
@@ -165,6 +165,59 @@ test('buildChain: archived and untracked rules', () => {
   assert.equal(by[p + 80].done, true);
   // Tickets sort by their first row's slug: #41 and #80 start with an archived 20261120 row.
   assert.deepEqual(c.tickets.map((t) => t.key), [p + 41, p + 80, p + 60, p + 61, p + 70]);
+});
+
+test('buildChain: a row copies the sprint of its plan, else null', () => {
+  const projects = [{ name: 'acme-api', issuesUrl: '', plans: [
+    plan('20261201-100000-in-sprint', { tickets: [{ repo: null, number: 41 }], sprint: 'lang-demo' }),
+    plan('20261201-110000-no-sprint'),
+  ] }];
+  const c = buildChain(projects, NOW, STALE);
+  assert.equal(c.tickets[0].plans[0].sprint, 'lang-demo');
+  assert.equal(c.untracked[0].sprint, null);
+});
+
+test('buildChain: a parent plan (one with child plans) does not keep its ticket open', () => {
+  // the parent plan is never launched, so its step stays planned; its child plans are merged
+  const t41 = { tickets: [{ repo: null, number: 41 }] };
+  const projects = [{ name: 'acme-web', issuesUrl: '', plans: [
+    plan('20261201-090000-parent', { ...t41, kids: { done: 1, total: 2 } }),
+    plan('20261201-100000-child-a', { ...t41, ...PR('MERGED') }),
+    plan('20261201-110000-child-b', { ...t41, ...PR('MERGED') }),
+  ] }];
+  const c = buildChain(projects, NOW, STALE);
+  assert.equal(c.tickets[0].done, true, 'the merged child plans make the ticket done');
+  assert.deepEqual(c.tickets[0].plans.map((r) => [r.slug.slice(16), r.step, r.parent]), [['parent', 'planned', true], ['child-a', 'done', false], ['child-b', 'done', false]]);
+  assert.equal(groupSummary(c).tickets, 0);
+  // a child plan that is not done keeps the ticket open
+  const open = buildChain([{ ...projects[0], plans: [...projects[0].plans.slice(0, 2), plan('20261201-110000-child-b', t41)] }], NOW, STALE);
+  assert.equal(open.tickets[0].done, false);
+  // a ticket with only a parent plan follows that plan
+  assert.equal(buildChain([{ ...projects[0], plans: [projects[0].plans[0]] }], NOW, STALE).tickets[0].done, false);
+  assert.deepEqual(workRows([{ parent: true, step: 'planned' }]), [{ parent: true, step: 'planned' }]);
+  assert.deepEqual(workRows([{ parent: true }, { parent: false, step: 'done' }]), [{ parent: false, step: 'done' }]);
+  assert.deepEqual(workRows(undefined), []);
+});
+
+test('planRows: archived rows always, one key per ticket, the same key for #41 and owner/repo#41', () => {
+  const projects = [
+    { name: 'acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/', plans: [
+      plan('20261120-100000-old-41', { tickets: [{ repo: null, number: 41 }], archived: true, sprint: 'lang-demo' }),
+      plan('20261201-100000-two', { tickets: [{ repo: null, number: 42 }, { repo: null, number: 43 }, { repo: 'Example/acme-api', number: 42 }] }),
+    ] },
+    { name: 'acme-web', issuesUrl: '', plans: [
+      plan('20261201-110000-web-41', { tickets: [{ repo: 'example/acme-api', number: 41 }], ...PR('OPEN') }),
+    ] },
+  ];
+  const rows = planRows(projects, NOW, STALE);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], { project: 'acme-api', slug: '20261120-100000-old-41', title: 'old-41', step: 'done', pr: null, sprint: 'lang-demo', archived: true, parent: false, keys: ['example/acme-api#41'] });
+  assert.deepEqual(rows[1].keys, ['example/acme-api#42', 'example/acme-api#43']);
+  assert.equal(rows[1].sprint, null);
+  assert.deepEqual(rows[2].keys, rows[0].keys);
+  assert.deepEqual(rows[2].pr, { number: 7, state: 'OPEN', url: 'https://example.test/pull/7' });
+  // unlike planRows, buildChain drops the archived plan of a ticket with no active plan
+  assert.equal(buildChain([projects[0]], NOW, STALE).tickets.some((t) => t.key === 'example/acme-api#41'), false);
 });
 
 test('ledgerTemplate: title and three sections, no questions section', () => {

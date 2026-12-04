@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import {
   readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch,
+  renameSync, utimesSync, statSync,
 } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -137,8 +138,8 @@ test('introText: names the group, the projects and the commands', () => {
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
-    '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message'])
+    '--max-rounds', 'push only plans, with dash push', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
+    'push <project> <slug>', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
     assert.ok(t.includes(s), s);
   assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -147,13 +148,31 @@ test('introText: names the group, the projects and the commands', () => {
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  assert.ok(big.length < 4000, String(big.length));
+  assert.ok(big.length < 5000, String(big.length));
+});
+
+test('introText: names the sprint commands and the sprint rules', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
+    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds'])
+    assert.ok(t.includes(s), s);
+});
+
+test('eventLine: the four sprint events', () => {
+  const base = { at: at(14, 0), project: 'group:acme', sprint: 'lang-demo' };
+  const cases = [
+    [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner'],
+    [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
+    [{ type: 'sprint-checkpoint', checkpoint: 'by 2026-12-01 14:00: #41', id: '2026-12-01 14:00 #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 reached'],
+    [{ type: 'sprint-checkpoint-missed', checkpoint: 'by 2026-12-01 14:00: #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 missed'],
+  ];
+  for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
 });
 
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme' });
   for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
-    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
+    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch', 'never give the owner git add or commit commands'])
     assert.ok(t.includes(s), s);
 });
 
@@ -394,7 +413,11 @@ else process.stdout.write('{}');
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
 //   reply.txt      the text of each result (default `ok <n>`)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 const fs = require('fs'), path = require('path');
 const dir = path.join(process.env.FAKE_CLAUDE_DIR, path.basename(process.cwd()));
 fs.mkdirSync(dir, { recursive: true });
@@ -925,6 +948,31 @@ test('e2e: a slash command as the first message goes alone; the next message car
   await w.send('third');
   await until(() => w.users().length === 3, 'the third message');
   assert.equal(w.users()[2], 'third', 'the intro is sent once');
+  await w.idle();
+});
+
+test('e2e: a running conductor session whose rules changed gets the new rules once, before its next message', async () => {
+  const w = await world('cd-rules');
+  await w.send('first');
+  await w.idle();
+  assert.match(w.users()[0], /^You are the conductor of the project group cd-rules\./);
+  assert.ok(w.ask().introHash, 'the chat state keeps the hash of the rules it sent');
+  await w.send('second');
+  await until(() => w.users().length === 2, 'the second message');
+  assert.equal(w.users()[1], 'second', 'unchanged rules are not sent again');
+  await w.idle();
+  // a session that got older rules (the dashboard was updated since)
+  writeFileSync(path.join(groupDir(w.g, home), 'ask', 'conductor.json'), JSON.stringify({ ...w.ask(), introHash: 'old-rules' }));
+  await w.send('third');
+  await until(() => w.users().length === 3, 'the third message');
+  const third = w.users()[2];
+  assert.match(third, /^The dashboard changed your rules\. .*\nYou are the conductor of the project group cd-rules\./);
+  assert.ok(third.endsWith('\n\nthird'));
+  assert.equal(w.starts().length, 1, 'the same session goes on');
+  await w.idle();
+  await w.send('fourth');
+  await until(() => w.users().length === 4, 'the fourth message');
+  assert.equal(w.users()[3], 'fourth', 'the new rules are sent once');
   await w.idle();
 });
 
@@ -1477,6 +1525,18 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   assert.ok(!l.starts()[1].start.includes('--resume'), '--new starts a new session');
   assert.equal(l.users()[2], intro + '\n\nnext');
   await l.idle();
+  // the dashboard changed the lead rules since the session started: the next message carries them once
+  writeFileSync(l.file(), JSON.stringify({ ...l.state(), introHash: 'old-rules' }));
+  r = await dash('send', w.api, 'after update');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 4, 'the message after the rules changed');
+  assert.match(l.users()[3], /^The dashboard changed your rules\. /);
+  assert.ok(l.users()[3].endsWith(intro + '\n\nafter update'));
+  await l.idle();
+  r = await dash('send', w.api, 'again');
+  await until(() => l.users().length === 5, 'the next message');
+  assert.equal(l.users()[4], 'again', 'the new lead rules are sent once');
+  await l.idle();
   const st = l.state();
   assert.equal(st.root, true);
   assert.ok(st.own.includes('ses-1') && st.own.includes('ses-2'), JSON.stringify(st.own));
@@ -1710,6 +1770,10 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
     assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    // a typed \n (the conductor runs one-line commands) is a line break of the message
+    r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask.text, 'All plans done.\n**Web:**\n1. #12 merge first');
     assert.deepEqual(await call(p, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x'.repeat(8001) } }), { status: 400, body: { error: 'bad text' } });
     assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: '/model' } })).body.ok, true);
     assert.equal(existsSync(f), true, 'a slash command is no answer: the ask stays open');
@@ -1766,4 +1830,286 @@ test('e2e: dash rounds and POST /api/conductor maxRounds set the validation roun
   assert.equal(readFileSync(f, 'utf8'), before, 'a bad value saves nothing');
   assert.equal((await w.on(false, { maxRounds: 4 })).body.conductor.maxRounds, 4);
   assert.equal((await w.cond()).maxRounds, 4);
+});
+
+// ---------- sprints (conductor plan 3c, docs/plans-dashboard.md "Sprints") ----------
+
+const two = (n) => String(n).padStart(2, '0');
+/** The local time `YYYY-MM-DD HH:MM` of the Date `d`. */
+const fmt = (d) => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
+/** Tomorrow at `h`:00, local time. A test never waits for a real deadline. */
+const tomorrow = (h) => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(h, 0, 0, 0); return fmt(d); };
+/** `min` minutes ago, local time (cut to the minute, so at least `min` minutes ago). */
+const ago = (min) => fmt(new Date(Date.now() - min * 60000));
+/** A plan of the sprint `sprint` with the ticket `#<n>`. */
+const sprintPlan = (sprint, n) => '# Plan: x\n\n- **Base**: main\n- **Tickets**: #' + n + '\n' + (sprint ? '- **Sprint**: ' + sprint + '\n' : '') + '\n## Goal\n\nx\n';
+/** The text of a sprint file, written by hand (as the owner does with ✎ Edit). */
+const sprintFileText = ({ status = 'active', priority = 1, deadline = tomorrow(18), ee = 'waits', tickets = ['#41 Language'], checkpoints = [] } = {}) =>
+  ['# Sprint', '', '- **Status**: ' + status, '- **Priority**: ' + priority, '- **Deadline**: ' + deadline, '- **Everything else**: ' + ee, '',
+    '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
+    '## Checkpoints', '', ...checkpoints.map((c) => '- ' + c), '', '## Holds', '', '## Cut rule', ''].join('\n');
+const sprintsOf = (g, h = home) => path.join(groupDir(g, h), 'sprints');
+const writeSprint = (g, name, text, h = home) => { mkdirSync(sprintsOf(g, h), { recursive: true }); writeFileSync(path.join(sprintsOf(g, h), name + '.md'), text); };
+const groupEvents = async (p, g) => (await call(p, '/api/events?group=' + g + '&limit=1000')).body.events || [];
+const countId = (evs, type, id) => evs.filter((e) => e.type === type && e.id === id).length;
+const ledgerSprint = async (p, g, name) => ((await call(p, '/api/ledger?group=' + g)).body.sprints || []).find((s) => s.name === name);
+const setStatus = (p, g, name, status) => call(p, '/api/sprint/status', { method: 'POST', body: { group: g, name, status } });
+
+test('e2e: sprints: propose, confirm, checkpoint reached once with one notification each, dash, overlap note, end and a new sprint of the same name', async () => {
+  const h = newHome('home-sprint');
+  const p = await freePort();
+  const notifyLog = path.join(tmp, 'sprint-notify.log');
+  const notifier = path.join(tmp, 'sprint-notifier');
+  writeFileSync(notifier, '#!/bin/sh\necho "$*" >> "$NOTIFY_LOG"\n', { mode: 0o755 });
+  const srv = await startServer(envFor(h, p, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: notifier, NOTIFY_LOG: notifyLog }));
+  try {
+    const w = await world('cd-sp', { h, p, plans: { 'pr-7': sprintPlan('demo', 41) } });
+    await w.on(true);
+    const cp = tomorrow(14), dl = tomorrow(18);
+    const cpId = cp + ' #41', dlId = 'deadline ' + dl;
+    const propose = (...more) => dashAt(p, 'propose-sprint', w.g, 'demo', '--goal', 'Demo', '--deadline', dl, '--ticket', '#41 Language', '--checkpoint', cp + ' #41', ...more);
+    let r = await propose();
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^proposed: \S+demo\.md \(priority 1\)\n$/);
+    const f = path.join(sprintsOf(w.g, h), 'demo.md');
+    assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: proposed\n/);
+    assert.equal((await ledgerSprint(p, w.g, 'demo')).status, 'proposed');
+    r = await propose('--hold', 'Keep it small');
+    assert.match(r.stdout, /^replaced: \S+demo\.md \(priority 1\)\n$/, r.stderr);
+    assert.match(readFileSync(f, 'utf8'), /- Keep it small\n/);
+    // the owner's Confirm
+    assert.deepEqual((await setStatus(p, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
+    assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: active\n/);
+    assert.equal((await groupEvents(p, w.g)).filter((e) => e.type === 'sprint-confirmed' && e.sprint === 'demo' && e.project === 'group:cd-sp').length, 1);
+    await until(() => w.users().some((u) => u.includes('group:cd-sp sprint demo confirmed by the owner')), 'the confirm line in the conductor chat');
+    // a proposal never changes an active sprint
+    const activeText = readFileSync(f, 'utf8');
+    r = await propose();
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /^dash: 409 sprint demo is active: the owner edits it with ✎ Edit/);
+    assert.equal(readFileSync(f, 'utf8'), activeText, 'the confirmed text stays byte for byte');
+    // the merge of PR 7 reaches the checkpoint and the deadline, once each
+    await w.merge(7);
+    await until(async () => { const ev = await groupEvents(p, w.g); return countId(ev, 'sprint-checkpoint', cpId) && countId(ev, 'sprint-checkpoint', dlId); },
+      'the two sprint-checkpoint events', 3 * TICK + 20000);
+    await sleep(3 * TICK + 500);
+    let ev = await groupEvents(p, w.g);
+    assert.equal(countId(ev, 'sprint-checkpoint', cpId), 1);
+    assert.equal(countId(ev, 'sprint-checkpoint', dlId), 1);
+    assert.equal(ev.filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
+    const state = readJson(path.join(groupDir(w.g, h), 'sprint-state.json'));
+    assert.ok(state.demo.reached[cpId] && state.demo.reached[dlId], JSON.stringify(state));
+    const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint demo'));
+    assert.equal(calls.length, 2, calls.join('\n'));
+    assert.ok(calls.every((c) => /-title cd-sp · sprint demo -subtitle .* -message Checkpoint reached\. -open \S+\/\?checklist=cd-sp&sprint=demo&cp=/.test(c)), calls.join('\n'));
+    // a missed checkpoint gives one notification that names the cut rule
+    const past = ago(1);
+    writeSprint(w.g, 'late', sprintFileText({ tickets: ['#44 Late'], checkpoints: [past + ' #44'] }), h);
+    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past + ' #44') === 1, 'the missed event of late', 3 * TICK + 20000);
+    await sleep(2 * TICK + 500);
+    const missed = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint late'));
+    assert.equal(missed.length, 1, missed.join('\n'));
+    assert.match(missed[0], /-title cd-sp · sprint late -subtitle by \S+ \S+: #44 -message Checkpoint missed: the conductor applies the cut rule\. -open \S+\/\?checklist=cd-sp&sprint=late&cp=/);
+    assert.equal((await setStatus(p, w.g, 'late', 'ended')).body.ok, true);
+    // a group whose repos are all muted (the group's 🔔): the event still comes, the notification does not
+    const regF = path.join(h, '.claude', 'pipeline-projects.json');
+    const reg = JSON.parse(readFileSync(regF, 'utf8'));
+    const setMute = (on) => writeFileSync(regF, JSON.stringify({ projects: reg.projects.map((e) => (e.group === w.g ? { ...e, mute: on } : e)) }));
+    setMute(true);
+    const past2 = ago(1);
+    writeSprint(w.g, 'quiet', sprintFileText({ tickets: ['#45 Quiet'], checkpoints: [past2 + ' #45'] }), h);
+    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past2 + ' #45') === 1, 'the missed event of quiet', 3 * TICK + 20000);
+    await sleep(2 * TICK + 500);
+    assert.equal(readFileSync(notifyLog, 'utf8').split('\n').filter((x) => x.includes('sprint quiet')).length, 0, 'a muted group rings no sprint notification');
+    setMute(false);
+    assert.equal((await setStatus(p, w.g, 'quiet', 'ended')).body.ok, true);
+    // dash: one sprint, the ledger line, the group events
+    r = await dashAt(p, 'sprint', w.g, 'demo');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^demo: active, priority 1, deadline /);
+    assert.match(r.stdout, /\n {2}#41 Language — done\n/);
+    assert.match(r.stdout, /\n {2}\[✓\] by \S+ \S+: #41\n/);
+    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint demo: active, priority 1, deadline \S+ \S+, 1\/1 tickets done\n/);
+    assert.match((await dashAt(p, 'events', w.g)).stdout, /group:cd-sp sprint demo confirmed by the owner/);
+    r = await dashAt(p, 'propose-sprint', w.g, 'x', '--goal');
+    assert.equal(r.code, 2);
+    // a ticket in two sprints is noted, never refused (D18)
+    r = await dashAt(p, 'propose-sprint', w.g, 'next', '--goal', 'Next', '--deadline', dl, '--ticket', '#41 Language', '--ticket', '#43 Export');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^proposed: \S+next\.md \(priority 2\)\nnote: #41 is also in sprint demo \(active\)\n$/);
+    assert.ok(existsSync(path.join(sprintsOf(w.g, h), 'next.md')));
+    const next = await ledgerSprint(p, w.g, 'next');
+    assert.deepEqual(next.tickets.map((t) => t.alsoIn), [[{ name: 'demo', status: 'active' }], []]);
+    assert.equal((await setStatus(p, w.g, 'next', 'active')).body.ok, true);
+    assert.equal((await setStatus(p, w.g, 'next', 'ended')).body.ok, true);
+    // End: the state entry of the sprint goes, also with no active sprint left
+    assert.deepEqual((await setStatus(p, w.g, 'demo', 'ended')).body, { ok: true, status: 'ended' });
+    assert.equal((await groupEvents(p, w.g)).filter((e) => e.type === 'sprint-ended' && e.sprint === 'demo').length, 1);
+    // the merged (done) plan of the ended sprint is history, not a "names a sprint that is not active" warning
+    const endedDemo = await ledgerSprint(p, w.g, 'demo');
+    assert.deepEqual(endedDemo.others, []);
+    assert.ok(Math.abs(Date.parse(endedDemo.endedAt) - statSync(f).mtimeMs) < 1000, 'endedAt is the time of the End: ' + endedDemo.endedAt);
+    await until(() => !readJson(path.join(groupDir(w.g, h), 'sprint-state.json'))?.demo, 'the clean-up of the demo state', 2 * TICK + 20000);
+    assert.equal((await setStatus(p, w.g, 'demo', 'active')).status, 409, 'ended → active is refused');
+    // a new sprint of the same name starts with no state: its reach gives a new event
+    unlinkSync(f);
+    r = await propose();
+    assert.match(r.stdout, /^proposed: /, r.stderr);
+    assert.equal((await setStatus(p, w.g, 'demo', 'active')).body.ok, true);
+    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint', cpId) === 2, 'a second sprint-checkpoint for the new sprint', 3 * TICK + 20000);
+    for (const s of relaySocks(h, p, w.g)) await killRelay(s);
+  } finally { await stop(srv); }
+});
+
+test('e2e: sprints: a merged plan that moved to done/ still reaches the checkpoint', async () => {
+  const w = await world('cd-spd', { plans: { 'pr-7': sprintPlan('demo', 41) } });
+  const cp = tomorrow(14);
+  writeSprint(w.g, 'demo', sprintFileText({ checkpoints: [cp + ' #41'] }));
+  await w.merge(7);
+  const root = path.join(tmp, 'repos', w.api, '.plans');
+  mkdirSync(path.join(root, 'done'), { recursive: true });
+  renameSync(path.join(root, 'pr-7.md'), path.join(root, 'done', 'pr-7.md'));
+  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', cp + ' #41') === 1, 'the checkpoint of the archived plan', 3 * TICK + 20000);
+  assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
+});
+
+test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {
+  const w = await world('cd-spm', { plans: { 'pr-8': sprintPlan('demo', 41) } });
+  const past = ago(1), id = past + ' #41';
+  const text = sprintFileText({ checkpoints: [past + ' #41'] });
+  writeSprint(w.g, 'demo', text);
+  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', id) === 1, 'the missed event', 3 * TICK + 20000);
+  await sleep(3 * TICK + 500);
+  assert.equal(countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', id), 1, 'missed once');
+  let cp = (await ledgerSprint(port, w.g, 'demo')).checkpoints.find((c) => c.id === id);
+  assert.equal(cp.missed, true);
+  assert.ok(cp.missedAt);
+  assert.equal(cp.reachedAt, null);
+  await w.merge(8);
+  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', id) === 1, 'the late reach', 3 * TICK + 20000);
+  cp = (await ledgerSprint(port, w.g, 'demo')).checkpoints.find((c) => c.id === id);
+  assert.equal(cp.reached, true);
+  assert.equal(cp.missed, false);
+  assert.ok(cp.reachedAt && cp.missedAt);
+  assert.match((await dash('sprint', w.g, 'demo')).stdout, /\[✓\] by /);
+  // back to proposed and active again by hand: the state stays, so no new event
+  const f = path.join(sprintsOf(w.g), 'demo.md');
+  writeFileSync(f, text.replace('Status**: active', 'Status**: proposed'));
+  await sleep(TICK + 300);
+  writeFileSync(f, text);
+  await sleep(3 * TICK + 500);
+  const ev = await groupEvents(port, w.g);
+  assert.equal(countId(ev, 'sprint-checkpoint', id), 1);
+  assert.equal(countId(ev, 'sprint-checkpoint-missed', id), 1);
+  // a deleted sprint file drops its saved state at the next check
+  const stateFile = path.join(groupDir(w.g), 'sprint-state.json');
+  assert.ok(readJson(stateFile)?.demo);
+  unlinkSync(f);
+  await until(() => readJson(stateFile) && !readJson(stateFile).demo, 'the clean-up of a deleted sprint', 2 * TICK + 20000);
+});
+
+test('e2e: sprints: an interrupted replace, the priorities, 60 ended sprints, and a damaged file', async () => {
+  const w = await world('cd-spl');
+  const dir = sprintsOf(w.g);
+  const dl = tomorrow(18);
+  const propose = (name, ...more) => dash('propose-sprint', w.g, name, '--goal', 'G', '--deadline', dl, '--ticket', '#41 x', ...more);
+  // a replace that never ended left demo.md.note-old and no demo.md
+  assert.match((await propose('demo')).stdout, /^proposed: /);
+  renameSync(path.join(dir, 'demo.md'), path.join(dir, 'demo.md.note-old'));
+  assert.ok(await ledgerSprint(port, w.g, 'demo'));
+  assert.ok(existsSync(path.join(dir, 'demo.md')) && !existsSync(path.join(dir, 'demo.md.note-old')));
+  assert.match((await propose('demo')).stdout, /^replaced: /);
+  assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('demo')), ['demo.md']);
+  // priorities: the highest of the others plus 1, at most 99; a replaced proposal keeps its own
+  assert.match((await propose('pa', '--priority', '3')).stdout, /\(priority 3\)/);
+  assert.match((await propose('pb')).stdout, /\(priority 4\)/);
+  assert.match((await propose('pa')).stdout, /^replaced: .*\(priority 3\)/);
+  assert.match((await propose('p99', '--priority', '99')).stdout, /\(priority 99\)/);
+  assert.match((await propose('pc')).stdout, /\(priority 99\)/);
+  // 60 ended sprints and one active sprint with the oldest change time
+  // each ended file one minute newer than the one before, in an order the names do not give (old-59 is the oldest)
+  for (let i = 0; i < 60; i++) {
+    writeSprint(w.g, 'old-' + two(i), sprintFileText({ status: 'ended' }));
+    const t = new Date(2021, 0, 1, 0, 59 - i);
+    utimesSync(path.join(dir, 'old-' + two(i) + '.md'), t, t);
+  }
+  const past = ago(1);
+  writeSprint(w.g, 'aaa-live', sprintFileText({ checkpoints: [past + ' #41'] }));
+  utimesSync(path.join(dir, 'aaa-live.md'), new Date(2020, 0, 1), new Date(2020, 0, 1));
+  // a damaged file beside it
+  writeSprint(w.g, 'big', 'x'.repeat(70 * 1024));
+  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', past + ' #41') === 1, 'the event of the old active sprint', 3 * TICK + 20000);
+  const list = (await call(port, '/api/ledger?group=' + w.g)).body.sprints;
+  assert.equal(list[0].name, 'aaa-live');
+  assert.deepEqual(list.filter((s) => s.status === 'ended').map((s) => s.name), ['old-00', 'old-01', 'old-02', 'old-03', 'old-04'], 'the 5 newest ended sprints, newest first');
+  const big = list.find((s) => s.name === 'big');
+  assert.deepEqual(big.errors, ['the sprint file is larger than 64 KB']);
+  assert.equal(list.find((s) => s.name === 'aaa-live').tickets.length, 1);
+});
+
+test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-site requests and a second dashboard', async () => {
+  const w = await world('cd-spr');
+  const dl = tomorrow(18);
+  const body = (over = {}) => ({ group: w.g, name: 'demo', goal: 'G', deadline: dl, tickets: ['#41 x'], ...over });
+  const post = (b, r = '/api/sprint') => call(port, r, { method: 'POST', body: b });
+  assert.equal((await post(body({ group: 'CD-SPR' }))).status, 200, 'the group in any case');
+  assert.deepEqual(await post(body({ group: 'nobody' })), { status: 400, body: { error: 'bad group' } });
+  assert.deepEqual(await post(body({ name: 'Bad_Name' })), { status: 400, body: { error: 'bad name' } });
+  assert.deepEqual(await post(body({ deadline: ago(5) })), { status: 400, body: { error: 'bad deadline' } });
+  assert.deepEqual(await post(body({ tickets: [] })), { status: 400, body: { error: 'bad tickets' } });
+  assert.deepEqual(await post(body({ goal: '## Tickets' })), { status: 400, body: { error: 'bad goal' } });
+  assert.deepEqual(await post(body({ checkpoints: [ago(5) + ' #41'] })), { status: 400, body: { error: 'bad checkpoints' } });
+  // a proposal that could never be confirmed is refused at once
+  assert.deepEqual(await post(body({ tickets: ['#41 x @nobody'] })), { status: 400, body: { error: '@nobody is not a project of the group' } });
+  const late = tomorrow(19) + ' #41';
+  assert.deepEqual(await post(body({ checkpoints: [late] })), { status: 400, body: { error: 'checkpoint ' + late + ': the time is after the deadline' } });
+  assert.deepEqual(await post({ group: w.g, name: 'demo', status: 'done' }, '/api/sprint/status'), { status: 400, body: { error: 'bad status' } });
+  assert.deepEqual(await post({ group: w.g, name: 'nope', status: 'active' }, '/api/sprint/status'), { status: 404, body: { error: 'sprint not found' } });
+  assert.deepEqual(await post({ group: w.g, name: 'nope' }, '/api/sprint/open'), { status: 404, body: { error: 'sprint not found' } });
+  assert.deepEqual(await post({ group: 'nobody', name: 'demo' }, '/api/sprint/open'), { status: 400, body: { error: 'bad group' } });
+  assert.equal((await post({ group: w.g, name: 'demo' }, '/api/sprint/open')).body.ok, true);
+  assert.equal((await call(port, '/api/sprint?group=nobody&name=demo')).status, 400);
+  assert.equal((await call(port, '/api/sprint?group=' + w.g + '&name=nope')).status, 404);
+  const one = (await call(port, '/api/sprint?group=' + w.g + '&name=demo')).body;
+  assert.equal(one.sprint.status, 'proposed');
+  assert.match(one.text, /^# Sprint: demo\n/);
+  assert.equal((await call(port, '/api/events?group=' + w.g + '&project=' + w.api)).status, 400);
+  // a full ref beside a bare #41 of another sprint: "may also be in" (D18)
+  const may = await dash('propose-sprint', w.g, 'mayx', '--goal', 'G', '--deadline', dl, '--ticket', 'example/cd-spr-api#41 x');
+  assert.equal(may.code, 0, may.stderr);
+  assert.match(may.stdout, /\nnote: example\/cd-spr-api#41 may also be in sprint demo \(proposed\)\n$/);
+  // a file with no good Status line is never replaced by a proposal
+  writeSprint(w.g, 'nostat', sprintFileText().replace('- **Status**: active\n', ''));
+  const before = readFileSync(path.join(sprintsOf(w.g), 'nostat.md'), 'utf8');
+  assert.deepEqual(await post(body({ name: 'nostat' })), { status: 409, body: { error: 'sprint nostat has no good Status line: the owner edits it with ✎ Edit' } });
+  assert.equal(readFileSync(path.join(sprintsOf(w.g), 'nostat.md'), 'utf8'), before);
+  // a Sprint line of an active plan that names no sprint file: one "missing" entry with that plan
+  writeFileSync(path.join(tmp, 'repos', w.api, '.plans', 'pg-1.md'), sprintPlan('ghost', 41));
+  const ghost = await until(async () => ledgerSprint(port, w.g, 'ghost'), 'the missing entry');
+  assert.equal(ghost.status, 'missing');
+  assert.deepEqual(ghost.others.map(({ project, slug }) => ({ project, slug })), [{ project: w.api, slug: 'pg-1' }]);
+  assert.equal(typeof ghost.others[0].title, 'string', 'the warning row has the plan title');
+  // Confirm: the deadline rules, errors, @project of no repo of the group
+  writeSprint(w.g, 'gone', sprintFileText({ status: 'proposed', deadline: ago(5) }));
+  assert.deepEqual((await setStatus(port, w.g, 'gone', 'active')).body, { error: 'the deadline has passed: edit it first' });
+  const gone = ago(5);
+  writeSprint(w.g, 'cpgone', sprintFileText({ status: 'proposed', checkpoints: [gone + ' #41'] }));
+  assert.deepEqual((await setStatus(port, w.g, 'cpgone', 'active')).body, { error: 'checkpoint by ' + gone + ': #41 has passed: edit it first' });
+  writeSprint(w.g, 'bad', sprintFileText({ status: 'proposed', checkpoints: ['#99'] }));
+  assert.deepEqual(await setStatus(port, w.g, 'bad', 'active'), { status: 409, body: { error: 'the sprint has errors: checkpoint #99: #99 is not a ticket of the sprint' } });
+  writeSprint(w.g, 'who', sprintFileText({ status: 'proposed', tickets: ['#41 x @nobody'] }));
+  assert.deepEqual(await setStatus(port, w.g, 'who', 'active'), { status: 409, body: { error: 'the sprint has errors: @nobody is not a project of the group' } });
+  writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
+  assert.equal((await setStatus(port, w.g, 'over', 'active')).status, 409);
+  const evil = { Origin: 'https://evil.example' };
+  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }]])
+    assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
+  // a second dashboard confirms, and writes no event (only the watcher's dashboard does)
+  const p2 = await freePort();
+  const second = await startServer(envFor(home, p2, { DASH_WATCH_MS: '0' }));
+  try {
+    const before = (await groupEvents(port, w.g)).length;
+    assert.deepEqual((await setStatus(p2, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
+    assert.equal((await groupEvents(port, w.g)).length, before, 'no event from the second dashboard');
+  } finally { await stop(second); }
 });

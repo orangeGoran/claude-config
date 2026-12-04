@@ -107,6 +107,10 @@ export function eventLine(e) {
     case 'po-answer': t = p + ' plan ' + val(x.slug) + ': PO answered q' + val(x.n) + ' on ' + val(x.ticket) + ': ' + val(x.choice) + ' by ' + val(x.by); break;
     case 'upgrade-stale': t = p + ' upgrade PR #' + val(x.number) + ' is stale: the templates or the answers changed ('
       + val(x.prHash).slice(0, 8) + ' → ' + val(x.hash).slice(0, 8) + '), start the upgrade again'; break;
+    case 'sprint-confirmed': t = p + ' sprint ' + val(x.sprint) + ' confirmed by the owner'; break;
+    case 'sprint-ended': t = p + ' sprint ' + val(x.sprint) + ' ended by the owner'; break;
+    case 'sprint-checkpoint': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' reached'; break;
+    case 'sprint-checkpoint-missed': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' missed'; break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
@@ -144,7 +148,7 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
 /**
  * Gives the intro of a new conductor session: who it is (the conductor of `group`), the group's `projects`
  * (at most 20 names, then "and <n> more"), the `dash` commands (`dashCmd` is the full command, with `--port`),
- * what it may do (act only with the dash commands, never push, merge or change a repo itself), the validation rounds
+ * what it may do (act only with the dash commands, push only plans with dash push, never merge or change a repo itself), the validation rounds
  * rule, and that a repeated event line is not a new event.
  */
 export function introText({ group, projects, dashCmd }) {
@@ -162,10 +166,14 @@ export function introText({ group, projects, dashCmd }) {
     '- note ' + group + ' "<text>" — adds one line under ## Notes of ledger.md.',
     '- send <project> [--new] "<text>" — work for the lead chat of a project. Quote the text. One request at a time: wait for its lead-reply event. --new starts a new lead session; use it for each new ticket. To plan, write: Run /skill-1-plan for: <request> --max-rounds <n>. A question that the lead may not decide comes back under ## Questions for the owner: put it in your owner message, and send the answer back to the lead.',
     '- lead <project> — the lead chat state and its full last reply. Run it after each lead-reply event: the event line holds only the start of the reply.',
-    '- launch <project> <slug> — the watcher starts a pushed and validated plan at its next check. Put the decisions that it prints into your owner message.',
-    '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the plans to push with their validation status and git add lines, and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
+    '- push <project> <slug> — pushes a validated plan with no owner questions. Run it after each such lead report and plan change; never ask the owner to push.',
+    '- launch <project> <slug> — the watcher starts a validated plan at its next check, pushed first. Put the decisions that it prints into your owner message.',
+    '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, refused pushes, and the rounds question. Write short Markdown lines, and type \\n between two lines: one summary sentence, then one line per item (numbered for an order) under a label line such as **Web:**. Never one long paragraph. An owner message closes it.',
     '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',
-    'You act only with these dash commands. You never push, merge or change a repo yourself. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
+    '- propose-sprint ' + group + ' <name> --goal "<text>" --deadline "YYYY-MM-DD HH:MM" --ticket "<#n label @project…>"… [--checkpoint "YYYY-MM-DD HH:MM #n, #m"] [--hold "<text>"] [--cut "<text>"] [--priority n] [--everything-else waits|runs] — turns a pasted priority request into a sprint (tickets in order). Then ask the owner with ask to confirm it in the checklist: you cannot confirm or end a sprint.',
+    '- sprint ' + group + ' <name> — one sprint with its tickets and checkpoints.',
+    'Sprints: work the active sprints in priority order and their tickets in order. In each /skill-1-plan request, ask for the header lines - **Tickets**: and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message.',
+    'You act only with these dash commands. You never merge or change a repo yourself, and you push only plans, with dash push. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
     'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
     'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',
     'An event line that you saw before is not a new event: a delivery can repeat lines.',
@@ -189,7 +197,7 @@ export function leadIntroText({ project, group, repos = [] }) {
     '- A safe engineering question: take your recommended option, and add a bullet under ## Decisions taken for the owner of the plan (the choice and a one-line reason).',
     '- A question that you may not decide (data loss, security or access, a breaking contract, production impact, or a fact that only the owner or the PO has): add a bullet under ## Questions for the owner of the plan (the question, the options, your recommendation), and name it in your report.',
     'When the conductor sends you an answer, move it to ## Decisions taken for the owner and remove its question bullet. Write ## Questions for the owner only when it has a question.',
-    'You never commit, push, merge or launch. You write only plan files below .plans/: a hook refuses every other file edit, so you never change code yourself.',
+    'You never commit, push, merge or launch. The conductor pushes your plans: never give the owner git add or commit commands. You write only plan files below .plans/: a hook refuses every other file edit, so you never change code yourself.',
     list.length
       ? 'When work belongs to another repo of the group, or is outside the request, create a ticket for it with one command: gh issue create --repo <owner/repo> --title "<title>" --body "<one paragraph>". The repos of the group: ' + list.join(', ') + '. The conductor then gives each ticket to the lead chat of its repo, which plans it.'
       : 'This group has no GitHub repo, so you cannot create tickets: name such work in your report.',

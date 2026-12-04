@@ -132,7 +132,10 @@ export function planStep(p, now, staleMs) {
  * (each with `name`, `issuesUrl` and `plans`). Returns `{ tickets, untracked }`.
  * An active plan goes into each of its tickets (once per ticket key), or into `untracked` when it has none.
  * An archived plan goes only into tickets that also have an active plan. Rows are sorted by slug,
- * tickets by the slug of their first row. A ticket is `done` when every row's step is `done`.
+ * tickets by the slug of their first row. A row gets `parent: true` when its plan is the parent of other plans
+ * (`kids` from kidCounts()). A ticket is `done` when every row that is not a parent row has the step `done`;
+ * a ticket with only parent rows is `done` when every row is `done`. A parent plan is never launched, so its
+ * `planned` step must not keep the ticket open.
  */
 export function buildChain(projects, now, staleMs) {
   const tickets = new Map();
@@ -145,6 +148,8 @@ export function buildChain(projects, now, staleMs) {
         pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
         waits: p.waits ? p.waits.map(({ text, met, error }) => ({ text, met, error: error || null })) : null,
         archived: !!p.archived,
+        sprint: p.sprint || null,
+        parent: !!p.kids,
       };
       const keys = new Map();
       for (const t of p.tickets || []) {
@@ -166,11 +171,45 @@ export function buildChain(projects, now, staleMs) {
   const bySlug = (a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
   const list = [...tickets.values()].map((t) => {
     t.plans.sort(bySlug);
-    return { key: t.key, url: t.url, done: t.plans.every((r) => r.step === 'done'), plans: t.plans };
+    return { key: t.key, url: t.url, done: workRows(t.plans).every((r) => r.step === 'done'), plans: t.plans };
   });
   list.sort((a, b) => bySlug(a.plans[0], b.plans[0]));
   untracked.sort(bySlug);
   return { tickets: list, untracked };
+}
+
+/**
+ * Gives the rows of `rows` that count for a "done" rule: the rows that are not parent rows (`parent: true`), or all
+ * rows when every row is a parent row.
+ */
+export function workRows(rows) {
+  const work = (rows || []).filter((r) => !r.parent);
+  return work.length ? work : rows || [];
+}
+
+/**
+ * Gives one row per plan (active and archived) of the `/api/state` project objects `projects`:
+ * `{ project, slug, title, step, pr, sprint, archived, parent, keys }`. `title` is the plan title or '', `step` comes from planStep(), `pr` is `{ number, state, url }`
+ * or null, `sprint` is the name of the plan's `Sprint:` line or null, `parent` is true for the parent of other plans, and `keys` are the ticketKey() keys of its tickets,
+ * without repeats. Unlike buildChain(), an archived plan always gives a row (the sprint "done" rule needs it).
+ */
+export function planRows(projects, now, staleMs) {
+  const out = [];
+  for (const proj of projects || []) {
+    for (const p of proj.plans || []) {
+      const keys = [];
+      for (const t of p.tickets || []) {
+        const k = ticketKey(t, proj.issuesUrl, proj.name).key;
+        if (!keys.includes(k)) keys.push(k);
+      }
+      out.push({
+        project: proj.name, slug: p.slug, title: p.title || '', step: planStep(p, now, staleMs),
+        pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
+        sprint: p.sprint || null, archived: !!p.archived, parent: !!p.kids, keys,
+      });
+    }
+  }
+  return out;
 }
 
 /**
