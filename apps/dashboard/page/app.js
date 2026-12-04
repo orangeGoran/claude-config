@@ -3137,6 +3137,17 @@ const splitObs = new ResizeObserver((es) => es.forEach((e) => layoutSplit(e.targ
 new MutationObserver(() => document.querySelectorAll('.dwrap:not([data-obs])').forEach((w) => {
   w.dataset.obs = '1'; splitObs.observe(w);
 })).observe(document.body, { childList: true, subtree: true });
+/** Shows the sprint table in the wrap `w` as a full table when all its columns fit the room, else as stacked cards (.stack). */
+const fitSprintTable = (w) => {
+  const t = w.querySelector('.ck-tt');
+  if (!t) return;
+  w.classList.remove('stack');
+  w.classList.toggle('stack', t.offsetWidth > w.clientWidth + 1);
+};
+const sprintObs = new ResizeObserver((es) => es.forEach((e) => fitSprintTable(e.target)));
+new MutationObserver(() => document.querySelectorAll('.ck-tt-wrap:not([data-obs])').forEach((w) => {
+  w.dataset.obs = '1'; sprintObs.observe(w);
+})).observe(document.body, { childList: true, subtree: true });
 const setDiffRatio = (r, save) => {
   diffRatio = Math.round(clampRatio(r) * 1000) / 1000;
   document.querySelectorAll('.dwrap').forEach(layoutSplit);
@@ -7505,7 +7516,7 @@ function sprintRowHtml(t, n, now, next) {
   return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
     '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
     '<td class="ck-tk-ref">' + esc(t.ref) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
-    '<td class="ck-tk-plan">' + plan + '</td><td><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
+    '<td class="ck-tk-plan">' + plan + '</td><td class="ck-tk-st"><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
 }
 /**
  * Gives what happens next in the sprint `s` at `now` (ms) and who acts, or null (an ended sprint, nothing open):

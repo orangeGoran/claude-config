@@ -6209,15 +6209,15 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   // #41 is done: its plans are done, so the Plan cell gives their count, State ✓ done, no Waits for
   assert.ok(h.includes('<tr class="ck-tr ck-tr-done"><td class="ck-tk-n">1</td><td class="ck-tk-l">Language support</td><td class="ck-tk-ref">#41</td>' +
     '<td class="ck-tk-repo"><span class="ppill">acme-api</span><span class="ppill">acme-web</span></td><td class="ck-tk-plan"><span class="dim">1 done plan</span></td>' +
-    '<td><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
+    '<td class="ck-tk-st"><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
   // #50 has no plan: needs plan, and Waits for says who writes it
-  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td><span class="chip warn">needs plan</span></td>' +
+  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td class="ck-tk-st"><span class="chip warn">needs plan</span></td>' +
     '<td class="ck-tk-w"><span class="dim">a plan from its lead</span></td>'), 'a ticket with no @project names no repo');
   assert.ok(h.includes('data-sopen="acme-api/a42" title="a42">a42</a>'), 'a plan with no title shows its slug');
   const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: '20261204-115508-picker-ui-42', title: 'Picker <b>UI</b>', step: 'running', pr: { number: 7, url: 'https://example.test/pull/7' } }] }] })], now);
   assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
     'the plan shows its short name (no time stamp), the title as tooltip, and links its PR');
-  assert.ok(titled.includes('<td><span class="chip warn">running</span></td>'), 'in progress names the step');
+  assert.ok(titled.includes('<td class="ck-tk-st"><span class="chip warn">running</span></td>'), 'in progress names the step');
   // #41 of two repos with only the api plan done: needs a plan, and the Plan cell names the repo with no plan
   const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
   assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
