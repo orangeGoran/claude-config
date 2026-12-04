@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { planStamp } from '../contracts-jump.mjs';
+import { LEAD_SLUG } from '../conductor.mjs';
 import { prImageTarget } from '../pr-images.mjs';
 import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 
@@ -2154,6 +2155,8 @@ test('GET /api/app gives the boot id, the hash of the shell source and no build;
   assert.ok(page.includes('const PAGE_BOOT = ' + JSON.stringify(a.boot) + ';'), 'the page has the boot of its server');
   // the test server has DASH_NO_NOTIFY=1 and the watcher off: the page keeps its own notifications
   assert.ok(page.includes('const SERVER_RINGS = {"asks":false,"runs":false};'));
+  // the slug of lead chat slot 1 comes from conductor.mjs (plan 3f D6)
+  assert.ok(page.includes('const LEAD_SLUG = ' + JSON.stringify(LEAD_SLUG) + ';'), 'the page has the server LEAD_SLUG');
   await stop(server);
   server = await start();
   const b = await appState();
@@ -5212,6 +5215,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }) }));
+    ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
@@ -5548,7 +5552,8 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     let state = [{ name: 'acme-api', group: 'acme' }], checkGroup = 'acme', ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false;
     const CK_DRAWER = '☑ checklist';
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
-    const button = (lead) => ({ dataset: { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
+    // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor button)
+    const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
     const leadBtns = [], tabBtns = [], tabsSeen = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     let ckTab = 'open';
@@ -5568,7 +5573,9 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     ${pick(/^let ckChat = .*$/m)}
     // each paint gives new buttons, as the real page does
     const tabBtn = (cktab) => ({ dataset: { cktab }, on: null, addEventListener(type, fn) { this.on = fn; } });
-    const checklistHtml = (d, chat) => { leadBtns.length = 0; leadBtns.push(button('acme-api'), button('')); tabBtns.length = 0; tabBtns.push(tabBtn('done')); tabsSeen.push(ckTab); return 'G' + (chat || ''); };
+    // the buttons: the lead chip of slot lead, the chip of slot lead-2, the sprint's Open acme-api lead (no slot), Conductor
+    const checklistHtml = (d, chat) => { leadBtns.length = 0; leadBtns.push(button('acme-api', 'lead'), button('acme-api', 'lead-2'), button('acme-api'), button(''));
+      tabBtns.length = 0; tabBtns.push(tabBtn('done')); tabsSeen.push(ckTab); return 'G' + (chat ? chat.project + '/' + chat.slug : ''); };
     const bindJumpCard = () => {};
     const bindSprintBox = () => {};
     const synced = [];
@@ -5580,10 +5587,14 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
     const post = async (url, data) => { posts.push([url, data]); return {}; };
     const alert = (m) => { throw new Error('alert: ' + m); };
     const calls = [];
+    // the lead slots of the next ledger answers; a test can drop one (setLeads)
+    let leadsNow = [{ project: 'acme-api', lead: 'lead' }, { project: 'acme-api', lead: 'lead-2' }];
+    const setLeads = (l) => { leadsNow = l; };
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: () => res({ ok: true, status: 200,
-      text: async () => JSON.stringify({ group: 'acme', conductor: { leads: [{ project: 'acme-api' }] } }) }) }));
+      text: async () => JSON.stringify({ group: 'acme', conductor: { leads: leadsNow } }) }) }));
+    ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, tabBtns, tabsSeen, saved };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, tabBtns, tabsSeen, saved, setLeads };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -5591,13 +5602,29 @@ test('the page: renderChecklist posts the validation rounds, and the lead button
   const p = t.renderChecklist(true);
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
-  // Open on the acme-api lead line: the lead chat shows beside the checklist, and the paint knows it
+  // Open on the acme-api lead chip: the lead chat shows beside the checklist, and the paint knows it
   t.leadBtns[0].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
-  assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api</div>');
-  // Conductor goes back
+  assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead</div>');
+  // Open on the lead-2 chip: that slot's chat (plan 3f D6), and the paint key changes with the slot
   t.leadBtns[1].on();
+  await answerLast();
+  assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead-2', lead: 'acme-api', slug: 'lead-2' });
+  assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead-2</div>');
+  // the shown slot leaves the ledger answer (lead-2 has no state and no chat any more): the conductor chat shows again
+  t.setLeads([{ project: 'acme-api', lead: 'lead' }]);
+  const gone = t.renderChecklist(true);
+  await answerLast(); await gone;
+  assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' }, 'a slot that is gone is not shown');
+  assert.equal(t.els.detail.innerHTML, '<div class="ckmain">G</div>');
+  t.setLeads([{ project: 'acme-api', lead: 'lead' }, { project: 'acme-api', lead: 'lead-2' }]);
+  // the sprint's Open acme-api lead button has no data-slot: it opens slot lead
+  t.leadBtns[2].on();
+  await answerLast();
+  assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
+  // Conductor goes back
+  t.leadBtns[3].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
   // the rounds picker saves a number, and "ask" as null
@@ -5658,7 +5685,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     pick(/^function md\(src, breaks\) \{[\s\S]*?\n\}$/m), inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
@@ -5674,19 +5701,33 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const two = t.checklistHtml(base({ ...on, ask: { at: 'x', text: 'Push the plan.\ngit add -- .plans/a.md' } }));
   assert.ok(two.includes('Push the plan.<br>git add -- .plans/a.md'), 'the owner message keeps its lines');
 
-  const leads = [{ project: 'acme-api', live: true, busy: true, asks: true }, { project: 'acme-web', live: false, busy: false, asks: false }];
+  const leads = [{ project: 'acme-api', lead: 'lead', live: true, busy: true, asks: true }, { project: 'acme-web', lead: 'lead', live: false, busy: false, asks: false }];
   const l = t.checklistHtml(base({ ...on, leads }));
-  assert.ok(l.includes('acme-api lead chat asks you'), 'a lead that asks shows in Needs you now');
-  assert.match(l, /<button class="mini ck-wide" data-lead="acme-api">Open<\/button>/);
+  assert.ok(l.includes('acme-api lead asks you'), 'a lead that asks shows in Needs you now');
+  assert.match(l, /<button class="mini ck-wide" data-lead="acme-api" data-slot="lead">Open<\/button>/);
   assert.ok(!/data-lead="[^"]*"/.test(l.replace(/<button class="mini ck-wide" data-lead="[^"]*"[^>]*>/g, '')), 'every lead button is hidden on a narrow screen');
-  assert.equal((l.match(/<span class="ck-lead">/g) || []).length, 2, 'one lead chip per project');
+  assert.equal((l.match(/<span class="ck-lead">/g) || []).length, 2, 'one lead chip per slot');
   assert.ok(l.includes('<span class="ck-lead"><span class="ppill">acme-api</span><span class="chip bad">lead asks you</span>'));
-  assert.ok(l.includes('<span class="ppill">acme-web</span><span class="dim">lead closed</span><button class="mini ck-wide" data-lead="acme-web" title="Open the acme-web lead chat beside the checklist">Open</button>'));
+  assert.ok(l.includes('<span class="ppill">acme-web</span><span class="dim">lead closed</span><button class="mini ck-wide" data-lead="acme-web" data-slot="lead" title="Open the acme-web lead chat beside the checklist">Open</button>'));
   assert.ok(!l.includes('data-lead=""'), 'no Conductor button while the conductor chat shows');
-  assert.match(t.checklistHtml(base({ ...on, leads }), 'acme-api'), /<div class="ck-wide"><button class="mini" data-lead="">Conductor<\/button>/);
-  const idle = t.checklistHtml(base({ ...on, leads: [{ project: 'acme-api', live: true, busy: false, asks: false }] }));
+  const shown = t.checklistHtml(base({ ...on, leads }), { project: 'acme-api', slug: 'lead' });
+  assert.match(shown, /<div class="ck-wide"><button class="mini" data-lead="">Conductor<\/button>/);
+  assert.ok(shown.includes('acme-api lead chat shows beside the checklist'));
+  const idle = t.checklistHtml(base({ ...on, leads: [{ project: 'acme-api', lead: 'lead', live: true, busy: false, asks: false }] }));
   assert.ok(idle.includes('<span class="ppill">acme-api</span><span class="dim">lead idle</span>'));
   assert.ok(!idle.includes('Needs you now'), 'an idle lead needs nothing');
+
+  // plan 3f D6: two slots of one repo give two chips, each with its slot; the slot that asks has its own Needs-you-now row
+  const slots = [{ project: 'acme-web', lead: 'lead', live: true, busy: false, asks: false }, { project: 'acme-web', lead: 'lead-2', live: true, busy: true, asks: true }];
+  const s2 = t.checklistHtml(base({ ...on, leads: slots }));
+  assert.equal((s2.match(/<span class="ck-lead">/g) || []).length, 2, 'one chip per slot');
+  assert.ok(s2.includes('<span class="ppill">acme-web</span><span class="dim">lead idle</span><button class="mini ck-wide" data-lead="acme-web" data-slot="lead" '));
+  assert.ok(s2.includes('<span class="ppill">acme-web</span><span class="chip bad">lead-2 asks you</span><button class="mini ck-wide" data-lead="acme-web" data-slot="lead-2" title="Open the acme-web lead-2 chat beside the checklist">Open</button>'));
+  assert.ok(s2.includes('<span>acme-web lead-2 asks you</span><button class="mini ck-wide" data-lead="acme-web" data-slot="lead-2">Open</button>'), 'the Needs-you-now row names the slot');
+  assert.ok(!s2.includes('<span>acme-web lead asks you</span>'), 'slot lead does not ask');
+  assert.ok(t.checklistHtml(base({ ...on, leads: slots }), { project: 'acme-web', slug: 'lead-2' }).includes('acme-web lead-2 chat shows beside the checklist'));
+  // an entry with no lead field (an older server) is slot lead
+  assert.ok(t.checklistHtml(base({ ...on, leads: [{ project: 'acme-api', live: false }] })).includes('data-lead="acme-api" data-slot="lead"'));
 
   assert.match(t.checklistHtml(base({ ...on, maxRounds: 2 })), /<option value="2" selected>2<\/option>/);
   assert.match(t.checklistHtml(base(on)), /<select id="ckRounds"><option value="ask" selected>ask<\/option>/);
@@ -5722,7 +5763,7 @@ test('the page: checklistHtml shows the conductor box with its switch, its count
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
@@ -5759,7 +5800,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick),
-    pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => CUR_ISSUES };')(
     (name) => '<span class="ppill">' + name + '</span>');
@@ -5946,7 +5987,7 @@ const sprintPage = (tab) => {
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick, tab), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick, tab), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, ckSpan, ckWhen };')((name) => '<span class="ppill">' + name + '</span>');
 };
