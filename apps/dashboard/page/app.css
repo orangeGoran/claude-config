@@ -1191,6 +1191,20 @@
   .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
   .insstep .k { font-size:calc(11px * var(--fs)); }
   .insnote { font-size:calc(11.5px * var(--fs)); margin:8px 0 0; }
+  /* the plan 3 panels: the Run outcomes bar (the .insout bar, a bit higher), the two Speed tiles, the quota meters, the Waiting for you rows */
+  .insstack { height:14px; }
+  .insduo { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin-bottom:10px; }
+  .inssub { font-size:calc(12px * var(--fs)); color:var(--dim); font-weight:600; margin:4px 0 2px; }
+  .insquota + .insquota { margin-top:12px; }
+  .insqw { margin:6px 0 8px; }
+  .insqn { font-size:calc(12px * var(--fs)); margin-bottom:3px; }
+  .insqt { font-size:calc(11.5px * var(--fs)); margin-top:3px; }
+  .insmeter { height:10px; background:var(--sel); border-radius:5px; overflow:hidden; }
+  .insmeter i { display:block; height:100%; background:var(--accent); border-radius:5px; }
+  .insmeter.warn i { background:var(--warn); } .insmeter.bad i { background:var(--bad); }
+  .inswait { cursor:pointer; }
+  .inswait:hover, .inswait:focus-visible { background:var(--hover); }
+  .inswait:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .instip { position:fixed; z-index:40; pointer-events:none; white-space:pre-line; background:var(--panel); color:var(--fg);
             border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:calc(12px * var(--fs));
             box-shadow:0 6px 20px rgba(0,0,0,.3); }

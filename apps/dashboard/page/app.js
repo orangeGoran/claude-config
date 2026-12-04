@@ -5639,7 +5639,7 @@ async function refreshOnce() {
     else if (!selected) renderEmptyDetail();
     renderBoard();
     // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
-    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn) renderInsights(); }
+    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
     if (!firstPaint && !state.length && !byId('onb').classList.contains('open')) {
       let closed = null;
       try { closed = sessionStorage.getItem('dash-guide-closed'); } catch {}
@@ -6647,6 +6647,109 @@ function insPlanProjects(names, plans, rows, span) {
     return { name, plans: plans.filter((p) => p.project === name).length, opened: f.opened, merged: f.merged, closed: f.closed };
   }).sort((a, b) => b.plans - a.plans || b.opened - a.opened);
 }
+/** The length in ms of each plan usage window that has a forecast; another window name has none. */
+const INS_WINDOW_MS = { five_hour: 5 * 3600e3, seven_day: 7 * INS_DAY };
+/** Gives a duration text of `ms`: "<1 min", "21 min", "3 h 10 min" or "2 d 4 h" (the whole minutes, or the whole hours from a day, are rounded first); null gives '–'. */
+function insDur(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '–';
+  if (ms < 60e3) return '<1 min';
+  const m = Math.round(ms / 60e3);
+  if (m < 60) return m + ' min';
+  if (m < 1440) return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  const h = Math.round(ms / 3600e3);
+  return Math.floor(h / 24) + ' d ' + (h % 24) + ' h';
+}
+/** Gives the `n` runs with the highest cost [{ project, slug, cost, minutes, launched, pr, big }], highest first; a run with no cost is left out. `big` is the phase with the highest cost { name, cost }, or null. */
+function insTop(rs, n = 8) {
+  return rs.filter((r) => typeof r.cost === 'number').sort((a, b) => b.cost - a.cost).slice(0, n).map((r) => {
+    let big = null;
+    for (const [name, p] of Object.entries(r.phases || {})) if (p && typeof p.cost === 'number' && (!big || p.cost > big.cost)) big = { name, cost: p.cost };
+    return { project: r.project, slug: r.slug, cost: r.cost, minutes: r.minutes, launched: r.launched, pr: r.pr, big };
+  });
+}
+/** Gives the median minutes per phase [{ name, median, n, max }] over the runs whose `wall` of that phase is above 0, largest median first. */
+function insPhaseMinutes(rs) {
+  const by = {};
+  for (const r of rs) for (const [name, p] of Object.entries(r.phases || {})) {
+    if (!p || typeof p.wall !== 'number' || !(p.wall > 0)) continue;
+    (by[name] = by[name] || []).push(p.wall);
+  }
+  return Object.entries(by).map(([name, w]) => ({ name, median: insMedian(w), n: w.length, max: Math.max(...w) }))
+    .sort((a, b) => b.median - a.median);
+}
+/** The kinds of run outcome, in order: [name, test, colour token]. The first kind whose test is true counts a run. */
+const INS_OUTCOME_KINDS = [
+  ['Failed', (r) => r.outcome === 'failed', '--bad'],
+  ['PR opened', (r) => !!r.pr, '--ok'],
+  ['Done, no PR', (r) => r.outcome === 'needs-you', '--run'],
+  ['Ended without a result', (r) => r.outcome === 'running', '--warn'],
+  ['No outcome', () => true, '--dot'],
+];
+/** Gives the count per outcome kind [{ k, n }] of the runs, in the order of INS_OUTCOME_KINDS; a kind with no run is left out. */
+function insOutcomes(rs) {
+  const n = INS_OUTCOME_KINDS.map(() => 0);
+  for (const r of rs) n[INS_OUTCOME_KINDS.findIndex(([, t]) => t(r))]++;
+  return INS_OUTCOME_KINDS.map(([k], i) => ({ k, n: n[i] })).filter((x) => x.n);
+}
+/**
+ * Gives the time from launch to PR { median (ms), n } of the runs with a PR: the plan's PR open time (`pr.createdAt`) minus `launched`.
+ * A run counts only when its plan (key `project/slug` in `plans`) has a PR with the same number and an open time that is not before the launch.
+ */
+function insLaunchToPr(rs, plans) {
+  const byKey = new Map(plans.map((p) => [p.key, p]));
+  const v = [];
+  for (const r of rs) {
+    const l = Date.parse(r.launched), p = byKey.get(r.project + '/' + r.slug);
+    if (!r.pr || Number.isNaN(l) || !p || !p.pr || p.pr.number !== r.pr.number) continue;
+    const c = Date.parse(p.pr.createdAt);
+    if (!Number.isNaN(c) && c >= l) v.push(c - l);
+  }
+  return { median: insMedian(v), n: v.length };
+}
+/** Gives the time from PR open to merge { median (ms), n } of the plan PRs that merged in the period `span` (null: all time), of the projects not in `off`. */
+function insPrToMerge(plans, { span, off }) {
+  const v = [];
+  for (const p of plans) {
+    if (!p.pr || p.pr.state !== 'MERGED' || off.includes(p.project)) continue;
+    const c = Date.parse(p.pr.createdAt), m = Date.parse(p.pr.mergedAt);
+    if (!Number.isNaN(c) && insIn(m, span) && m >= c) v.push(m - c);
+  }
+  return { median: insMedian(v), n: v.length };
+}
+/** Gives the open PRs of the active plans of the projects not in `off` [{ key, project, slug, number, isDraft, openMs }], oldest first; no open time (openMs null) last. */
+function insWaiting(plans, off, now) {
+  return plans.filter((p) => !p.archived && p.pr && p.pr.state === 'OPEN' && !off.includes(p.project)).map((p) => {
+    const c = Date.parse(p.pr.createdAt);
+    return { key: p.key, project: p.project, slug: p.slug, number: p.pr.number, isDraft: !!p.pr.isDraft, openMs: Number.isNaN(c) ? null : now - c };
+  }).sort((a, b) => (a.openMs == null) - (b.openMs == null) || (b.openMs || 0) - (a.openMs || 0));
+}
+/**
+ * Gives the forecast { pct, state, hitAt, resetsAt } of a plan usage window `w`, at the linear pace since the window start (resetsAt minus its length).
+ * state: 'reset', 'reached', 'came' (the limit time is past), 'before-reset' (hitAt is set), 'lasts', or 'unknown' (no reset time, an unknown window, no use yet).
+ */
+function insForecast(w, now) {
+  const pct = w.pct, resetsAt = w.resetsAt || null, out = (state, hitAt = null) => ({ pct, state, hitAt, resetsAt });
+  if (w.reset) return out('reset');
+  if (pct >= 100) return out('reached');
+  const len = INS_WINDOW_MS[w.name], at = w.at || now;
+  if (!resetsAt || !len || !(pct > 0)) return out('unknown');
+  const start = resetsAt - len;
+  if (!(at > start)) return out('unknown');
+  const hit = start + ((at - start) * 100) / pct;
+  if (hit >= resetsAt) return out('lasts');
+  return hit <= now ? out('came') : out('before-reset', hit);
+}
+/** Gives the scout counts per project [{ name, proposed, confirmed, dismissed, waiting }] summed over all checks, for the projects in `names` and not in `off`; no proposal: left out; most proposed first. */
+function insScout(projects, names, off) {
+  const out = [];
+  for (const p of projects) {
+    if (!names.includes(p.name) || off.includes(p.name)) continue;
+    const row = { name: p.name, proposed: 0, confirmed: 0, dismissed: 0, waiting: 0 };
+    for (const s of Object.values((p.learn && p.learn.stats) || {})) for (const k of ['proposed', 'confirmed', 'dismissed', 'waiting']) row[k] += (s && s[k]) || 0;
+    if (row.proposed) out.push(row);
+  }
+  return out.sort((a, b) => b.proposed - a.proposed);
+}
 // --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
@@ -7092,6 +7195,7 @@ function scopeSet(v) {
     dashSearch = '?' + q;
   }
   drawScopeBtn(); renderList(); drawSessionTabs(); renderBoard(); renderBar();
+  if (pageNow === 'insights' && insData) renderInsights();   // the chips and every panel but Quota follow the pick
 }
 /**
  * Sets the pick that the owner made (a picker row, ✕, "+N other"). An open plan outside the pick closes: the first tab
@@ -8700,11 +8804,29 @@ const usagePill = (label, u, none) => {
   return '<span class="' + (top >= 90 ? 'bad' : top >= 75 ? 'warn' : '') + '" title="' + escA(tip) + '" aria-label="' + escA(tip) + '">'
     + USAGE_ICON[label] + ws.map((w) => w.pct + '%').join(' · ') + '</span>';
 };
+// the last good GET /api/usage answer (the Quota panel of Insights reads it), its JSON text, and whether the last request failed
+let usageNow = null, usageErr = false, usageRaw = '';
 const usagePeek = async () => {
   let u;
-  try { u = await (await fetch('/api/usage')).json(); } catch { return; }
+  try {
+    const res = await fetch('/api/usage');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    u = await res.json();
+    if (!u || typeof u !== 'object') throw new Error('no usage data');
+  } catch {
+    // a failed request keeps the last good reading; the Quota panel says "Cannot read" while there is none, else it adds the
+    // "last reading failed" note, so the first failure draws Insights again
+    const was = usageErr;
+    usageErr = true;
+    if (!was && pageNow === 'insights' && insData) renderInsights();
+    return;
+  }
+  const raw = JSON.stringify(u), changed = raw !== usageRaw || usageErr;
+  usageErr = false; usageNow = u; usageRaw = raw;
   byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
+  // the same answer as the last one draws nothing, so an open tooltip stays (insData is declared later; this runs after the await)
+  if (changed && pageNow === 'insights' && insData) renderInsights();
 };
 usagePeek();
 setInterval(usagePeek, 60000);
@@ -8789,6 +8911,9 @@ byId('home').addEventListener('click', (e) => {
 // counts; the page does the sums (the insights math block), so a period or chip click needs no request.
 let insData = null, insErr = null, insReq = 0, insTable = false;
 let insLookDrawn = null;   // the projLook() key of the last drawing with data; refreshOnce draws again only when it changes
+let insPrDrawn = null;     // the insPrKey() of the last drawing with data; refreshOnce draws again when the PRs of the plans or the pick change
+let insScoutData = null;   // the last good GET /api/scout answer, for the Scout panel
+let insHidden = [];        // the project names that every sum leaves out: the chips that are off and the projects outside the header pick
 let insF = { days: 30, off: [] };
 try { insF = insFilter(localStorage.getItem('dash-insights')); } catch {}
 const saveInsF = () => { try { localStorage.setItem('dash-insights', JSON.stringify(insF)); } catch {} };
@@ -8803,6 +8928,7 @@ try { const v = localStorage.getItem('dash-insights-metric'); if (INS_METRICS.so
 async function loadInsights() {
   const n = ++insReq;
   if (!insData) renderInsights();
+  loadInsScout(n);
   let data;
   try {
     const res = await fetch('/api/insights');
@@ -8818,6 +8944,20 @@ async function loadInsights() {
   insData = data; insErr = null;
   if (pageNow === 'insights') renderInsights();
 }
+/**
+ * Loads GET /api/scout for the Scout panel of the load `n` of loadInsights(). A good answer of the newest load sets insScoutData and
+ * draws Insights again when it shows; a failed one keeps the last good counts.
+ */
+async function loadInsScout(n) {
+  try {
+    const res = await fetch('/api/scout');
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !Array.isArray(data.projects)) return;
+    if (n !== insReq) return;
+    insScoutData = data;
+  } catch { return; }
+  if (pageNow === 'insights' && insData) renderInsights();
+}
 setInterval(() => { if (pageNow === 'insights') loadInsights(); }, 60000);
 // the chip names: every registered project, then every project that is only in the run log
 function insNames() {
@@ -8825,6 +8965,15 @@ function insNames() {
   for (const r of insData.runs) if (!names.includes(r.project)) names.push(r.project);
   return names;
 }
+// the chip names that show: the names of insNames() that the header project pick holds (a run-log-only project shows only with All projects)
+const insChipNames = () => insNames().filter((n) => scopeHas(projScope, n, state));
+// the hidden chips of insF.off that the pick does not show (`names`: the chips that show): a chip click inside a pick keeps them hidden
+const insOffOutside = (names) => { const all = insNames(); return insF.off.filter((n) => !names.includes(n) && all.includes(n)); };
+// the key of the PR data of the plans, the pick and the groups of the projects: refreshOnce draws Insights again when it changes
+// (Waiting for you, PR to merge; a project that joins or leaves the picked group changes the chips)
+const insPrKey = () => projScope + '#' + state.map((s) => s.name + ':' + (s.group || '')).join(',') + '#' +
+  plans.map((p) => p.key + ':' + (p.archived ? 'a' : '') + ':' +
+  (p.pr ? [p.pr.number, p.pr.state, p.pr.isDraft, p.pr.createdAt, p.pr.mergedAt].join(',') : '')).join('|');
 // the groups of the projects (Settings → group) that have a chip: [[group, member names]], sorted by group
 function insGroups(names) {
   return ckGroups(state).map((g) => [g, state.filter((p) => p.group === g).map((p) => p.name).filter((n) => names.includes(n))])
@@ -8951,6 +9100,79 @@ function insFunnelPanel(f) {
     '</div><div class="k dim">' + esc(k) + '</div></div>').join('') + '</div>' +
     '<p class="dim insnote">Plan files now and all runs, for every period. Plans done also counts plans done by hand, with no run.</p>';
 }
+// Most expensive runs: the runs with the highest cost; the row tooltip names the launch day, the most expensive phase and the PR
+function insTopPanel(list, look) {
+  if (!list.length) return insEmpty;
+  return '<div class="instscroll"><table class="instable"><tr><th>Plan</th><th>Project</th><th>Cost</th><th>Time</th></tr>' +
+    list.map((r) => {
+      const tip = [r.launched ? 'Launched ' + insDay(r.launched) : '', r.big ? 'Most expensive phase: ' + r.big.name + ' (' + insUsd(r.big.cost) + ')' : '',
+        r.pr && r.pr.number != null ? 'Draft PR #' + r.pr.number : ''].filter(Boolean).join('\n');
+      return '<tr' + (tip ? ' data-tip="' + escA(tip) + '"' : '') + '><td>' + esc(r.slug) + '</td><td><span class="pcx insdot" style="' + escA(look(r.project)) + '"></span>' +
+        esc(r.project) + '</td><td>' + esc(insUsd(r.cost)) + '</td><td>' + esc(insMin(r.minutes)) + '</td></tr>';
+    }).join('') + '</table></div>';
+}
+// Run outcomes: one stacked bar of the outcome kinds and its key
+function insOutcomePanel(kinds) {
+  if (!kinds.length) return insEmpty;
+  const total = kinds.reduce((s, x) => s + x.n, 0), color = (k) => INS_OUTCOME_KINDS.find(([n]) => n === k)[2];
+  return '<div class="insout insstack" role="img" aria-label="' + escA(kinds.map((x) => x.k + ' ' + x.n).join(', ')) + '">' +
+    kinds.map((x) => '<i style="flex:' + x.n + ';background:var(' + color(x.k) + ')" data-tip="' +
+      escA(x.k + ': ' + x.n + (x.n === 1 ? ' run' : ' runs') + ' · ' + Math.round((x.n / total) * 100) + '%') + '"></i>').join('') + '</div>' +
+    '<div class="inskey dim">' + kinds.map((x) => '<span><i style="background:var(' + color(x.k) + ')"></i>' + esc(x.k) + ' <b>' + x.n + '</b></span>').join('') + '</div>';
+}
+// Speed: launch to PR and PR to merge, then the median minutes per phase
+function insSpeedPanel(l2p, p2m, mins) {
+  const tile = (k, v, s) => '<div class="insstep"><div class="v">' + esc(v) + '</div><div class="k dim">' + esc(k) + ' · ' + esc(s) + '</div></div>';
+  const max = mins.length ? mins[0].median || 1 : 1;
+  return '<div class="insduo">' + tile('Launch to PR', insDur(l2p.median), l2p.n + (l2p.n === 1 ? ' run' : ' runs')) +
+    tile('PR to merge', insDur(p2m.median), p2m.n + (p2m.n === 1 ? ' PR' : ' PRs')) + '</div>' +
+    '<h3 class="inssub">Minutes per phase</h3>' + (!mins.length ? insEmpty : mins.map((p) => '<div class="inshb" data-tip="' +
+      escA('median of ' + p.n + (p.n === 1 ? ' run' : ' runs') + ' · slowest ' + insMin(p.max)) + '"><span class="n">' + esc(p.name) +
+      '</span><span class="bar"><i style="width:' + (Math.max(0, p.median / max) * 100).toFixed(1) + '%"></i></span><span class="v">' +
+      esc(insMin(p.median)) + '</span></div>').join(''));
+}
+// Quota and forecast: one meter per plan usage window, with the forecast at the current pace (the limits are per account)
+function insQuotaPanel(u, err, now) {
+  if (!u) return '<p class="dim insnone">' + (err ? 'Cannot read the plan usage.' : 'loading…') + '</p>';
+  const tool = (label, x, none) => {
+    const ws = (x && x.windows || []).slice().sort((a, b) => (a.name === 'five_hour' ? -1 : 0) - (b.name === 'five_hour' ? -1 : 0));
+    if (!ws.length) return '<div class="insquota"><b>' + esc(label) + '</b><p class="dim insnone">' + esc(none) + '</p></div>';
+    return '<div class="insquota"><b>' + esc(label) + '</b>' + (x.plan ? ' <span class="dim">' + esc(x.plan) + '</span>' : '') + ws.map((w) => {
+      const f = insForecast(w, now), pct = Math.max(0, Math.min(100, Number(w.pct) || 0)), p = String(w.pct) + '% used.';
+      const resets = f.resetsAt != null ? ' It resets ' + usageWhen(f.resetsAt) + '.' : '';
+      const text = f.state === 'reset' ? 'Reset since the last reading.' : f.state === 'reached' ? 'The limit is reached.' + resets
+        : f.state === 'before-reset' ? p + ' At this pace, the limit comes ' + usageWhen(f.hitAt) + '.' + resets
+        : f.state === 'came' ? p + ' At the pace of the last reading, the limit has come.' + resets
+        : f.state === 'lasts' ? p + ' At this pace, it lasts to the reset (' + usageWhen(f.resetsAt) + ').' : p + resets;
+      return '<div class="insqw"><div class="insqn">' + esc(USAGE_LONG[w.name] || w.name) + '</div><div class="insmeter' +
+        (w.pct >= 90 ? ' bad' : w.pct >= 75 ? ' warn' : '') + '"><i style="width:' + pct + '%"></i></div><div class="dim insqt">' +
+        esc(text + (w.at ? ' · read ' + ago(w.at) : '')) + '</div></div>';
+    }).join('') + '</div>';
+  };
+  return tool('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard') +
+    tool('Codex', u.codex, 'No Codex session found in ~/.codex/sessions') +
+    (err ? '<p class="dim insnote">The last reading failed; these are the numbers read before.</p>' : '');
+}
+// Waiting for you: the open PRs of the active plans, oldest first; a row opens its plan on the Dashboard
+function insWaitPanel(rows, look) {
+  if (!rows.length) return '<p class="dim insnone">No open PRs.</p>';
+  const more = rows.length - 10;
+  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>PR</th><th>Plan</th><th>Open for</th></tr>' +
+    rows.slice(0, 10).map((r) => '<tr class="inswait" data-open="' + escA(r.key) + '" tabindex="0" title="Open the plan"><td><span class="pcx insdot" style="' +
+      escA(look(r.project)) + '"></span>' + esc(r.project) + '</td><td>#' + esc(String(r.number)) + (r.isDraft ? ' · draft' : '') + '</td><td>' +
+      esc(r.slug) + '</td><td>' + esc(insDur(r.openMs)) + '</td></tr>').join('') + '</table></div>' +
+    (more > 0 ? '<p class="dim insnote">+' + more + ' more</p>' : '');
+}
+// Scout: the proposals per project, all time (the scout counts have no dates)
+function insScoutPanel(rows, scoutProjects, look) {
+  if (!insScoutData) return '<p class="dim insnone">No scout data.</p>';
+  if (!scoutProjects.length) return '<p class="dim insnone">The scout is not set up for any project.</p>';
+  if (!rows.length) return '<p class="dim insnone">No scout proposals for the shown projects.</p>';
+  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Proposed</th><th>Confirmed</th><th>Dismissed</th><th>Waiting</th></tr>' +
+    rows.map((r) => '<tr><td><span class="pcx insdot" style="' + escA(look(r.name)) + '"></span>' + esc(r.name) + '</td><td>' + esc(String(r.proposed)) +
+      '</td><td>' + esc(String(r.confirmed)) + '</td><td>' + esc(String(r.dismissed)) + '</td><td>' + esc(String(r.waiting)) + '</td></tr>').join('') +
+    '</table></div>';
+}
 /**
  * Draws the Insights page from insData and insF: the period and the chips, the KPI row and the panels. Before the first
  * answer it shows "loading…", or the error of the failed load. A focused period, chip or Table button keeps the focus.
@@ -8967,13 +9189,20 @@ function renderInsights() {
     : fa.dataset.group != null ? '[data-group="' + CSS.escape(fa.dataset.group) + '"]'
     : fa.dataset.insmetric != null ? '[data-insmetric="' + fa.dataset.insmetric + '"]'
     : fa.dataset.insstep != null ? '[data-insstep="' + fa.dataset.insstep + '"]'
+    : fa.dataset.open != null ? '[data-open="' + CSS.escape(fa.dataset.open) + '"]'
     : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
-  projLook(''); insLookDrawn = projLookKey;
-  const names = insNames();
+  projLook(''); insLookDrawn = projLookKey; insPrDrawn = insPrKey();
+  // the chips are the projects of the header pick; the colours come from the whole list
+  const all = insNames(), names = insChipNames();
   const off = insOff(insF.off, names);   // every chip off: all turn on
-  const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, names);
+  insHidden = [...off, ...all.filter((n) => !names.includes(n))];
+  const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, all);
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
-  const rs = insPick(runs, { span, off }), prev = insPrevious(runs, { span, off });
+  const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
+  const sp = (insScoutData || {}).projects || [];   // the scout projects of the Scout panel
+  // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
+  // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
+  const pickPlans = plans.filter((p) => names.includes(p.project));
   // the period button: the preset name and its days; it opens #insperpop (the presets and the range calendar)
   const pt = insPeriodText(insF, now);
   const step = (dir) => { const nx = insShift(insF, dir, now);
@@ -8992,12 +9221,12 @@ function renderInsights() {
   const unit = insUnit(Math.round((end - (span ? span.from : firstRun)) / INS_DAY));   // whole days: a daylight-saving hour does not count
   // the Plans view: the plans created and the PR flow of the period, from the plan file names and the PR lists
   const projs = insData.projects || [], plansView = insMetric === 'plans';
-  const pitems = plansView ? insPlanItems(projs, { span, off }) : [], prRows = plansView ? insPrRows(projs, off) : [];
+  const pitems = plansView ? insPlanItems(projs, { span, off: insHidden }) : [], prRows = plansView ? insPrRows(projs, insHidden) : [];
   const pstart = span ? span.from : Math.min(...pitems.map(insDate), ...prRows.map((r) => r.open).filter((t) => !Number.isNaN(t)), end);
   const punit = plansView && !span ? insUnit(Math.round((end - pstart) / INS_DAY)) : unit;
   const flow = plansView ? insPrFlow(prRows, span) : null;
   const tiles = plansView
-    ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off }) : null,
+    ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off: insHidden }) : null,
       flow, prRows.filter((r) => r.state === 'OPEN').length, insSpanDays(span))
     : insKpis(rs, prev, insSpanDays(span), insMetric);
   const kpis = tiles.map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
@@ -9010,7 +9239,7 @@ function renderInsights() {
     '<button data-insmetric="' + v + '" aria-pressed="' + (insMetric === v) + '"' + (insMetric === v ? ' class="on"' : '') + '>' + n + '</button>').join('') + '</div>';
   el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div>' + met +
     (grps ? '<div class="inschips" role="group" aria-label="Groups">' + grps + '</div>' : '') +
-    '<div class="inschips" role="group" aria-label="Projects">' + chips + '</div></div>' +
+    '<div class="inschips" role="group" aria-label="Projects">' + (chips || '<span class="dim">No project of this pick is in the run log or the registry.</span>') + '</div></div>' +
     (runs.length ? '' : '<p class="insmsg">The run log is empty. Run <code>node apps/dashboard/insights.mjs --migrate</code> once to add the old runs.</p>') +
     '<div class="inskpis">' + kpis + '</div><div class="insgrid">' +
     (plansView
@@ -9021,11 +9250,20 @@ function renderInsights() {
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
-    panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, off))) +
+    panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, insHidden))) +
+    panel('w7', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
+    panel('w5', 'Run outcomes', insOutcomePanel(insOutcomes(rs))) +
+    panel('w7', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
+    panel('w5', 'Quota and forecast', insQuotaPanel(usageNow, usageErr, now), '<span class="dim">all projects</span>') +
+    panel('w7', 'Waiting for you', insWaitPanel(insWaiting(pickPlans, insHidden, now), look), '<span class="dim">open PRs, oldest first</span>') +
+    panel('w5', 'Scout', insScoutPanel(insScout(sp, names, insHidden), sp, look), '<span class="dim">all time</span>') +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }
 byId('insights').addEventListener('click', (e) => {
+  // a Waiting for you row opens its plan on the Dashboard
+  const w = e.target.closest('[data-open]');
+  if (w && find(w.dataset.open)) return openSession(w.dataset.open);
   const c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]'), g = e.target.closest('[data-group]');
   const st = e.target.closest('[data-insstep]'), mt = e.target.closest('[data-insmetric]');
   if (mt) {
@@ -9036,13 +9274,20 @@ byId('insights').addEventListener('click', (e) => {
     const nx = insShift(insF, +st.dataset.insstep, Date.now());
     if (nx) { insF = { ...insF, ...nx }; if (insF.days !== 'custom') { delete insF.from; delete insF.to; } saveInsF(); renderInsights(); }
   } else if (g && insData) {
-    const names = insNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
-    insF.off = insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members);
+    const names = insChipNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
+    insF.off = [...insOffOutside(names), ...(insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members))];
     saveInsF(); renderInsights();
   } else if (c && insData) {
-    insF.off = insToggle(insF.off, insNames(), c.dataset.proj);   // the last chip that is on stays on
+    const names = insChipNames();
+    insF.off = [...insOffOutside(names), ...insToggle(insF.off, names, c.dataset.proj)];   // the last chip that is on stays on
     saveInsF(); renderInsights();
   } else if (t) { insTable = !insTable; renderInsights(); }
+});
+// Enter or Space on a focused Waiting for you row opens its plan, as a click does (the same keys as a Board card)
+byId('insights').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const w = e.target.closest && e.target.closest('[data-open]');
+  if (w && find(w.dataset.open)) { e.preventDefault(); openSession(w.dataset.open); }
 });
 // the period popover (#insperpop, outside #insights, so the 60-second redraw does not close it): the presets on the left,
 // a one-month calendar on the right. A preset applies at once; in the calendar the first click is the first day, the second

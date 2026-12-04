@@ -196,7 +196,7 @@ Each project row and group row has a 🔔. A click mutes the project (🔕): the
 With a pick, the sidebar, its worktrees, the run strip, the header counters (running, to review), the open-plan tabs and the Board show only the picked project or group. The search box says "search in <name>…". The tab icon still counts every project, and the alerts every project that is not muted, so you miss nothing.
 Picking a group shows its checklist in the big right area. Picking a single project shows no checklist: with no plan open, the right area says "Select a plan on the left.". On the Board, a pick only filters the Board, and the Board stays open.
 The tabs of other projects stay open but hidden. A **+N other** button at the end of the tab strip names them in its tooltip; a click on it goes back to all projects. A pick that leaves the open plan out opens the first tab of the pick, or else closes the plan. A preview tab that the pick hides stays open as a normal tab.
-On **Stats**, the picker is in the header too: a pick (also a group) stays on Stats, and **Ship** then opens with that pick.
+On **Stats**, the picker is in the header too: a pick (also a group) stays on Stats, and **Ship** then opens with that pick. On Stats, the pick also narrows the project chips and every panel except **Quota and forecast**.
 Queued plans of other projects stay queued and still launch with **▶ Launch queued**; the count says how many, for example "3 queued (2 in other projects)".
 A plan of another project that you open (an alert, a server notification, a link, a ⌘K palette result, Back or Forward) switches the pick to that plan's project, or keeps a group that holds it. The palette always lists the plans of every project.
 With a project pick, **⚡** reads **⚡ <project>** and suggests a batch for that project. With all projects or a group, it reads **⚡ All**.
@@ -217,7 +217,7 @@ In `/api/state`, each plan row has `parent` (the parent slug, or null), and a pa
 
 ## Insights
 
-Insights shows what the pipeline runs cost and how far the plans got, for all projects on one page. The page is at `/insights`; the plan list is at `/dashboard`. The header starts with the page switch: the current page (**Ship** is the Dashboard, **Stats** is Insights) is in front, and the other page floats behind it. One click on either goes to the other page, and the two labels swap (⌘-click opens that page in a new tab).
+Insights shows what the pipeline runs cost and how far the plans got, for the projects of the [project picker](#project-picker) pick, on one page. The page is at `/insights`; the plan list is at `/dashboard`. The header starts with the page switch: the current page (**Ship** is the Dashboard, **Stats** is Insights) is in front, and the other page floats behind it. One click on either goes to the other page, and the two labels swap (⌘-click opens that page in a new tab).
 `/` opens the page that this browser used last (`localStorage` `dash-page`), and Insights on the first visit. `/` with a query (`/?sel=<plan>`, `/?view=board`, `/?scout=1`, `/?checklist=<group>`, `/?proj=<project>`, `/?settings=1`, `/?tour=1`, `/?guide=1`) always opens the Dashboard, so the links of notifications and of the scout keep working. On `/insights`, the path wins over a query.
 Insights hides the plan list, the plan and the chat. To open a plan from Insights (a tab, the palette, an alert, a link), the page switches to the Dashboard. **⋯** → Board, **⋯** → Checklist (on a wide screen) and the tour also switch to the Dashboard. The Scout, Settings, Add project and QA reports open over either page. The sticky note shows only on the Dashboard: Insights hides it, and the Dashboard shows it again. Back on **Ship**, the page brings back the plan or the Board that was open before Insights; on the Dashboard it closes the open plan.
 
@@ -233,10 +233,25 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 | Cost by phase | the cost of each phase (implement, test, verify …) and its share |
 | Projects | runs, spend, median cost, PRs and failed runs of each project |
 | Plans pipeline | open plans (without parent plans), parent plans, runs started, draft PRs and plans done; it ignores the period: plan files now, all runs |
+| Most expensive runs | the 8 runs of the period with the highest cost: plan, project, cost and time; the row tooltip names the launch day, the most expensive phase and the PR. A run with no cost is not listed |
+| Run outcomes | one bar of the runs of the period by outcome |
+| Speed | the median time from launch to PR and from PR to merge, then the median minutes of each phase (over the runs where the phase took time) |
+| Quota and forecast | the Claude and Codex plan limits (5-hour and weekly) and when the limit comes at the current pace; it ignores the period, the chips and the picker |
+| Waiting for you | the open PRs of the active plans, oldest first (at most 10 rows); it ignores the period |
+| Scout | the scout proposals of each project: proposed, confirmed, dismissed and waiting, all time |
 
 - **The period**: one button names the period and its days (for example **Last 30 days · 28 Oct – 26 Nov**). Click it to open the presets (Last 7 days, Last 30 days (the default), This month, Last month, This year, All time) and a one-month calendar. A preset applies at once. In the calendar, click the first day and then the last day: the range applies (both days are in). The KPI sub lines compare with the period of the same length just before it.
 - **The group chips**: one chip per group of projects (Settings → group). Click a group to show only its projects; click it again to show all projects. A group shows as on while exactly its projects are on.
 - **The project chips**: click a chip to hide or show the runs of a project; the last chip that is on stays on. The chips list every registered project, then every project that is only in the run log. The period, its dates and the hidden chips stay in this browser (`localStorage` `dash-insights`).
+- **The project picker**: the page follows the [project picker](#project-picker) pick. The chips show only the projects of the pick, and the chips narrow inside the pick. A project that is only in the run log shows only with **All projects**. A pick with no chip shows empty panels. **Quota and forecast** shows the limits of the account, so it does not change.
+- **Run outcomes**: each run counts in the first kind that matches, in this order: Failed (outcome `failed`), PR opened (the run has a PR), Done, no PR (outcome `needs-you`), Ended without a result (outcome `running`), No outcome.
+- **Launch to PR** is the time that the PR opened minus the launch time of the run. A run counts only when its plan still has that PR (the same number), and the PR opened after the launch.
+- **PR to merge** is the merge time minus the open time of each merged plan PR. A PR counts in the period of its merge date.
+- **The PR panels** (Launch to PR, PR to merge, Waiting for you) read the PR list of the dashboard: the newest 200 PRs of each repo, one PR per branch. An older merged PR does not count.
+- **Waiting for you**: a click, Enter or Space on a row opens its plan on the Dashboard. The list changes within one state refresh when a PR opens, merges or becomes ready.
+- **The forecast** is linear: the window starts at its reset time minus its length (5 hours or 7 days), and the pace is the used percent since the start. Before the reset, the panel says when the limit comes at this pace; else it says the window lasts to the reset. A failed reading keeps the last good one, with its age.
+- **Scout** counts all time: the scout counts have no dates. A project with no proposal is not listed.
+- **Not on the page yet**: the quality panels (review rounds, findings fixed or deferred, revert checks).
 - **The date of a run** is its launch time, else its end time. A run with no cost (`cost: null`) counts as $0 spend and is left out of the medians.
 - **A parent plan** is a plan file with the parent rule of `.claude/scripts/plan-lanes.mjs` (a heading with "parent plan" or "master plan" in the first 5 lines, or "Master plan." before the first `## `). Plans done also counts plans that you moved to `done/` by hand.
 - **Fresh data**: the page loads `/api/insights` when Insights opens, then every 60 seconds while it shows. The server keeps the answer for 10 seconds, and builds it again at once when the run log changes or after a request that changes something (a POST).
