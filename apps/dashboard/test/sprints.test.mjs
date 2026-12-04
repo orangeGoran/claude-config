@@ -124,6 +124,17 @@ test('setSprintStatus: changes only the Status line', () => {
 
 const row = (project, slug, keys, step, sprint, archived = false) => ({ project, slug, keys, step, sprint, archived, pr: null });
 
+test('sprintView: a parent plan does not keep a sprint ticket open', () => {
+  const s = parseSprint(exampleText());
+  const at = parseTime('2026-12-01 14:00');
+  const parent = { ...row('acme-api', 'p41', ['example/acme-api#41'], 'planned', 'lang-demo'), parent: true };
+  const rows = [parent, row('acme-api', 'a41', ['example/acme-api#41'], 'done', 'lang-demo', true), row('acme-web', 'w41', ['example/acme-api#41'], 'done', 'lang-demo')];
+  const v = sprintView('lang-demo', s, rows, null, at - 1);
+  assert.equal(v.tickets[0].done, true, 'the done child plans count, the parent plan does not');
+  assert.equal(v.tickets[0].plans.length, 3, 'the parent plan still shows under its ticket');
+  assert.equal(sprintView('lang-demo', s, [parent], null, at - 1).tickets[0].done, false, 'a ticket with only a parent plan follows it');
+});
+
 test('sprintView: done tickets, the sprint filter, @project, ref matches and checkpoints', () => {
   const s = parseSprint(exampleText());
   const rows = [
