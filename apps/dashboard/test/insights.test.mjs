@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, symlinkSync, utimesSync,
+  mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, symlinkSync, utimesSync, statSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,7 +104,7 @@ const opts = (w, extra = {}) => ({ file: w.file, projectsDir: w.projectsDir, isL
 
 test('runRecord: cost, tokens, phases and the report fields of a finished run', () => {
   const r = runRecord({ project: 'demo-api', slug: 'run-a', logText: LOG_TWO, reportText: reportOf(), src: SRC, projectsDir: '/nonexistent' });
-  assert.equal(r.v, 1);
+  assert.equal(r.v, 2);
   assert.equal(r.project, 'demo-api');
   assert.equal(r.slug, 'run-a');
   assert.deepEqual(r.src, SRC);
@@ -617,11 +617,13 @@ test('--migrate: one line per run, the default projects folder, --dry-run, error
     const dry = cli('--migrate', '--dry-run');
     assert.equal(dry.status, 0, dry.stderr);
     assert.match(dry.stdout, /would add: 2/);
+    assert.match(dry.stdout, /would upgrade: 0/);
     assert.equal(existsSync(ledger), false, '--dry-run writes no file');
 
     const r = cli('--migrate');
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.match(r.stdout, /added: 2/);
+    assert.match(r.stdout, /^upgraded: 0$/m);
     assert.match(r.stdout, /unchanged: 0/);
     assert.ok(r.stdout.includes(ledger));
     const m = readLedger(ledger);
@@ -630,6 +632,14 @@ test('--migrate: one line per run, the default projects folder, --dry-run, error
     const base = runRecord({ project: 'demo-api', slug: 'x', logText: LOG_AGENT(), reportText: null, src: SRC, projectsDir: path.join(home, 'none') });
     assert.ok(m.get('demo-api/agent-run').phases.test.cost > base.phases.test.cost, 'the default projects folder is read');
     assert.equal(m.get('demo-web/one-run').cost, 1.5);
+
+    // a line of the older format (v: 1) with the same files: the command upgrades it and says so
+    appendFileSync(ledger, JSON.stringify({ ...m.get('demo-web/one-run'), v: 1 }) + '\n');
+    const up = cli('--migrate');
+    assert.equal(up.status, 0, up.stderr + up.stdout);
+    assert.match(up.stdout, /^added: 0$/m);
+    assert.match(up.stdout, /^upgraded: 1$/m);
+    assert.equal(readLedger(ledger).get('demo-web/one-run').v, 2);
 
     mkdirSync(path.join(runs(roots[1]), 'broken.log'));
     writeFileSync(path.join(runs(roots[1]), 'broken.md'), reportOf());
@@ -802,7 +812,7 @@ test('planCounts: a file is read again only when its size or change time changed
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('insightsRuns: v 1 lines only, the page fields only, newest first by launched or ended', () => {
+test('insightsRuns: v 1 and v 2 lines, the page fields only, newest first by launched or ended', () => {
   const src = { logSize: 1, logMtimeMs: 1, reportSize: null, reportMtimeMs: null };
   const ledger = new Map([
     ['demo-api/run-a', { v: 1, project: 'demo-api', slug: 'run-a', src, launched: '2026-11-20T10:00:00.000Z', ended: '2026-11-20T11:00:00.000Z',
@@ -811,10 +821,12 @@ test('insightsRuns: v 1 lines only, the page fields only, newest first by launch
       phases: { implement: { cost: 2, wall: 10, active: 8 } }, minutes: 30 }],
     ['demo-web/run-b', { v: 1, project: 'demo-web', slug: 'run-b', src, launched: null, ended: '2026-11-24T09:00:00.000Z',
       mode: 'verify', outcome: 'failed', status: 'FAILED: test', pr: null, results: 1, cost: 1.25, costSource: 'total', tokens: null, minutes: 5 }],
-    ['demo-web/run-c', { v: 2, project: 'demo-web', slug: 'run-c', src, launched: '2026-11-25T09:00:00.000Z', ended: '2026-11-25T09:00:00.000Z' }],
+    ['demo-web/run-c', { v: 3, project: 'demo-web', slug: 'run-c', src, launched: '2026-11-25T09:00:00.000Z', ended: '2026-11-25T09:00:00.000Z' }],
+    ['demo-web/run-d', { v: 2, project: 'demo-web', slug: 'run-d', src, launched: '2026-11-19T09:00:00.000Z', ended: '2026-11-19T10:00:00.000Z',
+      rounds: 2, findings: { fixed: 1, deferred: 1, decided: 0, other: 0 }, revert: { killed: 4, survived: 1, invalid: 0 }, cost: 2 }],
   ]);
   const runs = insightsRuns(ledger);
-  assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a']);
+  assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a', 'run-d'], 'a v: 3 line is left out');
   for (const r of runs) for (const k of ['src', 'status', 'costSource', 'v']) assert.equal(k in r, false, k + ' is left out');
   assert.deepEqual(runs[1].tokens, { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 }, 'the tokens go to the page ($ / Tokens switch)');
   assert.equal(runs[0].tokens, null);
@@ -822,5 +834,200 @@ test('insightsRuns: v 1 lines only, the page fields only, newest first by launch
   assert.equal(runs[0].launched, null);
   assert.deepEqual(runs[1].pr, { number: 7, url: 'https://github.test/o/r/pull/7' });
   assert.equal(runs[1].cost, 3.75);
-  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project', 'results', 'slug', 'tokens']);
+  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'findings', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project',
+    'results', 'revert', 'rounds', 'slug', 'tokens']);
+  for (const k of ['rounds', 'findings', 'revert']) assert.equal(runs[1][k], null, 'a v: 1 line has no ' + k);
+  assert.equal(runs[2].rounds, 2);
+  assert.deepEqual(runs[2].findings, { fixed: 1, deferred: 1, decided: 0, other: 0 });
+  assert.deepEqual(runs[2].revert, { killed: 4, survived: 1, invalid: 0 });
+});
+
+// ---------- the quality fields (review rounds, findings, revert checks) ----------
+
+// a made-up report with a ## Code review and a ## Test review section (each only when given), plus extra sections
+const qualityReport = ({ review = null, tests = null, extra = '' } = {}) => reportOf() +
+  (review === null ? '' : '\n## Code review\n\n' + review.join('\n') + '\n') +
+  (tests === null ? '' : '\n## Test review\n\n' + tests.join('\n') + '\n') + extra;
+const rq = (reportText, previous = null) => {
+  const r = runRecord({ project: 'demo-api', slug: 'q', logText: '', reportText, src: SRC, previous, projectsDir: '/nonexistent' });
+  return { v: r.v, rounds: r.rounds, findings: r.findings, revert: r.revert };
+};
+const FULL_REVIEW = [
+  '- Round 1, Claude: 3 findings.',
+  '- Round 1, Codex ON: 2 findings.',
+  '- Round 2 — Claude: no new finding.',
+  '- F1. app.js — gist — fixed (test).',
+  '- F2 (codex). server.mjs — gist — deferred (later).',
+  '- F3. docs — gist — decided: kept (by the plan).',
+  '- F4. (codex) gist — INVALID (ran).',
+  '- F5. a — gist — other repo (demo-web)',
+];
+
+test('runRecord quality: all lines', () => {
+  assert.deepEqual(rq(qualityReport({ review: FULL_REVIEW, tests: ['Revert checks: 4 killed, 1 survived, 0 invalid.'] })), {
+    v: 2, rounds: 2, findings: { fixed: 1, deferred: 1, decided: 1, other: 2 }, revert: { killed: 4, survived: 1, invalid: 0 },
+  });
+  // the same lines under ## Verification count too; **F1.** in bold counts
+  const ver = reportOf() + '\n## Verification\n\n- **Round 1**: Claude.\n- **F1.** a.js — gist — fixed\n';
+  assert.deepEqual(rq(ver).findings, { fixed: 1, deferred: 0, decided: 0, other: 0 });
+  assert.equal(rq(ver).rounds, 1);
+});
+
+test('runRecord quality: only the review sections are read', () => {
+  const r = rq(reportOf() + '\n## Browser test\n\n- Round 3 (browser): 2 findings.\n- F1. x — gist — fixed\n' +
+    '\n## Implementation\n\nRevert checks: 9 killed, 0 survived, 0 invalid.\n');
+  assert.deepEqual(r, { v: 2, rounds: null, findings: null, revert: null });
+  // a ### heading does not end a section; the next ## heading does
+  const s = rq(qualityReport({ review: ['- Round 1: x', '### Notes', '- Round 2: y'], extra: '\n## Browser test\n\n- Round 5: z\n' }));
+  assert.equal(s.rounds, 2);
+});
+
+test('runRecord quality: the state rule', () => {
+  const r = rq(qualityReport({ review: [
+    '- F1. a.js — the fix was deferred by mistake — deferred',
+    '- F2. b.js — gist — **deferred** (later)',
+    '- F3. c.js — gist',
+    '- F1. a.js — the fix was deferred by mistake — fixed (test)',
+    '- F4. d.js — the fixed-width part — decidedly odd',
+  ] }));
+  assert.deepEqual(r.findings, { fixed: 1, deferred: 1, decided: 0, other: 2 }, 'F1 counts once, with its last line');
+  assert.equal(r.rounds, null);
+  // the last line of a number wins, also when it has no state part (it counts as other)
+  const o = rq(qualityReport({ review: ['- F1. a.js — gist — fixed (test)', '- F2. b.js — gist — fixed', '- F1. a.js — gist — INVALID (it ran)'] }));
+  assert.deepEqual(o.findings, { fixed: 1, deferred: 0, decided: 0, other: 1 });
+  // a state word in capitals counts; rounds is the highest number, not the last line
+  const c = rq(qualityReport({ review: ['- Round 2: Codex.', '- Round 1: Claude.', '- F9. x — gist — Fixed (test)'] }));
+  assert.deepEqual(c.findings, { fixed: 1, deferred: 0, decided: 0, other: 0 });
+  assert.equal(c.rounds, 2);
+});
+
+test('runRecord quality: no data versus zero; the Revert line forms', () => {
+  assert.deepEqual(rq(qualityReport({ review: ['- Round 1: 0 findings.'] })), {
+    v: 2, rounds: 1, findings: { fixed: 0, deferred: 0, decided: 0, other: 0 }, revert: null,
+  });
+  assert.deepEqual(rq(reportOf()), { v: 2, rounds: null, findings: null, revert: null });
+  assert.deepEqual(rq(null), { v: 2, rounds: null, findings: null, revert: null });
+  assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 2 killed, 0 survived, 1 invalid'] })).revert, { killed: 2, survived: 0, invalid: 1 }, 'no final dot');
+  assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 1 killed, 0 survived, 0 invalid.', 'Revert checks: 5 killed, 2 survived, 0 invalid.'] })).revert,
+    { killed: 5, survived: 2, invalid: 0 }, 'the last line counts');
+  assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 3 killed (R1 after --fix), 0 survived, 0 invalid.'] })).revert, { killed: 3, survived: 0, invalid: 0 });
+  assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 3 killed, 0 survived, 0 invalid (R8 killed after the fix).'] })).revert, { killed: 3, survived: 0, invalid: 0 });
+  assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 7 killed, 0 survived, 0 invalid; 4 not run (cap).'] })).revert, { killed: 7, survived: 0, invalid: 0 });
+  assert.equal(rq(qualityReport({ tests: ['Revert checks: 3 killed'] })).revert, null);
+  assert.equal(rq(qualityReport({ review: ['- Round 0: nothing.'] })).rounds, null, 'Round 0 does not count');
+  assert.equal(rq(qualityReport({ review: ['- Round 0: nothing.'] })).findings, null);
+  // the real shape: a fenced block under ## Test review
+  assert.deepEqual(rq(qualityReport({ tests: ['```', 'Test review: 3 behaviours, all tested.', 'Revert checks: 2 killed, 0 survived, 0 invalid.',
+    'Open for a human: none', '```'] })).revert, { killed: 2, survived: 0, invalid: 0 });
+});
+
+test('runRecord quality: a cleanup report keeps the quality fields of the previous line', () => {
+  const previous = runRecord({ project: 'demo-api', slug: 'q', logText: '', src: SRC, projectsDir: '/nonexistent',
+    reportText: qualityReport({ review: FULL_REVIEW, tests: ['Revert checks: 4 killed, 1 survived, 0 invalid.'] }) });
+  const cleaned = reportOf({ outcome: null, status: 'CLEANED — shipped' });
+  const r = rq(cleaned, previous);
+  assert.equal(r.rounds, 2);
+  assert.deepEqual(r.findings, previous.findings);
+  assert.deepEqual(r.revert, previous.revert);
+});
+
+// a v: 1 line of a run whose files are on disk now (the src of the real files: sameSrc() compares the change times exactly)
+const oldLine = (proj, slug, extra = {}) => {
+  const st = statSync(path.join(proj.autoRunsDir, slug + '.log'));
+  let rs = null;
+  try { rs = statSync(path.join(proj.autoRunsDir, slug + '.md')); } catch {}
+  return JSON.stringify({ v: 1, project: proj.name, slug, launched: null, ended: new Date(st.mtimeMs).toISOString(), mode: 'pr', outcome: 'needs-you',
+    status: 'PR OPEN', pr: null, results: 1, cost: 9.99, costSource: 'model_usage', tokens: null, phases: {}, minutes: 1,
+    src: { logSize: st.size, logMtimeMs: st.mtimeMs, reportSize: rs ? rs.size : null, reportMtimeMs: rs ? rs.mtimeMs : null }, ...extra });
+};
+const QREPORT = qualityReport({ review: FULL_REVIEW, tests: ['Revert checks: 4 killed, 1 survived, 0 invalid.'] });
+
+test('syncLedger upgrade: a v 1 line with the same files gets one v 2 line, the log is not read', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { report: QREPORT });
+    mkdirSync(path.dirname(w.file), { recursive: true });
+    writeFileSync(w.file, oldLine(p, 'run-a') + '\n');
+    const dry = await syncLedger(opts(w, { projects: [p], dryRun: true }));
+    assert.equal(dry.upgraded, 1);
+    assert.equal(dry.added, 0);
+    assert.equal(lines(w.file).length, 1, 'a dry run writes no line');
+    const r = await syncLedger(opts(w, { projects: [p] }));
+    assert.equal(r.upgraded, 1);
+    assert.equal(r.added, 0);
+    assert.equal(lines(w.file).length, 2);
+    const last = readLedger(w.file).get('demo-api/run-a');
+    assert.equal(last.v, 2);
+    assert.equal(last.rounds, 2);
+    assert.deepEqual(last.findings, { fixed: 1, deferred: 1, decided: 1, other: 2 });
+    assert.deepEqual(last.revert, { killed: 4, survived: 1, invalid: 0 });
+    assert.equal(last.cost, 9.99, 'the cost of the old line: the log (cost 1.5) was not parsed');
+    const again = await syncLedger(opts(w, { projects: [p] }));
+    assert.equal(again.unchanged, 1);
+    assert.equal(again.upgraded, 0);
+    assert.equal(lines(w.file).length, 2);
+
+    // a v: 1 line whose report changed counts as added, not upgraded
+    putRun(p, 'run-b', { report: QREPORT });
+    appendFileSync(w.file, oldLine(p, 'run-b') + '\n');
+    writeFileSync(path.join(p.autoRunsDir, 'run-b.md'), QREPORT + '\nmore\n');
+    const ch = await syncLedger(opts(w, { projects: [p] }));
+    assert.equal(ch.added, 1);
+    assert.equal(ch.upgraded, 0);
+    assert.equal(readLedger(w.file).get('demo-api/run-b').v, 2);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger upgrade: the upgrades count against limit', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    for (const s of ['run-a', 'run-b', 'run-c']) putRun(p, s, { report: QREPORT });
+    mkdirSync(path.dirname(w.file), { recursive: true });
+    writeFileSync(w.file, ['run-a', 'run-b', 'run-c'].map((s) => oldLine(p, s)).join('\n') + '\n');
+    const r = await syncLedger(opts(w, { projects: [p], limit: 2 }));
+    assert.equal(r.upgraded, 2);
+    assert.equal(r.deferred, 1);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger: a line of a newer format is never replaced', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { report: QREPORT });
+    mkdirSync(path.dirname(w.file), { recursive: true });
+    writeFileSync(w.file, oldLine(p, 'run-a', { v: 3 }) + '\n');
+    assert.equal((await syncLedger(opts(w, { projects: [p] }))).unchanged, 1);
+    writeFileSync(path.join(p.autoRunsDir, 'run-a.md'), QREPORT + '\nmore\n');
+    assert.equal((await syncLedger(opts(w, { projects: [p] }))).unchanged, 1, 'a changed report');
+    appendFileSync(path.join(p.autoRunsDir, 'run-a.log'), result({ min: 9, cost: 2 }) + '\n');
+    const r = await syncLedger(opts(w, { projects: [p] }));
+    assert.equal(r.unchanged, 1, 'a changed log');
+    assert.equal(r.added, 0);
+    assert.equal(lines(w.file).length, 1);
+    assert.equal(readLedger(w.file).get('demo-api/run-a').v, 3);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger: a v 1 line whose log is gone stays, with no quality data', async () => {
+  for (const keepReport of [true, false]) {
+    const w = world();
+    try {
+      const p = project(w, 'demo-api');
+      putRun(p, 'run-a', { report: QREPORT });
+      mkdirSync(path.dirname(w.file), { recursive: true });
+      writeFileSync(w.file, oldLine(p, 'run-a') + '\n');
+      rmSync(path.join(p.autoRunsDir, 'run-a.log'));
+      if (!keepReport) rmSync(path.join(p.autoRunsDir, 'run-a.md'));
+      const r = await syncLedger(opts(w, { projects: [p] }));
+      assert.equal(r.added + r.upgraded, 0);
+      assert.equal(lines(w.file).length, 1);
+      const line = readLedger(w.file).get('demo-api/run-a');
+      assert.equal(line.v, 1);
+      const [run] = insightsRuns(readLedger(w.file));
+      for (const k of ['rounds', 'findings', 'revert']) assert.equal(run[k], null, k);
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  }
 });

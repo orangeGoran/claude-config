@@ -3602,6 +3602,18 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     assert.equal(grown.projects[0].plans.open, 3);
     assert.equal(grown.runs.length, 3);
 
+    // a v: 2 line passes its quality fields; a v: 1 line has them as null
+    appendFileSync(logFile, JSON.stringify({ ...JSON.parse(line('insights-demo', 'run-four', 5, 25)), v: 2, rounds: 2,
+      findings: { fixed: 1, deferred: 0, decided: 0, other: 0 }, revert: { killed: 3, survived: 0, invalid: 0 } }) + '\n');
+    const q = await read();
+    assert.equal(q.runs.length, 4);
+    const four = q.runs.find((r) => r.slug === 'run-four');
+    assert.equal(four.rounds, 2);
+    assert.deepEqual(four.findings, { fixed: 1, deferred: 0, decided: 0, other: 0 });
+    assert.deepEqual(four.revert, { killed: 3, survived: 0, invalid: 0 });
+    const one = q.runs.find((r) => r.slug === 'run-one');
+    for (const k of ['rounds', 'findings', 'revert']) assert.equal(one[k], null, 'a v: 1 run has no ' + k);
+
     // a request that is not a GET clears it
     writeFileSync(path.join(insPlans, 'e.md'), '# Plan: E\n');
     const meta = await at('/api/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3651,7 +3663,7 @@ const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
     'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount, ' +
-    'INS_WINDOW_MS, insDur, insTop, insPhaseMinutes, insOutcomes, insLaunchToPr, insPrToMerge, insWaiting, insForecast, insScout };')();
+    'INS_WINDOW_MS, insDur, insTop, insPhaseMinutes, insOutcomes, insLaunchToPr, insPrToMerge, insWaiting, insForecast, insScout, insHave, insRounds, insFindings, insReverts };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -4103,6 +4115,54 @@ test('the page: insScout sums the scout counts of each shown project over all ch
   assert.deepEqual(m.insScout(projects, names, ['demo-api']), []);
 });
 
+test('the page: the quality sums insHave, insRounds, insFindings and insReverts', async () => {
+  const m = await insMath();
+  assert.equal(m.insHave(1, 2), '1 of 2 runs have this data');
+  const noField = insRun({});
+  delete noField.rounds;
+  assert.deepEqual(m.insRounds([insRun({ rounds: 2 }), insRun({ rounds: 1 }), insRun({ rounds: 2 }), insRun({ rounds: null }), noField]),
+    { have: 3, of: 5, bars: [{ k: 1, n: 1 }, { k: 2, n: 2 }] });
+  assert.deepEqual(m.insRounds([insRun({ rounds: 0 })]), { have: 0, of: 1, bars: [] }, 'rounds 0 does not count');
+  assert.deepEqual(m.insFindings([insRun({ findings: { fixed: 1, deferred: 1, decided: 0, other: 1 } }),
+    insRun({ findings: { fixed: 2, deferred: 0, decided: 1, other: 0 } }), insRun({ findings: null })]),
+  { have: 2, of: 3, fixed: 3, deferred: 1, decided: 1, other: 1 });
+  assert.deepEqual(m.insFindings([insRun({ findings: { fixed: 1 } })]), { have: 1, of: 1, fixed: 1, deferred: 0, decided: 0, other: 0 }, 'a missing count is 0');
+  const a = insRun({ revert: { killed: 4, survived: 1, invalid: 0 } }), b = insRun({ revert: { killed: 0, survived: 0, invalid: 2 } });
+  assert.deepEqual(m.insReverts([a, b]), { have: 2, of: 2, killed: 4, survived: 1, invalid: 2, rate: 0.8 });
+  assert.deepEqual(m.insReverts([b]), { have: 1, of: 1, killed: 0, survived: 0, invalid: 2, rate: null });
+  assert.deepEqual(m.insReverts([]), { have: 0, of: 0, killed: 0, survived: 0, invalid: 0, rate: null });
+});
+
+test('the page: the quality panels draw their bars, the note and the empty texts', async () => {
+  const page = await (await get('/')).text();
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n') + '\n}\n';
+  const p = new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
+    "const esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);" +
+    "const insEmpty = '<p class=\"dim insnone\">No runs in this period.</p>';" +
+    pageBlock(page, 'const insQBar = ', ';\n') + ';\n' +
+    fn('insQualityNone') + fn('insRoundPanel') + fn('insFindPanel') + fn('insRevertPanel') +
+    'return { insRounds, insFindings, insReverts, insRoundPanel, insFindPanel, insRevertPanel };')();
+  // no run, then runs with no data
+  for (const [panel, sum] of [['insRoundPanel', 'insRounds'], ['insFindPanel', 'insFindings'], ['insRevertPanel', 'insReverts']]) {
+    assert.match(p[panel](p[sum]([])), /No runs in this period\./, panel);
+    assert.match(p[panel](p[sum]([insRun({})])), /No run in this period has this data\./, panel);
+  }
+  const r = p.insRoundPanel(p.insRounds([insRun({ rounds: 1 }), insRun({ rounds: 2 }), insRun({ rounds: 2 })]));
+  assert.match(r, /1 round<\/span>.*width:50\.0%.*1 run<\/span>/);
+  assert.match(r, /2 rounds<\/span>.*width:100\.0%.*2 runs<\/span>/);
+  const f = p.insFindPanel(p.insFindings([insRun({ findings: { fixed: 3, deferred: 1, decided: 0, other: 0 } })]));
+  assert.match(f, /Fixed<\/span>.*3 · 75%/);
+  assert.match(f, /class="inshb warn"><span class="n">Deferred<\/span>.*1 · 25%/);
+  assert.match(f, /Invalid or other<\/span>.*0 · 0%/);
+  const z = p.insFindPanel(p.insFindings([insRun({ findings: { fixed: 0, deferred: 0, decided: 0, other: 0 } })]));
+  assert.doesNotMatch(z, /NaN|%<\/span>/, 'all zero: no share, no NaN');
+  assert.match(z, /width:0\.0%/);
+  const v = p.insRevertPanel(p.insReverts([insRun({ revert: { killed: 4, survived: 1, invalid: 0 } })]));
+  assert.match(v, /class="inshb bad"><span class="n">Survived<\/span>/);
+  assert.match(v, /80% of the valid checks killed \(4 of 5\)/);
+  assert.doesNotMatch(p.insRevertPanel(p.insReverts([insRun({ revert: { killed: 0, survived: 0, invalid: 2 } })])), /valid checks killed/, 'no note when nothing is valid');
+});
+
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
   const page = await (await get('/')).text();
   const server = readFileSync(SCRIPT, 'utf8');
@@ -4252,10 +4312,20 @@ test('the page: the six plan 3 panels of Insights, the project picker on Insight
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   const render = fn('renderInsights');
   // the six panels, in this order after the Plans pipeline
-  const titles = ['Plans pipeline', 'Most expensive runs', 'Run outcomes', 'Speed', 'Quota and forecast', 'Waiting for you', 'Scout'];
+  const titles = ['Plans pipeline', 'Most expensive runs', 'Run outcomes', 'Speed', 'Quota and forecast', 'Waiting for you', 'Scout',
+    'Review rounds', 'Findings', 'Revert checks'];
   const at = titles.map((t) => render.indexOf("'" + t + "'"));
   assert.ok(at.every((i) => i > 0), 'every panel is drawn: ' + at.join(', '));
   assert.deepEqual([...at].sort((a, b) => a - b), at, 'in order');
+  // the quality panels: their sub line is the insHave() text, and the bar colours exist
+  assert.ok(render.includes('const qr = insRounds(rs), qf = insFindings(rs), qv = insReverts(rs);'), 'the quality sums count rs: the period, the chips and the picker');
+  assert.match(server, /if \(r\.upgraded > 0\) console\.log\(`watcher: insights: \$\{r\.upgraded\} runs upgraded to the new line format`\);/);
+  assert.match(render, /const sub = \(q\) => '<span class="dim">' \+ esc\(insHave\(q\.have, q\.of\)\) \+ '<\/span>';/);
+  for (const [t, f, q] of [['Review rounds', 'insRoundPanel', 'qr'], ['Findings', 'insFindPanel', 'qf'], ['Revert checks', 'insRevertPanel', 'qv']])
+    assert.ok(render.includes("panel('w4', '" + t + "', " + f + '(' + q + '), sub(' + q + '))'), t);
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /\.inshb\.warn \.bar i \{ background:var\(--warn\); \}/);
+  assert.match(css, /\.inshb\.bad \.bar i \{ background:var\(--bad\); \}/);
   // the plan usage: the last good answer stays, a non-OK answer is a failure, Insights draws again
   const peek = pageBlock(page, 'const usagePeek = async () => {', '\n};\n');
   assert.match(page, /let usageNow = null, usageErr = false/);
