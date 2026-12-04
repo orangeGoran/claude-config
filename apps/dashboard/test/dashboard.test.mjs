@@ -2443,7 +2443,13 @@ test('a run gives the start of its last pipeline session, else its Launched line
 });
 
 test('a pipeline run gives its phase from the status chain, and a later "starts" line of a resumed run wins', async () => {
-  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping']);
+  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping', 'status-lines', 'finishing']);
+  // a resumed run with no "starts" line: the furthest "status <X>" line of the timeline counts
+  report(root, 'status-lines', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 12:20:16 — Step 0 preflight passed; status RUNNING', '- 12:49:59 — status IMPLEMENTED', '- 13:21:07 — status TESTED']);
+  // the finish step runs after the PR is open and sets the status back to RUNNING
+  report(root, 'finishing', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 12:49:59 — status IMPLEMENTED', '- 14:40:00 — draft PR https://example.test/pull/1; status PR OPEN', '- 14:44:00 — finish part 1: started']);
   report(root, 'fresh', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING']);
   report(root, 'tested', ['- **Mode**: pr (to PR)', '', '## Status: TESTED']);
   // a resume sets the status back to RUNNING; the timeline still says where the run is
@@ -2458,6 +2464,8 @@ test('a pipeline run gives its phase from the status chain, and a later "starts"
   assert.deepEqual(ph('resumed'), { name: 'Test', n: 2, of: 5 });
   assert.deepEqual(ph('verify-mode'), { name: 'Verify', n: 3, of: 3 }, 'the last phase of the mode, not past it');
   assert.deepEqual(ph('shipping'), { name: 'Ship', n: 5, of: 5 });
+  assert.deepEqual(ph('status-lines'), { name: 'Verify', n: 3, of: 5 });
+  assert.deepEqual(ph('finishing'), { name: 'Finish', n: 5, of: 5 });
 });
 
 test('a plan the launcher skips shows as failed with the reason, though the launcher exits 0', async () => {
@@ -5640,6 +5648,31 @@ test('the page: prSections keeps indented fences and survives broken <details> t
   assert.equal(or.count(), 0);
   assert.doesNotMatch(oh, /Hidden|&lt;!--/);
   assert.match(oh, /<h2[^>]*>Summary\s+x\s*</);
+});
+
+test('the page: a Needs you question keeps its indented "Why" fold in its section, and md draws it as a fold', () => {
+  const t = prPage();
+  const q = (n) => ['- [ ] ' + n + '. No rule: the run keeps D0 out. Keep it?', '', '  ✔ Tick = keep option A. Nothing else to do.', '',
+    '  <details><summary>Why, with an example</summary>', '', '  **The facts.** Ana <img src=x onerror=alert(1)> opens D8.', '', '  1. Ana opens D8.', '', '  </details>', ''];
+  const body = NEW_PR_BODY.replace('Needs you: none.', ['Status: 🔴 2 questions, then merge', '', 'Your path to merge:', '1. Answer the 2 questions below.', '',
+    ...q(1), ...q(2)].join('\n'));
+  const items = t.prSections(body);
+  const need = items.find((i) => i.kind === 'sec' && i.title === 'Needs you');
+  assert.ok(need && need.dec, 'Needs you is the decisions section');
+  assert.equal((need.src.match(/^- \[ \]/gm) || []).length, 2, 'both questions stay in Needs you');
+  assert.ok(!items.some((i) => i.kind === 'fold' && i.title === 'Why, with an example'), 'an indented fold is not a body fold');
+  assert.ok(items.some((i) => i.kind === 'fold' && i.title === 'Checks and details'), 'the top-level fold still splits');
+  const r = t.prTaskRender(true);
+  const html = t.prBodyHtml(items, r.render, () => true);
+  assert.equal(r.count(), 3, 'two questions and the policy box');
+  assert.equal((html.match(/<details class="mdfold"><summary>Why, with an example<\/summary>/g) || []).length, 2);
+  assert.equal((html.match(/<\/details>/g) || []).length, (html.match(/<details\b/g) || []).length, 'every fold is closed');
+  assert.ok(!html.includes('<img src=x'), 'the text in a fold is still escaped');
+  // md without breaks (chat text) keeps the tag as text; an unclosed fold is closed at the end
+  assert.ok(!t.md('<details><summary>x</summary>\nhi').includes('<details'));
+  assert.match(t.md('<details><summary>x</summary>\nhi', true), /<\/details>$/);
+  // a stray </details> with no open fold stays text
+  assert.ok(!t.md('</details>', true).includes('</details>'));
 });
 
 test('the page: checksTone colors the Checks: line', () => {

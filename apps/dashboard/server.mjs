@@ -491,7 +491,12 @@ const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
  */
 const reportPhase = (content, status, mode) => {
   const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
-  let i = PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(status)) + 1;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
   const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
   if (said) i = Math.max(i, names.indexOf(said[1]));
   i = Math.min(i, names.length - 1);
