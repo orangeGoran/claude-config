@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
 // note to a group's ledger.md, gives work to a lead chat, pushes a validated plan, starts a plan through the watcher, asks the owner, sets
-// the validation rounds, proposes a sprint and reads one, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
+// the validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
@@ -15,6 +15,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -36,6 +37,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -247,9 +249,12 @@ const sprint = async (rest) => {
   const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?'),
     'goal: ' + (s.goal || '')];
   for (const t of s.tickets || []) {
-    const steps = (t.plans || []).map((p) => p.project + ' ' + p.slug + ' ' + p.step).join(', ');
+    // the open plans by name; the done ones only as a count (a ticket can have many from earlier work)
+    const open = (t.plans || []).filter((p) => p.step !== 'done'), done = (t.plans || []).length - open.length;
+    const steps = [...open.map((p) => p.project + ' ' + p.slug + ' ' + p.step), ...(done ? [done + ' done plan' + (done > 1 ? 's' : '')] : [])].join(', ');
     out.push('  ' + t.ref + ' ' + t.label + ((t.projects || []).length ? ' @' + t.projects.join(' @') : '') + ' — '
-      + (t.done ? 'done' : steps || 'no plan yet') + ((t.alsoIn || []).length ? ' (also in ' + t.alsoIn.map((x) => x.name).join(', ') + ')' : ''));
+      + (t.done ? 'done' : steps || 'no plan yet') + ((t.alsoIn || []).length ? ' (also in ' + t.alsoIn.map((x) => x.name).join(', ') + ')' : '')
+      + (t.note ? ' — waits for: ' + t.note.text : ''));
   }
   for (const c of s.checkpoints || []) out.push('  [' + (c.reached ? '✓' : c.missed ? 'missed' : '✗') + '] ' + c.text);
   for (const h of s.holds || []) out.push('hold: ' + h);
@@ -257,6 +262,14 @@ const sprint = async (rest) => {
   for (const e of s.errors || []) out.push('error: ' + e);
   for (const o of s.others || []) out.push('names this sprint while it is not active: ' + o.project + ' ' + o.slug);
   console.log(out.join('\n'));
+};
+
+const sprintNote = async (rest) => {
+  const [group, name, ref, ...words] = rest;
+  if (!group || !name || !ref || !words.length) bad();
+  const clear = words.length === 1 && words[0] === '--clear';
+  const d = refused(await call('/api/sprint/note', { method: 'POST', body: { group, name, ref, text: clear ? '' : words.join(' ') } }));
+  console.log(d.cleared ? 'cleared' : 'noted');
 };
 
 const board = async (rest) => {
@@ -282,7 +295,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

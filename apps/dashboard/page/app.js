@@ -293,6 +293,21 @@ function scopeHas(scope, project, projects) {
 function scopeFor(scope, project, projects) {
   return scopeHas(scope, project, projects) ? scope : project;
 }
+/**
+ * Gives the list of recent picks `list` with the pick `v` first, without doubles, at most `max` long.
+ * '' (all projects) is not a recent pick: it gives `list` unchanged.
+ */
+function scopeRecentAdd(list, v, max = 4) {
+  if (!v) return list;
+  return [v, ...list.filter((x) => x !== v)].slice(0, max);
+}
+/**
+ * Gives the recent picks of `list` that the header shows as one-click chips: picks that are still in `projects`,
+ * not the current pick `cur`, at most `n`. The first one is the pick that Ctrl+` goes back to.
+ */
+function scopeRecentShown(list, cur, projects, n = 2) {
+  return list.filter((v) => v && v !== cur && scopeValid(v, projects) === v).slice(0, n);
+}
 /** Gives `scope` when its project or group is in `projects`, else '' (all projects). */
 function scopeValid(scope, projects) {
   if (!scope) return '';
@@ -402,8 +417,11 @@ function inline(s) {
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
   s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<"'\u0000\u0001]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
-  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g,
-    '$1<a href="' + CUR_ISSUES + '$2" target="_blank">#$2</a>');
+  // CUR_ISSUES is the issues address of one repo, or a function (number, text before it) that gives the address or ''
+  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g, (m, pre, n, off, all) => {
+    const u = typeof CUR_ISSUES === 'function' ? CUR_ISSUES(+n, all.slice(0, off)) : CUR_ISSUES + n;
+    return u ? pre + '<a href="' + href(u) + '" target="_blank">#' + n + '</a>' : m;
+  });
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
 }
 /**
@@ -2038,7 +2056,37 @@ const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.
 const selChip = (label, text) => text
   ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
   : '<span class="cchip">⧉ ' + esc(label) + '</span>';
+/**
+ * Gives the CUR_ISSUES value of the chat `p`: its own issues address, the issues address of a lead chat's project,
+ * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
+ * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
+ * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
+ */
+function chatIssues(p) {
+  if (!p) return '';
+  if (p.issuesUrl) return p.issuesUrl;
+  if (p.lead) return (state.find((sp) => sp.name === p.lead) || {}).issuesUrl || '';
+  if (!p.group) return '';
+  const repos = state.filter((sp) => sp.group === p.group && sp.issuesUrl);
+  if (!repos.length) return '';
+  const names = repos.flatMap((sp) => [sp.name, projLook(sp.name).short].filter(Boolean).map((nm) => ({ sp,
+    re: new RegExp('(^|[^\\w-])' + nm.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])', 'g') })));
+  return (n, before) => {
+    const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
+    let best = null, at = -1;
+    for (const { sp, re } of names) for (const m of text.matchAll(re)) if (m.index > at) { at = m.index; best = sp; }
+    if (best) return best.issuesUrl + n;
+    if (repos.length === 1) return repos[0].issuesUrl + n;
+    const prs = new Set([...plans, ...wts].filter((x) => x.pr && +x.pr.number === n && repos.some((sp) => sp.name === x.project))
+      .map((x) => x.pr.url));
+    return prs.size === 1 ? [...prs][0] : '';
+  };
+}
 function chatItemHtml(it, c) {
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  try { return chatItemBody(it, c); } finally { CUR_ISSUES = keep; }
+}
+function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
@@ -2109,6 +2157,8 @@ function paintLive() {
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
   const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c.p);
+  try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
     (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
     (st.partial ? '<div class="amsg agent mdc live">' + mdLive(st.partial) + '</div>' : '') +
@@ -2119,6 +2169,7 @@ function paintLive() {
     (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
     (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
       : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
+  } finally { CUR_ISSUES = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
 }
 function paintWaits(waits) {
@@ -2126,6 +2177,8 @@ function paintWaits(waits) {
   const sig = waits.map((w) => w.id).join();
   if (W.dataset.sig === sig) return;
   W.dataset.sig = sig;
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  try {
   W.innerHTML = waits.map((w) => w.ask ? askHtml(w) : '<div class="cwait" data-w="' + escA(w.id) + '">' +
     (w.plan ? '<b>The agent has a plan and asks to start:</b><div class="mdc cplan">' + md(w.detail) + '</div>'
       : '<b>Allow ' + esc(w.tool) + '?</b>' + (w.description ? '<div class="dim">' + esc(w.description) + '</div>' : '') +
@@ -2135,6 +2188,7 @@ function paintWaits(waits) {
       (w.edits && !w.plan ? '<button data-a="3" title="The agent edits files in this folder without asking until the chat closes. The mode picker shows Edit automatically.">Allow all edits in this chat</button>' : '') +
       '<button data-a="0">' + (w.plan ? 'Keep planning' : 'Deny') + '</button>' +
       '<span class="dim">' + (w.plan ? '' : 'To say what to do instead, type it below and click Deny.') + '</span></div></div>').join('');
+  } finally { CUR_ISSUES = keep; }
   W.querySelectorAll('.cask').forEach((Q) => {
     const multi = Q.dataset.multi === '1', other = Q.querySelector('.cother');
     Q.querySelectorAll('.copt').forEach((o) => o.addEventListener('click', () => {
@@ -6194,6 +6248,13 @@ document.addEventListener('keydown', (e) => {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
   if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
+  // Ctrl+`: back to the previous project or group pick, as Alt+Tab; a second press comes back
+  if (ctrlOnly && e.code === 'Backquote') {
+    const prev = scopeRecentShown(scopeRecent, projScope, state, 1)[0];
+    e.preventDefault();
+    if (prev) setProjScope(prev);
+    return;
+  }
   // Ctrl+Tab and Ctrl+Shift+Tab: the recently used tabs, as in VS Code (most browsers keep these keys; Shipyard gives them
   // to the page). ⌘⇧[ and ⌘⇧] in Shipyard still step along the strip (nextSession).
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return tabSwStep(e.shiftKey); }
@@ -6437,13 +6498,6 @@ function insProjects(rs, names, metric = 'usd') {
       prs: own.filter((r) => r.pr).length, failed: own.filter((r) => r.outcome === 'failed').length };
   }).sort((a, b) => b.spend - a.spend);
 }
-/** Gives the plan pipeline { open, parent, started, prs, done } of the projects and runs not in `off`, over all time; `open` leaves the parent plans out. */
-function insFunnel(projects, runs, off) {
-  const ps = projects.filter((p) => !off.includes(p.name)), rs = runs.filter((r) => !off.includes(r.project));
-  const add = (f) => ps.reduce((s, p) => s + (f(p.plans) || 0), 0);
-  return { open: add((c) => c.open - c.parent), parent: add((c) => c.parent), started: rs.length,
-    prs: rs.filter((r) => r.pr).length, done: add((c) => c.done) };
-}
 /** Gives a dollar text: two decimals under $10, else whole dollars with thousands marks. */
 function insUsd(v) {
   if (v == null) return '–';
@@ -6586,8 +6640,6 @@ function insPlanProjects(names, plans, rows, span) {
     return { name, plans: plans.filter((p) => p.project === name).length, opened: f.opened, merged: f.merged, closed: f.closed };
   }).sort((a, b) => b.plans - a.plans || b.opened - a.opened);
 }
-/** The length in ms of each plan usage window that has a forecast; another window name has none. */
-const INS_WINDOW_MS = { five_hour: 5 * 3600e3, seven_day: 7 * INS_DAY };
 /** Gives a duration text of `ms`: "<1 min", "21 min", "3 h 10 min" or "2 d 4 h" (the whole minutes, or the whole hours from a day, are rounded first); null gives '–'. */
 function insDur(ms) {
   if (ms == null || !Number.isFinite(ms)) return '–';
@@ -6616,20 +6668,6 @@ function insPhaseMinutes(rs) {
   return Object.entries(by).map(([name, w]) => ({ name, median: insMedian(w), n: w.length, max: Math.max(...w) }))
     .sort((a, b) => b.median - a.median);
 }
-/** The kinds of run outcome, in order: [name, test, colour token]. The first kind whose test is true counts a run. */
-const INS_OUTCOME_KINDS = [
-  ['Failed', (r) => r.outcome === 'failed', '--bad'],
-  ['PR opened', (r) => !!r.pr, '--ok'],
-  ['Done, no PR', (r) => r.outcome === 'needs-you', '--run'],
-  ['Ended without a result', (r) => r.outcome === 'running', '--warn'],
-  ['No outcome', () => true, '--dot'],
-];
-/** Gives the count per outcome kind [{ k, n }] of the runs, in the order of INS_OUTCOME_KINDS; a kind with no run is left out. */
-function insOutcomes(rs) {
-  const n = INS_OUTCOME_KINDS.map(() => 0);
-  for (const r of rs) n[INS_OUTCOME_KINDS.findIndex(([, t]) => t(r))]++;
-  return INS_OUTCOME_KINDS.map(([k], i) => ({ k, n: n[i] })).filter((x) => x.n);
-}
 /**
  * Gives the time from launch to PR { median (ms), n } of the runs with a PR: the plan's PR open time (`pr.createdAt`) minus `launched`.
  * A run counts only when its plan (key `project/slug` in `plans`) has a PR with the same number and an open time that is not before the launch.
@@ -6654,40 +6692,6 @@ function insPrToMerge(plans, { span, off }) {
     if (!Number.isNaN(c) && insIn(m, span) && m >= c) v.push(m - c);
   }
   return { median: insMedian(v), n: v.length };
-}
-/** Gives the open PRs of the active plans of the projects not in `off` [{ key, project, slug, number, isDraft, openMs }], oldest first; no open time (openMs null) last. */
-function insWaiting(plans, off, now) {
-  return plans.filter((p) => !p.archived && p.pr && p.pr.state === 'OPEN' && !off.includes(p.project)).map((p) => {
-    const c = Date.parse(p.pr.createdAt);
-    return { key: p.key, project: p.project, slug: p.slug, number: p.pr.number, isDraft: !!p.pr.isDraft, openMs: Number.isNaN(c) ? null : now - c };
-  }).sort((a, b) => (a.openMs == null) - (b.openMs == null) || (b.openMs || 0) - (a.openMs || 0));
-}
-/**
- * Gives the forecast { pct, state, hitAt, resetsAt } of a plan usage window `w`, at the linear pace since the window start (resetsAt minus its length).
- * state: 'reset', 'reached', 'came' (the limit time is past), 'before-reset' (hitAt is set), 'lasts', or 'unknown' (no reset time, an unknown window, no use yet).
- */
-function insForecast(w, now) {
-  const pct = w.pct, resetsAt = w.resetsAt || null, out = (state, hitAt = null) => ({ pct, state, hitAt, resetsAt });
-  if (w.reset) return out('reset');
-  if (pct >= 100) return out('reached');
-  const len = INS_WINDOW_MS[w.name], at = w.at || now;
-  if (!resetsAt || !len || !(pct > 0)) return out('unknown');
-  const start = resetsAt - len;
-  if (!(at > start)) return out('unknown');
-  const hit = start + ((at - start) * 100) / pct;
-  if (hit >= resetsAt) return out('lasts');
-  return hit <= now ? out('came') : out('before-reset', hit);
-}
-/** Gives the scout counts per project [{ name, proposed, confirmed, dismissed, waiting }] summed over all checks, for the projects in `names` and not in `off`; no proposal: left out; most proposed first. */
-function insScout(projects, names, off) {
-  const out = [];
-  for (const p of projects) {
-    if (!names.includes(p.name) || off.includes(p.name)) continue;
-    const row = { name: p.name, proposed: 0, confirmed: 0, dismissed: 0, waiting: 0 };
-    for (const s of Object.values((p.learn && p.learn.stats) || {})) for (const k of ['proposed', 'confirmed', 'dismissed', 'waiting']) row[k] += (s && s[k]) || 0;
-    if (row.proposed) out.push(row);
-  }
-  return out.sort((a, b) => b.proposed - a.proposed);
 }
 // --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
@@ -7117,6 +7121,9 @@ let scopeKey = null;         // the plan key the last scope check in renderDetai
 let scopePush = false;       // the next syncUrl() adds a history entry for a pick of the owner
 let urlReplaceNext = false;  // the next syncUrl() replaces the entry for any change (a start link)
 const saveScope = () => { try { localStorage.setItem('dash-scope', projScope); } catch {} };
+// the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
+let scopeRecent = [];
+try { const r = JSON.parse(localStorage.getItem('dash-scope-recent') || '[]'); if (Array.isArray(r)) scopeRecent = r.filter((x) => typeof x === 'string'); } catch {}
 /**
  * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
  * On Insights, the pick also goes into the waiting Dashboard query (dashSearch), so Ship does not bring back the old pick;
@@ -7139,6 +7146,8 @@ function scopeSet(v) {
  */
 function setProjScope(v) {
   scopePush = true;
+  scopeRecent = scopeRecentAdd(scopeRecentAdd(scopeRecent, projScope), v);
+  try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
   const was = selected, p = selected && find(selected);
   if (p && !scopeHas(v, p.project, state))
     selected = boardOn ? null : tabsShown(sessionTabs, (k) => !!find(k) && scopeHas(v, find(k).project, state))[0] || null;
@@ -7157,6 +7166,14 @@ function drawScopeBtn() {
   b.title = !s ? 'All projects. Click to show one project or one group' : (g ? 'Group ' + g : s) + '. Click to pick another';
   b.closest('.scopebox')?.classList.toggle('on', !!s);
   byId('scopeClr').hidden = !s;
+  const rc = byId('scopeRecent');
+  if (rc) rc.innerHTML = scopeRecentShown(scopeRecent, s, state).map((v, i) => {
+    const rg = v.startsWith('group:') ? v.slice(6) : null;
+    const name = rg ? 'group ' + rg : v;
+    return '<span class="scoperc"><button class="hdbtn scoperc-go" data-recent="' + escA(v) + '" title="' + escA((rg ? 'Group ' + rg : v) + (i ? '' : ' (Ctrl+`)')) + '">' +
+      (rg ? '☑ ' + esc(rg) : projPill(v) + ' ' + esc(v)) + '</button>' +
+      '<button class="hdbtn scoperc-x" data-recent-drop="' + escA(v) + '" title="' + escA('Remove ' + name + ' from the recent picks') + '" aria-label="' + escA('Remove ' + name + ' from the recent picks') + '">×</button></span>';
+  }).join('');
   byId('q').placeholder = s ? 'search in ' + (g || s) + '…' : 'search plans, archived too…';
   const sa = byId('suggestAll');
   if (s && !g) {
@@ -7445,25 +7462,43 @@ function sprintBucket(t) {
   if (steps.includes('planned') && !steps.some((s) => s === 'running' || s === 'waiting')) return 'planned';
   return 'going';
 }
+// the State cell of a sprint ticket per sprintBucket() key: [text, chip class]
+const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
+  going: ['in progress', 'chip warn'], planned: ['planned', 'chip'], done: ['✓ done', 'chip ok'] };
 /**
- * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of its section: the number, the ref, the label
- * and its `also in` chips, and on the right the repos with no plan yet (section "Needs plan") or the repos of its plans.
- * Below it, one link per plan (with its step when the step is not the step of the section).
+ * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
+ * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
+ * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
+ * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
+ * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
+ * time), else what the state waits for, dimmed. `next` marks the row of the Next card. All text is escaped.
  */
-function sprintTicketHtml(t, n) {
-  const plans = t.plans || [], b = sprintBucket(t);
-  const missing = (t.projects || []).filter((p) => !plans.some((x) => x.project === p));
-  const right = b === 'plan'
-    ? (plans.length ? missing : t.projects || []).map((p) => projPill(p)).join('') || '<span class="dim">no plan yet</span>'
-    : b === 'done' ? '<span class="chip ok">✓ done</span>'
-    : [...new Set(plans.filter((p) => p.step !== 'done').map((p) => p.project))].map((p) => projPill(p)).join('');
-  const sub = plans.map((p) => '<span class="ck-tk-p">' + (plans.length > 1 ? projPill(p.project) : '') +
-    '<a href="#" data-sopen="' + escA(p.project + '/' + p.slug) + '">' + esc(p.title || p.slug) + '</a>' +
-    (b === 'going' || (CK_STEP_BUCKET[p.step] || '') !== b ? ' <span class="' + (CK_CHIP[p.step] || 'chip') + '">' + esc(String(p.step).replace(/-/g, ' ')) + '</span>' : '') + '</span>').join('');
-  return '<div class="ck-tk"><span class="ck-tk-n">' + n + '</span><span class="ck-tk-ref">' + esc(t.ref) + '</span>' +
-    '<span class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</span>' +
-    '<span class="ck-tk-r"' + (b === 'plan' ? ' title="No plan yet for these repos"' : '') + '>' + right + '</span>' +
-    (sub ? '<div class="ck-tk-sub">' + sub + '</div>' : '') + '</div>';
+function sprintRowHtml(t, n, now, next) {
+  const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
+  const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
+  const missing = projects.filter((p) => !plans.some((x) => x.project === p));
+  const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
+  // the short name of a plan: its slug without the time stamp; the title is the tooltip
+  const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
+  const link = (p) => '<span class="ck-tk-p">' + (many ? projPill(p.project) : '') + '<a href="#" data-sopen="' + escA(p.project + '/' + p.slug) + '" title="' + escA(p.title || p.slug) + '">' + esc(short(p.slug)) + '</a>' +
+    (p.pr && p.pr.number ? ' <a class="dim" href="' + escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + esc(String(p.pr.number)) + '</a>' : '') + '</span>';
+  const prs = plans.filter((p) => p.pr && p.pr.number).slice(0, 4);
+  let plan = open.map(link).join('');
+  if (!open.length && plans.length) plan = prs.length
+    ? '<span class="dim">merged:</span> ' + prs.map((p) => (many ? projPill(p.project) : '') + '<a href="' + escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + esc(String(p.pr.number)) + '</a>').join(' ')
+    : '<span class="dim">' + plans.length + ' done plan' + (plans.length > 1 ? 's' : '') + '</span>';
+  if (missing.length && b !== 'done') plan += '<span class="ck-tk-p dim">no plan: ' + missing.map((p) => projPill(p)).join('') + '</span>';
+  if (!plan) plan = '<span class="dim">no plan yet</span>';
+  let [state, cls] = CK_TK_STATE[b];
+  if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
+  const auto = { you: 'you: open the plan', failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
+    planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
+  const waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
+    : auto ? '<span class="dim">' + auto + '</span>' : '';
+  return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
+    '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
+    '<td class="ck-tk-ref">' + esc(t.ref) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
+    '<td class="ck-tk-plan">' + plan + '</td><td><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
 }
 /**
  * Gives what happens next in the sprint `s` at `now` (ms) and who acts, or null (an ended sprint, nothing open):
@@ -7576,8 +7611,8 @@ function ckPillsHtml(items, cur, attr, extra, right) {
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. Each active or
  * proposed sprint is one card: its name, status, priority, time left and ✎ Edit and ⋯ (End) on top; its goal; the
  * filter pills of its sections (ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
- * the "Next" card (sprintNextHtml() with `cond`, the conductor), which sits on top of the section of its ticket; the
- * tickets in sections by state (CK_TK_BUCKETS); the go plans of `go` (the conductor's go list) that it holds; its errors;
+ * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
+ * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
  * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(). All text is
  * escaped. It has no side effects.
  */
@@ -7632,18 +7667,13 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
         '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
     }
     h += sprintLineHtml(s, now);
-    // the Next card of one ticket sits on top of that ticket's section; a card about the whole sprint comes first
+    // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
     const nx = s.status === 'active' ? sprintNext(s, now, cond) : null;
     const nxI = nx && nx.i >= 0 ? nx.i : -1;
-    if (nxI < 0) h += sprintNextHtml(s, now, cond);
-    for (const [k, label, cls, hint] of secs) {
-      if (tab !== 'all' && tab !== k) continue;
-      const ids = by.get(k).filter((i) => i !== nxI);
-      h += '<div class="ck-sec ck-sec-' + k + '"><div class="ck-sec-h"><i class="ck-sdot ' + cls + '" aria-hidden="true"></i><b>' + esc(label) + ' (' + by.get(k).length + ')</b>' +
-        (hint ? '<span class="ck-sec-hint">' + esc(hint) + '</span>' : '') + '</div>' +
-        (by.get(k).includes(nxI) ? sprintNextHtml(s, now, cond) : '') +
-        (ids.length ? '<div class="ck-list">' + ids.map((i) => sprintTicketHtml(tickets[i], i + 1)).join('') + '</div>' : '') + '</div>';
-    }
+    h += sprintNextHtml(s, now, cond);
+    const rows = tickets.map((t, i) => [t, i]).filter(([t]) => tab === 'all' || sprintBucket(t) === tab);
+    if (rows.length) h += '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
+      rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI)).join('') + '</tbody></table></div>';
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
     if (held.length) {
@@ -8727,29 +8757,17 @@ const usagePill = (label, u, none) => {
   return '<span class="' + (top >= 90 ? 'bad' : top >= 75 ? 'warn' : '') + '" title="' + escA(tip) + '" aria-label="' + escA(tip) + '">'
     + USAGE_ICON[label] + ws.map((w) => w.pct + '%').join(' · ') + '</span>';
 };
-// the last good GET /api/usage answer (the Quota panel of Insights reads it), its JSON text, and whether the last request failed
-let usageNow = null, usageErr = false, usageRaw = '';
+// a failed request keeps the last reading in the header
 const usagePeek = async () => {
   let u;
   try {
     const res = await fetch('/api/usage');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) return;
     u = await res.json();
-    if (!u || typeof u !== 'object') throw new Error('no usage data');
-  } catch {
-    // a failed request keeps the last good reading; the Quota panel says "Cannot read" while there is none, else it adds the
-    // "last reading failed" note, so the first failure draws Insights again
-    const was = usageErr;
-    usageErr = true;
-    if (!was && pageNow === 'insights' && insData) renderInsights();
-    return;
-  }
-  const raw = JSON.stringify(u), changed = raw !== usageRaw || usageErr;
-  usageErr = false; usageNow = u; usageRaw = raw;
+  } catch { return; }
+  if (!u || typeof u !== 'object') return;
   byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
-  // the same answer as the last one draws nothing, so an open tooltip stays (insData is declared later; this runs after the await)
-  if (changed && pageNow === 'insights' && insData) renderInsights();
 };
 usagePeek();
 setInterval(usagePeek, 60000);
@@ -8806,6 +8824,17 @@ byId('scopemenu').addEventListener('keydown', (e) => {
   }
 });
 byId('scopeClr').addEventListener('click', () => setProjScope(''));
+byId('scopeRecent').addEventListener('click', (e) => {
+  // × removes the pick from the recent picks; the current pick stays
+  const x = e.target.closest('[data-recent-drop]');
+  if (x) {
+    scopeRecent = scopeRecent.filter((v) => v !== x.dataset.recentDrop);
+    try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
+    return drawScopeBtn();
+  }
+  const b = e.target.closest('[data-recent]');
+  if (b) setProjScope(b.dataset.recent);
+});
 // the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
 // The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
 // ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
@@ -8824,7 +8853,6 @@ byId('home').addEventListener('click', (e) => {
 let insData = null, insErr = null, insReq = 0, insTable = false;
 let insLookDrawn = null;   // the projLook() key of the last drawing with data; refreshOnce draws again only when it changes
 let insPrDrawn = null;     // the insPrKey() of the last drawing with data; refreshOnce draws again when the PRs of the plans or the pick change
-let insScoutData = null;   // the last good GET /api/scout answer, for the Scout panel
 let insHidden = [];        // the project names that every sum leaves out: the chips that are off and the projects outside the header pick
 let insF = { days: 30, off: [] };
 try { insF = insFilter(localStorage.getItem('dash-insights')); } catch {}
@@ -8840,7 +8868,6 @@ try { const v = localStorage.getItem('dash-insights-metric'); if (INS_METRICS.so
 async function loadInsights() {
   const n = ++insReq;
   if (!insData) renderInsights();
-  loadInsScout(n);
   let data;
   try {
     const res = await fetch('/api/insights');
@@ -8855,20 +8882,6 @@ async function loadInsights() {
   if (n !== insReq) return;
   insData = data; insErr = null;
   if (pageNow === 'insights') renderInsights();
-}
-/**
- * Loads GET /api/scout for the Scout panel of the load `n` of loadInsights(). A good answer of the newest load sets insScoutData and
- * draws Insights again when it shows; a failed one keeps the last good counts.
- */
-async function loadInsScout(n) {
-  try {
-    const res = await fetch('/api/scout');
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data || !Array.isArray(data.projects)) return;
-    if (n !== insReq) return;
-    insScoutData = data;
-  } catch { return; }
-  if (pageNow === 'insights' && insData) renderInsights();
 }
 setInterval(() => { if (pageNow === 'insights') loadInsights(); }, 60000);
 // the chip names: every registered project, then every project that is only in the run log
@@ -9005,13 +9018,6 @@ function insPlanProjPanel(rows, look) {
         (rate == null ? '–' : '<span class="insrate"><i style="width:' + (rate * 100).toFixed(0) + '%"></i></span>' + Math.round(rate * 100) + '%') + '</td></tr>'; }).join('') +
     '</table></div>';
 }
-// the Plans pipeline: plan files now and all runs (it ignores the period)
-function insFunnelPanel(f) {
-  const steps = [['Open plans', f.open], ['Parent plans', f.parent], ['Runs started', f.started], ['Draft PRs', f.prs], ['Plans done', f.done]];
-  return '<div class="insfunnel">' + steps.map(([k, v]) => '<div class="insstep"><div class="v">' + esc(String(v)) +
-    '</div><div class="k dim">' + esc(k) + '</div></div>').join('') + '</div>' +
-    '<p class="dim insnote">Plan files now and all runs, for every period. Plans done also counts plans done by hand, with no run.</p>';
-}
 // Most expensive runs: the runs with the highest cost; the row tooltip names the launch day, the most expensive phase and the PR
 function insTopPanel(list, look) {
   if (!list.length) return insEmpty;
@@ -9023,15 +9029,6 @@ function insTopPanel(list, look) {
         esc(r.project) + '</td><td>' + esc(insUsd(r.cost)) + '</td><td>' + esc(insMin(r.minutes)) + '</td></tr>';
     }).join('') + '</table></div>';
 }
-// Run outcomes: one stacked bar of the outcome kinds and its key
-function insOutcomePanel(kinds) {
-  if (!kinds.length) return insEmpty;
-  const total = kinds.reduce((s, x) => s + x.n, 0), color = (k) => INS_OUTCOME_KINDS.find(([n]) => n === k)[2];
-  return '<div class="insout insstack" role="img" aria-label="' + escA(kinds.map((x) => x.k + ' ' + x.n).join(', ')) + '">' +
-    kinds.map((x) => '<i style="flex:' + x.n + ';background:var(' + color(x.k) + ')" data-tip="' +
-      escA(x.k + ': ' + x.n + (x.n === 1 ? ' run' : ' runs') + ' · ' + Math.round((x.n / total) * 100) + '%') + '"></i>').join('') + '</div>' +
-    '<div class="inskey dim">' + kinds.map((x) => '<span><i style="background:var(' + color(x.k) + ')"></i>' + esc(x.k) + ' <b>' + x.n + '</b></span>').join('') + '</div>';
-}
 // Speed: launch to PR and PR to merge, then the median minutes per phase
 function insSpeedPanel(l2p, p2m, mins) {
   const tile = (k, v, s) => '<div class="insstep"><div class="v">' + esc(v) + '</div><div class="k dim">' + esc(k) + ' · ' + esc(s) + '</div></div>';
@@ -9042,48 +9039,6 @@ function insSpeedPanel(l2p, p2m, mins) {
       escA('median of ' + p.n + (p.n === 1 ? ' run' : ' runs') + ' · slowest ' + insMin(p.max)) + '"><span class="n">' + esc(p.name) +
       '</span><span class="bar"><i style="width:' + (Math.max(0, p.median / max) * 100).toFixed(1) + '%"></i></span><span class="v">' +
       esc(insMin(p.median)) + '</span></div>').join(''));
-}
-// Quota and forecast: one meter per plan usage window, with the forecast at the current pace (the limits are per account)
-function insQuotaPanel(u, err, now) {
-  if (!u) return '<p class="dim insnone">' + (err ? 'Cannot read the plan usage.' : 'loading…') + '</p>';
-  const tool = (label, x, none) => {
-    const ws = (x && x.windows || []).slice().sort((a, b) => (a.name === 'five_hour' ? -1 : 0) - (b.name === 'five_hour' ? -1 : 0));
-    if (!ws.length) return '<div class="insquota"><b>' + esc(label) + '</b><p class="dim insnone">' + esc(none) + '</p></div>';
-    return '<div class="insquota"><b>' + esc(label) + '</b>' + (x.plan ? ' <span class="dim">' + esc(x.plan) + '</span>' : '') + ws.map((w) => {
-      const f = insForecast(w, now), pct = Math.max(0, Math.min(100, Number(w.pct) || 0)), p = String(w.pct) + '% used.';
-      const resets = f.resetsAt != null ? ' It resets ' + usageWhen(f.resetsAt) + '.' : '';
-      const text = f.state === 'reset' ? 'Reset since the last reading.' : f.state === 'reached' ? 'The limit is reached.' + resets
-        : f.state === 'before-reset' ? p + ' At this pace, the limit comes ' + usageWhen(f.hitAt) + '.' + resets
-        : f.state === 'came' ? p + ' At the pace of the last reading, the limit has come.' + resets
-        : f.state === 'lasts' ? p + ' At this pace, it lasts to the reset (' + usageWhen(f.resetsAt) + ').' : p + resets;
-      return '<div class="insqw"><div class="insqn">' + esc(USAGE_LONG[w.name] || w.name) + '</div><div class="insmeter' +
-        (w.pct >= 90 ? ' bad' : w.pct >= 75 ? ' warn' : '') + '"><i style="width:' + pct + '%"></i></div><div class="dim insqt">' +
-        esc(text + (w.at ? ' · read ' + ago(w.at) : '')) + '</div></div>';
-    }).join('') + '</div>';
-  };
-  return tool('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard') +
-    tool('Codex', u.codex, 'No Codex session found in ~/.codex/sessions') +
-    (err ? '<p class="dim insnote">The last reading failed; these are the numbers read before.</p>' : '');
-}
-// Waiting for you: the open PRs of the active plans, oldest first; a row opens its plan on the Dashboard
-function insWaitPanel(rows, look) {
-  if (!rows.length) return '<p class="dim insnone">No open PRs.</p>';
-  const more = rows.length - 10;
-  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>PR</th><th>Plan</th><th>Open for</th></tr>' +
-    rows.slice(0, 10).map((r) => '<tr class="inswait" data-open="' + escA(r.key) + '" tabindex="0" title="Open the plan"><td><span class="pcx insdot" style="' +
-      escA(look(r.project)) + '"></span>' + esc(r.project) + '</td><td>#' + esc(String(r.number)) + (r.isDraft ? ' · draft' : '') + '</td><td>' +
-      esc(r.slug) + '</td><td>' + esc(insDur(r.openMs)) + '</td></tr>').join('') + '</table></div>' +
-    (more > 0 ? '<p class="dim insnote">+' + more + ' more</p>' : '');
-}
-// Scout: the proposals per project, all time (the scout counts have no dates)
-function insScoutPanel(rows, scoutProjects, look) {
-  if (!insScoutData) return '<p class="dim insnone">No scout data.</p>';
-  if (!scoutProjects.length) return '<p class="dim insnone">The scout is not set up for any project.</p>';
-  if (!rows.length) return '<p class="dim insnone">No scout proposals for the shown projects.</p>';
-  return '<div class="instscroll"><table class="instable"><tr><th>Project</th><th>Proposed</th><th>Confirmed</th><th>Dismissed</th><th>Waiting</th></tr>' +
-    rows.map((r) => '<tr><td><span class="pcx insdot" style="' + escA(look(r.name)) + '"></span>' + esc(r.name) + '</td><td>' + esc(String(r.proposed)) +
-      '</td><td>' + esc(String(r.confirmed)) + '</td><td>' + esc(String(r.dismissed)) + '</td><td>' + esc(String(r.waiting)) + '</td></tr>').join('') +
-    '</table></div>';
 }
 /**
  * Draws the Insights page from insData and insF: the period and the chips, the KPI row and the panels. Before the first
@@ -9101,7 +9056,6 @@ function renderInsights() {
     : fa.dataset.group != null ? '[data-group="' + CSS.escape(fa.dataset.group) + '"]'
     : fa.dataset.insmetric != null ? '[data-insmetric="' + fa.dataset.insmetric + '"]'
     : fa.dataset.insstep != null ? '[data-insstep="' + fa.dataset.insstep + '"]'
-    : fa.dataset.open != null ? '[data-open="' + CSS.escape(fa.dataset.open) + '"]'
     : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
   projLook(''); insLookDrawn = projLookKey; insPrDrawn = insPrKey();
   // the chips are the projects of the header pick; the colours come from the whole list
@@ -9111,7 +9065,6 @@ function renderInsights() {
   const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, all);
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
   const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
-  const sp = (insScoutData || {}).projects || [];   // the scout projects of the Scout panel
   // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
   // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
   const pickPlans = plans.filter((p) => names.includes(p.project));
@@ -9162,20 +9115,12 @@ function renderInsights() {
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
-    panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, insHidden))) +
-    panel('w7', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
-    panel('w5', 'Run outcomes', insOutcomePanel(insOutcomes(rs))) +
-    panel('w7', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
-    panel('w5', 'Quota and forecast', insQuotaPanel(usageNow, usageErr, now), '<span class="dim">all projects</span>') +
-    panel('w7', 'Waiting for you', insWaitPanel(insWaiting(pickPlans, insHidden, now), look), '<span class="dim">open PRs, oldest first</span>') +
-    panel('w5', 'Scout', insScoutPanel(insScout(sp, names, insHidden), sp, look), '<span class="dim">all time</span>') +
+    panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
+    panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }
 byId('insights').addEventListener('click', (e) => {
-  // a Waiting for you row opens its plan on the Dashboard
-  const w = e.target.closest('[data-open]');
-  if (w && find(w.dataset.open)) return openSession(w.dataset.open);
   const c = e.target.closest('[data-proj]'), t = e.target.closest('[data-instable]'), g = e.target.closest('[data-group]');
   const st = e.target.closest('[data-insstep]'), mt = e.target.closest('[data-insmetric]');
   if (mt) {
@@ -9194,12 +9139,6 @@ byId('insights').addEventListener('click', (e) => {
     insF.off = [...insOffOutside(names), ...insToggle(insF.off, names, c.dataset.proj)];   // the last chip that is on stays on
     saveInsF(); renderInsights();
   } else if (t) { insTable = !insTable; renderInsights(); }
-});
-// Enter or Space on a focused Waiting for you row opens its plan, as a click does (the same keys as a Board card)
-byId('insights').addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const w = e.target.closest && e.target.closest('[data-open]');
-  if (w && find(w.dataset.open)) { e.preventDefault(); openSession(w.dataset.open); }
 });
 // the period popover (#insperpop, outside #insights, so the 60-second redraw does not close it): the presets on the left,
 // a one-month calendar on the right. A preset applies at once; in the calendar the first click is the first day, the second

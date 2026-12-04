@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-conductor
+summary: |
+  The sprint card is now one table in the sprint's order: item, ticket, repo, plan (with its PR), state and "Waits for". The conductor fills "Waits for" with `dash sprint-note`. A plan now counts for a sprint ticket when it names the ticket, also with no Sprint line, so running and finished tickets no longer show as "needs plan". A running conductor or lead chat now gets the new rules once after a dashboard update, so it no longer works from the rules of the day it started.
+internal: |
+  sprints.mjs sprintView(): a row with no Sprint line counts for a ticket of its repo (`@project`); new plansSprintTicket(), sprintRefKey(), SPRINT_NOTE_MAX. server.mjs: sprintHold() lets a plan for an active sprint ticket pass "everything else waits"; new POST /api/sprint/note and groups/<group>/sprint-notes.json, `note` per ticket in sprintsState(); chatMessage() keeps `introHash` in the chat state and sends INTRO_CHANGED + the intro once when it differs. groups.mjs parseTickets() reads a Markdown link as its text. dash.mjs: `sprint-note`, and `sprint` lists only open plans. Page: sprintRowHtml() and a table in place of the state sections.

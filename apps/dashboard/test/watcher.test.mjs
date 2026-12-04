@@ -4049,10 +4049,11 @@ for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
 
 test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
   const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
-  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2') });
+  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2'),
+    ticketplan: sprintPlanText([], ['- **Tickets**: #41']) });
   try {
     await seen('gos');
-    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan');
+    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan');
     writeSprint('gosg', 's9', { status: 'proposed' });
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
     rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'gosg', 'sprints', 's9.md'));
@@ -4062,6 +4063,12 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
     writeSprint('gosg', 's1');
     assert.deepEqual(await launchGo('gos', 'nosprint'), { status: 409, body: { error: 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand' } });
     for (const s of ['s9plan', 'errplan', 'nosprint']) assert.equal(existsSync(path.join(goDir('gos'), s + '.json')), false, s);
+    // a plan with no Sprint line for a ticket of the active sprint is sprint work: not held
+    setLoad(HIGH);
+    assert.equal((await launchGo('gos', 'ticketplan')).body.queued, true);
+    assert.equal((await goList('gosg')).find((g) => g.slug === 'ticketplan').held, null);
+    rmSync(path.join(goDir('gos'), 'ticketplan.json'));
+    setLoad(CALM);
     const d = dashRun('launch', 'gos', 'nosprint');
     assert.equal(d.code, 1);
     assert.match(d.stderr, /dash: 409 sprint s1 is active and everything else waits/);

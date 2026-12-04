@@ -43,7 +43,7 @@ import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, sprintView, checkpointChanges,
-  slotOrder, sprintOverlaps, parseRef,
+  slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
 } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
@@ -1937,6 +1937,45 @@ const sprintsOnce = (group, cache) => {
 };
 /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
 const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+/** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
+const sprintNotesFile = (group) => path.join(LEDGER_DIR, group, 'sprint-notes.json');
+/** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
+const loadSprintNotes = (group) => {
+  const s = loadJson(sprintNotesFile(group), {});
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+};
+/**
+ * Sets the "Waits for" note of one ticket of a sprint (POST /api/sprint/note, dash sprint-note): the body is
+ * `{ group, name, ref, text }`; an empty `text` removes the note. The sprint must be proposed or active and list the
+ * ticket; the text is one line of at most SPRINT_NOTE_MAX characters. Gives `{ code, body }`.
+ * Example: `{ group: 'acme', name: 'lang-demo', ref: '#42', text: 'merge after #41' }` shows "merge after #41" in the row of #42.
+ */
+const sprintNote = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const key = sprintRefKey(b.ref);
+  if (!key) return no(400, 'bad ref');
+  const text = typeof b.text === 'string' ? b.text.trim() : null;
+  if (text == null || text.length > SPRINT_NOTE_MAX || /[\r\n]/.test(text)) return no(400, 'bad text: one line of at most ' + SPRINT_NOTE_MAX + ' characters');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed' && s.sprint.status !== 'active') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+  if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
+  const all = loadSprintNotes(group);
+  const mine = { ...(all[name] || {}) };
+  if (text) mine[key] = { text, at: new Date().toISOString() };
+  else delete mine[key];
+  const next = { ...all, [name]: mine };
+  if (!Object.keys(mine).length) delete next[name];
+  const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, f);
+  return { code: 200, body: { ok: true, cleared: !text } };
+};
 /** Gives the saved checkpoint state of `group` (an object; a missing or bad file gives {}). */
 const loadSprintState = (group) => {
   const s = loadJson(sprintStateFile(group), {});
@@ -1946,14 +1985,15 @@ const loadSprintState = (group) => {
 /**
  * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
  * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
- * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps()).
+ * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
+ * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
  * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
  * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
  */
 const sprintsState = (group, st, { all = false } = {}) => {
   const now = Date.now();
   const rows = planRows(groupProjects(group, st), now, STALE_RUN_MS);
-  const saved = loadSprintState(group);
+  const saved = loadSprintState(group), notes = loadSprintNotes(group);
   const files = loadSprints(group);
   const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
     .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
@@ -1965,7 +2005,7 @@ const sprintsState = (group, st, { all = false } = {}) => {
     const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
     return {
       ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
-      tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [] })),
+      tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
       others: s.sprint.status === 'active' ? [] : othersOf(s.name),
       // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
       endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
@@ -4079,7 +4119,7 @@ const watchProject = async (proj, projects, cache) => {
         const rec = loadGo(proj)[p.slug];
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
-        if (proj.group && sprintHold(proj.group, nowText)) return true;
+        if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
       if (!existsSync(path.join(proj.plansDir, p.file))) return true;
@@ -6436,10 +6476,11 @@ const goContentHold = async (proj, file, rec, opts) => {
 /**
  * Gives why the sprint rules of the conductor (D12) hold the plan text `text` of a project of `group`, or null when they
  * do not: a plan whose `Sprint:` line names a sprint that is not active (`the plan's sprint <name> is <why>`), or a plan
- * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits".
+ * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits", unless
+ * the plan of `project` works on a ticket of an active sprint (plansSprintTicket()).
  * `dash launch` refuses with it, and the watcher holds a go plan with it, so a sprint confirmed after the launch counts too.
  */
-const sprintHold = (group, text) => {
+const sprintHold = (group, text, project) => {
   const sp = parseSprintLine(text);
   const sprintsNow = loadSprints(group);
   if (sp) {
@@ -6452,6 +6493,9 @@ const sprintHold = (group, text) => {
   const block = sprintsNow.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && x.sprint.everythingElse === 'waits' && x.sprint.deadline > now)
     .sort((a, c) => a.sprint.priority - c.sprint.priority || (a.name < c.name ? -1 : 1))[0];
+  // a plan for a ticket of an active sprint is sprint work, also with no Sprint line (sprintView() counts it too)
+  if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+    && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
   return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
 };
 /**
@@ -6471,7 +6515,7 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : sprintHold(proj.group, text) || (await goContentHold(proj, file, r, { cached: true }));
+          : sprintHold(proj.group, text, proj.name) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;
@@ -6572,7 +6616,7 @@ const conductorLaunch = async (b) => {
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
-  const sprintWhy = sprintHold(proj.group, text);
+  const sprintWhy = sprintHold(proj.group, text, proj.name);
   if (sprintWhy) return no(409, sprintWhy);
   const st = loadMeta(proj)[slug]?.status;
   if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
@@ -7191,6 +7235,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sprint/status') {
         const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/note') {
+        const r = sprintNote(b);
         return json(res, r.code, r.body);
       }
       if (url.pathname === '/api/sprint/open') {

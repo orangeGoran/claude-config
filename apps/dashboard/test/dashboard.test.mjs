@@ -497,7 +497,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
   const page = await (await get('/')).text();
   const s = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
-    'return { scopeHas, scopeFor, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch };')();
+    'return { scopeHas, scopeFor, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch, scopeRecentAdd, scopeRecentShown };')();
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co' }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
 
@@ -543,6 +543,16 @@ test('project scope: the pick holds projects and groups, follows the URL and swi
   assert.equal(s.scopeOpenSwitch('acme-web', 'acme-web/p1', 'demo/p2', 'demo', projects), 'demo');
   assert.equal(s.scopeOpenSwitch('group:acme-product', null, 'acme-api/p3', 'acme-api', projects), null);
   assert.equal(s.scopeOpenSwitch('', null, 'demo/p2', 'demo', projects), null);
+
+  // recent picks: newest first, no doubles, no "all projects", at most 4
+  let r = [];
+  for (const v of ['demo', 'group:acme-product', '', 'demo', 'acme-web', 'acme-api', 'group:acme-product']) r = s.scopeRecentAdd(r, v);
+  assert.deepEqual(r, ['group:acme-product', 'acme-api', 'acme-web', 'demo']);
+  // the chips: not the current pick, not a gone project or group, at most 2; the first is the Ctrl+` target
+  assert.deepEqual(s.scopeRecentShown(['group:acme-product', 'gone', 'demo', 'acme-web'], 'group:acme-product', projects), ['demo', 'acme-web']);
+  assert.deepEqual(s.scopeRecentShown(['demo', 'group:acme-product'], 'group:acme-product', projects, 1), ['demo'], 'swap back to the previous pick');
+  assert.deepEqual(s.scopeRecentShown(['demo'], '', projects), ['demo'], 'from all projects, the last pick');
+  assert.deepEqual(s.scopeRecentShown([], 'demo', projects), []);
 });
 
 test('mute: the picker bell, the alert guard and the server callers', async () => {
@@ -3640,8 +3650,8 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
 const insMath = async () => {
   const page = await (await get('/')).text();
   return new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insFunnel, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount, ' +
-    'INS_WINDOW_MS, insDur, insTop, insPhaseMinutes, insOutcomes, insLaunchToPr, insPrToMerge, insWaiting, insForecast, insScout };')();
+    'return { pageFromUrl, insDate, insDayStart, insDayText, insSpan, insSpanDays, insDayShort, insPeriodText, insShift, INS_PRESETS, insGroupOff, insGroupOn, insPick, insPrevious, insMedian, insKpis, insWeekStart, insStep, insUnit, insBuckets, insPhases, insProjects, insUsd, insTok, insMin, insFilter, insOff, insToggle, insFreeHue, INS_EXTRA_HUES, insStampTime, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insHours, insPlanKpis, insPlanProjects, insCount, ' +
+    'insDur, insTop, insPhaseMinutes, insLaunchToPr, insPrToMerge };')();
 };
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -3862,7 +3872,7 @@ test('the page: insWeekStart and insBuckets give local days, Monday weeks and mo
   assert.match(page, /const unit = insUnit\(Math\.round\(\(end - \(span \? span\.from : firstRun\)\) \/ INS_DAY\)\);/, 'whole days: October (31 days and 1 hour) is per day');
 });
 
-test('the page: insPhases, insProjects and insFunnel', async () => {
+test('the page: insPhases and insProjects', async () => {
   const m = await insMath();
   const ph = m.insPhases([
     insRun({ phases: { implement: { cost: 2, wall: 1, active: 1 }, test: { cost: 1, wall: 1, active: 1 }, verify: { cost: null, wall: 1, active: 1 } } }),
@@ -3877,11 +3887,6 @@ test('the page: insPhases, insProjects and insFunnel', async () => {
     { name: 'demo-web', runs: 0, spend: 0, median: null, prs: 0, failed: 0 },
   ]);
 
-  const projects = [{ name: 'demo-api', plans: { open: 5, parent: 1, done: 12 } }, { name: 'demo-web', plans: { open: 2, parent: 0, done: 3 } }];
-  const pr = { number: 1, url: 'https://github.test/o/r/pull/1' };
-  const runs = [insRun({ pr }), insRun({ project: 'demo-web', pr }), insRun({ project: 'demo-web' })];
-  assert.deepEqual(m.insFunnel(projects, runs, []), { open: 6, parent: 1, started: 3, prs: 2, done: 15 });
-  assert.deepEqual(m.insFunnel(projects, runs, ['demo-web']), { open: 4, parent: 1, started: 1, prs: 1, done: 12 });
 });
 
 test('the page: the saved filter and the project chips (insFilter, insOff, insToggle)', async () => {
@@ -3992,18 +3997,6 @@ test('the page: insPhaseMinutes gives the median wall minutes per phase', async 
   assert.deepEqual(m.insPhaseMinutes([]), []);
 });
 
-test('the page: insOutcomes counts each run in the first kind that matches', async () => {
-  const m = await insMath();
-  const pr = { number: 3 };
-  const rs = [insRun({ outcome: 'failed' }), insRun({ outcome: 'failed', pr }), insRun({ outcome: 'needs-you', pr }),
-    insRun({ outcome: 'needs-you' }), insRun({ outcome: 'running' }), insRun({ outcome: null })];
-  assert.deepEqual(m.insOutcomes(rs), [
-    { k: 'Failed', n: 2 }, { k: 'PR opened', n: 1 }, { k: 'Done, no PR', n: 1 }, { k: 'Ended without a result', n: 1 }, { k: 'No outcome', n: 1 },
-  ], 'a failed run with a PR counts as Failed');
-  assert.deepEqual(m.insOutcomes([insRun({ pr }), insRun({ pr })]), [{ k: 'PR opened', n: 2 }]);
-  assert.deepEqual(m.insOutcomes([]), []);
-});
-
 test('the page: insLaunchToPr takes the PR open time of the plan, not the end of the run', async () => {
   const m = await insMath();
   const run = (slug, o = {}) => insRun({ slug, launched: '2026-11-20T10:00:00Z', ended: '2026-11-20T11:30:00Z', pr: { number: 7 }, ...o });
@@ -4041,56 +4034,6 @@ test('the page: insPrToMerge times the merged plan PRs by their merge date', asy
   const edge = (t) => [plan('demo-api', { number: 9, state: 'MERGED', createdAt: new Date(t - 3600e3).toISOString(), mergedAt: new Date(t).toISOString() })];
   assert.equal(m.insPrToMerge(edge(span.from), { span, off: [] }).n, 0, 'a merge exactly at the start is out (the insPick rule)');
   assert.equal(m.insPrToMerge(edge(span.to), { span, off: [] }).n, 1, 'a merge exactly at the end is in');
-});
-
-test('the page: insWaiting lists the open PRs of the active plans, oldest first', async () => {
-  const m = await insMath();
-  const plan = (slug, pr, o = {}) => ({ key: 'demo-api/' + slug, project: 'demo-api', slug, pr, ...o });
-  const plans = [
-    plan('archived', { number: 1, state: 'OPEN', createdAt: '2026-11-01T10:00:00Z' }, { archived: true }),
-    plan('nodate', { number: 2, state: 'OPEN', createdAt: null }),
-    plan('newer', { number: 3, state: 'OPEN', isDraft: false, createdAt: '2026-11-24T10:00:00Z' }),
-    plan('older', { number: 4, state: 'OPEN', isDraft: true, createdAt: '2026-11-20T10:00:00Z' }),
-    plan('merged', { number: 5, state: 'MERGED', createdAt: '2026-11-19T10:00:00Z' }),
-    plan('web', { number: 6, state: 'OPEN', createdAt: '2026-11-21T10:00:00Z' }, { key: 'demo-web/web', project: 'demo-web' }),
-  ];
-  const w = m.insWaiting(plans, [], INS_NOW);
-  assert.deepEqual(w.map((r) => r.slug), ['older', 'web', 'newer', 'nodate']);
-  assert.deepEqual(w[0], { key: 'demo-api/older', project: 'demo-api', slug: 'older', number: 4, isDraft: true, openMs: INS_NOW - Date.parse('2026-11-20T10:00:00Z') });
-  assert.equal(w[3].openMs, null);
-  assert.deepEqual(m.insWaiting(plans, ['demo-web'], INS_NOW).map((r) => r.slug), ['older', 'newer', 'nodate']);
-});
-
-test('the page: insForecast tells when the plan limit comes at the current pace', async () => {
-  const m = await insMath();
-  const now = INS_NOW, D = 864e5;
-  const w = (o) => ({ name: 'seven_day', pct: 62, resetsAt: now + 4 * D, at: now, ...o });
-  const start = now - 3 * D;
-  assert.deepEqual(m.insForecast(w({}), now), { pct: 62, state: 'before-reset', hitAt: start + (3 * D * 100) / 62, resetsAt: now + 4 * D });
-  assert.equal(m.insForecast(w({ pct: 30 }), now).state, 'lasts');
-  assert.equal(m.insForecast(w({ at: now - 2 * D }), now).state, 'came', 'a reading 2 days old: the limit time is past');
-  assert.equal(m.insForecast(w({ pct: 100 }), now).state, 'reached');
-  assert.equal(m.insForecast(w({ reset: true, pct: 0 }), now).state, 'reset');
-  assert.deepEqual(m.insForecast(w({ resetsAt: 0 }), now), { pct: 62, state: 'unknown', hitAt: null, resetsAt: null });
-  assert.equal(m.insForecast(w({ name: '30_minutes' }), now).state, 'unknown');
-  assert.equal(m.insForecast(w({ pct: 0 }), now).state, 'unknown');
-  assert.equal(m.insForecast(w({ at: start }), now).state, 'unknown', 'a reading at the window start has no pace');
-  assert.equal(m.insForecast({ name: 'five_hour', pct: 24, resetsAt: now + 3600e3 }, now).state, 'lasts', 'no `at`: the reading time is now');
-  assert.equal(m.INS_WINDOW_MS.five_hour, 5 * 3600e3);
-});
-
-test('the page: insScout sums the scout counts of each shown project over all checks', async () => {
-  const m = await insMath();
-  const stats = { 'ci-red': { proposed: 3, confirmed: 2, dismissed: 1, waiting: 0 }, flaky: { proposed: 1, confirmed: 0, dismissed: 0, waiting: 1 } };
-  const projects = [
-    { name: 'demo-api', learn: { stats } },
-    { name: 'demo-web', learn: null },
-    { name: 'scout-only', learn: { stats } },
-    { name: 'quiet-demo', learn: { stats: { x: { proposed: 0, confirmed: 0, dismissed: 0, waiting: 0 } } } },
-  ];
-  const names = ['demo-api', 'demo-web', 'quiet-demo'];
-  assert.deepEqual(m.insScout(projects, names, []), [{ name: 'demo-api', proposed: 4, confirmed: 2, dismissed: 1, waiting: 1 }]);
-  assert.deepEqual(m.insScout(projects, names, ['demo-api']), []);
 });
 
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
@@ -4188,89 +4131,24 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
 });
 
-test('the page: the Waiting for you, Scout and Quota panels draw their rows and their empty texts', async () => {
-  const page = await (await get('/')).text();
-  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n') + '\n}\n';
-  const p = new Function(pageBlock(page, '// --- insights math ---', '// --- end insights math ---') +
-    "const esc = (x) => String(x ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);" +
-    "const escA = (x) => esc(x).replace(/\"/g, '&quot;');" +
-    "const insEmpty = '<p class=\"dim insnone\">No runs in this period.</p>';" +
-    "const USAGE_LONG = { five_hour: '5-hour', seven_day: 'Weekly' };" +
-    "const usageWhen = (ms) => 'T' + ms; const ago = () => '1m ago'; let insScoutData = null;" +
-    fn('insWaitPanel') + fn('insScoutPanel') + fn('insQuotaPanel') +
-    'return { insWaitPanel, insScoutPanel, insQuotaPanel, setScout: (v) => { insScoutData = v; } };')();
-  const look = () => '--ph:205';
-  // Waiting for you: at most 10 rows, then "+N more"; each row opens its plan
-  const rows = Array.from({ length: 12 }, (_, i) => ({ key: 'demo-api/p' + i, project: 'demo-api', slug: 'p' + i, number: i + 1, isDraft: i === 0, openMs: 2 * 3600e3 }));
-  const w = p.insWaitPanel(rows, look);
-  assert.equal(w.split('data-open="').length - 1, 10, 'at most 10 rows');
-  assert.match(w, /\+2 more/);
-  assert.match(w, /data-open="demo-api\/p0" tabindex="0"/);
-  assert.match(w, /#1 · draft/);
-  assert.match(w, /2 h 0 min/);
-  assert.doesNotMatch(p.insWaitPanel(rows.slice(0, 3), look), /more/);
-  assert.match(p.insWaitPanel([], look), /No open PRs\./);
-  // Scout: the three empty texts, then the table
-  const srow = [{ name: 'demo-api', proposed: 4, confirmed: 2, dismissed: 1, waiting: 1 }];
-  assert.match(p.insScoutPanel(srow, [{ name: 'demo-api' }], look), /No scout data\./, 'no good answer yet');
-  p.setScout({ projects: [] });
-  assert.match(p.insScoutPanel([], [], look), /The scout is not set up for any project\./);
-  assert.match(p.insScoutPanel([], [{ name: 'scout-only' }], look), /No scout proposals for the shown projects\./);
-  assert.match(p.insScoutPanel(srow, [{ name: 'demo-api' }], look), /demo-api<\/td><td>4<\/td><td>2<\/td><td>1<\/td><td>1<\/td>/);
-  // Quota: the texts of each forecast state, the reset part only with a reset time, the failed-reading note
-  const now = 1e12, D = 864e5;
-  assert.match(p.insQuotaPanel(null, false, now), /loading…/);
-  assert.match(p.insQuotaPanel(null, true, now), /Cannot read the plan usage\./);
-  const u = { claude: { windows: [
-    { name: 'seven_day', pct: 62, resetsAt: now + 4 * D, at: now },
-    { name: 'five_hour', pct: 24, resetsAt: now + 3 * 3600e3, at: now },
-  ] }, codex: { windows: [{ name: 'seven_day', pct: 30, resetsAt: 0, at: now }], plan: 'plus' } };
-  const q = p.insQuotaPanel(u, false, now);
-  assert.ok(q.indexOf('5-hour') < q.indexOf('Weekly'), 'the 5-hour window first');
-  assert.match(q, new RegExp('62% used\\. At this pace, the limit comes T' + (now - 3 * D + (3 * D * 100) / 62) + '\\. It resets T' + (now + 4 * D) + '\\. · read 1m ago'));
-  assert.match(q, new RegExp('24% used\\. At this pace, it lasts to the reset \\(T' + (now + 3 * 3600e3) + '\\)\\.'));
-  assert.match(q, /30% used\. · read 1m ago/, 'no reset time: no reset part');
-  assert.doesNotMatch(q, /The last reading failed/);
-  assert.match(p.insQuotaPanel(u, true, now), /The last reading failed; these are the numbers read before\./);
-  assert.match(p.insQuotaPanel({ claude: { windows: [] }, codex: { windows: [] } }, false, now), /No reading yet: sign in to Claude Code/);
-  assert.match(p.insQuotaPanel({ claude: { windows: [{ name: 'five_hour', pct: 100, resetsAt: now + 3600e3, at: now }] }, codex: {} }, false, now), /The limit is reached\./);
-});
-
-test('the page: the six plan 3 panels of Insights, the project picker on Insights and the PR open time', async () => {
+test('the page: the run panels of Insights, the project picker on Insights and the PR open time', async () => {
   const page = await (await get('/')).text();
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   const render = fn('renderInsights');
-  // the six panels, in this order after the Plans pipeline
-  const titles = ['Plans pipeline', 'Most expensive runs', 'Run outcomes', 'Speed', 'Quota and forecast', 'Waiting for you', 'Scout'];
-  const at = titles.map((t) => render.indexOf("'" + t + "'"));
-  assert.ok(at.every((i) => i > 0), 'every panel is drawn: ' + at.join(', '));
-  assert.deepEqual([...at].sort((a, b) => a - b), at, 'in order');
-  // the plan usage: the last good answer stays, a non-OK answer is a failure, Insights draws again
-  const peek = pageBlock(page, 'const usagePeek = async () => {', '\n};\n');
-  assert.match(page, /let usageNow = null, usageErr = false/);
-  assert.match(peek, /if \(!res\.ok\) throw/);
-  assert.match(peek, /usageErr = true;/);
-  assert.match(peek, /usageErr = false; usageNow = u;/);
-  assert.match(peek, /if \(changed && pageNow === 'insights' && insData\) renderInsights\(\);/);
-  assert.match(render, /insQuotaPanel\(usageNow, usageErr, now\)/);
-  // the scout counts come with every Insights load
-  assert.match(pageBlock(page, 'async function loadInsights(', '\n}\n'), /loadInsScout\(n\);/);
-  const scout = pageBlock(page, 'async function loadInsScout(', '\n}\n');
-  assert.match(scout, /fetch\('\/api\/scout'\)/);
-  assert.match(scout, /if \(!res\.ok \|\| !data \|\| !Array\.isArray\(data\.projects\)\) return;/, 'a non-OK answer keeps the last good counts');
-  assert.match(scout, /if \(n !== insReq\) return;\n    insScoutData = data;/);
+  // the panels after the top row: only Most expensive runs and Speed, side by side
+  assert.match(render, /panel\('w6', 'Most expensive runs'/);
+  assert.match(render, /panel\('w6', 'Speed'/);
+  for (const t of ['Plans pipeline', 'Run outcomes', 'Quota and forecast', 'Waiting for you', 'Scout']) assert.doesNotMatch(render, new RegExp("'" + t + "'"), t + ' is gone');
   // the header project picker: the chips are the names of the pick, and every sum leaves out the names outside it
   assert.match(page, /const insChipNames = \(\) => insNames\(\)\.filter\(\(n\) => scopeHas\(projScope, n, state\)\);/);
   assert.match(render, /const all = insNames\(\), names = insChipNames\(\);/);
   assert.match(render, /insHidden = \[\.\.\.off, \.\.\.all\.filter\(\(n\) => !names\.includes\(n\)\)\];/);
   assert.match(render, /insPick\(runs, \{ span, off: insHidden \}\)/);
   assert.match(render, /look = \(n\) => insLook\(n, all\)/);
-  assert.match(render, /insFunnel\(insData\.projects \|\| \[\], runs, insHidden\)/);
   // the PR panels show only the projects that have a chip: a project that /api/state has before the next /api/insights answer is left out
   assert.match(render, /const pickPlans = plans\.filter\(\(p\) => names\.includes\(p\.project\)\);/);
   assert.match(render, /insPrToMerge\(pickPlans, \{ span, off: insHidden \}\)/);
-  assert.match(render, /insWaiting\(pickPlans, insHidden, now\)/);
   const click = pageBlock(page, "byId('insights').addEventListener('click'", '\n});');
   assert.equal(click.split('insChipNames()').length - 1, 2, 'both chip branches use the chips that show');
   assert.doesNotMatch(click, /insNames\(\)/);
@@ -4280,14 +4158,6 @@ test('the page: the six plan 3 panels of Insights, the project picker on Insight
   for (const k of ['projScope', 'archived', 'isDraft', 'createdAt', 'mergedAt']) assert.match(key, new RegExp(k), 'insPrKey holds ' + k);
   // a project that joins or leaves the picked group changes the chips, so the group of each project is in the key too
   assert.match(key, /state\.map\(\(s\) => s\.name \+ ':' \+ \(s\.group \|\| ''\)\)/);
-  assert.match(render, /fa\.dataset\.open != null \? '\[data-open="' \+ CSS\.escape\(fa\.dataset\.open\) \+ '"\]'/);
-  // a Waiting for you row opens its plan, by a click and by Enter
-  assert.match(click, /const w = e\.target\.closest\('\[data-open\]'\);\n  if \(w && find\(w\.dataset\.open\)\) return openSession\(w\.dataset\.open\);/);
-  const keys = pageBlock(page, "byId('insights').addEventListener('keydown'", '\n});');
-  assert.match(keys, /e\.key !== 'Enter' && e\.key !== ' '/);   // Enter or Space, as on a Board card
-  assert.match(keys, /closest\('\[data-open\]'\)/);
-  assert.match(keys, /openSession\(w\.dataset\.open\)/);
-  assert.match(fn('insWaitPanel'), /<tr class="inswait" data-open="' \+ escA\(r\.key\) \+ '" tabindex="0"/);
   // the server: the plan PR has the time it opened; PR_JQ reads it once, the watcher adds only the change time
   assert.match(pageBlock(server, 'const PR_JQ', 'const listPrs'), /createdAt: \.created_at/);
   assert.match(pageBlock(server, 'const refreshPrList', 'const prsFor'), /createdAt: p\.createdAt \|\| null \};/);
@@ -5585,6 +5455,31 @@ test('the page: a link in Markdown cannot leave its href (a PR title that the co
   assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
 });
 
+test('the page: a bare #123 in the conductor chat links to the repo named before it, and a lead chat to its project', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
+  const WEB = 'https://github.com/example/acme-web/issues/', API = 'https://github.com/example/acme-api/issues/';
+  const t = new Function('state', 'plans', 'wts', [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
+    "const projLook = (n) => ({ short: n.replace('acme-', '') });", inlineFn, pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
+    'return { inline, chatIssues, set: (v) => { CUR_ISSUES = v; } };'].join('\n'))(
+    [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
+    [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], []);
+  const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
+  t.set(t.chatIssues({ group: 'acme' }));
+  assert.equal(t.inline('Web #1035 (item 3) and #1027 (item 9).'), 'Web ' + link(WEB, 1035) + ' (item 3) and ' + link(WEB, 1027) + ' (item 9).');
+  assert.equal(t.inline('Api #336 (item 2) and #338.'), 'Api ' + link(API, 336) + ' (item 2) and ' + link(API, 338) + '.');
+  assert.equal(t.inline('acme-web #5, then api #6'), 'acme-web ' + link(WEB, 5) + ', then api ' + link(API, 6), 'the last name before the number wins');
+  assert.equal(t.inline('see #77'), 'see <a href="https://github.com/example/acme-api/pull/77" target="_blank">#77</a>', 'no name: the one local PR with that number');
+  assert.equal(t.inline('see #12'), 'see #12', 'no name and no local PR: no guessed link');
+  assert.equal(t.inline('webhook #12'), 'webhook #12', 'a name inside another word does not count');
+  assert.equal(t.chatIssues({ group: 'one' })(4, 'x'), 'https://github.com/example/solo/issues/4', 'a group with one repo needs no name');
+  assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' }), API, 'a lead chat uses its project');
+  assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
+  assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
+  assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
+});
+
 // the PR body functions of the page, cut out and run with a fake localStorage
 const prPage = (store = {}) => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
@@ -6240,7 +6135,7 @@ const ckSprintParts = (pick) => [
   pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
-  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintTicketHtml\(t, n\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
@@ -6278,7 +6173,7 @@ const sprintPage = () => {
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
 
-test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, sections, Next card, footer, escaped', () => {
+test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
   const h = t.sprintBoxHtml([sprintItem()], now);
@@ -6304,29 +6199,43 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!h.includes('✗ deadline'), 'a checkpoint ahead is never shown as failed');
   const soon = t.sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 16, 30));
   assert.ok(soon.includes('<span class="ck-dot warn" aria-hidden="true">!</span><span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s warn">in 1 h 30 min</span>'));
-  // the sections in their order: needs you, needs plan, done; the Next card (#42 needs you) is on top of its section
-  const at = (x) => h.indexOf(x);
-  assert.ok(at('<div class="ck-sec ck-sec-you">') < at('<div class="ck-sec ck-sec-plan">') && at('<div class="ck-sec ck-sec-plan">') < at('<div class="ck-sec ck-sec-done">'));
-  assert.ok(h.includes('<b>Needs you (1)</b><span class="ck-sec-hint">open the plan to unblock it</span></div><div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
+  // the Next card (#42 needs you) comes before the table, and its row is marked
+  assert.ok(h.includes('<div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
     '<span class="ck-tk-ref">#42</span><b class="ck-nx-l">Language picker</b><span class="ck-nx-who warn">you</span></div><div class="ck-nx-say">Plan “a42” needs you.</div>'));
-  assert.equal(h.split('<span class="ck-tk-ref">#42</span>').length, 2, 'the Next ticket is not listed again in its section');
-  // one row per ticket: number, ref, label, the repos on the right
-  assert.ok(h.includes('<span class="ck-tk-n">1</span><span class="ck-tk-ref">#41</span><span class="ck-tk-l">Language support</span><span class="ck-tk-r"><span class="chip ok">✓ done</span></span>'));
-  assert.ok(h.includes('<span class="ck-tk-n">3</span><span class="ck-tk-ref">#50</span><span class="ck-tk-l">MUST bug</span><span class="ck-tk-r" title="No plan yet for these repos"><span class="dim">no plan yet</span></span>'));
-  assert.ok(h.includes('data-sopen="acme-api/a42">a42</a>') || h.includes('“a42”'), 'a plan with no title shows its slug');
-  const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', title: 'Picker <b>UI</b>', step: 'running' }] }] })], now);
-  assert.ok(titled.includes('<div class="ck-sec ck-sec-going">'), 'a running plan: in progress');
-  assert.ok(titled.includes('data-sopen="acme-api/a42">Picker &lt;b&gt;UI&lt;/b&gt;</a> <span class="chip warn">running</span>'), 'in progress names the step');
-  // #41 of two repos with only the api plan: needs a plan, and the right side names the repo with no plan
+  assert.ok(h.indexOf('class="ck-nx ck-nx-t"') < h.indexOf('<table class="ck-tt">'));
+  assert.ok(h.includes('<thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead>'));
+  // one row per ticket in the sprint's order, not grouped by state
+  const at = (x) => h.indexOf(x);
+  assert.ok(at('<td class="ck-tk-ref">#41</td>') < at('<td class="ck-tk-ref">#42</td>') && at('<td class="ck-tk-ref">#42</td>') < at('<td class="ck-tk-ref">#50</td>'));
+  assert.ok(h.includes('<tr class="ck-tr ck-tr-you ck-tr-next"><td class="ck-tk-n">2</td>'), 'the Next ticket row is marked');
+  // #41 is done: its plans are done, so the Plan cell gives their count, State ✓ done, no Waits for
+  assert.ok(h.includes('<tr class="ck-tr ck-tr-done"><td class="ck-tk-n">1</td><td class="ck-tk-l">Language support</td><td class="ck-tk-ref">#41</td>' +
+    '<td class="ck-tk-repo"><span class="ppill">acme-api</span><span class="ppill">acme-web</span></td><td class="ck-tk-plan"><span class="dim">1 done plan</span></td>' +
+    '<td><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
+  // #50 has no plan: needs plan, and Waits for says who writes it
+  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td><span class="chip warn">needs plan</span></td>' +
+    '<td class="ck-tk-w"><span class="dim">a plan from its lead</span></td>'), 'a ticket with no @project names no repo');
+  assert.ok(h.includes('data-sopen="acme-api/a42" title="a42">a42</a>'), 'a plan with no title shows its slug');
+  const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: '20261204-115508-picker-ui-42', title: 'Picker <b>UI</b>', step: 'running', pr: { number: 7, url: 'https://example.test/pull/7' } }] }] })], now);
+  assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
+    'the plan shows its short name (no time stamp), the title as tooltip, and links its PR');
+  assert.ok(titled.includes('<td><span class="chip warn">running</span></td>'), 'in progress names the step');
+  // #41 of two repos with only the api plan done: needs a plan, and the Plan cell names the repo with no plan
   const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
-  assert.ok(half.includes('<span class="ck-tk-r" title="No plan yet for these repos"><span class="ppill">acme-web</span></span>'));
-  assert.ok(half.includes('data-sopen="acme-api/a41">a41</a> <span class="chip ok">done</span>'), 'a plan whose step is not the section shows its step');
-  // a filter shows one section; a filter whose section is empty shows all
+  assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
+  assert.ok(half.includes('<td class="ck-tk-w"><span class="dim">a plan from the acme-web lead</span></td>'));
+  // plans all done, ticket not done: waits for merge; done plans with PRs show the merged PR links
+  const merged = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', step: 'done', pr: { number: 9, url: 'https://example.test/pull/9' } }] }] })], now);
+  assert.ok(merged.includes('<span class="dim">merged:</span> <a href="https://example.test/pull/9" target="_blank" rel="noopener">#9</a>') && merged.includes('<span class="chip warn">waits for merge</span>'));
+  // the conductor's note fills Waits for, with its time; escaped
+  const noted = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], note: { text: 'merge after <b>#41</b>', at: new Date(2026, 11, 1, 13, 5).toISOString() } }] })], now);
+  assert.ok(noted.includes('<td class="ck-tk-w">merge after &lt;b&gt;#41&lt;/b&gt; <span class="dim">· 13:05</span></td>'));
+  // a filter shows the rows of one state; a filter whose state has no ticket shows all
   t.ckSprintTab.set('lang-demo', 'plan');
   const f = t.sprintBoxHtml([sprintItem()], now);
-  assert.ok(f.includes('<div class="ck-sec ck-sec-plan">') && !f.includes('ck-sec-you') && !f.includes('ck-sec-done') && f.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="plan"'));
+  assert.ok(f.includes('<td class="ck-tk-ref">#50</td>') && !f.includes('<td class="ck-tk-ref">#42</td>') && !f.includes('<td class="ck-tk-ref">#41</td>') && f.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="plan"'));
   t.ckSprintTab.set('lang-demo', 'failed');
-  assert.ok(t.sprintBoxHtml([sprintItem()], now).includes('ck-sec-you'), 'an empty section filter shows all');
+  assert.ok(t.sprintBoxHtml([sprintItem()], now).includes('<td class="ck-tk-ref">#42</td>'), 'an empty state filter shows all');
   t.ckSprintTab.clear();
   // the footer: holds and cut rule, the deadline and "everything else"
   assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));
