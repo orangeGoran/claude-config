@@ -137,7 +137,7 @@ test('introText: names the group, the projects and the commands', () => {
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
     '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message'])
+    'no AI attribution', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
     assert.ok(t.includes(s), s);
   assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -1727,6 +1727,10 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
     assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    // a typed \n (the conductor runs one-line commands) is a line break of the message
+    r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask.text, 'All plans done.\n**Web:**\n1. #12 merge first');
     assert.deepEqual(await call(p, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x'.repeat(8001) } }), { status: 400, body: { error: 'bad text' } });
     assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: '/model' } })).body.ok, true);
     assert.equal(existsSync(f), true, 'a slash command is no answer: the ask stays open');

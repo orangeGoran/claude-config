@@ -734,6 +734,13 @@
   details.prsec > summary { font-size:calc(17px * var(--fs)); font-weight:600; line-height:1.3; }
   details.prfold > summary { color:var(--dim); }
   details.prsec.prdec { margin-bottom:0; }
+  /* a label-led paragraph of a section (prLabelNotes): the label on its own line, the other customer-note locales folded */
+  .prbody p { line-height:1.55; }
+  .prnote { margin:14px 0; }
+  .prnote-k { font-size:calc(11px * var(--fs)); font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--dim); margin-bottom:3px; }
+  .prnote p { margin:0; }
+  details.prlangs { margin:10px 0; }
+  details.prlangs > summary { cursor:pointer; color:var(--dim); }
   .prchecks { margin:10px 0; padding:4px 10px; border-left:3px solid var(--dim); color:var(--dim); }
   .prchecks.ok { border-left-color:var(--ok); color:var(--ok); }
   .prchecks.warn { border-left-color:var(--warn); color:var(--warn); }

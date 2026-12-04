@@ -5334,7 +5334,7 @@ const prPage = (store = {}) => {
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
     pageBlock(src, '// --- pr body sections ---', '// --- end pr body sections ---')].join('\n');
   const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
-  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml,' +
+  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml, prLabelNotes,' +
     ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { CUR_PR_IMG = v; }, setIssues: (v) => { CUR_ISSUES = v; } };')(ls);
 };
 const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
@@ -5494,6 +5494,30 @@ test('the page: checksTone colors the Checks: line', () => {
   assert.equal(t.checksTone('Checks: 1 failed: unit tests'), 'bad');
   assert.equal(t.checksTone('Checks: 1 failed: unit tests; 1 skipped: Codex review'), 'bad');
   assert.equal(t.checksTone('Checks: unknown'), 'dim');
+});
+
+// the harnesses cut out one block each, so a name declared twice across the file passes them; the browser then runs no script at all
+test('the page: app.js parses as a whole', () => {
+  const file = path.join(path.dirname(SCRIPT), 'page', 'app.js');
+  assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }));
+});
+
+test('the page: a section puts each bold label on its own line and folds the other customer-note locales', () => {
+  const t = prPage();
+  const body = ['## Summary', 'Adds a status filter.', '', '**Developer note:** The filter reads `status`.', '',
+    '**Customer note (en):** The list has a filter.', '', '**Customer note (de):** Die Liste hat einen Filter.', '',
+    '**Customer note (hr):** Popis ima filtar.', '', 'Checks: all passed', '<details>', '<summary>Checks and details</summary>', '',
+    '**Plan:** in the fold', '', '</details>'].join('\n');
+  const h = t.prBodyHtml(t.prSections(body), t.prTaskRender(true).render, () => true);
+  assert.match(h, /<p>Adds a status filter\.<\/p>/);
+  assert.match(h, /<div class="prnote"><div class="prnote-k">Developer note<\/div><p>The filter reads <code>status<\/code>\.<\/p><\/div>/);
+  assert.match(h, /<div class="prnote-k">Customer note \(en\)<\/div><p>The list has a filter\.<\/p><\/div>\n<details class="prlangs"><summary>Customer note in de, hr<\/summary>/);
+  assert.equal((h.match(/class="prlangs"/g) || []).length, 1);
+  assert.ok(h.indexOf('Customer note in de, hr') < h.indexOf('Die Liste') && h.indexOf('Die Liste') < h.indexOf('Popis ima'));
+  // the "Checks and details" fold stays as it is
+  assert.match(h, /<p><b>Plan:<\/b> in the fold<\/p>/);
+  // one customer note: no fold
+  assert.doesNotMatch(t.prLabelNotes('<p><b>Customer note (en):</b> x</p>'), /prlangs/);
 });
 
 test('the page: prBodyHtml opens the sections, folds the block, keeps the saved choice and numbers the boxes in body order', () => {

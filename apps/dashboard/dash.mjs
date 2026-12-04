@@ -10,7 +10,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] lead <project>
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
-//   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
+//   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
@@ -183,7 +183,9 @@ const ask = async (rest) => {
   const [group, ...words] = rest;
   if (!group || !words.length) bad();
   const clear = words.length === 1 && words[0] === '--clear';
-  refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text: words.join(' ') } }));
+  // the conductor runs one-line commands only: a typed \n is a line break of the message
+  const text = words.join(' ').replace(/\\n/g, '\n');
+  refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text } }));
   console.log(clear ? 'cleared' : 'asked');
 };
 

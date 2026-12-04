@@ -2781,13 +2781,39 @@ function prBodyHtml(items, render, isOpen) {
   const attr = (t) => esc(t).replace(/"/g, '&quot;');
   return items.map((it) => {
     if (it.kind === 'sec' || it.kind === 'fold') {
-      const sec = it.kind === 'sec';
+      const sec = it.kind === 'sec', html = render(it.src);
       return '<details class="' + (sec ? 'prsec' + (it.dec ? ' prdec' : '') : 'prfold') + '" data-sec="' + attr(it.title) + '"' +
-        (isOpen(it.title, sec) ? ' open' : '') + '><summary>' + inline(it.title) + '</summary>' + render(it.src) + '</details>';
+        (isOpen(it.title, sec) ? ' open' : '') + '><summary>' + inline(it.title) + '</summary>' + (sec ? prLabelNotes(html) : html) + '</details>';
     }
     if (it.kind === 'checks') return '<div class="prchecks ' + checksTone(it.text) + '">' + inline(it.text) + '</div>';
     return it.src.trim() ? render(it.src) : '';
   }).join('');
+}
+/**
+ * Makes the rendered HTML of a PR section easy to scan. A paragraph that starts with a bold label
+ * (`**Developer note:** ...`) gets the label on its own line above the text. A run of
+ * `**Customer note (<locale>):**` paragraphs shows the first one and folds the others under one line
+ * that names their locales. Other HTML stays as it is.
+ */
+function prLabelNotes(html) {
+  const NOTE = /^<p><b>([^<]{1,60}?):<\/b>\s*([\s\S]*)<\/p>$/, LANG = /^Customer note \(([\w-]+)\)$/;
+  const note = (k, v) => '<div class="prnote"><div class="prnote-k">' + k + '</div><p>' + v.replace(/^(<br>)+/, '') + '</p></div>';
+  const out = []; let langs = [];
+  const flush = () => {
+    if (!langs.length) return;
+    const [first, ...rest] = langs; langs = [];
+    out.push(note(first.k, first.v));
+    if (rest.length) out.push('<details class="prlangs"><summary>Customer note in ' + rest.map((r) => r.lang).join(', ') +
+      '</summary>' + rest.map((r) => note(r.k, r.v)).join('') + '</details>');
+  };
+  for (const l of html.split('\n')) {
+    const m = l.match(NOTE), g = m && m[1].match(LANG);
+    if (g) { langs.push({ k: m[1], v: m[2], lang: g[1] }); continue; }
+    flush();
+    out.push(m ? note(m[1], m[2]) : l);
+  }
+  flush();
+  return out.join('\n');
 }
 // --- end pr body sections ---
 // PR tab: what was unfolded, kept across repaints (plan key -> open); prFoldOpen: the <details> folds of the
