@@ -456,7 +456,8 @@ function prImgSrc(url) {
   return ok ? '/api/pr-image?project=' + encodeURIComponent(CUR_PR_IMG.project) + '&amp;number=' + encodeURIComponent(CUR_PR_IMG.number) +
     '&amp;src=' + encodeURIComponent(url) : '';
 }
-// breaks: a single newline is a line break, as GitHub shows PR and issue text
+// breaks: a single newline is a line break, as GitHub shows PR and issue text. In this mode a line
+// `<details><summary>…</summary>` opens a fold and a line `</details>` closes it, as on GitHub.
 function md(src, breaks) {
   src = (src || '').replace(/[\u0000\u0001]/g, '');   // the marks of the fences and kept parts are never text
   const fences = [];
@@ -469,7 +470,7 @@ function md(src, breaks) {
       : '<pre><code>' + esc(code) + '</code></pre>');
     return '\u0001' + (fences.length - 1) + '\u0001';
   });
-  const out = []; let list = null, para = [], tbl = null;
+  const out = []; let list = null, para = [], tbl = null, folds = 0;
   const flushPara = () => {
     if (para.length) out.push('<p>' + (breaks ? para.map(inline).join('<br>') : inline(para.join(' '))) + '</p>');
     para = [];
@@ -500,6 +501,9 @@ function md(src, breaks) {
     } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
       flushPara(); if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; }
       out.push('<li>' + inline(m[1]) + '</li>');
+    } else if (breaks && (m = line.match(/^\s*<details>\s*<summary>(.*?)<\/summary>$/))) {
+      flushPara(); flushList(); out.push('<details class="mdfold"><summary>' + inline(m[1]) + '</summary>'); folds++;
+    } else if (breaks && folds && /^\s*<\/details>$/.test(line)) { flushPara(); flushList(); out.push('</details>'); folds--;
     } else if ((m = line.match(/^>\s?(.*)$/))) {
       flushPara(); flushList(); out.push('<blockquote>' + inline(m[1]) + '</blockquote>');
     } else if (!line.trim()) { flushPara(); flushList();
@@ -507,6 +511,7 @@ function md(src, breaks) {
     } else { para.push(line.trim()); }
   }
   flushPara(); flushList(); flushTbl();
+  while (folds-- > 0) out.push('</details>');
   return out.join('\n').replace(/\u0001(\d+)\u0001/g, (m, i) => fences[+i]);
 }
 // an answer still arriving: finish the marks it left open, so # or ** never show on the way
@@ -2783,7 +2788,9 @@ function prSections(body) {
     const l = lines[i], t = l.trim();
     if (inFence[i] || inComment[i] || opens[i]) { add(l); continue; }
     if (t === '<summary>Checks and details</summary>') found = true;
-    if (closeOf[i] != null) {
+    // only a <details> at the start of the line is a fold of the body; an indented one (the "Why, with an
+    // example" fold of a Needs you question) stays in its section, and md() draws it there
+    if (closeOf[i] != null && l === t) {
       const end = closeOf[i], inner = [];
       let title = (t.replace(OPEN, '').trim().match(SUM) || [])[1];
       for (let k = i + 1; k < end; k++) {

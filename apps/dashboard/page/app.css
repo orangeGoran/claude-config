@@ -744,6 +744,10 @@
   details.prsec > summary, details.prfold > summary { cursor:pointer; }
   details.prsec > summary { font-size:calc(17px * var(--fs)); font-weight:600; line-height:1.3; }
   details.prfold > summary { color:var(--dim); }
+  /* the "Why, with an example" fold of a Needs you question, inside its section */
+  details.mdfold { margin:2px 0 8px 22px; }
+  details.mdfold > summary { cursor:pointer; color:var(--link); }
+  details.mdfold[open] { border-left:2px solid var(--line); padding-left:10px; }
   details.prsec.prdec { margin-bottom:0; }
   /* a label-led paragraph of a section (prLabelNotes): the label on its own line, the other customer-note locales folded */
   .prbody p { line-height:1.55; }
