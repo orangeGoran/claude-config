@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-conductor
+summary: |
+  The conductor now pushes validated plans itself, so a plan from a ticket no longer waits for you to run git add, commit and push. A new `dash push <project> <slug>` commits only the plan and its validation logs on the base branch and pushes them, and `dash launch` pushes first when needed. It refuses, and tells you why, when the plan has questions for the owner, the checkout is on another branch, or the base branch has local commits that are not on origin. Lead chats no longer hand you git commands.
+internal: |
+  server.mjs: new pushPlan() (one push at a time per repo; git commit --only; a fast-forward when origin moved on; a failed push takes its commit back), conductorPush() and the route POST /api/conductor/push. conductorLaunch() calls pushPlan() when the plan is not on origin/<base> or differs from it. dash.mjs: new `push` command. conductor.mjs: the conductor intro names `push` and no longer asks the owner to push; the lead intro says not to give the owner git commands.

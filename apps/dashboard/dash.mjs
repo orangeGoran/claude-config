@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
-// note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, asks the owner, sets
+// note to a group's ledger.md, gives work to a lead chat, pushes a validated plan, starts a plan through the watcher, asks the owner, sets
 // the validation rounds, proposes a sprint and reads one, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -10,7 +10,8 @@
 //   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] lead <project>
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
-//   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
+//   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>
+//   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
@@ -30,6 +31,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
   node apps/dashboard/dash.mjs [--port <n>] lead <project>
   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
+  node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
@@ -179,15 +181,26 @@ const launch = async (rest) => {
   if (!project || !slug || rest.length > 2) bad();
   const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug } });
   const ds = d.decisions || [];
-  console.log(['queued: ' + d.slug + ' starts at the next watcher check',
+  console.log([d.waitsForPush
+    ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
+    : 'queued: ' + d.slug + ' starts at the next watcher check',
     ds.length ? 'Decisions taken for the owner:' : 'Decisions taken for the owner: none', ...ds.map((x) => '- ' + x)].join('\n'));
+};
+
+const push = async (rest) => {
+  const [project, slug] = rest;
+  if (!project || !slug || rest.length > 2) bad();
+  const d = refused(await call('/api/conductor/push', { method: 'POST', body: { project, slug } }));
+  console.log(d.pushed ? 'pushed: ' + d.commit + ' ' + d.message : 'already on origin: ' + slug);
 };
 
 const ask = async (rest) => {
   const [group, ...words] = rest;
   if (!group || !words.length) bad();
   const clear = words.length === 1 && words[0] === '--clear';
-  refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text: words.join(' ') } }));
+  // the conductor runs one-line commands only: a typed \n is a line break of the message
+  const text = words.join(' ').replace(/\\n/g, '\n');
+  refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text } }));
   console.log(clear ? 'cleared' : 'asked');
 };
 
@@ -269,7 +282,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, ask, rounds, 'propose-sprint': proposeSprint, sprint, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

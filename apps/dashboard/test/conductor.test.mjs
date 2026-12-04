@@ -136,8 +136,8 @@ test('introText: names the group, the projects and the commands', () => {
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
-    '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message'])
+    '--max-rounds', 'push only plans, with dash push', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
+    'push <project> <slug>', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
     assert.ok(t.includes(s), s);
   assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -188,7 +188,7 @@ test('eventLine: the four sprint events', () => {
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme' });
   for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
-    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
+    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch', 'never give the owner git add or commit commands'])
     assert.ok(t.includes(s), s);
 });
 
@@ -435,7 +435,11 @@ else process.stdout.write('{}');
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
 //   reply.txt      the text of each result (default `ok <n>`)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 const fs = require('fs'), path = require('path');
 const dir = path.join(process.env.FAKE_CLAUDE_DIR, path.basename(process.cwd()));
 fs.mkdirSync(dir, { recursive: true });
@@ -966,6 +970,31 @@ test('e2e: a slash command as the first message goes alone; the next message car
   await w.send('third');
   await until(() => w.users().length === 3, 'the third message');
   assert.equal(w.users()[2], 'third', 'the intro is sent once');
+  await w.idle();
+});
+
+test('e2e: a running conductor session whose rules changed gets the new rules once, before its next message', async () => {
+  const w = await world('cd-rules');
+  await w.send('first');
+  await w.idle();
+  assert.match(w.users()[0], /^You are the conductor of the project group cd-rules\./);
+  assert.ok(w.ask().introHash, 'the chat state keeps the hash of the rules it sent');
+  await w.send('second');
+  await until(() => w.users().length === 2, 'the second message');
+  assert.equal(w.users()[1], 'second', 'unchanged rules are not sent again');
+  await w.idle();
+  // a session that got older rules (the dashboard was updated since)
+  writeFileSync(path.join(groupDir(w.g, home), 'ask', 'conductor.json'), JSON.stringify({ ...w.ask(), introHash: 'old-rules' }));
+  await w.send('third');
+  await until(() => w.users().length === 3, 'the third message');
+  const third = w.users()[2];
+  assert.match(third, /^The dashboard changed your rules\. .*\nYou are the conductor of the project group cd-rules\./);
+  assert.ok(third.endsWith('\n\nthird'));
+  assert.equal(w.starts().length, 1, 'the same session goes on');
+  await w.idle();
+  await w.send('fourth');
+  await until(() => w.users().length === 4, 'the fourth message');
+  assert.equal(w.users()[3], 'fourth', 'the new rules are sent once');
   await w.idle();
 });
 
@@ -1518,6 +1547,18 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   assert.ok(!l.starts()[1].start.includes('--resume'), '--new starts a new session');
   assert.equal(l.users()[2], intro + '\n\nnext');
   await l.idle();
+  // the dashboard changed the lead rules since the session started: the next message carries them once
+  writeFileSync(l.file(), JSON.stringify({ ...l.state(), introHash: 'old-rules' }));
+  r = await dash('send', w.api, 'after update');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 4, 'the message after the rules changed');
+  assert.match(l.users()[3], /^The dashboard changed your rules\. /);
+  assert.ok(l.users()[3].endsWith(intro + '\n\nafter update'));
+  await l.idle();
+  r = await dash('send', w.api, 'again');
+  await until(() => l.users().length === 5, 'the next message');
+  assert.equal(l.users()[4], 'again', 'the new lead rules are sent once');
+  await l.idle();
   const st = l.state();
   assert.equal(st.root, true);
   assert.ok(st.own.includes('ses-1') && st.own.includes('ses-2'), JSON.stringify(st.own));
@@ -1751,6 +1792,10 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
     assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    // a typed \n (the conductor runs one-line commands) is a line break of the message
+    r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask.text, 'All plans done.\n**Web:**\n1. #12 merge first');
     assert.deepEqual(await call(p, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x'.repeat(8001) } }), { status: 400, body: { error: 'bad text' } });
     assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: '/model' } })).body.ok, true);
     assert.equal(existsSync(f), true, 'a slash command is no answer: the ask stays open');
@@ -2215,7 +2260,7 @@ test('e2e: dash board: no board, a bad board, no Status field, a missing gh scop
   const conf = path.join(groupDir(w.g), 'conductor.json');
   let r = await dash('board', w.g, 'Ready');
   assert.equal(r.code, 1);
-  assert.equal(r.stderr, 'dash: 409 no board for cd-b6: set it in the Conductor box or with dash board cd-b6 --set <owner>/<number>\n');
+  assert.equal(r.stderr, 'dash: 409 no board for cd-b6: set it in the conductor bar or with dash board cd-b6 --set <owner>/<number>\n');
   const before = existsSync(conf) ? readFileSync(conf, 'utf8') : null;
   for (const bad of [['--set', 'bad'], ['--set', 'a/b/1'], ['--set'], ['--set', 'example/1', 'x']]) {
     r = await dash('board', w.g, ...bad);
@@ -2245,7 +2290,7 @@ test('e2e: dash board: no board, a bad board, no Status field, a missing gh scop
   r = await dash('board', w.g, 'Ready');
   assert.equal(r.code, 0, 'a failed read is not cached: ' + r.stderr);
   assert.ok(r.stdout.startsWith('board example/1 · column Ready · 3 tickets\n'));
-  // an empty answer in the Conductor box (null) and --set none remove the board
+  // an empty answer in the conductor bar (null) and --set none remove the board
   assert.deepEqual((await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: null } })).body.conductor.board, null);
   await dash('board', w.g, '--set', 'example/1');
   assert.equal((await dash('board', w.g, '--set', 'none')).stdout, 'board: none\n');

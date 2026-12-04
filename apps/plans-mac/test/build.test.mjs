@@ -243,7 +243,7 @@ test('confirm() answers true only for OK, the first of the two buttons', () => {
   assert.match(body, /beginSheetModal\(for: window\) \{ r in completionHandler\(r == \.alertFirstButtonReturn\) \}/);
 });
 
-test('prompt() gives the field text only for OK, and null for Cancel (the Set board button of the Conductor box)', () => {
+test('prompt() gives the field text only for OK, and null for Cancel (the Set board button of the conductor bar)', () => {
   const body = SWIFT.slice(SWIFT.indexOf('runJavaScriptTextInputPanelWithPrompt'));
   assert.match(body, /a\.accessoryView = field\s*a\.addButton\(withTitle: "OK"\)\s*a\.addButton\(withTitle: "Cancel"\)/);
   assert.match(body, /completionHandler\(r == \.alertFirstButtonReturn \? field\.stringValue : nil\)/);

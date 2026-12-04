@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-conductor
+summary: |
+  When the conductor starts a plan that it cannot push (for example, because the base branch has other local commits), the plan now waits for your push instead of being refused. After you push, from any clone, the watcher starts the plan at its next check, and the conductor gets the "started" event. You no longer reply "pushed". The checklist shows such a plan as "waits for the push to origin/<base>".
+internal: |
+  server.mjs conductorLaunch(): a refused or missing push no longer gives 409. It writes the go record with the local blob and `push: true`, and answers `waitsForPush: true` and `why`. watchProject() step 5 fetches origin/<base> once per tick (the `once` cache) for such a record while origin does not have its blob. New `goBlobs()` and `goContentHold()`; goList() gives the held reason `waits for the push to origin/<base>`. dash launch prints the push wait.

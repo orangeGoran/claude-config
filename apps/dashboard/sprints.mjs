@@ -237,8 +237,11 @@ export function sprintView(name, sprint, rows, saved, now) {
   const own = (rows || []).filter((r) => r.sprint === name);
   const tickets = sprint.tickets.map((t) => {
     const match = own.filter((r) => (r.keys || []).some((k) => refMatches(t, k)));
-    const done = match.length > 0 && match.every((r) => r.step === 'done')
-      && (t.projects || []).every((p) => match.some((r) => r.project === p));
+    // a parent plan is never launched: like buildChain(), only its child plans count when the ticket has them
+    const work = match.filter((r) => !r.parent);
+    const counted = work.length ? work : match;
+    const done = counted.length > 0 && counted.every((r) => r.step === 'done')
+      && (t.projects || []).every((p) => counted.some((r) => r.project === p));
     return { ...t, done, plans: match.map(({ project, slug, title, step, pr, archived }) => ({ project, slug, title: title || '', step, pr, archived })) };
   });
   const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
