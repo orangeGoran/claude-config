@@ -5591,13 +5591,19 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     let a = loadChat(proj, slug);
     // a new conductor session gets the intro first, also before an owner message (D9); a second message
     // sent before claude reports the session id (a.current) must not get it again
+    const intro = conductorIntro(proj.group);
     if ((!a.current && !ch.introSent) || a.introOwed) {
       ch.introSent = true;
       // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
       // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
       const owed = q.startsWith('/');
-      if (!owed) q = conductorIntro(proj.group) + '\n\n' + q;
-      if (owed !== !!a.introOwed) { a = { ...a, introOwed: owed }; saveChat(proj, slug, a); }
+      if (!owed) q = intro + '\n\n' + q;
+      const h = owed ? a.introHash : introHash(intro);
+      if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; saveChat(proj, slug, a); }
+    } else if (a.current && !q.startsWith('/') && a.introHash !== introHash(intro)) {
+      // a session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      a = { ...a, introHash: introHash(intro) }; saveChat(proj, slug, a);
     }
     // an owner message ends a pause (D11)
     if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
@@ -5605,10 +5611,18 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     // is no answer, so the message stays open
     if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { CONDUCTOR_IO.remove(askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
   }
-  if (proj.isLead && !ch.introSent && !loadChat(proj, slug).current) {
-    // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
-    ch.introSent = true;
-    q = leadIntro(proj) + '\n\n' + q;
+  if (proj.isLead) {
+    const la = loadChat(proj, slug), intro = leadIntro(proj);
+    if (!ch.introSent && !la.current) {
+      // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
+      ch.introSent = true;
+      q = intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+    } else if (la.current && !q.startsWith('/') && la.introHash !== introHash(intro)) {
+      // a lead session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+    }
   }
   const content = [];
   // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
@@ -5953,6 +5967,10 @@ const ownsConductors = () => {
  * conversation line from claude for 3 seconds (D12).
  */
 const chatIdleNow = (ch) => !ch.busy && !ch.closing && !ch.waits.size && !ch.bg.size && Date.now() - (ch.lastLineAt || 0) >= 3000;
+/** Gives a short hash of an intro text: the chat state keeps it, so a changed intro reaches a running session once. */
+const introHash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
+/** The line before the intro that a running conductor or lead session gets when the dashboard changed its rules. */
+const INTRO_CHANGED = 'The dashboard changed your rules. These rules replace the rules you got before; follow them from now on:';
 /** Gives the intro of a new conductor session of `group` (D9). */
 const conductorIntro = (group) => introText({
   group, projects: allProjects().filter((p) => p.group === group).map((p) => p.name),
@@ -6033,7 +6051,9 @@ const conductorDeliverOnce = async (group) => {
   let text = SAVE_NOTES_TEXT;
   if (kind === 'batch') {
     const events = readLines(CONDUCTOR_IO, qf);
-    const r = batchText(events, { room: MESSAGE_MAX - (a.current && !a.introOwed ? 0 : conductorIntro(group).length + 2) });
+    const intro = conductorIntro(group);
+    const room = a.current && !a.introOwed && a.introHash === introHash(intro) ? 0 : INTRO_CHANGED.length + intro.length + 3;
+    const r = batchText(events, { room: MESSAGE_MAX - room });
     if (!r.sent) return;
     fence();
     moveLines(CONDUCTOR_IO, qf, sf, r.sent);

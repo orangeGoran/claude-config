@@ -949,6 +949,31 @@ test('e2e: a slash command as the first message goes alone; the next message car
   await w.idle();
 });
 
+test('e2e: a running conductor session whose rules changed gets the new rules once, before its next message', async () => {
+  const w = await world('cd-rules');
+  await w.send('first');
+  await w.idle();
+  assert.match(w.users()[0], /^You are the conductor of the project group cd-rules\./);
+  assert.ok(w.ask().introHash, 'the chat state keeps the hash of the rules it sent');
+  await w.send('second');
+  await until(() => w.users().length === 2, 'the second message');
+  assert.equal(w.users()[1], 'second', 'unchanged rules are not sent again');
+  await w.idle();
+  // a session that got older rules (the dashboard was updated since)
+  writeFileSync(path.join(groupDir(w.g, home), 'ask', 'conductor.json'), JSON.stringify({ ...w.ask(), introHash: 'old-rules' }));
+  await w.send('third');
+  await until(() => w.users().length === 3, 'the third message');
+  const third = w.users()[2];
+  assert.match(third, /^The dashboard changed your rules\. .*\nYou are the conductor of the project group cd-rules\./);
+  assert.ok(third.endsWith('\n\nthird'));
+  assert.equal(w.starts().length, 1, 'the same session goes on');
+  await w.idle();
+  await w.send('fourth');
+  await until(() => w.users().length === 4, 'the fourth message');
+  assert.equal(w.users()[3], 'fourth', 'the new rules are sent once');
+  await w.idle();
+});
+
 test('e2e: a throw in the chat start during a delivery counts as a failed delivery, and the batch stays queued', async () => {
   const h = newHome('home-nostart');
   const p = await freePort();
@@ -1497,6 +1522,18 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   assert.equal(l.starts().length, 2);
   assert.ok(!l.starts()[1].start.includes('--resume'), '--new starts a new session');
   assert.equal(l.users()[2], intro + '\n\nnext');
+  await l.idle();
+  // the dashboard changed the lead rules since the session started: the next message carries them once
+  writeFileSync(l.file(), JSON.stringify({ ...l.state(), introHash: 'old-rules' }));
+  r = await dash('send', w.api, 'after update');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 4, 'the message after the rules changed');
+  assert.match(l.users()[3], /^The dashboard changed your rules\. /);
+  assert.ok(l.users()[3].endsWith(intro + '\n\nafter update'));
+  await l.idle();
+  r = await dash('send', w.api, 'again');
+  await until(() => l.users().length === 5, 'the next message');
+  assert.equal(l.users()[4], 'again', 'the new lead rules are sent once');
   await l.idle();
   const st = l.state();
   assert.equal(st.root, true);
