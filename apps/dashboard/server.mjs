@@ -43,7 +43,7 @@ import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, sprintView, checkpointChanges,
-  slotOrder, sprintOverlaps,
+  slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX,
 } from './sprints.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
@@ -491,7 +491,12 @@ const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
  */
 const reportPhase = (content, status, mode) => {
   const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
-  let i = PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(status)) + 1;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
   const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
   if (said) i = Math.max(i, names.indexOf(said[1]));
   i = Math.min(i, names.length - 1);
@@ -1939,6 +1944,45 @@ const sprintsOnce = (group, cache) => {
 };
 /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
 const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+/** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
+const sprintNotesFile = (group) => path.join(LEDGER_DIR, group, 'sprint-notes.json');
+/** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
+const loadSprintNotes = (group) => {
+  const s = loadJson(sprintNotesFile(group), {});
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+};
+/**
+ * Sets the "Waits for" note of one ticket of a sprint (POST /api/sprint/note, dash sprint-note): the body is
+ * `{ group, name, ref, text }`; an empty `text` removes the note. The sprint must be proposed or active and list the
+ * ticket; the text is one line of at most SPRINT_NOTE_MAX characters. Gives `{ code, body }`.
+ * Example: `{ group: 'acme', name: 'lang-demo', ref: '#42', text: 'merge after #41' }` shows "merge after #41" in the row of #42.
+ */
+const sprintNote = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const key = sprintRefKey(b.ref);
+  if (!key) return no(400, 'bad ref');
+  const text = typeof b.text === 'string' ? b.text.trim() : null;
+  if (text == null || text.length > SPRINT_NOTE_MAX || /[\r\n]/.test(text)) return no(400, 'bad text: one line of at most ' + SPRINT_NOTE_MAX + ' characters');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed' && s.sprint.status !== 'active') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+  if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
+  const all = loadSprintNotes(group);
+  const mine = { ...(all[name] || {}) };
+  if (text) mine[key] = { text, at: new Date().toISOString() };
+  else delete mine[key];
+  const next = { ...all, [name]: mine };
+  if (!Object.keys(mine).length) delete next[name];
+  const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, f);
+  return { code: 200, body: { ok: true, cleared: !text } };
+};
 /** Gives the saved checkpoint state of `group` (an object; a missing or bad file gives {}). */
 const loadSprintState = (group) => {
   const s = loadJson(sprintStateFile(group), {});
@@ -1948,14 +1992,15 @@ const loadSprintState = (group) => {
 /**
  * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
  * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
- * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps()).
+ * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
+ * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
  * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
  * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
  */
 const sprintsState = (group, st, { all = false } = {}) => {
   const now = Date.now();
   const rows = planRows(groupProjects(group, st), now, STALE_RUN_MS);
-  const saved = loadSprintState(group);
+  const saved = loadSprintState(group), notes = loadSprintNotes(group);
   const files = loadSprints(group);
   const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
     .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
@@ -1967,7 +2012,7 @@ const sprintsState = (group, st, { all = false } = {}) => {
     const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
     return {
       ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
-      tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [] })),
+      tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
       others: s.sprint.status === 'active' ? [] : othersOf(s.name),
       // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
       endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
@@ -2638,7 +2683,8 @@ const refreshPrList = (proj) => {
     if (r.ok) for (const p of r.prs) {   // newest first: keep the first PR per branch
       if (allByBranch[p.headRefName]) continue;
       const pr = allByBranch[p.headRefName] = { number: p.number, state: p.state, isDraft: p.isDraft, title: p.title,
-        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null };
+        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null,
+        createdAt: p.createdAt || null };
       if (p.headRefName.startsWith('auto/')) byBranch[p.headRefName] = pr;
     }
     // flow: every listed PR, for the PR flow of Insights (the times only, no titles or branches)
@@ -3975,7 +4021,13 @@ const watchProject = async (proj, projects, cache) => {
     // no Waits for line any more: the plan waits no more (no event)
     if (!conds) {
       waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug];
-      if (go[p.slug] && !next.launched[p.slug] && !p.run) waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      if (go[p.slug] && !next.launched[p.slug] && !p.run) {
+        // a go plan that waits for the owner's push: one fetch of origin/<base> per tick, so a push from any clone counts
+        const base = pipelineBase(proj);
+        if (go[p.slug].push && (await goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
+          await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
+        waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      }
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
       else if (go[p.slug]) { fence(); dropGo(proj, p.slug); }
       continue;
@@ -4036,7 +4088,7 @@ const watchProject = async (proj, projects, cache) => {
         const rec = loadGo(proj)[p.slug];
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
-        if (proj.group && sprintHold(proj.group, nowText)) return true;
+        if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
       if (!existsSync(path.join(proj.plansDir, p.file))) return true;
@@ -5600,19 +5652,6 @@ const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, f
   chatIdle(ch);
   return ch;
 };
-/** The first line of a message that carries a changed intro to a running conductor or lead session (plan 3e D17). */
-const INTRO_REFRESH = 'The dashboard changed your rules and commands. They are now:';
-/** Gives the sha256 hex of the intro text `intro`: the `introHash` of the chat state. */
-const introHashOf = (intro) => createHash('sha256').update(intro).digest('hex');
-/**
- * Gives the refresh of a running session whose saved intro hash is `known`, for the intro text `intro` rendered now:
- * null when the hashes are the same, else `{ head, hash }`, where `head` is the refresh header, a blank line, the
- * intro and a blank line (the message follows it). A missing hash (a session from before plan 3e) differs too.
- */
-const introRefresh = (intro, known) => {
-  const hash = introHashOf(intro);
-  return hash === known ? null : { head: INTRO_REFRESH + '\n\n' + intro + '\n\n', hash };
-};
 // a message from the page; it starts the session when none is open. `opts` comes only from the server
 // (the conductor delivery): `fromConductor`, and `carry` with `gen` for the batch this message carries (D5, D7).
 const chatMessage = async (proj, slug, b, opts = {}) => {
@@ -5645,19 +5684,19 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     let a = loadChat(proj, slug);
     // a new conductor session gets the intro first, also before an owner message (D9); a second message
     // sent before claude reports the session id (a.current) must not get it again
+    const intro = conductorIntro(proj.group);
     if ((!a.current && !ch.introSent) || a.introOwed) {
       ch.introSent = true;
       // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
       // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
       const owed = q.startsWith('/');
-      const intro = owed ? '' : conductorIntro(proj.group);
       if (!owed) q = intro + '\n\n' + q;
-      // introHash: the intro that this session knows (plan 3e D17)
-      if (owed !== !!a.introOwed || !owed) { a = { ...a, introOwed: owed, ...(owed ? {} : { introHash: introHashOf(intro) }) }; saveChat(proj, slug, a); }
-    } else if (a.current && !q.startsWith('/')) {
-      // a running session gets the intro again when its text changed (plan 3e D17)
-      const r = introRefresh(conductorIntro(proj.group), a.introHash);
-      if (r) { q = r.head + q; a = { ...a, introHash: r.hash }; saveChat(proj, slug, a); }
+      const h = owed ? a.introHash : introHash(intro);
+      if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; saveChat(proj, slug, a); }
+    } else if (a.current && !q.startsWith('/') && a.introHash !== introHash(intro)) {
+      // a session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      a = { ...a, introHash: introHash(intro) }; saveChat(proj, slug, a);
     }
     // an owner message ends a pause (D11)
     if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
@@ -5666,17 +5705,16 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { CONDUCTOR_IO.remove(askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
   }
   if (proj.isLead) {
-    const a = loadChat(proj, slug);
-    if (!ch.introSent && !a.current) {
+    const la = loadChat(proj, slug), intro = leadIntro(proj);
+    if (!ch.introSent && !la.current) {
       // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
       ch.introSent = true;
-      const intro = leadIntro(proj);
       q = intro + '\n\n' + q;
-      saveChat(proj, slug, { ...a, introHash: introHashOf(intro) });
-    } else if (a.current && !q.startsWith('/')) {
-      // a running lead session gets the intro again when its text changed (plan 3e D17)
-      const r = introRefresh(leadIntro(proj), a.introHash);
-      if (r) { q = r.head + q; saveChat(proj, slug, { ...a, introHash: r.hash }); }
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+    } else if (la.current && !q.startsWith('/') && la.introHash !== introHash(intro)) {
+      // a lead session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
     }
   }
   const content = [];
@@ -6026,6 +6064,10 @@ const ownsConductors = () => {
  * conversation line from claude for 3 seconds (D12).
  */
 const chatIdleNow = (ch) => !ch.busy && !ch.closing && !ch.waits.size && !ch.bg.size && Date.now() - (ch.lastLineAt || 0) >= 3000;
+/** Gives a short hash of an intro text: the chat state keeps it, so a changed intro reaches a running session once. */
+const introHash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
+/** The line before the intro that a running conductor or lead session gets when the dashboard changed its rules. */
+const INTRO_CHANGED = 'The dashboard changed your rules. These rules replace the rules you got before; follow them from now on:';
 /** Gives the intro of a new conductor session of `group` (D9). */
 const conductorIntro = (group) => introText({
   group, projects: allProjects().filter((p) => p.group === group).map((p) => p.name),
@@ -6106,10 +6148,9 @@ const conductorDeliverOnce = async (group) => {
   let text = SAVE_NOTES_TEXT;
   if (kind === 'batch') {
     const events = readLines(CONDUCTOR_IO, qf);
-    // a running session whose intro changed gets the refresh in front of the batch (plan 3e D17)
     const intro = conductorIntro(group);
-    const refresh = a.current && !a.introOwed ? introRefresh(intro, a.introHash) : null;
-    const r = batchText(events, { room: MESSAGE_MAX - (a.current && !a.introOwed ? (refresh ? refresh.head.length : 0) : intro.length + 2) });
+    const room = a.current && !a.introOwed && a.introHash === introHash(intro) ? 0 : INTRO_CHANGED.length + intro.length + 3;
+    const r = batchText(events, { room: MESSAGE_MAX - room });
     if (!r.sent) return;
     fence();
     moveLines(CONDUCTOR_IO, qf, sf, r.sent);
@@ -6372,12 +6413,20 @@ const commonDirOf = (root) => {
  * Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`.
  * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
  */
-const goSame = async (proj, file, blob, { cached = false } = {}) => {
+const goSame = async (proj, file, blob, opts) => {
   if (!blob) return false;
+  const { origin, local } = await goBlobs(proj, file, opts);
+  return origin === blob && local === blob;
+};
+/**
+ * Gives the blob ids `{ origin, local }` of the plan file `file` of `proj` on origin/<base> and in the checkout.
+ * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
+ */
+const goBlobs = async (proj, file, { cached = false } = {}) => {
   const rel = path.relative(proj.root, file);
   if (!cached) {
     const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
-    return origin === blob && local === blob;
+    return { origin, local };
   }
   const base = pipelineBase(proj), common = commonDirOf(proj.root);
   const refFiles = common ? [path.join(common, 'refs', 'remotes', 'origin', base), path.join(common, 'packed-refs')] : [];
@@ -6385,15 +6434,26 @@ const goSame = async (proj, file, blob, { cached = false } = {}) => {
     goMemo('origin\0' + proj.root + '\0' + base + '\0' + rel, refFiles, () => goBlob(proj, rel)),
     goMemo('local\0' + proj.root + '\0' + rel, [file, path.join(proj.root, '.gitattributes')], () => localBlob(proj, rel)),
   ]);
-  return origin === blob && local === blob;
+  return { origin, local };
+};
+/**
+ * Gives why the content check holds the go record `rec` of the plan file `file`, or null when local and origin/<base>
+ * both have its blob. A record of a plan that was not on origin at the launch (`rec.push`), whose local file is still
+ * the launched one, waits for the owner's push; any other difference is a change after the launch.
+ */
+const goContentHold = async (proj, file, rec, opts) => {
+  const { origin, local } = await goBlobs(proj, file, opts);
+  if (rec.blob && origin === rec.blob && local === rec.blob) return null;
+  return rec.push && local === rec.blob ? 'waits for the push to origin/' + pipelineBase(proj) : 'changed after dash launch';
 };
 /**
  * Gives why the sprint rules of the conductor (D12) hold the plan text `text` of a project of `group`, or null when they
  * do not: a plan whose `Sprint:` line names a sprint that is not active (`the plan's sprint <name> is <why>`), or a plan
- * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits".
+ * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits", unless
+ * the plan of `project` works on a ticket of an active sprint (plansSprintTicket()).
  * `dash launch` refuses with it, and the watcher holds a go plan with it, so a sprint confirmed after the launch counts too.
  */
-const sprintHold = (group, text) => {
+const sprintHold = (group, text, project) => {
   const sp = parseSprintLine(text);
   const sprintsNow = loadSprints(group);
   if (sp) {
@@ -6406,6 +6466,9 @@ const sprintHold = (group, text) => {
   const block = sprintsNow.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && x.sprint.everythingElse === 'waits' && x.sprint.deadline > now)
     .sort((a, c) => a.sprint.priority - c.sprint.priority || (a.name < c.name ? -1 : 1))[0];
+  // a plan for a ticket of an active sprint is sprint work, also with no Sprint line (sprintView() counts it too)
+  if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+    && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
   return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
 };
 /**
@@ -6425,7 +6488,7 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : sprintHold(proj.group, text) || (!(await goSame(proj, file, r.blob, { cached: true })) ? 'changed after dash launch' : null);
+          : sprintHold(proj.group, text, proj.name) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;
@@ -6436,6 +6499,17 @@ const hasRoundLog = (proj, slug) => {
   let logs = [];
   try { logs = readdirSync(proj.validDir); } catch {}
   return logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length)));
+};
+
+/**
+ * Pushes the one plan `slug` of `proj` for dash launch, as dash push does (conductorPush). Gives `{ ok: true }` when
+ * origin has the plan after it, else `{ ok: false, output }` with the refusal (an error of a 4xx answer, or the
+ * `output` of a refused push).
+ */
+const pushPlan = async (proj, slug) => {
+  const r = await conductorPush({ project: proj.name, slugs: [slug] });
+  if (r.code !== 200) return { ok: false, output: r.body.error };
+  return r.body.ok ? { ok: true } : { ok: false, output: r.body.output };
 };
 
 /**
@@ -6455,7 +6529,7 @@ const conductorLaunch = async (b) => {
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
-  const sprintWhy = sprintHold(proj.group, text);
+  const sprintWhy = sprintHold(proj.group, text, proj.name);
   if (sprintWhy) return no(409, sprintWhy);
   const st = loadMeta(proj)[slug]?.status;
   if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
@@ -6467,15 +6541,23 @@ const conductorLaunch = async (b) => {
   const base = pipelineBase(proj);
   await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
   const rel = path.relative(proj.root, file);
-  const blob = await goBlob(proj, rel);
-  if (!blob) return no(409, 'push the plan to ' + base + ' first');
-  if ((await localBlob(proj, rel)) !== blob) return no(409, 'the local plan differs from origin/' + base + ': push it first');
+  const local = await localBlob(proj, rel);
+  if (!local) return no(404, 'plan not found');
+  let pushWhy = null;
+  if ((await goBlob(proj, rel)) !== local) {
+    // the plan is not on origin or differs from it: push it, as dash push does
+    const p = await pushPlan(proj, slug);
+    if (!p.ok) pushWhy = p.output;
+  }
+  // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
+  const waitsPush = (await goBlob(proj, rel)) !== local;
   const decisions = ownerDecisions(text);
   // the go files that the watcher will ignore: their plan started or is gone
   for (const s of Object.keys(loadGo(proj)))
     if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob, decisions });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions } };
+  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
+  return { code: 200, body: { ok: true, queued: true, slug, decisions,
+    ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
 };
 
 // ---------- dash push: the conductor pushes validated plan files (plan 3e: .plans/20261203-205827-conductor-go.md, D4–D8) ----------
@@ -7245,6 +7327,16 @@ const server = http.createServer(async (req, res) => {
         const r = projectChatArchive(proj, b.slug, b.archived);
         return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
+      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+      if (url.pathname === '/api/clipboard-image') {
+        const png = pngBytes(b.png);
+        if (!png) return json(res, 400, { error: 'bad png' });
+        const file = path.join(COPY_DIR, 'shipyard-share.png');
+        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+      }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
         const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
@@ -7257,6 +7349,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sprint/status') {
         const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/note') {
+        const r = sprintNote(b);
         return json(res, r.code, r.body);
       }
       if (url.pathname === '/api/sprint/open') {
@@ -7273,7 +7369,7 @@ const server = http.createServer(async (req, res) => {
         const r = await conductorLaunch(b);
         return json(res, r.code, r.body);
       }
-      // dash push: one commit of validated plan files, pushed to origin/<base> after the owner's go (plan 3e D4–D8)
+      // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
       if (url.pathname === '/api/conductor/push') { const r = await conductorPush(b); return json(res, r.code, r.body); }
       // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
       if (url.pathname === '/api/conductor/merge-parent') { const r = await conductorMergeParent(b); return json(res, r.code, r.body); }
@@ -7615,6 +7711,19 @@ const pageDownload = (pathname, v) => {
 const COPY_DIR = path.join(os.tmpdir(), 'qa-copy-file');
 const CLIPBOARD_FILE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
   pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(argv[0])]))) throw new Error('clipboard refused'); }`;
+// Copy image: the PNG file as an image on the clipboard, so a paste in a chat (Telegram) attaches a picture
+const CLIPBOARD_IMAGE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  pb.clearContents; if (!img || !pb.writeObjects($([img]))) throw new Error('clipboard refused'); }`;
+/**
+ * Gives the bytes of the PNG in the base64 text `b64` (POST /api/clipboard-image), or null when it is not a string,
+ * is larger than about 7 MB or does not start with the PNG signature.
+ */
+const pngBytes = (b64) => {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 1e7) return null;
+  const buf = Buffer.from(b64, 'base64');
+  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? buf : null;
+};
 // a saved page, or with ?v=<n> one of its older versions, downloaded as <name>-v<n>.html
 const sendSaved = (req, res, file, name) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');

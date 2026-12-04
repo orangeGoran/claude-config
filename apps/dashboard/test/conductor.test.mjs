@@ -138,10 +138,12 @@ test('introText: names the group, the projects and the commands', () => {
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
-    '--max-rounds', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message',
-    // plan 3e: the go, the new commands and the push rule
-    'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'go all', '[conductor]', '[you]',
+    '--max-rounds', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
+    'no AI attribution', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph',
+    'sprint-note acme <name> <ref>',
+    // plan 3e: the new commands, acting alone, the owner only for big decisions, the go, the push rule
+    'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'Act on your own',
+    'Write to the owner only for a merge', 'Decide a simple question with low consequences yourself', 'go all', '[conductor]', '[you]',
     'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event'])
     assert.ok(t.includes(s), s);
   for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
@@ -151,8 +153,9 @@ test('introText: names the group, the projects and the commands', () => {
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  // plan 3e D11: the go rules and four commands raise the bound from 5,000 to 7,000
-  assert.ok(big.length < 7000, String(big.length));
+  // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
+  // plan 3e (four commands, acting alone, the go) with main's sprint-note and Markdown rules raises it from 5,200 to 7,500
+  assert.ok(big.length < 7500, String(big.length));
 });
 
 test('introText: names the sprint commands and the sprint rules', () => {
@@ -225,7 +228,7 @@ test('contractsLine: the state, the short pin and tip, the recommended PRs (plan
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme' });
   for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
-    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
+    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch', 'never give the owner git add or commit commands'])
     assert.ok(t.includes(s), s);
 });
 
@@ -468,7 +471,11 @@ else process.stdout.write('{}');
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
 //   reply.txt      the text of each result (default `ok <n>`)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 const fs = require('fs'), path = require('path');
 const dir = path.join(process.env.FAKE_CLAUDE_DIR, path.basename(process.cwd()));
 fs.mkdirSync(dir, { recursive: true });
@@ -999,6 +1006,31 @@ test('e2e: a slash command as the first message goes alone; the next message car
   await w.send('third');
   await until(() => w.users().length === 3, 'the third message');
   assert.equal(w.users()[2], 'third', 'the intro is sent once');
+  await w.idle();
+});
+
+test('e2e: a running conductor session whose rules changed gets the new rules once, before its next message', async () => {
+  const w = await world('cd-rules');
+  await w.send('first');
+  await w.idle();
+  assert.match(w.users()[0], /^You are the conductor of the project group cd-rules\./);
+  assert.ok(w.ask().introHash, 'the chat state keeps the hash of the rules it sent');
+  await w.send('second');
+  await until(() => w.users().length === 2, 'the second message');
+  assert.equal(w.users()[1], 'second', 'unchanged rules are not sent again');
+  await w.idle();
+  // a session that got older rules (the dashboard was updated since)
+  writeFileSync(path.join(groupDir(w.g, home), 'ask', 'conductor.json'), JSON.stringify({ ...w.ask(), introHash: 'old-rules' }));
+  await w.send('third');
+  await until(() => w.users().length === 3, 'the third message');
+  const third = w.users()[2];
+  assert.match(third, /^The dashboard changed your rules\. .*\nYou are the conductor of the project group cd-rules\./);
+  assert.ok(third.endsWith('\n\nthird'));
+  assert.equal(w.starts().length, 1, 'the same session goes on');
+  await w.idle();
+  await w.send('fourth');
+  await until(() => w.users().length === 4, 'the fourth message');
+  assert.equal(w.users()[3], 'fourth', 'the new rules are sent once');
   await w.idle();
 });
 
@@ -1551,6 +1583,18 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   assert.ok(!l.starts()[1].start.includes('--resume'), '--new starts a new session');
   assert.equal(l.users()[2], intro + '\n\nnext');
   await l.idle();
+  // the dashboard changed the lead rules since the session started: the next message carries them once
+  writeFileSync(l.file(), JSON.stringify({ ...l.state(), introHash: 'old-rules' }));
+  r = await dash('send', w.api, 'after update');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 4, 'the message after the rules changed');
+  assert.match(l.users()[3], /^The dashboard changed your rules\. /);
+  assert.ok(l.users()[3].endsWith(intro + '\n\nafter update'));
+  await l.idle();
+  r = await dash('send', w.api, 'again');
+  await until(() => l.users().length === 5, 'the next message');
+  assert.equal(l.users()[4], 'again', 'the new lead rules are sent once');
+  await l.idle();
   const st = l.state();
   assert.equal(st.root, true);
   assert.ok(st.own.includes('ses-1') && st.own.includes('ses-2'), JSON.stringify(st.own));
@@ -1761,7 +1805,8 @@ test('e2e: the lead and conductor action routes: bad input, cross-site requests,
 
 // ---------- the go (conductor plan 3e): the intro refresh, dash merge-parent and the new dash commands ----------
 
-const REFRESH = 'The dashboard changed your rules and commands. They are now:\n\n';
+// the first line of a refresh, as server.mjs INTRO_CHANGED writes it
+const REFRESH = 'The dashboard changed your rules. These rules replace the rules you got before; follow them from now on:\n';
 // removes `introHash` from a chat state file, as in a session that started before plan 3e
 const dropHash = (f) => { const a = readJson(f); delete a.introHash; writeFileSync(f, JSON.stringify(a)); };
 
@@ -1769,7 +1814,7 @@ test('e2e: a running conductor session gets the intro again when it changed, onc
   const w = await world('cd-intro');
   await w.send('hello');
   await w.idle();
-  assert.match(String(w.ask().introHash), /^[0-9a-f]{64}$/, 'the new session saves the hash of its intro');
+  assert.match(String(w.ask().introHash), /^[0-9a-f]{12}$/, 'the new session saves the hash of its intro');
   dropHash(path.join(groupDir(w.g), 'ask', 'conductor.json'));
   await w.on(true);
   const acked = () => until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && !existsSync(w.sending()) && c; }, 'the ack');
@@ -1853,7 +1898,7 @@ test('e2e: a running lead session gets the lead intro again when it changed, als
   let r = await dash('send', w.api, 'one');
   assert.equal(r.stdout.trim(), 'sent', r.stderr);
   await l.idle();
-  assert.match(String(l.state().introHash), /^[0-9a-f]{64}$/);
+  assert.match(String(l.state().introHash), /^[0-9a-f]{12}$/);
   dropHash(l.file());
   r = await dash('send', w.api, 'two');
   assert.equal(r.stdout.trim(), 'sent', r.stderr);
@@ -2002,6 +2047,10 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
     assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    // a typed \n (the conductor runs one-line commands) is a line break of the message
+    r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await call(p, '/api/ledger?group=' + w.g)).body.conductor.ask.text, 'All plans done.\n**Web:**\n1. #12 merge first');
     assert.deepEqual(await call(p, '/api/conductor/ask', { method: 'POST', body: { group: w.g, text: 'x'.repeat(8001) } }), { status: 400, body: { error: 'bad text' } });
     assert.equal((await call(p, '/api/chat/send', { method: 'POST', body: { group: w.g, slug: 'conductor', text: '/model' } })).body.ok, true);
     assert.equal(existsSync(f), true, 'a slash command is no answer: the ask stays open');
@@ -2199,6 +2248,33 @@ test('e2e: sprints: a merged plan that moved to done/ still reaches the checkpoi
   renameSync(path.join(root, 'pr-7.md'), path.join(root, 'done', 'pr-7.md'));
   await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', cp + ' #41') === 1, 'the checkpoint of the archived plan', 3 * TICK + 20000);
   assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
+});
+
+test('e2e: sprints: a plan with no Sprint line counts for its ticket; dash sprint-note sets the Waits for note', async () => {
+  const w = await world('cd-spn', { plans: { 'pr-9': sprintPlan(null, 41) } });
+  writeSprint(w.g, 'demo', sprintFileText({ tickets: ['#41 Language @' + w.api, '#42 Other'] }));
+  let s = await ledgerSprint(port, w.g, 'demo');
+  assert.deepEqual(s.tickets[0].plans.map((x) => x.slug), ['pr-9'], 'the plan names #41 and is in its repo');
+  assert.equal(s.tickets[0].note, null);
+  let r = await dash('sprint-note', w.g, 'demo', '#41', 'merge', 'after', '#42');
+  assert.equal(r.stdout.trim(), 'noted', r.stderr);
+  s = await ledgerSprint(port, w.g, 'demo');
+  assert.equal(s.tickets[0].note.text, 'merge after #42');
+  assert.ok(Date.parse(s.tickets[0].note.at) > 0);
+  assert.equal(s.tickets[1].note, null);
+  assert.match((await dash('sprint', w.g, 'demo')).stdout, /#41 Language @\S+ — .* — waits for: merge after #42\n/);
+  r = await dash('sprint-note', w.g, 'demo', '#41', '--clear');
+  assert.equal(r.stdout.trim(), 'cleared', r.stderr);
+  assert.equal((await ledgerSprint(port, w.g, 'demo')).tickets[0].note, null);
+  // the refusals
+  const post = async (body) => (await call(port, '/api/sprint/note', { method: 'POST', body: { group: w.g, name: 'demo', ref: '#41', text: 'x', ...body } })).body.error;
+  assert.equal(await post({ ref: '#99' }), '#99 is not a ticket of sprint demo');
+  assert.equal(await post({ ref: 'x' }), 'bad ref');
+  assert.equal(await post({ name: 'nope' }), 'sprint not found');
+  assert.equal(await post({ text: 'a\nb' }), 'bad text: one line of at most 300 characters');
+  assert.equal(await post({ text: 'x'.repeat(301) }), 'bad text: one line of at most 300 characters');
+  r = await dash('sprint-note', w.g, 'demo', '#41');
+  assert.equal(r.code, 2, 'no text: the usage');
 });
 
 test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {

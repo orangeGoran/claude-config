@@ -69,6 +69,17 @@
   .scopebox #scopeClr { flex-shrink:0; padding:2px 7px; border-left:0; border-color:var(--accent);
                         border-top-left-radius:0; border-bottom-left-radius:0; }
   .scopebox #scopeClr[hidden] { display:none; }
+  /* the recent picks next to the picker: one click switches; a long name ends in … */
+  .scoperecent { display:flex; gap:4px; min-width:0; }
+  .scoperecent:empty { display:none; }
+  .scoperecent .scoperc { display:flex; min-width:0; opacity:.75; }
+  .scoperecent .scoperc:hover, .scoperecent .scoperc:focus-within { opacity:1; }
+  .scoperecent .scoperc-go { max-width:calc(120px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* the × shows on hover or keyboard focus; it removes the chip from the recent picks */
+  .scoperecent .scoperc-x { display:none; padding:2px 6px; border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-go, .scoperecent .scoperc:focus-within .scoperc-go { border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-x, .scoperecent .scoperc:focus-within .scoperc-x { display:block; }
+  .scoperecent .scoperc .ppill { font-size:calc(11px * var(--fs)); }
   /* the picker menu: a filter box, then client names, groups and projects in sidebar order */
   .scopemenu { min-width:calc(280px * var(--fs)); max-height:70vh; }
   .scopemenu:popover-open { overflow:hidden; }
@@ -733,7 +744,18 @@
   details.prsec > summary, details.prfold > summary { cursor:pointer; }
   details.prsec > summary { font-size:calc(17px * var(--fs)); font-weight:600; line-height:1.3; }
   details.prfold > summary { color:var(--dim); }
+  /* the "Why, with an example" fold of a Needs you question, inside its section */
+  details.mdfold { margin:2px 0 8px 22px; }
+  details.mdfold > summary { cursor:pointer; color:var(--link); }
+  details.mdfold[open] { border-left:2px solid var(--line); padding-left:10px; }
   details.prsec.prdec { margin-bottom:0; }
+  /* a label-led paragraph of a section (prLabelNotes): the label on its own line, the other customer-note locales folded */
+  .prbody p { line-height:1.55; }
+  .prnote { margin:14px 0; }
+  .prnote-k { font-size:calc(11px * var(--fs)); font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--dim); margin-bottom:3px; }
+  .prnote p { margin:0; }
+  details.prlangs { margin:10px 0; }
+  details.prlangs > summary { cursor:pointer; color:var(--dim); }
   .prchecks { margin:10px 0; padding:4px 10px; border-left:3px solid var(--dim); color:var(--dim); }
   .prchecks.ok { border-left-color:var(--ok); color:var(--ok); }
   .prchecks.warn { border-left-color:var(--warn); color:var(--warn); }
@@ -1139,7 +1161,7 @@
   .insgrid { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:12px; }
   .inspanel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
   .inspanel.w8 { grid-column:span 8; } .inspanel.w4 { grid-column:span 4; }
-  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; }
+  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; } .inspanel.w6 { grid-column:span 6; }
   .insph { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
   .insph h2 { font-size:calc(13px * var(--fs)); margin:0; flex:1; }
   .insnone { margin:6px 0; }
@@ -1168,23 +1190,23 @@
   .insflow { margin-top:4px; }
   .insrate { display:inline-block; width:48px; height:6px; border-radius:3px; background:var(--sel); overflow:hidden; margin-right:6px; vertical-align:middle; }
   .insrate i { display:block; height:100%; background:var(--merge); }
-  .insfunnel { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
   .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
   .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
   .insstep .k { font-size:calc(11px * var(--fs)); }
-  .insnote { font-size:calc(11.5px * var(--fs)); margin:8px 0 0; }
+  /* the Speed panel: the two tiles and the phase heading */
+  .insduo { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin-bottom:10px; }
+  .inssub { font-size:calc(12px * var(--fs)); color:var(--dim); font-weight:600; margin:4px 0 2px; }
   .instip { position:fixed; z-index:40; pointer-events:none; white-space:pre-line; background:var(--panel); color:var(--fg);
             border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:calc(12px * var(--fs));
             box-shadow:0 6px 20px rgba(0,0,0,.3); }
   .instip[hidden] { display:none; }
   @media (max-width:900px) {
-    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5 { grid-column:1 / -1; }
+    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5, .inspanel.w6 { grid-column:1 / -1; }
     .inskpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
   }
   @media (max-width:520px) {
     section#insights { padding:10px 10px 30px; }
     .inskpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .insfunnel { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   }
   .bbar input[type=search] { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px;
           padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }
@@ -1293,6 +1315,8 @@
   h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
+  /* a checklist with a sprint table takes the whole width, so the table fits on one line per ticket when the room allows */
+  .ckv:has(.ck-tt-wrap) { max-width:none; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
   .ck-key .dim { font-weight:400; }
   .ck-head h2 { margin:0 0 2px; }
@@ -1300,77 +1324,71 @@
   .ck-box { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
   .ck-box h3 { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:calc(14px * var(--fs)); }
   .ck-box h3 .mini { margin-left:auto; }
-  .ck-you { border-color:var(--warn); }
   .ck-ledger { white-space:normal; overflow-wrap:anywhere; }
   .ck-ledger :is(h1, h2, h3) { margin:10px 0 2px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .ck-ledger > :first-child, .ck-ledger .md > :first-child { margin-top:0; }
-  .ck-ticket { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
-  .ck-box h3 + .ck-ticket { border-top:0; padding-top:0; margin-top:0; }
   .ck-key { font-weight:600; margin-bottom:4px; overflow-wrap:anywhere; }
   .ck-key code { font-weight:400; }
   .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
-  .ck-you .ck-row { padding-left:0; }
-  .ck-you .chip.warn { display:none; }
-  /* a needs-triage pipeline ticket in "Needs you now": its warn chip shows */
-  .ck-you .ck-triage { border-left:3px solid var(--warn); padding-left:8px; overflow-wrap:anywhere; }
-  .ck-you .ck-triage .chip.warn { display:inline-block; }
   /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
   .ckv .bad, #grperr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
-  .ck-waits { color:var(--dim); font-size:calc(11.5px * var(--fs)); overflow-wrap:anywhere; }
   .ck-jump { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
   .ck-box h3 + .ck-jump { border-top:0; padding-top:0; margin-top:0; }
   .ck-jump label { display:block; margin:4px 0; }
   .ck-jump .mini { margin-top:6px; }
   .ck-push { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:calc(11.5px * var(--fs)); }
-  /* the conductor box: its chat shows beside the checklist; on a narrow screen the box says to use a wider one */
-  .ck-cond-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
-  .ck-cond-top h3 { margin:0; }
-  .ck-switch { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
-  .ck-switch input { position:absolute; opacity:0; width:1px; height:1px; }
-  .ck-switch i { position:relative; width:32px; height:18px; border-radius:99px; background:var(--line); flex:none; transition:background .15s; }
-  .ck-switch i::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--fg); transition:left .15s; }
-  .ck-switch input:checked + i { background:var(--ok); }
-  .ck-switch input:checked + i::after { left:16px; }
-  .ck-switch input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
-  .ck-set { margin:6px 0 0; }
-  .ck-set > summary { cursor:pointer; color:var(--dim); }
-  .ck-cond-narrow { display:none; margin:4px 0 0; }
-  @media (max-width: 600px) { .ck-cond-narrow { display:block; } }
-  /* the conductor's open owner message, the lead chat lines and the plans that dash launch started */
-  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:0 0 8px; }
-  .ck-ask > b { display:block; margin-bottom:2px; }
-  .ck-ask > .dim { display:block; margin-top:2px; }
-  .ck-rounds { display:flex; align-items:center; gap:8px; margin:4px 0; }
-  .ck-lead { display:flex; align-items:center; gap:6px; margin:2px 0; }
-  .ck-cond-top .ck-lead { display:inline-flex; margin:0; }
-  .ck-go { margin:6px 0 0; }
-  .ck-go ul { margin:4px 0 0; padding-left:18px; }
-  .ck-go details { margin:2px 0 0; }
-  @media (max-width: 600px) { .ck-wide { display:none; } }
-  /* the Sprints box: one block per sprint; long ticket lines and buttons wrap, so the drawer never scrolls sideways */
+  /* the cards of the checklist (sprint, Needs you now, conductor): a header row, filter pills, sections with a colored
+     title, bordered lists of rows, and a footer */
+  .ck-sdot { width:8px; height:8px; border-radius:50%; background:var(--dim); flex:none; display:inline-block; }
+  .ck-sdot.ok { background:var(--ok); } .ck-sdot.warn { background:var(--accent); } .ck-sdot.bad { background:var(--bad); }
+  .ck-sdot.run { background:var(--run); } .ck-sdot.dim { background:var(--dot); }
+  .ck-pills { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:10px 0 0; }
+  .ck-pills-l { display:flex; flex-wrap:wrap; gap:6px; }
+  .ck-pills-r { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-pill { border-radius:99px; padding:2px 10px; font-size:calc(12px * var(--fs)); }
+  .ck-pill.cur { border-color:var(--accent); color:var(--accent); }
+  .ck-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-sec { margin:12px 0 0; }
+  .ck-sec-h { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin:0 0 4px; }
+  .ck-sec-hint { color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-list > * + * { border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-list > .bad, .ck-list > .hint { padding:4px 6px; margin:0; }
+  /* the sprint card: header, goal, pills and progress line, Next card, sections, footer */
+  .ck-sprints { margin-bottom:14px; }
+  .ck-vh { margin:0 0 8px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .ck-sprint { overflow-wrap:anywhere; }
-  .ck-sprint-t { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
-  .ck-box h3 + .ck-sprint-t { border-top:0; padding-top:0; margin-top:0; }
-  .ck-sprint-t details { margin:4px 0; }
-  .ck-sprint-t details ul { margin:4px 0 0; padding-left:18px; }
-  .ck-sprint-btns { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px; }
-  .ck-sprint-ask { flex-wrap:wrap; }
-  .ck-sprint-top { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; }
-  .ck-sprint-n { font-size:calc(15px * var(--fs)); }
-  .ck-sprint-goal { color:var(--dim); margin:2px 0 10px; }
-  /* the Next line of a sprint: what happens next and who acts, with at most one main button */
-  .ck-next-step { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:0 0 12px; padding:8px 10px; border-radius:8px;
-                  border-left:3px solid var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
-  .ck-next-step > span:not(.ck-next-btns) { flex:1 1 220px; min-width:0; }
-  .ck-next-btns { display:flex; flex-wrap:wrap; gap:6px; }
-  /* the progress bar: done tickets green, tickets in progress blue */
-  .ck-bar { position:relative; height:8px; background:var(--panel); border:1px solid var(--line); border-radius:99px; overflow:hidden; }
+  .ck-sp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+  .ck-sp-name { display:inline-flex; align-items:center; gap:7px; font-weight:600; font-size:calc(15px * var(--fs)); }
+  .ck-sp-meta { color:var(--dim); font-size:calc(12.5px * var(--fs)); }
+  .ck-sp-meta.bad { color:var(--bad); }
+  .ck-sprint-goal { color:var(--dim); margin:4px 0 0; }
+  .ck-sp-foot { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px 12px; margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
+  .ck-sp-foot > details { flex:1 1 180px; min-width:0; }
+  .ck-sp-foot > details > summary { cursor:pointer; }
+  .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
+  .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
+  .ck-sp-held { margin:12px 0 0; }
+  .ck-sp-held > summary { cursor:pointer; color:var(--dim); }
+  .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }
+  /* the Next card: the ticket that comes next (or the whole sprint), who acts, what happens and at most one main button */
+  .ck-nx { border-left:3px solid var(--accent); border-radius:8px; padding:8px 10px; margin:12px 0 6px; background:color-mix(in srgb, var(--accent) 8%, transparent); }
+  .ck-sec .ck-nx { margin-top:0; }
+  .ck-nx-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-nx-tag { font-weight:700; }
+  .ck-nx-l { min-width:0; }
+  .ck-nx-who { margin-left:auto; font-size:calc(12px * var(--fs)); color:var(--dim); }
+  .ck-nx-who.warn { color:var(--warn); } .ck-nx-who.acc { color:var(--accent); } .ck-nx-who.bad { color:var(--bad); } .ck-nx-who.run { color:var(--run); }
+  .ck-nx-say { margin-top:2px; }
+  .ck-nx-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .ck-lead-btn { display:inline-flex; align-items:center; gap:6px; }
+  .ck-lead-btn .ppill { margin:0; }
+  /* the progress line under the pills: done tickets green, tickets in progress blue */
+  .ck-bar { position:relative; height:8px; background:var(--panel); border:1px solid var(--line); border-radius:99px; overflow:hidden; margin:8px 0 2px; }
   .ck-bar i { position:absolute; top:0; bottom:0; left:0; }
   .ck-bar .ck-bar-done { background:var(--ok); }
   .ck-bar .ck-bar-go { background:var(--run); opacity:.5; }
-  .ck-barline { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; font-size:calc(12px * var(--fs)); color:var(--dim); margin:4px 0 6px; }
   .ck-soon { color:var(--warn); }
   /* the time line: checkpoints and the deadline on one axis, with "now" */
   .ck-line { position:relative; height:96px; margin:18px 10px 4px; }
@@ -1390,39 +1408,156 @@
   .ck-dot.bad, .ck-mk-s.bad { color:var(--bad); border-color:var(--bad); }
   .ck-dot.warn, .ck-mk-s.warn { color:var(--warn); border-color:var(--warn); }
   .ck-mk-s { color:var(--dim); }
-  /* the tickets of a sprint: one status per ticket, its plans below */
-  .ck-tks { margin:6px 0; }
-  .ck-tk { display:grid; grid-template-columns:18px auto 1fr auto; align-items:center; gap:2px 8px; padding:5px 6px;
-           border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
-  .ck-tk:first-child { border-top:0; }
-  .ck-tk.ck-next { background:color-mix(in srgb, var(--run) 9%, transparent); border-radius:6px; }
-  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
-  .ck-tk-l { min-width:0; }
-  .ck-tk > .chip { justify-self:end; }
-  .ck-tk-sub { grid-column:3 / -1; display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(12px * var(--fs)); }
+  /* the sprint table: one row per ticket in the sprint's order (the .instable look) */
+  .ck-tt-wrap { overflow-x:auto; margin:10px 0 0; }
+  .ck-tt { border-collapse:collapse; width:100%; }
+  .ck-tt th { text-align:left; color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .ck-tt td { padding:6px; vertical-align:top; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt tr:last-child td { border-bottom:0; }
+  .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
+  .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tr-done td { color:var(--dim); }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); white-space:nowrap; }
+  .ck-tt-tools { display:flex; justify-content:flex-end; gap:6px; margin:10px 0 -4px; }
+  .ck-tk-ref { font-weight:600; white-space:nowrap; }
+  .ck-tk-l { min-width:12em; }
+  .ck-tk-repo { white-space:nowrap; }
+  .ck-tk-repo .ppill { margin:0 4px 0 0; }
+  .ck-tk-plan .ck-tk-p { display:flex; margin:0 0 2px; white-space:nowrap; }
+  .ck-tk-plan .ck-tk-p > a[data-sopen] { overflow:hidden; text-overflow:ellipsis; max-width:22em; }
+  .ck-tk-w { min-width:10em; font-size:calc(12.5px * var(--fs)); }
   .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  /* a sprint table that does not fit its room (fitSprintTable() sets .stack): each ticket is a small card, so every column shows without a side scroll */
+  .ck-tt-wrap.stack .ck-tt, .ck-tt-wrap.stack tbody { display:block; }
+  .ck-tt-wrap.stack thead { display:none; }
+  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:minmax(2em,auto) minmax(0,1fr) auto auto; column-gap:8px;
+              grid-template-areas:"n l ref st" ". repo repo repo" ". plan plan plan" ". w w w";
+              padding:6px 0; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt-wrap.stack tr:last-child { border-bottom:0; }
+  .ck-tt-wrap.stack td { display:block; border:0; padding:2px 6px; min-width:0; }
+  .ck-tt-wrap.stack td:empty { display:none; }
+  .ck-tt-wrap.stack .ck-tk-n { grid-area:n; }
+  .ck-tt-wrap.stack .ck-tk-l { grid-area:l; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-ref { grid-area:ref; }
+  .ck-tt-wrap.stack .ck-tk-st { grid-area:st; }
+  .ck-tt-wrap.stack .ck-tk-repo { grid-area:repo; }
+  .ck-tt-wrap.stack .ck-tk-plan { grid-area:plan; }
+  .ck-tt-wrap.stack .ck-tk-w { grid-area:w; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-w::before { content:'waits for: '; color:var(--dim); }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p { flex-wrap:wrap; }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p > a[data-sopen] { max-width:100%; }
+  .ck-tt-wrap.stack .ck-tr-next { background:color-mix(in srgb, var(--warn) 8%, transparent); box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tt-wrap.stack .ck-tr-next td { background:none; }
+  .ck-tt-wrap.stack .ck-tr-next td:first-child { box-shadow:none; }
   .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
+  .ck-other.ck-wait { border-left-color:var(--run); }
+  .ck-other-h { margin:10px 0 2px; }
+  .ck-other-h .dim { font-size:calc(12px * var(--fs)); }
+  /* the one-line info text of what Confirm does, in the Next card of a proposed sprint */
+  .ck-confirm { margin:8px 0 0; color:var(--dim); font-size:12px; }
+  .ck-confirm .ck-i { color:var(--run); }
   /* the ⋯ menu of a sprint: End is in it, away from the everyday buttons */
   .ck-sp { flex:1; }
   .ck-menu { position:relative; }
   .ck-menu > summary { list-style:none; cursor:pointer; display:inline-block; }
   .ck-menu > summary::-webkit-details-marker { display:none; }
-  .ck-menu-pop { position:absolute; right:0; bottom:calc(100% + 4px); z-index:5; padding:4px; background:var(--panel); border:1px solid var(--line);
+  .ck-menu-pop { position:absolute; right:0; top:calc(100% + 4px); z-index:5; padding:4px; background:var(--panel); border:1px solid var(--line);
                  border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
   .ck-menu-pop button { white-space:nowrap; }
   .ck-danger { color:var(--bad); }
   /* the status row on top of the checklist */
-  .ck-strip { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:10px; margin:0 0 14px; }
-  .ck-stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:0; }
-  .ck-stat-n { font-size:calc(20px * var(--fs)); font-weight:600; line-height:1.3; }
-  .ck-stat-l { color:var(--dim); font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  .ck-strip { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:10px; margin:0 0 10px; }
+  /* a status card only shows a fact: it is not a button */
+  .ck-stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:0; color:var(--fg); }
+  .ck-stat-n { display:block; font-size:calc(20px * var(--fs)); font-weight:600; line-height:1.3; }
+  .ck-stat-l { display:block; color:var(--dim); font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  /* the view tabs under the status row */
+  .ckv .ck-views { margin:0 0 14px; }
+  /* the Now view: nothing that needs you, and the one sprint line under Needs you now */
+  .ck-calm { color:var(--dim); }
+  .ck-nowsp { border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-bottom:14px; }
+  .ck-nowsp-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-nowsp-next { margin-top:4px; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; overflow-wrap:anywhere; }
+  .ck-nowsp-next .ck-nx-who { margin-left:auto; }
+  /* "Needs you now": title with a count, pills, Answer cards, then one bordered list per action */
+  .ck-you-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ck-you-h h3 { margin:0; }
+  .ck-cnt { font-size:calc(10px * var(--fs)); font-weight:400; color:var(--dim); border:1px solid var(--line); border-radius:99px; padding:1px 7px; }
+  .ck-you-scope { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-you .ck-pills { margin-top:8px; }
+  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:10px 0 0; overflow-wrap:anywhere; }
+  .ck-ask-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-ask-top .ppill { margin:0; }
+  .ck-ask-top .mini { margin-left:auto; }
+  .ck-badge { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line); }
+  .ck-badge.warn { color:var(--warn); border-color:var(--warn); }
+  .ck-ask-at { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-ask-sum { margin:6px 0 0; }
+  .ck-ask-sum .md p { margin:0 0 4px; }
+  .ck-ask-foot { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:10px; margin-top:6px; }
+  .ck-ask-more > summary { cursor:pointer; color:var(--link); font-size:calc(12.5px * var(--fs)); }
+  .ck-ask-more[open] > summary { margin-bottom:4px; }
+  .ck-ask-more .md p { margin:0 0 6px; }
+  .ck-yrow { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto; align-items:center; gap:8px; padding:3px 4px; border-radius:6px; }
+  .ck-yrow:hover { background:var(--hover); }
+  .ck-yrow .ppill { margin:0; }
+  .ck-yt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .ck-ytag .chip { white-space:nowrap; }
+  .ck-ybtns { display:flex; gap:6px; }
+  .ck-sprint-ask .ck-yt { white-space:normal; }
+  .ck-pr { text-decoration:none; white-space:nowrap; }
+  .ck-review { color:var(--ok); border-color:var(--ok); }
+  .ck-triage .ck-yt { white-space:normal; }
+  /* the conductor card: state and switch on top, lead chats and started plans in sections, settings and counts in the footer */
+  .ck-cond-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ck-cond-st, .ck-lead-st { color:var(--dim); font-size:calc(12px * var(--fs)); display:inline-flex; align-items:center; gap:6px; }
+  .ck-lead-st.bad { color:var(--bad); }
+  .ck-switch { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  .ck-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .ck-switch i { position:relative; width:32px; height:18px; border-radius:99px; background:var(--line); flex:none; transition:background .15s; }
+  .ck-switch i::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--fg); transition:left .15s; }
+  .ck-switch input:checked + i { background:var(--ok); }
+  .ck-switch input:checked + i::after { left:16px; }
+  .ck-switch input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-set { margin:0; }
+  .ck-set > summary { cursor:pointer; color:var(--fg); }
+  /* the conductor bar above the conductor chat */
+  .ckcond { padding:6px 10px; border-bottom:1px solid var(--line); background:var(--bg); flex-shrink:0; font-size:calc(12.5px * var(--fs)); max-height:45vh; overflow:auto; }
+  .ck-cond-name { display:inline-flex; align-items:center; gap:6px; }
+  .ck-cond-n { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-cond-more > summary { cursor:pointer; color:var(--dim); margin-top:2px; }
+  .ck-cond-more .ck-go { margin:4px 0; }
+  .ck-rounds { display:flex; align-items:center; gap:8px; margin:6px 0 0; }
+  .ck-lead .ck-yt { color:var(--fg); }
+  .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr) auto; }
+  .ck-gorow > details, .ck-go-none { padding:0 4px 4px; font-size:calc(12px * var(--fs)); }
+  .ck-go-none { color:var(--dim); }
+  .ck-gorow > details > summary { cursor:pointer; color:var(--link); }
+  .ck-gorow ul { margin:4px 0 0; padding-left:18px; }
+  @media (max-width: 600px) { .ck-wide { display:none; } }
+  /* a narrow card: the state of a started plan goes under its name */
+  @media (max-width: 600px) { .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr); } .ck-go .ck-yrow > :last-child { grid-column:1 / -1; justify-self:start; } }
+  .ck-go .chip { white-space:normal; }
+  /* the folded parts: goals and questions */
+  .ck-fold > summary { cursor:pointer; list-style:none; }
+  .ck-fold > summary::-webkit-details-marker { display:none; }
+  .ck-fold > summary h3 { margin:0; }
+  .ck-fold > summary h3::before { content:"▸"; color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .ck-fold[open] > summary h3::before { content:"▾"; }
+  .ck-fold[open] > summary { margin-bottom:8px; }
+  /* the chat tabs above a conductor or lead chat: which chat shows, and the state of each */
+  .ckchats { display:flex; flex-wrap:wrap; gap:2px; padding:6px 8px 0; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--bg); }
+  .cktab { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0;
+           background:transparent; color:var(--dim); font:inherit; font-size:calc(12px * var(--fs)); cursor:pointer; margin-bottom:-1px; }
+  .cktab:hover { color:var(--fg); }
+  .cktab.cur { background:var(--panel); border-color:var(--line); color:var(--fg); font-weight:600; }
+  .cktab .ppill { margin:0; }
+  .ckdot { width:8px; height:8px; border-radius:50%; background:var(--dot); flex:none; }
+  .ckdot.idle { background:var(--ok); } .ckdot.busy { background:var(--run); } .ckdot.asks { background:var(--bad); }
   .ck-stat.hot { border-color:var(--warn); } .ck-stat.hot .ck-stat-n { color:var(--warn); }
   .ck-stat.bad { border-color:var(--bad); } .ck-stat.bad .ck-stat-n { color:var(--bad); }
   .ck-stat.calm .ck-stat-n { color:var(--ok); }
-  /* the Tickets tabs and the folded sprint history */
-  .ck-tabs { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 8px; }
-  .ck-tabs .mini { border-radius:99px; }
-  .ck-tabs .mini.cur { border-color:var(--accent); color:var(--accent); }
+  /* the folded sprint history */
   .ck-hist > summary { cursor:pointer; }
   .ck-hrow { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:6px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
   .ck-hist > summary + .ck-hrow { margin-top:8px; }
