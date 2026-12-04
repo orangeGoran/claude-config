@@ -7136,6 +7136,16 @@ const server = http.createServer(async (req, res) => {
         const r = projectChatArchive(proj, b.slug, b.archived);
         return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
+      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+      if (url.pathname === '/api/clipboard-image') {
+        const png = pngBytes(b.png);
+        if (!png) return json(res, 400, { error: 'bad png' });
+        const file = path.join(COPY_DIR, 'shipyard-share.png');
+        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+      }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
         const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
@@ -7511,6 +7521,19 @@ const pageDownload = (pathname, v) => {
 const COPY_DIR = path.join(os.tmpdir(), 'qa-copy-file');
 const CLIPBOARD_FILE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
   pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(argv[0])]))) throw new Error('clipboard refused'); }`;
+// Copy image: the PNG file as an image on the clipboard, so a paste in a chat (Telegram) attaches a picture
+const CLIPBOARD_IMAGE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  pb.clearContents; if (!img || !pb.writeObjects($([img]))) throw new Error('clipboard refused'); }`;
+/**
+ * Gives the bytes of the PNG in the base64 text `b64` (POST /api/clipboard-image), or null when it is not a string,
+ * is larger than about 7 MB or does not start with the PNG signature.
+ */
+const pngBytes = (b64) => {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 1e7) return null;
+  const buf = Buffer.from(b64, 'base64');
+  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? buf : null;
+};
 // a saved page, or with ?v=<n> one of its older versions, downloaded as <name>-v<n>.html
 const sendSaved = (req, res, file, name) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');

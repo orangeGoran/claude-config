@@ -1417,7 +1417,8 @@
   .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
   .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
   .ck-tr-done td { color:var(--dim); }
-  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); white-space:nowrap; }
+  .ck-tt-tools { display:flex; justify-content:flex-end; gap:6px; margin:10px 0 -4px; }
   .ck-tk-ref { font-weight:600; white-space:nowrap; }
   .ck-tk-l { min-width:12em; }
   .ck-tk-repo { white-space:nowrap; }
@@ -1429,7 +1430,7 @@
   /* a sprint table that does not fit its room (fitSprintTable() sets .stack): each ticket is a small card, so every column shows without a side scroll */
   .ck-tt-wrap.stack .ck-tt, .ck-tt-wrap.stack tbody { display:block; }
   .ck-tt-wrap.stack thead { display:none; }
-  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:2em minmax(0,1fr) auto auto; column-gap:8px;
+  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:minmax(2em,auto) minmax(0,1fr) auto auto; column-gap:8px;
               grid-template-areas:"n l ref st" ". repo repo repo" ". plan plan plan" ". w w w";
               padding:6px 0; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .ck-tt-wrap.stack tr:last-child { border-bottom:0; }

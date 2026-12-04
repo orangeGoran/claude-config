@@ -3285,6 +3285,9 @@ test('a project chat whose send fails leaves no chat file', async () => {
 test('a project chat: Archive waits for the agent (a turn or a background task), and every archived chat is listed', async () => {
   // bad requests
   assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'demo-plan', archived: true }), { error: 'bad request' });
+  // Copy image of a sprint table: a body that is not a PNG never reaches the clipboard
+  for (const png of [undefined, 42, '', Buffer.from('not a png at all').toString('base64')])
+    assert.deepEqual(await post('/api/clipboard-image', { png }), { error: 'bad png' });
   assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'chat-20990101-000000', archived: 'yes' }), { error: 'bad request' });
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/project-chat/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project: 'demo', slug: 'chat-20990101-000000', archived: true }) })).status, 404);
@@ -6171,6 +6174,23 @@ const sprintPage = () => {
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
 
+test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has sprintShareText');
+  const share = new Function(m[0] + '\nreturn sprintShareText;')();
+  const d = { title: 'Sprint lang-demo', sub: '1/2 done · 3 h left', head: ['#', 'Item', 'Ticket', 'Repo', 'Plan', 'State', 'Waits for'], rows: [
+    { cells: ['1', 'Picker', '#41', '@acme-web', 'picker', '✓ done', ''], bucket: 'done', next: false },
+    { cells: ['10', 'Login', '#42', '@acme-api', 'no plan: @acme-api', 'needs plan', 'a plan from the acme-api lead'], bucket: 'plan', next: true }] };
+  assert.equal(share(d), ['Sprint lang-demo — 1/2 done · 3 h left', '1. #41 Picker @acme-web — ✓ done', '   Plan: picker',
+    '👉 10. #42 Login @acme-api — needs plan', '   Plan: no plan: @acme-api', '   Waits for: a plan from the acme-api lead'].join('\n'));
+  assert.equal(share({ ...d, sub: '', rows: [] }), 'Sprint lang-demo');
+  // the buttons sit above the table of an active sprint
+  const h = sprintPage().sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 15, 0));
+  assert.ok(h.includes('<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img"') && h.includes('data-sprint-copy="text"'));
+  assert.ok(h.indexOf('data-sprint-copy') < h.indexOf('<table class="ck-tt">'));
+});
+
 test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
@@ -6304,7 +6324,7 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   const fresh = (over = {}) => sprintItem({ checkpoints: sprintItem().checkpoints.map((c) => ({ ...c, missed: false, missedAt: null })), ...over });
   const tk = (over) => ({ ref: '#41', label: 'L', projects: [], done: false, alsoIn: [], plans: [], ...over });
   const next = (s, cond = on) => t.sprintNextHtml(s, now, cond);
-  const mains = (h) => (h.match(/class="mini primary"/g) || []).length;
+  const mains = (h) => (h.match(/class="mini primary[ "]/g) || []).length;
   // proposed: confirm (the Confirm button is in the card), or fix the errors first
   assert.ok(next(fresh({ status: 'proposed' })).includes('Check the 4 tickets and the deadline (2026-12-01 18:00), then click Confirm.'));
   // a proposed sprint whose deadline or checkpoint time has passed: the server would refuse Confirm, so the line says ✎ Edit first
@@ -6333,11 +6353,13 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   // the first open ticket has no plan for a project: the card says what the leads and the conductor do now
   const needT = { tickets: [tk({ done: true }), tk({ ref: '#42', projects: ['acme-api', 'acme-web'], plans: [{ project: 'acme-api', slug: 'a2', step: 'running' }] })] };
   const lead = (st) => ({ on: true, live: true, busy: false, leads: [{ project: 'acme-web', live: st !== 'closed', busy: st === 'working', asks: st === 'asks' }] });
-  // nobody works on it: you act; the Open button of the lead is the main button
+  // nobody works on it: you act; Ask the conductor is the main button and carries the plan request, the lead button stays
   const need = next(fresh(needT), lead('idle'));
   assert.ok(need.includes('<span class="ck-tk-ref">#42</span>') && need.includes('<span class="ck-nx-who warn">you</span>') &&
-    need.includes('Nobody asked the acme-web lead for a plan yet, and the conductor is idle. Tell the conductor to plan #42, or open the lead and run /skill-1-plan for #42.'));
-  assert.ok(need.includes('<button class="mini primary ck-wide ck-lead-btn" data-lead="acme-web"><span class="ppill">acme-web</span>Open acme-web lead</button>') && !need.includes('data-lead="acme-api"'));
+    need.includes('Nobody asked the acme-web lead for a plan yet, and the conductor is idle. Click Ask the conductor: it sends the plan request to the lead and takes it from there.'));
+  const askMsg = 'Sprint ticket #42 (L) has no plan yet for acme-web. Ask the acme-web lead for the plan now and take it from there.';
+  assert.ok(need.includes('<button class="mini primary ck-wide" data-ck-cond-plan="' + askMsg + '" title="' + askMsg + '">Ask the conductor to plan #42</button>'));
+  assert.ok(need.includes('<button class="mini ck-wide ck-lead-btn" data-lead="acme-web"><span class="ppill">acme-web</span>Open acme-web lead</button>') && !need.includes('data-lead="acme-api"') && mains(need) === 1);
   assert.ok(next(fresh(needT), { ...lead('closed'), live: false }).includes('and the conductor chat is closed.'));
   // the lead writes the plan: nothing to do
   const w = next(fresh(needT), lead('working'));
