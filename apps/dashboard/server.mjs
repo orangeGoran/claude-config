@@ -2604,7 +2604,8 @@ const refreshPrList = (proj) => {
     if (r.ok) for (const p of r.prs) {   // newest first: keep the first PR per branch
       if (allByBranch[p.headRefName]) continue;
       const pr = allByBranch[p.headRefName] = { number: p.number, state: p.state, isDraft: p.isDraft, title: p.title,
-        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null };
+        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null,
+        createdAt: p.createdAt || null };
       if (p.headRefName.startsWith('auto/')) byBranch[p.headRefName] = pr;
     }
     // flow: every listed PR, for the PR flow of Insights (the times only, no titles or branches)
