@@ -497,7 +497,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
   const page = await (await get('/')).text();
   const s = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
-    'return { scopeHas, scopeFor, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch };')();
+    'return { scopeHas, scopeFor, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch, scopeRecentAdd, scopeRecentShown };')();
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co' }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
 
@@ -543,6 +543,16 @@ test('project scope: the pick holds projects and groups, follows the URL and swi
   assert.equal(s.scopeOpenSwitch('acme-web', 'acme-web/p1', 'demo/p2', 'demo', projects), 'demo');
   assert.equal(s.scopeOpenSwitch('group:acme-product', null, 'acme-api/p3', 'acme-api', projects), null);
   assert.equal(s.scopeOpenSwitch('', null, 'demo/p2', 'demo', projects), null);
+
+  // recent picks: newest first, no doubles, no "all projects", at most 4
+  let r = [];
+  for (const v of ['demo', 'group:acme-product', '', 'demo', 'acme-web', 'acme-api', 'group:acme-product']) r = s.scopeRecentAdd(r, v);
+  assert.deepEqual(r, ['group:acme-product', 'acme-api', 'acme-web', 'demo']);
+  // the chips: not the current pick, not a gone project or group, at most 2; the first is the Ctrl+` target
+  assert.deepEqual(s.scopeRecentShown(['group:acme-product', 'gone', 'demo', 'acme-web'], 'group:acme-product', projects), ['demo', 'acme-web']);
+  assert.deepEqual(s.scopeRecentShown(['demo', 'group:acme-product'], 'group:acme-product', projects, 1), ['demo'], 'swap back to the previous pick');
+  assert.deepEqual(s.scopeRecentShown(['demo'], '', projects), ['demo'], 'from all projects, the last pick');
+  assert.deepEqual(s.scopeRecentShown([], 'demo', projects), []);
 });
 
 test('mute: the picker bell, the alert guard and the server callers', async () => {
@@ -5330,6 +5340,31 @@ test('the page: a link in Markdown cannot leave its href (a PR title that the co
   assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
 });
 
+test('the page: a bare #123 in the conductor chat links to the repo named before it, and a lead chat to its project', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
+  const WEB = 'https://github.com/example/acme-web/issues/', API = 'https://github.com/example/acme-api/issues/';
+  const t = new Function('state', 'plans', 'wts', [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
+    "const projLook = (n) => ({ short: n.replace('acme-', '') });", inlineFn, pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
+    'return { inline, chatIssues, set: (v) => { CUR_ISSUES = v; } };'].join('\n'))(
+    [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
+    [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], []);
+  const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
+  t.set(t.chatIssues({ group: 'acme' }));
+  assert.equal(t.inline('Web #1035 (item 3) and #1027 (item 9).'), 'Web ' + link(WEB, 1035) + ' (item 3) and ' + link(WEB, 1027) + ' (item 9).');
+  assert.equal(t.inline('Api #336 (item 2) and #338.'), 'Api ' + link(API, 336) + ' (item 2) and ' + link(API, 338) + '.');
+  assert.equal(t.inline('acme-web #5, then api #6'), 'acme-web ' + link(WEB, 5) + ', then api ' + link(API, 6), 'the last name before the number wins');
+  assert.equal(t.inline('see #77'), 'see <a href="https://github.com/example/acme-api/pull/77" target="_blank">#77</a>', 'no name: the one local PR with that number');
+  assert.equal(t.inline('see #12'), 'see #12', 'no name and no local PR: no guessed link');
+  assert.equal(t.inline('webhook #12'), 'webhook #12', 'a name inside another word does not count');
+  assert.equal(t.chatIssues({ group: 'one' })(4, 'x'), 'https://github.com/example/solo/issues/4', 'a group with one repo needs no name');
+  assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' }), API, 'a lead chat uses its project');
+  assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
+  assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
+  assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
+});
+
 // the PR body functions of the page, cut out and run with a fake localStorage
 const prPage = (store = {}) => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
@@ -5950,7 +5985,7 @@ const ckSprintParts = (pick) => [
   pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
-  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintTicketHtml\(t, n\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
@@ -5988,7 +6023,7 @@ const sprintPage = () => {
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
 
-test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, sections, Next card, footer, escaped', () => {
+test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
   const h = t.sprintBoxHtml([sprintItem()], now);
@@ -6014,29 +6049,43 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!h.includes('✗ deadline'), 'a checkpoint ahead is never shown as failed');
   const soon = t.sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 16, 30));
   assert.ok(soon.includes('<span class="ck-dot warn" aria-hidden="true">!</span><span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s warn">in 1 h 30 min</span>'));
-  // the sections in their order: needs you, needs plan, done; the Next card (#42 needs you) is on top of its section
-  const at = (x) => h.indexOf(x);
-  assert.ok(at('<div class="ck-sec ck-sec-you">') < at('<div class="ck-sec ck-sec-plan">') && at('<div class="ck-sec ck-sec-plan">') < at('<div class="ck-sec ck-sec-done">'));
-  assert.ok(h.includes('<b>Needs you (1)</b><span class="ck-sec-hint">open the plan to unblock it</span></div><div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
+  // the Next card (#42 needs you) comes before the table, and its row is marked
+  assert.ok(h.includes('<div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
     '<span class="ck-tk-ref">#42</span><b class="ck-nx-l">Language picker</b><span class="ck-nx-who warn">you</span></div><div class="ck-nx-say">Plan “a42” needs you.</div>'));
-  assert.equal(h.split('<span class="ck-tk-ref">#42</span>').length, 2, 'the Next ticket is not listed again in its section');
-  // one row per ticket: number, ref, label, the repos on the right
-  assert.ok(h.includes('<span class="ck-tk-n">1</span><span class="ck-tk-ref">#41</span><span class="ck-tk-l">Language support</span><span class="ck-tk-r"><span class="chip ok">✓ done</span></span>'));
-  assert.ok(h.includes('<span class="ck-tk-n">3</span><span class="ck-tk-ref">#50</span><span class="ck-tk-l">MUST bug</span><span class="ck-tk-r" title="No plan yet for these repos"><span class="dim">no plan yet</span></span>'));
-  assert.ok(h.includes('data-sopen="acme-api/a42">a42</a>') || h.includes('“a42”'), 'a plan with no title shows its slug');
-  const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', title: 'Picker <b>UI</b>', step: 'running' }] }] })], now);
-  assert.ok(titled.includes('<div class="ck-sec ck-sec-going">'), 'a running plan: in progress');
-  assert.ok(titled.includes('data-sopen="acme-api/a42">Picker &lt;b&gt;UI&lt;/b&gt;</a> <span class="chip warn">running</span>'), 'in progress names the step');
-  // #41 of two repos with only the api plan: needs a plan, and the right side names the repo with no plan
+  assert.ok(h.indexOf('class="ck-nx ck-nx-t"') < h.indexOf('<table class="ck-tt">'));
+  assert.ok(h.includes('<thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead>'));
+  // one row per ticket in the sprint's order, not grouped by state
+  const at = (x) => h.indexOf(x);
+  assert.ok(at('<td class="ck-tk-ref">#41</td>') < at('<td class="ck-tk-ref">#42</td>') && at('<td class="ck-tk-ref">#42</td>') < at('<td class="ck-tk-ref">#50</td>'));
+  assert.ok(h.includes('<tr class="ck-tr ck-tr-you ck-tr-next"><td class="ck-tk-n">2</td>'), 'the Next ticket row is marked');
+  // #41 is done: its plans are done, so the Plan cell gives their count, State ✓ done, no Waits for
+  assert.ok(h.includes('<tr class="ck-tr ck-tr-done"><td class="ck-tk-n">1</td><td class="ck-tk-l">Language support</td><td class="ck-tk-ref">#41</td>' +
+    '<td class="ck-tk-repo"><span class="ppill">acme-api</span><span class="ppill">acme-web</span></td><td class="ck-tk-plan"><span class="dim">1 done plan</span></td>' +
+    '<td><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
+  // #50 has no plan: needs plan, and Waits for says who writes it
+  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td><span class="chip warn">needs plan</span></td>' +
+    '<td class="ck-tk-w"><span class="dim">a plan from its lead</span></td>'), 'a ticket with no @project names no repo');
+  assert.ok(h.includes('data-sopen="acme-api/a42" title="a42">a42</a>'), 'a plan with no title shows its slug');
+  const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: '20261204-115508-picker-ui-42', title: 'Picker <b>UI</b>', step: 'running', pr: { number: 7, url: 'https://example.test/pull/7' } }] }] })], now);
+  assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
+    'the plan shows its short name (no time stamp), the title as tooltip, and links its PR');
+  assert.ok(titled.includes('<td><span class="chip warn">running</span></td>'), 'in progress names the step');
+  // #41 of two repos with only the api plan done: needs a plan, and the Plan cell names the repo with no plan
   const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
-  assert.ok(half.includes('<span class="ck-tk-r" title="No plan yet for these repos"><span class="ppill">acme-web</span></span>'));
-  assert.ok(half.includes('data-sopen="acme-api/a41">a41</a> <span class="chip ok">done</span>'), 'a plan whose step is not the section shows its step');
-  // a filter shows one section; a filter whose section is empty shows all
+  assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
+  assert.ok(half.includes('<td class="ck-tk-w"><span class="dim">a plan from the acme-web lead</span></td>'));
+  // plans all done, ticket not done: waits for merge; done plans with PRs show the merged PR links
+  const merged = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', step: 'done', pr: { number: 9, url: 'https://example.test/pull/9' } }] }] })], now);
+  assert.ok(merged.includes('<span class="dim">merged:</span> <a href="https://example.test/pull/9" target="_blank" rel="noopener">#9</a>') && merged.includes('<span class="chip warn">waits for merge</span>'));
+  // the conductor's note fills Waits for, with its time; escaped
+  const noted = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], note: { text: 'merge after <b>#41</b>', at: new Date(2026, 11, 1, 13, 5).toISOString() } }] })], now);
+  assert.ok(noted.includes('<td class="ck-tk-w">merge after &lt;b&gt;#41&lt;/b&gt; <span class="dim">· 13:05</span></td>'));
+  // a filter shows the rows of one state; a filter whose state has no ticket shows all
   t.ckSprintTab.set('lang-demo', 'plan');
   const f = t.sprintBoxHtml([sprintItem()], now);
-  assert.ok(f.includes('<div class="ck-sec ck-sec-plan">') && !f.includes('ck-sec-you') && !f.includes('ck-sec-done') && f.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="plan"'));
+  assert.ok(f.includes('<td class="ck-tk-ref">#50</td>') && !f.includes('<td class="ck-tk-ref">#42</td>') && !f.includes('<td class="ck-tk-ref">#41</td>') && f.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="plan"'));
   t.ckSprintTab.set('lang-demo', 'failed');
-  assert.ok(t.sprintBoxHtml([sprintItem()], now).includes('ck-sec-you'), 'an empty section filter shows all');
+  assert.ok(t.sprintBoxHtml([sprintItem()], now).includes('<td class="ck-tk-ref">#42</td>'), 'an empty state filter shows all');
   t.ckSprintTab.clear();
   // the footer: holds and cut rule, the deadline and "everything else"
   assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));

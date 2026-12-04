@@ -69,6 +69,17 @@
   .scopebox #scopeClr { flex-shrink:0; padding:2px 7px; border-left:0; border-color:var(--accent);
                         border-top-left-radius:0; border-bottom-left-radius:0; }
   .scopebox #scopeClr[hidden] { display:none; }
+  /* the recent picks next to the picker: one click switches; a long name ends in … */
+  .scoperecent { display:flex; gap:4px; min-width:0; }
+  .scoperecent:empty { display:none; }
+  .scoperecent .scoperc { display:flex; min-width:0; opacity:.75; }
+  .scoperecent .scoperc:hover, .scoperecent .scoperc:focus-within { opacity:1; }
+  .scoperecent .scoperc-go { max-width:calc(120px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* the × shows on hover or keyboard focus; it removes the chip from the recent picks */
+  .scoperecent .scoperc-x { display:none; padding:2px 6px; border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-go, .scoperecent .scoperc:focus-within .scoperc-go { border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-x, .scoperecent .scoperc:focus-within .scoperc-x { display:block; }
+  .scoperecent .scoperc .ppill { font-size:calc(11px * var(--fs)); }
   /* the picker menu: a filter box, then client names, groups and projects in sidebar order */
   .scopemenu { min-width:calc(280px * var(--fs)); max-height:70vh; }
   .scopemenu:popover-open { overflow:hidden; }
@@ -1391,14 +1402,23 @@
   .ck-dot.bad, .ck-mk-s.bad { color:var(--bad); border-color:var(--bad); }
   .ck-dot.warn, .ck-mk-s.warn { color:var(--warn); border-color:var(--warn); }
   .ck-mk-s { color:var(--dim); }
-  /* a ticket row: number, ref, label, repos on the right; its plans below */
-  .ck-tk { display:grid; grid-template-columns:18px auto minmax(0,1fr) auto; align-items:center; gap:2px 8px; padding:5px 6px; }
+  /* the sprint table: one row per ticket in the sprint's order (the .instable look) */
+  .ck-tt-wrap { overflow-x:auto; margin:10px 0 0; }
+  .ck-tt { border-collapse:collapse; width:100%; }
+  .ck-tt th { text-align:left; color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .ck-tt td { padding:6px; vertical-align:top; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt tr:last-child td { border-bottom:0; }
+  .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
+  .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tr-done td { color:var(--dim); }
   .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
-  .ck-tk-ref { font-weight:600; }
-  .ck-tk-l { min-width:0; }
-  .ck-tk-r { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; }
-  .ck-tk-r .ppill { margin:0; }
-  .ck-tk-sub { grid-column:3 / -1; display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(12px * var(--fs)); }
+  .ck-tk-ref { font-weight:600; white-space:nowrap; }
+  .ck-tk-l { min-width:12em; }
+  .ck-tk-repo { white-space:nowrap; }
+  .ck-tk-repo .ppill { margin:0 4px 0 0; }
+  .ck-tk-plan .ck-tk-p { display:flex; margin:0 0 2px; white-space:nowrap; }
+  .ck-tk-plan .ck-tk-p > a[data-sopen] { overflow:hidden; text-overflow:ellipsis; max-width:22em; }
+  .ck-tk-w { min-width:10em; font-size:calc(12.5px * var(--fs)); }
   .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
   .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
   .ck-other.ck-wait { border-left-color:var(--run); }

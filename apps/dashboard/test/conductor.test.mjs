@@ -137,7 +137,7 @@ test('introText: names the group, the projects and the commands', () => {
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
     '--max-rounds', 'push only plans, with dash push', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
-    'push <project> <slug>', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
+    'push <project> <slug>', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph', 'sprint-note acme <name> <ref>'])
     assert.ok(t.includes(s), s);
   assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -146,7 +146,8 @@ test('introText: names the group, the projects and the commands', () => {
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  assert.ok(big.length < 5000, String(big.length));
+  // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters
+  assert.ok(big.length < 5200, String(big.length));
 });
 
 test('introText: names the sprint commands and the sprint rules', () => {
@@ -1969,6 +1970,33 @@ test('e2e: sprints: a merged plan that moved to done/ still reaches the checkpoi
   renameSync(path.join(root, 'pr-7.md'), path.join(root, 'done', 'pr-7.md'));
   await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', cp + ' #41') === 1, 'the checkpoint of the archived plan', 3 * TICK + 20000);
   assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
+});
+
+test('e2e: sprints: a plan with no Sprint line counts for its ticket; dash sprint-note sets the Waits for note', async () => {
+  const w = await world('cd-spn', { plans: { 'pr-9': sprintPlan(null, 41) } });
+  writeSprint(w.g, 'demo', sprintFileText({ tickets: ['#41 Language @' + w.api, '#42 Other'] }));
+  let s = await ledgerSprint(port, w.g, 'demo');
+  assert.deepEqual(s.tickets[0].plans.map((x) => x.slug), ['pr-9'], 'the plan names #41 and is in its repo');
+  assert.equal(s.tickets[0].note, null);
+  let r = await dash('sprint-note', w.g, 'demo', '#41', 'merge', 'after', '#42');
+  assert.equal(r.stdout.trim(), 'noted', r.stderr);
+  s = await ledgerSprint(port, w.g, 'demo');
+  assert.equal(s.tickets[0].note.text, 'merge after #42');
+  assert.ok(Date.parse(s.tickets[0].note.at) > 0);
+  assert.equal(s.tickets[1].note, null);
+  assert.match((await dash('sprint', w.g, 'demo')).stdout, /#41 Language @\S+ — .* — waits for: merge after #42\n/);
+  r = await dash('sprint-note', w.g, 'demo', '#41', '--clear');
+  assert.equal(r.stdout.trim(), 'cleared', r.stderr);
+  assert.equal((await ledgerSprint(port, w.g, 'demo')).tickets[0].note, null);
+  // the refusals
+  const post = async (body) => (await call(port, '/api/sprint/note', { method: 'POST', body: { group: w.g, name: 'demo', ref: '#41', text: 'x', ...body } })).body.error;
+  assert.equal(await post({ ref: '#99' }), '#99 is not a ticket of sprint demo');
+  assert.equal(await post({ ref: 'x' }), 'bad ref');
+  assert.equal(await post({ name: 'nope' }), 'sprint not found');
+  assert.equal(await post({ text: 'a\nb' }), 'bad text: one line of at most 300 characters');
+  assert.equal(await post({ text: 'x'.repeat(301) }), 'bad text: one line of at most 300 characters');
+  r = await dash('sprint-note', w.g, 'demo', '#41');
+  assert.equal(r.code, 2, 'no text: the usage');
 });
 
 test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {

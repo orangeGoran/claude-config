@@ -26,6 +26,9 @@ test('parseTickets: reads the header line', () => {
   assert.deepEqual(parseTickets(head('- **Tickets**: none')), []);
   assert.deepEqual(parseTickets(head()), []);
   assert.deepEqual(parseTickets(''), []);
+  // a Markdown link counts as its text
+  assert.deepEqual(parseTickets(head('- **Tickets**: [#961](https://github.com/example/acme-web/issues/961) (D1 team), [example/acme-api#7](https://example.test/7)')),
+    [{ repo: null, number: 961 }, { repo: 'example/acme-api', number: 7 }]);
 });
 
 test('parseTickets: skips fragments, removes backticks', () => {

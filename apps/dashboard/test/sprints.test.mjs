@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus,
-  sprintView, checkpointChanges, slotOrder, sprintOverlaps,
+  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey,
 } from '../sprints.mjs';
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -173,6 +173,33 @@ test('sprintView: done tickets, the sprint filter, @project, ref matches and che
   const full = parseSprint(sprintText({ ...EXAMPLE, tickets: ['example/acme-web#41 x'], checkpoints: [] }));
   assert.equal(sprintView('lang-demo', full, [row('acme-web', 'p', ['example/acme-web#41'], 'done', 'lang-demo')], null, 0).tickets[0].done, true);
   assert.equal(sprintView('lang-demo', full, [row('acme-api', 'p', ['example/acme-api#41'], 'done', 'lang-demo')], null, 0).tickets[0].done, false);
+});
+
+test('sprintView: a plan with no Sprint line counts for a ticket of its repo; a plan of another sprint never does', () => {
+  const s = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#41 x @acme-web', '#42 y'], checkpoints: [] }));
+  const v = sprintView('lang-demo', s, [
+    row('acme-web', 'w41', ['example/acme-web#41'], 'running', null),
+    row('acme-api', 'a41', ['example/acme-api#41'], 'running', null),
+    row('acme-api', 'a42', ['example/acme-api#42'], 'done', null, true),
+    row('acme-web', 'w42', ['example/acme-web#42'], 'running', 'other'),
+  ], null, 0);
+  assert.deepEqual(v.tickets[0].plans.map((p) => p.slug), ['w41'], 'only the repo of @acme-web');
+  assert.deepEqual(v.tickets[1].plans.map((p) => p.slug), ['a42'], 'no @project: every repo, but not a plan of another sprint');
+  assert.equal(v.tickets[1].done, true, 'a done plan in done/ with no Sprint line makes the ticket done');
+  assert.equal(sprintView('lang-demo', s, [row('acme-api', 'a41', ['example/acme-api#41'], 'running', 'lang-demo')], null, 0).tickets[0].plans.length, 1,
+    'a plan with the Sprint line counts in any repo, as before');
+});
+
+test('plansSprintTicket and sprintRefKey', () => {
+  const t = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#737 x @acme-web', 'example/acme-api#9 y'], checkpoints: [] })).tickets;
+  assert.equal(plansSprintTicket(t, [{ repo: null, number: 737 }], 'acme-web'), true);
+  assert.equal(plansSprintTicket(t, [{ repo: null, number: 737 }], 'acme-api'), false, 'not a repo of the ticket');
+  assert.equal(plansSprintTicket(t, [{ repo: 'example/acme-api', number: 9 }], 'acme-web'), true, 'no @project: any repo');
+  assert.equal(plansSprintTicket(t, [{ repo: 'example/other', number: 9 }], 'acme-web'), false, 'another repo');
+  assert.equal(plansSprintTicket(t, [], 'acme-web'), false);
+  assert.equal(sprintRefKey('Example/Acme-Web#41'), 'example/acme-web#41');
+  assert.equal(sprintRefKey('#41'), '#41');
+  assert.equal(sprintRefKey('41'), null);
 });
 
 test('sprintOverlaps: other proposed and active sprints, case, repos, and none', () => {
