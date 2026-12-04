@@ -411,7 +411,11 @@ else process.stdout.write('{}');
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
 //   reply.txt      the text of each result (default `ok <n>`)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 const fs = require('fs'), path = require('path');
 const dir = path.join(process.env.FAKE_CLAUDE_DIR, path.basename(process.cwd()));
 fs.mkdirSync(dir, { recursive: true });

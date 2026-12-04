@@ -68,7 +68,11 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.
 // A message "ask <tool> [<command>]" also asks for permission: request id req-<tool>-<n>, input.command = <command>
 // (default git status).
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 require('fs').appendFileSync(require('path').join(process.env.FAKE_GH_DIR, 'claude-calls.log'), process.argv.slice(2).join(' ') + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 let held = false, buf = '', asks = 0;
