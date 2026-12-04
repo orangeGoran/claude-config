@@ -1,0 +1,13 @@
+kind: added
+audience: internal
+scope: dashboard-conductor
+summary: |
+  The owner now approves the conductor's steps once, and the conductor runs them. Each proposal ends with numbered steps marked [conductor] or [you]; the owner replies "go all", "go 2,3" or "go 1-3, skip 4". The conductor can now push validated plan files to the base branch (one commit with only files below .plans/), start a bootstrap upgrade, write a Contracts jump plan and send /merge-parent to a plan chat. Merges stay with the owner. A running conductor or lead session gets the new rules when the intro changes, and a run that stays "running" no longer wakes the conductor.
+internal: |
+  New routes: `POST /api/conductor/push` (`{ project, slugs }` → `{ ok, commit, pushed, skipped, files, base }`; owner check, branch, explicit-refspec fetch, fast-forward to `origin/<base>`, plan guards on the stored blobs, `git commit --only`, parent/path/content checks before `git push origin <sha>:refs/heads/<base>`, fixed failure texts with no git output) and `POST /api/conductor/merge-parent` (`{ project, slug }` → `{ ok, base }`).
+  `rootGitBusy` makes one push per root and keeps `pullRoot()` and a push apart ("Not pulled: a plan push runs in …").
+  `jumpConfirm()` saves the sha256 of the jump plan in `state/<project>/jump-plans.json`; `dash push` and `dash launch` accept an unchanged server-written jump plan with no validation log (`jumpPlanTrusted()`).
+  New dash commands `push`, `upgrade`, `jump`, `merge-parent`; `dash ledger` prints `upgrade …` and `contracts …` lines (`upgradeLine()`, `contractsLine()` in `conductor.mjs`). `GET /api/ledger` `projects[]` gets `bootstrap` and `upgradeRun`.
+  The conductor intro gets the go rules and the new commands (bound 7,000 characters). The chat state keeps `introHash`; a changed intro is sent again with the next message (`The dashboard changed your rules and commands. They are now:`); Fork and a tab switch clear it.
+  `eventLine()` has a `pr-update` case; `conductorSkips()` keeps `running (was running)` out of the conductor queue.
+  AGENTS.md and the bootstrap AGENTS.md template name the `dash push` exception to "never push the base branch from an automated run".

@@ -110,9 +110,69 @@ export function eventLine(e) {
     case 'sprint-ended': t = p + ' sprint ' + val(x.sprint) + ' ended by the owner'; break;
     case 'sprint-checkpoint': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' reached'; break;
     case 'sprint-checkpoint-missed': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' missed'; break;
+    case 'pr-update': t = prUpdateText(p, x); break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
+}
+
+// the text of a pr-update event (plan 3e D20): the PR, its plan, and what the conductor does next
+const prUpdateText = (p, x) => {
+  const why = x.reason ? ': ' + val(x.reason) : '';
+  if (x.number == null) return p + ' PR updates from ' + val(x.base) + ' stopped' + why;
+  const br = String(x.branch ?? '');
+  const plan = br.startsWith('auto/') ? ' (plan ' + val(br.slice(5)) + ')' : '';
+  const what = x.result === 'updated' ? 'updated from ' + val(x.base)
+    : x.result === 'up-to-date' ? 'already up to date with ' + val(x.base)
+      : x.result === 'skipped' ? 'skipped' + why
+        : x.result === 'stopped' ? (x.kind === 'version' ? 'stopped, the version needs a hand fix' + why
+          : 'stopped, needs /merge-parent with ' + val(x.base) + why)
+          : val(x.result);
+  return p + ' PR #' + val(x.number) + plan + ' ' + what;
+};
+
+/**
+ * Tells if the watcher event `e` stays out of the conductor queue (plan 3e D19): a `run-outcome` that stays
+ * `running` (`running (was running)`: only the run's status text moved). events.jsonl keeps every event.
+ */
+export function conductorSkips(e) {
+  return !!e && e.type === 'run-outcome' && e.outcome === 'running' && e.previous === 'running';
+}
+
+/**
+ * Gives the `dash ledger` line of the upgrade state of one project of GET /api/ledger `projects[]` (`{ name,
+ * bootstrap, upgradeRun }`, plan 3e D10), or null: `upgrade <name>: outdated[, run <state>][, PR #n[ closed|merged]]`
+ * for `outdated` (the one state that dash upgrade acts on), `upgrade <name>: error (by hand)` for `error`, else null.
+ * A PR that is closed or merged says so, so that the conductor does not wait for a PR that is gone.
+ */
+export function upgradeLine(project) {
+  const x = project && typeof project === 'object' ? project : {};
+  const name = val(x.name);
+  if (x.bootstrap === 'error') return 'upgrade ' + name + ': error (by hand)';
+  if (x.bootstrap !== 'outdated') return null;
+  const run = x.upgradeRun && typeof x.upgradeRun === 'object' ? x.upgradeRun : null;
+  const gone = run && (run.prState === 'CLOSED' || run.prState === 'MERGED') ? ' ' + run.prState.toLowerCase() : '';
+  return 'upgrade ' + name + ': outdated' + (run && run.state ? ', run ' + val(run.state) : '') + (run && run.pr != null ? ', PR #' + val(run.pr) + gone : '');
+}
+
+/**
+ * Gives the `dash ledger` line of one Contracts jump card of GET /api/ledger `contracts` (plan 3e D10), or null
+ * for a card with no project or path: `contracts <project> <path>: <state>`, then in brackets the short pin and tip,
+ * the recommended PR numbers, the plan that blocks a jump and the error, each when the card has it.
+ * Example: `contracts acme-web contracts: now (pin 1a2b3c4, tip 5d6e7f8)`.
+ */
+export function contractsLine(card) {
+  const c = card && typeof card === 'object' ? card : {};
+  if (!c.project || !c.path) return null;
+  const more = [];
+  if (c.pin) more.push('pin ' + val(c.pin).slice(0, 7));
+  if (c.tip) more.push('tip ' + val(c.tip).slice(0, 7));
+  const recs = (Array.isArray(c.recommended) ? c.recommended : []).map((r) => r && r.number).filter((n) => n != null);
+  if (recs.length) more.push('PRs ' + recs.map((n) => '#' + val(n)).join(', '));
+  const bl = (Array.isArray(c.blockers) ? c.blockers : []).find((b) => b && b.slug);
+  if (c.state === 'blocked' && bl) more.push('plan ' + val(bl.slug));
+  if (c.error) more.push('error: ' + val(c.error));
+  return 'contracts ' + val(c.project) + ' ' + val(c.path) + ': ' + val(c.state || 'unchecked') + (more.length ? ' (' + more.join(', ') + ')' : '');
 }
 
 const moreLine = (n) => '- … and ' + n + ' more events wait for the next message';
@@ -147,8 +207,9 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
 /**
  * Gives the intro of a new conductor session: who it is (the conductor of `group`), the group's `projects`
  * (at most 20 names, then "and <n> more"), the `dash` commands (`dashCmd` is the full command, with `--port`),
- * what it may do (act only with the dash commands, never push, merge or change a repo itself), the validation rounds
- * rule, and that a repeated event line is not a new event.
+ * the go (numbered `[conductor]`/`[you]` steps, the reply forms, run only the approved steps and note the go, plan 3e),
+ * what it may do (act only with the dash commands, never merge or change a repo itself, push only plan files with
+ * dash push after a go), the validation rounds rule, and that a repeated event line is not a new event.
  */
 export function introText({ group, projects, dashCmd }) {
   const names = (Array.isArray(projects) ? projects : []).map(String);
@@ -166,12 +227,20 @@ export function introText({ group, projects, dashCmd }) {
     '- send <project> [--new] "<text>" — work for the lead chat of a project. Quote the text. One request at a time: wait for its lead-reply event. --new starts a new lead session; use it for each new ticket. To plan, write: Run /skill-1-plan for: <request> --max-rounds <n>. A question that the lead may not decide comes back under ## Questions for the owner: put it in your owner message, and send the answer back to the lead.',
     '- lead <project> — the lead chat state and its full last reply. Run it after each lead-reply event: the event line holds only the start of the reply.',
     '- launch <project> <slug> — the watcher starts a pushed and validated plan at its next check. Put the decisions that it prints into your owner message.',
-    '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the plans to push with their validation status and git add lines, and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
+    '- push <project> <slug>… — commits the plan files and their validation logs in the main checkout, one commit with only files below .plans/, and pushes it to the base branch. Then launch the plan.',
+    '- upgrade <project> — starts the bootstrap upgrade run of a project whose ledger line says upgrade outdated. The run opens a draft PR.',
+    '- jump <project> <path> [--pr n]… — writes the Contracts jump plan of a contracts line of the ledger, as Confirm in the checklist does.',
+    '- merge-parent <project> <slug> — sends /merge-parent <base> to the chat of a plan with an open PR.',
+    '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it all open engineering decisions and questions, the steps, numbered and marked [conductor] or [you], the plans that need the owner (not READY, or with questions), and the rounds question. A commit message that you suggest has no AI attribution. An owner message closes it.',
     '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',
     '- propose-sprint ' + group + ' <name> --goal "<text>" --deadline "YYYY-MM-DD HH:MM" --ticket "<#n label @project…>"… [--checkpoint "YYYY-MM-DD HH:MM #n, #m"] [--hold "<text>"] [--cut "<text>"] [--priority n] [--everything-else waits|runs] — turns a pasted priority request into a sprint (tickets in order). Then ask the owner with ask to confirm it in the checklist: you cannot confirm or end a sprint.',
     '- sprint ' + group + ' <name> — one sprint with its tickets and checkpoints.',
     'Sprints: work the active sprints in priority order and their tickets in order. In each /skill-1-plan request, ask for the header lines - **Tickets**: and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message.',
-    'You act only with these dash commands. You never push, merge or change a repo yourself. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
+    'The go: end each proposal in your owner message with numbered steps, each marked [conductor] (you do it with a dash command) or [you] (the owner does it, for example a merge). When a step needs an earlier step, end it with (after n). Then: Reply go all, go 1,3 or go 1-3, skip 4.',
+    'When the owner replies with a go, run only the approved [conductor] steps, each after the steps it needs; a step that does not need a waiting step runs now. First note the go: note ' + group + ' "go 1-3 (HH:MM): …", and note again after each step. A step that waits for a merge goes on by itself at its pr-merged event, with no new owner message. Write to the owner again only for a merge, a question that only the owner can answer, or a failure.',
+    'Push and launch only a plan whose lead report says READY with no questions; every other plan goes into your owner message. A jump plan has no validation: push it as the server wrote it. A jump plan with Waits for lines: push it, never launch it; the watcher starts it when its PRs are merged. To validate a plan again, send its lead: Run /skill-auto-validate-plan .plans/<file>.md --max-rounds <n>.',
+    'An event line with needs /merge-parent is a [conductor] step after a go: merge-parent <project> <slug>, with the slug of the line (never guessed from the PR number). A version stop goes into your owner message.',
+    'You act only with these dash commands. You never merge, and never change a repo yourself. The only push is dash push of plan files, after a go. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
     'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
     'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',
     'An event line that you saw before is not a new event: a delivery can repeat lines.',

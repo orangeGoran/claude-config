@@ -10,12 +10,14 @@ import {
   renameSync, utimesSync, statSync,
 } from 'node:fs';
 import net from 'node:net';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT,
   conductorSettings, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSkips, upgradeLine, contractsLine,
 } from '../conductor.mjs';
 
 // ---------- pure helpers ----------
@@ -136,17 +138,21 @@ test('introText: names the group, the projects and the commands', () => {
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
-    '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message'])
+    '--max-rounds', 'not a new event', 'one dash command per call, written out in full',
+    'no AI attribution', 'lead-asks event', 'do not put it in your owner message',
+    // plan 3e: the go, the new commands and the push rule
+    'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'go all', '[conductor]', '[you]',
+    'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event'])
     assert.ok(t.includes(s), s);
-  assert.ok(!t.includes('You do not launch'));
+  for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
   const longCmd = 'node /' + 'd'.repeat(200) + '/apps/dashboard/dash.mjs --port 4911';
   const big = introText({ group: 'acme', projects, dashCmd: longCmd });
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  assert.ok(big.length < 5000, String(big.length));
+  // plan 3e D11: the go rules and four commands raise the bound from 5,000 to 7,000
+  assert.ok(big.length < 7000, String(big.length));
 });
 
 test('introText: names the sprint commands and the sprint rules', () => {
@@ -165,6 +171,55 @@ test('eventLine: the four sprint events', () => {
     [{ type: 'sprint-checkpoint-missed', checkpoint: 'by 2026-12-01 14:00: #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 missed'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
+});
+
+test('eventLine: pr-update names the PR, its plan and the next step (plan 3e D20)', () => {
+  const base = { at: at(14, 0), project: 'acme-web', type: 'pr-update', number: 12, branch: 'auto/lang', base: 'main', after: 9 };
+  const cases = [
+    [{ result: 'updated' }, '14:00 acme-web PR #12 (plan lang) updated from main'],
+    [{ result: 'up-to-date' }, '14:00 acme-web PR #12 (plan lang) already up to date with main'],
+    [{ result: 'skipped', reason: 'the run worktree has 2 changed files' }, '14:00 acme-web PR #12 (plan lang) skipped: the run worktree has 2 changed files'],
+    [{ result: 'skipped' }, '14:00 acme-web PR #12 (plan lang) skipped'],
+    [{ result: 'stopped', kind: 'conflict', reason: 'conflicts in src/a.ts' }, '14:00 acme-web PR #12 (plan lang) stopped, needs /merge-parent with main: conflicts in src/a.ts'],
+    [{ result: 'stopped', kind: 'git', reason: 'git merge failed' }, '14:00 acme-web PR #12 (plan lang) stopped, needs /merge-parent with main: git merge failed'],
+    [{ result: 'stopped', kind: 'version', reason: 'no version field' }, '14:00 acme-web PR #12 (plan lang) stopped, the version needs a hand fix: no version field'],
+    [{ branch: 'feature/x', result: 'updated' }, '14:00 acme-web PR #12 updated from main'],
+    [{ number: null, branch: null, result: 'stopped', kind: 'version', reason: 'no version field' }, '14:00 acme-web PR updates from main stopped: no version field'],
+  ];
+  for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
+});
+
+test('conductorSkips: only a run-outcome that stays running (plan 3e D19)', () => {
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: 'running' }), true);
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'needs-you', previous: 'running' }), false);
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: null }), false);
+  assert.equal(conductorSkips({ type: 'pr-merged', outcome: 'running', previous: 'running' }), false);
+  assert.equal(conductorSkips(null), false);
+});
+
+test('upgradeLine: outdated with and with no run, error, and no line (plan 3e D10)', () => {
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: null }), 'upgrade p: outdated');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: { state: 'pr', pr: 9 } }), 'upgrade p: outdated, run pr, PR #9');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: { state: 'pr', pr: 9, prState: 'OPEN' } }), 'upgrade p: outdated, run pr, PR #9');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: { state: 'pr', pr: 9, prState: 'CLOSED' } }), 'upgrade p: outdated, run pr, PR #9 closed');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: { state: 'pr', pr: 9, prState: 'MERGED' } }), 'upgrade p: outdated, run pr, PR #9 merged');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'outdated', upgradeRun: { state: 'running', pr: null } }), 'upgrade p: outdated, run running');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'error', upgradeRun: null }), 'upgrade p: error (by hand)');
+  assert.equal(upgradeLine({ name: 'p', bootstrap: 'missing', upgradeRun: null }), null);
+  assert.equal(upgradeLine({ name: 'p', bootstrap: '', upgradeRun: null }), null);
+  assert.equal(upgradeLine(undefined), null);
+});
+
+test('contractsLine: the state, the short pin and tip, the recommended PRs (plan 3e D10)', () => {
+  const card = { project: 'acme-web', path: 'contracts', pin: '1a2b3c4d5e6f', tip: '5d6e7f8a9b0c', recommended: [], blockers: [], error: null };
+  assert.equal(contractsLine({ ...card, state: 'now' }), 'contracts acme-web contracts: now (pin 1a2b3c4, tip 5d6e7f8)');
+  assert.equal(contractsLine({ ...card, state: 'batch', recommended: [{ number: 3 }, { number: 5 }] }),
+    'contracts acme-web contracts: batch (pin 1a2b3c4, tip 5d6e7f8, PRs #3, #5)');
+  assert.equal(contractsLine({ ...card, state: 'blocked', blockers: [{ slug: '20261204-094500-contracts-jump-contracts' }] }),
+    'contracts acme-web contracts: blocked (pin 1a2b3c4, tip 5d6e7f8, plan 20261204-094500-contracts-jump-contracts)');
+  assert.equal(contractsLine({ project: 'acme-web', path: 'contracts', state: 'unchecked', pin: null, tip: null }), 'contracts acme-web contracts: unchecked');
+  assert.equal(contractsLine({ ...card, state: 'error', error: 'not initialized' }), 'contracts acme-web contracts: error (pin 1a2b3c4, tip 5d6e7f8, error: not initialized)');
+  assert.equal(contractsLine({ state: 'now' }), null);
 });
 
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
@@ -385,6 +440,8 @@ const a = process.argv.slice(2);
 const dir = path.join(process.env.FAKE_GH_DIR, path.basename(process.cwd()));
 fs.mkdirSync(dir, { recursive: true });
 const read = (n, d) => fs.existsSync(path.join(dir, n)) ? fs.readFileSync(path.join(dir, n), 'utf8') : d;
+// fail-list: the PR list cannot be read (a gh failure)
+if (a[0] === 'api' && /\\/pulls\\?/.test(a[1]) && fs.existsSync(path.join(dir, 'fail-list'))) { process.stderr.write('HTTP 502\\n'); process.exit(1); }
 if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   const rows = JSON.parse(read('list.json', '[]'));
   const page = +((a[1].match(/[?&]page=(\\d+)/) || [])[1] || 1);
@@ -1700,6 +1757,224 @@ test('e2e: the lead and conductor action routes: bad input, cross-site requests,
     assert.deepEqual(relaySocks(home, p2), [], 'the second server started no chat');
   } finally { await stop(second); }
   assert.deepEqual(leadOf(w).log(), [], 'no lead chat started');
+});
+
+// ---------- the go (conductor plan 3e): the intro refresh, dash merge-parent and the new dash commands ----------
+
+const REFRESH = 'The dashboard changed your rules and commands. They are now:\n\n';
+// removes `introHash` from a chat state file, as in a session that started before plan 3e
+const dropHash = (f) => { const a = readJson(f); delete a.introHash; writeFileSync(f, JSON.stringify(a)); };
+
+test('e2e: a running conductor session gets the intro again when it changed, once per change', async () => {
+  const w = await world('cd-intro');
+  await w.send('hello');
+  await w.idle();
+  assert.match(String(w.ask().introHash), /^[0-9a-f]{64}$/, 'the new session saves the hash of its intro');
+  dropHash(path.join(groupDir(w.g), 'ask', 'conductor.json'));
+  await w.on(true);
+  const acked = () => until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && !existsSync(w.sending()) && c; }, 'the ack');
+  await w.merge(5);
+  const u1 = await until(() => w.users().length === 2 && w.users(), 'the first batch');
+  assert.ok(u1[1].startsWith(REFRESH + 'You are the conductor of the project group cd-intro.'), u1[1].slice(0, 200));
+  assert.match(u1[1], /\n\nEvents since \d\d:\d\d:\n- \d\d:\d\d cd-intro-api PR #5 merged/);
+  await acked();
+  await w.idle();
+  await w.merge(6);
+  const u2 = await until(() => w.users().length === 3 && w.users(), 'the second batch');
+  assert.ok(u2[2].startsWith('Events since '), 'the same intro is not sent again: ' + u2[2].slice(0, 80));
+  await acked();
+  await w.idle();
+  // a project joins the group: the intro text changes
+  const extra = path.join(tmp, 'repos', 'cd-intro-docs');
+  mkdirSync(path.join(extra, '.plans'), { recursive: true });
+  register([{ name: 'cd-intro-docs', root: extra, group: w.g }]);
+  await w.merge(7);
+  const u3 = await until(() => w.users().length === 4 && w.users(), 'the third batch');
+  assert.ok(u3[3].startsWith(REFRESH) && u3[3].includes('cd-intro-docs') && u3[3].includes('PR #7 merged'), u3[3].slice(0, 300));
+  await acked();
+});
+
+test('e2e: after Fork, the next message of the forked session gets the intro again', async () => {
+  const w = await world('cd-fork');
+  await w.send('hello');
+  await w.idle();
+  await w.send('same');
+  await until(() => w.users().length === 2, 'the second message');
+  assert.equal(w.users()[1], 'same', 'no refresh while the intro is the same');
+  await w.idle();
+  assert.deepEqual((await call(port, '/api/chat/fork', { method: 'POST', body: { group: w.g, slug: 'conductor' } })).body, { ok: true });
+  assert.equal(w.ask().introHash, undefined, 'Fork clears the hash');
+  await w.send('after fork');
+  await until(() => w.users().length === 3, 'the message of the forked session');
+  assert.ok(w.users()[2].startsWith(REFRESH + 'You are the conductor of the project group cd-fork.') && w.users()[2].endsWith('\n\nafter fork'), w.users()[2].slice(0, 200));
+  await w.idle();
+});
+
+test('e2e: a run that stays running is not queued for the conductor, and events.jsonl keeps it', async () => {
+  const w = await world('cd-skip');
+  const l = leadOf(w);
+  await w.send('hello');
+  await w.idle();
+  await w.on(true);
+  // two events that wait in the lead chat state: the next watcher tick adds them through addEvents()
+  mkdirSync(path.dirname(l.file()), { recursive: true });
+  writeFileSync(l.file(), JSON.stringify({ root: true, pending: [
+    { at: new Date().toISOString(), type: 'run-outcome', slug: 'still', outcome: 'running', previous: 'running' },
+    { at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'kept' },
+  ] }));
+  const batch = await until(() => w.users().find((u) => u.includes('lead chat done: kept')), 'the batch with the lead reply');
+  assert.ok(!batch.includes('plan still: running'), 'the running → running event is not in the batch: ' + batch);
+  const ev = readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'state', w.api, 'events.jsonl'), 'utf8');
+  assert.match(ev, /"type":"run-outcome","slug":"still","outcome":"running","previous":"running"/, 'events.jsonl keeps it');
+  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && c; }, 'the ack');
+  assert.ok(!w.users().some((u) => u.includes('plan still: running')), 'no later batch holds it');
+});
+
+test('e2e: a batch with the intro refresh still fits in one message: the room counts the refresh', async () => {
+  const w = await world('cd-room');
+  const l = leadOf(w);
+  await w.send('hello');
+  await w.idle();
+  dropHash(path.join(groupDir(w.g), 'ask', 'conductor.json'));
+  await w.on(true);
+  // 120 events of about 240 characters each: far more than one message holds
+  mkdirSync(path.dirname(l.file()), { recursive: true });
+  writeFileSync(l.file(), JSON.stringify({ root: true, pending: Array.from({ length: 120 }, (_, i) =>
+    ({ at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'r' + i + ' ' + 'x'.repeat(300) })) }));
+  const first = await until(() => w.users().find((u) => u.startsWith(REFRESH)), 'the batch with the refresh');
+  assert.ok(first.length <= MESSAGE_MAX, 'the message holds ' + first.length + ' characters');
+  assert.match(first, /\n- … and \d+ more events wait for the next message$/);
+  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && c; }, 'all batches acked');
+});
+
+test('e2e: a running lead session gets the lead intro again when it changed, also with a new GitHub repo in the group', async () => {
+  const w = await world('cd-lintro', { github: true });
+  const l = leadOf(w);
+  let r = await dash('send', w.api, 'one');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await l.idle();
+  assert.match(String(l.state().introHash), /^[0-9a-f]{64}$/);
+  dropHash(l.file());
+  r = await dash('send', w.api, 'two');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 2, 'the second message');
+  assert.ok(l.users()[1].startsWith(REFRESH + 'You are the lead chat of the project ' + w.api) && l.users()[1].endsWith('\n\ntwo'), l.users()[1].slice(0, 200));
+  await l.idle();
+  r = await dash('send', w.api, 'three');
+  await until(() => l.users().length === 3, 'the third message');
+  assert.equal(l.users()[2], 'three', 'the same intro is not sent again');
+  await l.idle();
+  // a repo with a GitHub origin joins the group: the lead intro names it
+  const extra = path.join(tmp, 'repos', 'cd-lintro-docs');
+  mkdirSync(path.join(extra, '.plans'), { recursive: true });
+  execFileSync('git', ['init', '-q', extra]);
+  execFileSync('git', ['-C', extra, 'remote', 'add', 'origin', 'https://github.com/example/cd-lintro-docs.git']);
+  register([{ name: 'cd-lintro-docs', root: extra, group: w.g }]);
+  r = await dash('send', w.api, 'four');
+  assert.equal(r.stdout.trim(), 'sent', r.stderr);
+  await until(() => l.users().length === 4, 'the fourth message');
+  const m = l.users()[3];
+  assert.ok(m.startsWith(REFRESH) && m.includes('example/cd-lintro-docs (cd-lintro-docs)') && m.endsWith('\n\nfour'), m.slice(0, 300));
+  await l.idle();
+  await l.end();
+});
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' };
+// a pipeline repo with one commit and plans; wt(slug) makes the run worktree of a plan where worktreeOf() looks for it
+const mpRepo = (name, slugs) => {
+  const root = path.join(tmp, 'repos', name);
+  mkdirSync(path.join(root, '.plans'), { recursive: true });
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), 'BASE_BRANCH="main"\nexit 0\n');
+  for (const s of slugs) writeFileSync(path.join(root, '.plans', s + '.md'), '# Plan: ' + s + '\n\n- **Base**: main\n\n## Goal\n\nx\n');
+  const g = (...a) => execFileSync('git', ['-C', root, ...a], { env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+  g('init', '-q', '-b', 'main');
+  g('commit', '-q', '--allow-empty', '-m', 'start');
+  return { root, wt: (slug) => {
+    const wt = path.join(tmp, 'repos', 'worktrees', name, slug);
+    g('worktree', 'add', '-q', '-b', 'auto/' + slug, wt);
+    // the session of the run: a plan chat continues it (the transcript folder of claude for the worktree)
+    const t = path.join(home, '.claude', 'projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(t, { recursive: true });
+    writeFileSync(path.join(t, 'run-1.jsonl'), '');
+  } };
+};
+
+test('e2e: dash merge-parent sends /merge-parent <base> to the plan chat once; the refusals', async () => {
+  const name = 'cd-mp-api', g = 'cd-mp';
+  const r = mpRepo(name, ['mp-alpha', 'mp-nopr', 'mp-nowt']);
+  r.wt('mp-alpha');
+  // the PR's own base (release) differs from the repo's base branch (main): the message names the PR's base
+  setPrs(name, [{ ...prRow(5, 'OPEN'), headRefName: 'auto/mp-alpha', baseRefName: 'release' }, { ...prRow(6, 'OPEN'), headRefName: 'auto/mp-nowt' }]);
+  register([{ name, root: r.root, group: g }]);
+  await until(() => readJson(path.join(home, '.claude', 'pipeline-dashboard', 'state', name, 'watch.json'))?.prs, 'the first tick of ' + name);
+  const cdir = path.join(claudeDir, 'mp-alpha');
+  mkdirSync(cdir, { recursive: true });
+  const users = () => (existsSync(path.join(cdir, 'log.jsonl')) ? readFileSync(path.join(cdir, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((x) => JSON.parse(x)) : [])
+    .filter((x) => x.user != null).map((x) => x.user);
+  const mp = (project, slug, headers = {}) => call(port, '/api/conductor/merge-parent', { method: 'POST', body: { project, slug }, headers });
+  // two requests at the same time, while the turn holds: one sends, the other is refused
+  writeFileSync(path.join(cdir, 'hold'), '');
+  const both = await Promise.all([dash('merge-parent', name, 'mp-alpha'), dash('merge-parent', name, 'mp-alpha')]);
+  const ok = both.filter((x) => x.code === 0), no = both.filter((x) => x.code !== 0);
+  assert.equal(ok.length, 1, JSON.stringify(both));
+  assert.equal(ok[0].stdout, 'sent: /merge-parent release to the chat of mp-alpha\n');
+  assert.equal(no[0].stderr, "dash: the plan's chat or run is working: try again later\n");
+  await until(() => users().length === 1, 'the message in the plan chat');
+  assert.deepEqual(users(), ['/merge-parent release'], 'a closed chat starts and gets the message once');
+  rmSync(path.join(cdir, 'hold'), { force: true });
+  await until(async () => { const c = (await call(port, '/api/chat?project=' + name + '&slug=mp-alpha')).body; return c.live && !c.busy; }, 'the idle plan chat');
+  assert.deepEqual(users(), ['/merge-parent release']);
+  // a second dashboard with the same HOME does not own the conductors
+  const p2 = await freePort();
+  const second = await startServer(envFor(home, p2));
+  try {
+    assert.deepEqual(await call(p2, '/api/conductor/merge-parent', { method: 'POST', body: { project: name, slug: 'mp-alpha' } }),
+      { status: 200, body: { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' } });
+  } finally { await stop(second); }
+  // the refusals
+  assert.deepEqual(await mp(name, 'mp-nopr'), { status: 409, body: { error: 'the plan has no open PR, or the PR list cannot be read now' } });
+  assert.deepEqual(await mp(name, 'mp-nowt'), { status: 409, body: { error: 'the plan has no worktree: run /merge-parent by hand' } });
+  assert.deepEqual(await mp('nobody', 'mp-alpha'), { status: 400, body: { error: 'bad project' } });
+  // a repo of the group with no auto-pipeline.sh
+  const plain = path.join(tmp, 'repos', 'cd-mp-plain');
+  mkdirSync(path.join(plain, '.plans'), { recursive: true });
+  writeFileSync(path.join(plain, '.plans', 'mp-alpha.md'), '# Plan: x\n');
+  register([{ name: 'cd-mp-plain', root: plain, group: g }]);
+  assert.deepEqual(await mp('cd-mp-plain', 'mp-alpha'), { status: 400, body: { error: 'not a pipeline project' } });
+  assert.deepEqual(await mp(name, 'nope'), { status: 404, body: { error: 'plan not found' } });
+  assert.equal((await mp(name, 'mp-alpha', { Origin: 'https://evil.example' })).status, 403);
+  // the last read of the PR list failed: a cached list never counts as open
+  writeFileSync(path.join(ghDir, name, 'fail-list'), '');
+  try {
+    assert.deepEqual(await mp(name, 'mp-alpha'), { status: 409, body: { error: 'the plan has no open PR, or the PR list cannot be read now' } });
+  } finally { rmSync(path.join(ghDir, name, 'fail-list'), { force: true }); }
+  assert.deepEqual(users(), ['/merge-parent release'], 'no refusal sent a message');
+});
+
+test('dash upgrade prints the start line when the route starts the run (a stub route: a real start runs the bootstrap upgrade)', async () => {
+  const seenBodies = [];
+  const stub = http.createServer((req, res) => {
+    let t = '';
+    req.on('data', (c) => (t += c));
+    req.on('end', () => { seenBodies.push([req.method, req.url, t]); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}'); });
+  });
+  await new Promise((r) => stub.listen(0, '127.0.0.1', r));
+  try {
+    const r = await dashAt(stub.address().port, 'upgrade', 'acme-web');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'started: the upgrade run of acme-web opens a draft PR\n');
+    assert.deepEqual(seenBodies, [['POST', '/api/bootstrap-upgrade', '{"project":"acme-web"}']]);
+  } finally { await new Promise((r) => stub.close(r)); }
+});
+
+test('e2e: dash push, upgrade, jump and merge-parent with bad arguments print the usage and exit 2', async () => {
+  for (const args of [['push'], ['push', 'p'], ['push', 'p', '--x'], ['upgrade'], ['upgrade', 'p', 'q'], ['jump', 'p'], ['jump', 'p', 'x', '--pr', 'y'],
+    ['jump', 'p', 'x', '--pr'], ['jump', 'p', 'x', '--pr', '5', '--pr'], ['jump', 'p', 'x', 'z'], ['merge-parent', 'p'], ['merge-parent', 'p', 's', 't']]) {
+    const r = await dash(...args);
+    assert.equal(r.code, 2, args.join(' '));
+    assert.match(r.stderr, /usage:[\s\S]*push <project> <slug>…[\s\S]*upgrade <project>[\s\S]*jump <project> <path> \[--pr <n>\]…[\s\S]*merge-parent <project> <slug>/);
+  }
 });
 
 test('e2e: dash ask writes one owner message with one notification; an owner message to the conductor closes it', async () => {

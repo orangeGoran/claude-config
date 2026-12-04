@@ -1444,6 +1444,14 @@ test('skill-1-plan validates before it reports, and gates the report on a round 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the rendered AGENTS.md names the dash push exception of the conductor next to the protected-branch rule', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
+    assert.match(agents, /from an automated run\. The exception is `dash push` of the plans dashboard's conductor: one commit with only files below `\.plans\/`, after the owner's go\./);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a split gets its own dated parent plan in .plans/, and child plans name it', () => {
   const { dir, repo } = bootstrapRepo();
   try {
