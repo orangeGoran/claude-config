@@ -136,8 +136,8 @@ test('introText: names the group, the projects and the commands', () => {
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });
   for (const s of ['acme', 'acme-api', 'acme-web', dashCmd, 'ledger acme', 'events acme', 'plan <project> <slug>', 'note acme',
     'send <project> [--new]', 'lead <project>', 'launch <project> <slug>', 'ask acme', 'rounds acme <1-4|ask>',
-    '--max-rounds', 'never push, merge', 'not a new event', 'one dash command per call, written out in full',
-    'no AI attribution', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
+    '--max-rounds', 'push only plans, with dash push', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
+    'push <project> <slug>', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph'])
     assert.ok(t.includes(s), s);
   assert.ok(!t.includes('You do not launch'));
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -170,7 +170,7 @@ test('eventLine: the four sprint events', () => {
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme' });
   for (const s of ['acme-api', 'group acme', 'Skill tool', '--max-rounds', '## Decisions taken for the owner', '## Questions for the owner',
-    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch'])
+    'data loss', 'security', 'breaking contract', 'production', 'never commit, push, merge or launch', 'never give the owner git add or commit commands'])
     assert.ok(t.includes(s), s);
 });
 

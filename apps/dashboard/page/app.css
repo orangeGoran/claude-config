@@ -1376,6 +1376,8 @@
                   border-left:3px solid var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
   .ck-next-step > span:not(.ck-next-btns) { flex:1 1 220px; min-width:0; }
   .ck-next-btns { display:flex; flex-wrap:wrap; gap:6px; }
+  .ck-next-stack { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:6px 10px; }
+  .ck-next-stack > .ck-next-btns { grid-column:2; }
   /* the progress bar: done tickets green, tickets in progress blue */
   .ck-bar { position:relative; height:8px; background:var(--panel); border:1px solid var(--line); border-radius:99px; overflow:hidden; }
   .ck-bar i { position:absolute; top:0; bottom:0; left:0; }

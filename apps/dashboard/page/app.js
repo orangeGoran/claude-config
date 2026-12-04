@@ -7344,7 +7344,8 @@ function sprintTicketHtml(t, n, next) {
  */
 function sprintNextHtml(s, now, cond) {
   const name = String(s.name || '');
-  const line = (text, button = '', note = '') => '<div class="ck-next-step"><b>Next:</b> <span>' + text + '</span>' + (button ? '<span class="ck-next-btns">' + button + '</span>' : '') + note + '</div>';
+  // two or more buttons go on their own row under the text, so the text keeps the width (ck-next-stack)
+  const line = (text, button = '', note = '') => '<div class="ck-next-step' + (button.split('<button').length > 2 ? ' ck-next-stack' : '') + '"><b>Next:</b> <span>' + text + '</span>' + (button ? '<span class="ck-next-btns">' + button + '</span>' : '') + note + '</div>';
   const act = (a, label, cls = 'mini primary') => '<button class="' + cls + '" data-sprint-act="' + a + '" data-sprint="' + escA(name) + '">' + label + '</button>';
   if (s.status === 'proposed') {
     if ((s.errors || []).length) return line('fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit'));

@@ -3928,7 +3928,13 @@ const watchProject = async (proj, projects, cache) => {
     // no Waits for line any more: the plan waits no more (no event)
     if (!conds) {
       waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug];
-      if (go[p.slug] && !next.launched[p.slug] && !p.run) waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      if (go[p.slug] && !next.launched[p.slug] && !p.run) {
+        // a go plan that waits for the owner's push: one fetch of origin/<base> per tick, so a push from any clone counts
+        const base = pipelineBase(proj);
+        if (go[p.slug].push && (await goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
+          await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
+        waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      }
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
       else if (go[p.slug]) { fence(); dropGo(proj, p.slug); }
       continue;
@@ -6290,12 +6296,20 @@ const commonDirOf = (root) => {
  * Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`.
  * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
  */
-const goSame = async (proj, file, blob, { cached = false } = {}) => {
+const goSame = async (proj, file, blob, opts) => {
   if (!blob) return false;
+  const { origin, local } = await goBlobs(proj, file, opts);
+  return origin === blob && local === blob;
+};
+/**
+ * Gives the blob ids `{ origin, local }` of the plan file `file` of `proj` on origin/<base> and in the checkout.
+ * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
+ */
+const goBlobs = async (proj, file, { cached = false } = {}) => {
   const rel = path.relative(proj.root, file);
   if (!cached) {
     const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
-    return origin === blob && local === blob;
+    return { origin, local };
   }
   const base = pipelineBase(proj), common = commonDirOf(proj.root);
   const refFiles = common ? [path.join(common, 'refs', 'remotes', 'origin', base), path.join(common, 'packed-refs')] : [];
@@ -6303,7 +6317,17 @@ const goSame = async (proj, file, blob, { cached = false } = {}) => {
     goMemo('origin\0' + proj.root + '\0' + base + '\0' + rel, refFiles, () => goBlob(proj, rel)),
     goMemo('local\0' + proj.root + '\0' + rel, [file, path.join(proj.root, '.gitattributes')], () => localBlob(proj, rel)),
   ]);
-  return origin === blob && local === blob;
+  return { origin, local };
+};
+/**
+ * Gives why the content check holds the go record `rec` of the plan file `file`, or null when local and origin/<base>
+ * both have its blob. A record of a plan that was not on origin at the launch (`rec.push`), whose local file is still
+ * the launched one, waits for the owner's push; any other difference is a change after the launch.
+ */
+const goContentHold = async (proj, file, rec, opts) => {
+  const { origin, local } = await goBlobs(proj, file, opts);
+  if (rec.blob && origin === rec.blob && local === rec.blob) return null;
+  return rec.push && local === rec.blob ? 'waits for the push to origin/' + pipelineBase(proj) : 'changed after dash launch';
 };
 /**
  * Gives why the sprint rules of the conductor (D12) hold the plan text `text` of a project of `group`, or null when they
@@ -6343,10 +6367,88 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : sprintHold(proj.group, text) || (!(await goSame(proj, file, r.blob, { cached: true })) ? 'changed after dash launch' : null);
+          : sprintHold(proj.group, text) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;
+};
+
+// one plan push at a time per repo: two pushes would race for the index and the base branch
+const pushLocks = new Map();
+/**
+ * Commits the plan `slug` of `proj` and its validation logs on the base branch of the main checkout, and pushes
+ * them to origin (POST /api/conductor/push, dash push). It commits only those files: other changes in the checkout
+ * stay as they are. It refuses (409) a plan with no validation log or with questions for the owner, a checkout that
+ * is not on the base branch, and a base branch with local commits that are not on origin. Gives `{ ok, output }`
+ * (refused: `ok: false`) or `{ ok: true, pushed, commit }`; `pushed: false` when origin has the plan already.
+ * Example: a validated plan `20261204-091734-pdca` on `develop` gives the commit `docs(plans): add 20261204-091734-pdca plan`.
+ */
+const pushPlan = async (proj, slug) => {
+  const prev = pushLocks.get(proj.root) || Promise.resolve();
+  const run = prev.then(() => pushPlanNow(proj, slug));
+  pushLocks.set(proj.root, run.catch(() => {}));
+  return run;
+};
+const pushPlanNow = async (proj, slug) => {
+  const no = (output) => ({ ok: false, output });
+  const file = path.join(proj.plansDir, slug + '.md');
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return no('plan not found'); }
+  if (ownerQuestions(text).length) return no('the plan has questions for the owner: the owner answers them first');
+  let logs = [];
+  // the logs of this plan, not those of a plan whose slug starts with this slug (`a` and `a-b`)
+  let longer = [];
+  try { longer = readdirSync(proj.plansDir).filter((n) => n.startsWith(slug + '-') && n.endsWith('.md')).map((n) => n.slice(0, -3) + '-'); } catch {}
+  try { logs = readdirSync(proj.validDir).filter((n) => n.startsWith(slug + '-') && !longer.some((l) => n.startsWith(l))); } catch {}
+  if (!logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length))))
+    return no('validate the plan first');
+  const base = pipelineBase(proj), where = tilde(proj.root);
+  const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!br.ok) return no(where + ' is not a git repository');
+  if (br.out !== base) return no(where + ' is on ' + br.out + ', not ' + base + ': push the plan by hand');
+  const f = await gitIn(proj.root, ['fetch', '-q', 'origin', base]);
+  if (!f.ok) return no('git fetch failed in ' + where + ': ' + f.err.split('\n').slice(-1)[0]);
+  const ahead = await gitIn(proj.root, ['rev-list', '--count', 'origin/' + base + '..HEAD']);
+  if (!ahead.ok) return no('origin/' + base + ' is unknown in ' + where);
+  if (+ahead.out > 0) return no(base + ' in ' + where + ' has ' + ahead.out + ' commits that are not on origin: push the plan by hand');
+  const behind = await gitIn(proj.root, ['rev-list', '--count', 'HEAD..origin/' + base]);
+  if (+behind.out > 0) {
+    const p = await gitIn(proj.root, ['merge', '-q', '--ff-only', 'origin/' + base]);
+    if (!p.ok) return no('cannot bring ' + base + ' up to date in ' + where + ': ' + p.err.split('\n').filter(Boolean).slice(-1)[0] + ' Push the plan by hand.');
+  }
+  // only the changed files of this plan; an ignored validation folder gives no path
+  const rels = [path.relative(proj.root, file), ...logs.map((n) => path.relative(proj.root, path.join(proj.validDir, n)))];
+  // untrimmed (gitRaw): the first status letter can be a space
+  const st = await gitRaw(proj.root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...rels]);
+  if (!st.ok) return no('git status failed in ' + where);
+  const changed = st.out.split('\0').filter(Boolean).map((l) => l.slice(3)).filter((r) => rels.includes(r));
+  if (!changed.length) return { ok: true, pushed: false };
+  const isNew = !(await goBlob(proj, rels[0]));
+  const add = await gitIn(proj.root, ['add', '--', ...changed]);
+  if (!add.ok) return no('git add failed in ' + where + ': ' + add.err);
+  const msg = 'docs(plans): ' + (isNew ? 'add ' : 'update ') + slug + ' plan';
+  const c = await gitIn(proj.root, ['commit', '-q', '-m', msg, '--only', '--', ...changed]);
+  if (!c.ok) return no('git commit failed in ' + where + ': ' + c.err);
+  const push = await gitIn(proj.root, ['push', '-q', 'origin', base]);
+  if (!push.ok) {
+    // take the commit back, so the next try does not find a local commit that is not on origin
+    await gitIn(proj.root, ['reset', '-q', '--soft', 'HEAD~1']);
+    return no('git push failed in ' + where + ': ' + push.err.split('\n').filter(Boolean).slice(-1)[0]);
+  }
+  const head = await gitIn(proj.root, ['rev-parse', '--short', 'HEAD']);
+  return { ok: true, pushed: true, commit: head.out, message: msg };
+};
+
+/**
+ * Pushes the plan `b.slug` of the project `b.project` (POST /api/conductor/push): see pushPlan. Gives `{ code, body }`.
+ */
+const conductorPush = async (b) => {
+  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
+  if (!proj || !proj.group) return { code: 400, body: { error: 'bad project' } };
+  if (!proj.hasPipeline) return { code: 400, body: { error: 'not a pipeline project' } };
+  const slug = String(b.slug || '');
+  if (!safeName(slug) || !existsSync(path.join(proj.plansDir, slug + '.md'))) return { code: 404, body: { error: 'plan not found' } };
+  return { code: 200, body: await pushPlan(proj, slug) };
 };
 
 /**
@@ -6380,15 +6482,23 @@ const conductorLaunch = async (b) => {
   const base = pipelineBase(proj);
   await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
   const rel = path.relative(proj.root, file);
-  const blob = await goBlob(proj, rel);
-  if (!blob) return no(409, 'push the plan to ' + base + ' first');
-  if ((await localBlob(proj, rel)) !== blob) return no(409, 'the local plan differs from origin/' + base + ': push it first');
+  const local = await localBlob(proj, rel);
+  if (!local) return no(404, 'plan not found');
+  let pushWhy = null;
+  if ((await goBlob(proj, rel)) !== local) {
+    // the plan is not on origin or differs from it: push it, as dash push does
+    const p = await pushPlan(proj, slug);
+    if (!p.ok) pushWhy = p.output;
+  }
+  // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
+  const waitsPush = (await goBlob(proj, rel)) !== local;
   const decisions = ownerDecisions(text);
   // the go files that the watcher will ignore: their plan started or is gone
   for (const s of Object.keys(loadGo(proj)))
     if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob, decisions });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions } };
+  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
+  return { code: 200, body: { ok: true, queued: true, slug, decisions,
+    ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
 };
 
 // ---------- http ----------
@@ -6982,6 +7092,11 @@ const server = http.createServer(async (req, res) => {
       // dash launch: a go record that the watcher starts at its next check (plan 3b D1–D5)
       if (url.pathname === '/api/conductor/launch') {
         const r = await conductorLaunch(b);
+        return json(res, r.code, r.body);
+      }
+      // dash push: commit and push one validated plan on the base branch
+      if (url.pathname === '/api/conductor/push') {
+        const r = await conductorPush(b);
         return json(res, r.code, r.body);
       }
       // dash ask: the conductor's one open message to the owner (plan 3b D11)

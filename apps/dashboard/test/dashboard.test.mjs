@@ -6116,6 +6116,10 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   assert.ok(need.includes('#42 needs a plan: the conductor asks the acme-web lead.'));
   assert.ok(need.includes('<button class="mini ck-wide" data-lead="acme-web">Open acme-web lead</button>') && !need.includes('data-lead="acme-api"'));
   assert.ok(next(fresh({ tickets: [tk()] })).includes('#41 needs a plan: the conductor asks the lead of its repo.'));
+  // one button stays beside the text; two or more go on their own row under it (ck-next-stack)
+  assert.ok(need.startsWith('<div class="ck-next-step">'));
+  const two = next(fresh({ tickets: [tk({ ref: '#43', projects: ['acme-api', 'acme-web'], plans: [] })] }));
+  assert.ok(two.startsWith('<div class="ck-next-step ck-next-stack">') && two.includes('data-lead="acme-api"') && two.includes('data-lead="acme-web"'));
   // plans on their way: the steps, no button
   const way = next(fresh({ tickets: [tk({ plans: [{ project: 'acme-api', slug: 'a', step: 'waiting' }, { project: 'acme-web', slug: 'w', step: 'running' }] })] }));
   assert.ok(way.includes('#41 is on its way: acme-web running, acme-api waiting.') && mains(way) === 0);
