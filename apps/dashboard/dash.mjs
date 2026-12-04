@@ -178,7 +178,7 @@ const launch = async (rest) => {
   const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug } });
   const ds = d.decisions || [];
   console.log([d.waitsForPush
-    ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): ask the owner to push it, and the watcher starts it at the next check after the push'
+    ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
     : 'queued: ' + d.slug + ' starts at the next watcher check',
     ds.length ? 'Decisions taken for the owner:' : 'Decisions taken for the owner: none', ...ds.map((x) => '- ' + x)].join('\n'));
 };
