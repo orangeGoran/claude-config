@@ -47,7 +47,7 @@ import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isExecutable, moduleOn, baseBranch, templatesHash, symlinkedPath } from './render.mjs';
+import { isExecutable, moduleOn, baseBranch, templatesHash, symlinkedPath, RETIRED_MODULES } from './render.mjs';
 import { appendUpdates, waveIds } from './waves.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -339,6 +339,20 @@ export function question(q) {
 // symlinkedPath() (render.mjs): a write through a symlink can land outside the worktree
 export { symlinkedPath };
 
+/**
+ * Gives the paths of the retired modules (RETIRED_MODULES) that are there in the folder `wt`. A
+ * dangling symlink is there too. Only an ENOENT or ENOTDIR error means "not there"; any other
+ * error (for example EACCES) is thrown, so the run stops before Claude.
+ */
+export function retiredPresent(wt) {
+  return Object.values(RETIRED_MODULES).flat().filter((p) => {
+    try { lstatSync(path.join(wt, p)); return true; } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+      throw e;
+    }
+  });
+}
+
 /** Runs verify.mjs --json and gives the ids of the required checks that fail. */
 function verifyFailed(wt) {
   const r = run(process.execPath, [VERIFY, wt, '--json'], wt);
@@ -497,17 +511,19 @@ const checkLine = (c, kind) => {
  * Builds the PR body. The text that Claude wrote goes through redactText(). `checks` is
  * `{ before, after }` from repoChecks(), or null when the run did not run the repo checks.
  * `pending` is the `pending` list of render.mjs --json (`[{ key, part, question, example }]`): each
- * value gets a box in the section "📝 Values the upgrade needs from you". `prFeedback` (the repo has
- * /pr-feedback) and `chat` (a Claude session ran, so the upgrade chat exists) choose the ways to answer it.
+ * value gets a box in the section "📝 Values the upgrade needs from you". `chat` (a Claude session ran,
+ * so the upgrade chat exists) adds that way to answer it. An orphan row with `retired: true` is a file
+ * that the run deleted (its module was removed from the templates): it gets a "Deleted" line, no question.
  */
 export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null, checks: checkRuns = null,
-  pending = [], prFeedback = true, chat = true }) {
+  pending = [], chat = true }) {
   const cmp = checkRuns ? compareChecks(checkRuns.before, checkRuns.after) : null;
   const broken = cmp ? cmp.newFailing : [];
   const dec = new Map(decisions.files.map((f) => [f.path, f]));
   const count = (d) => decisions.files.filter((f) => f.decision === d).length;
   const newFiles = files.filter((f) => f.status === 'new' || f.status === 'merge');
-  const orphans = files.filter((f) => f.status === 'orphan');
+  const orphans = files.filter((f) => f.status === 'orphan' && !f.retired);
+  const retired = files.filter((f) => f.status === 'orphan' && f.retired);
   const flat = (x) => redactText(x).replace(/\s*\n\s*/g, ' ');
   const impact = decisions.impact || {};
   const bullets = (xs) => ((xs || []).length ? xs.map((x) => `- ${flat(x)}`) : ['None.']);
@@ -527,7 +543,7 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   ];
   const nQ = grouped.length + checks.length;
   const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}${pending.length ? ` ${pending.length === 1 ? '1 value' : `${pending.length} values`} for you to give below.` : ''}`, '',
+    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new${retired.length ? `, ${retired.length} deleted (module removed from the templates)` : ''}. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}${pending.length ? ` ${pending.length === 1 ? '1 value' : `${pending.length} values`} for you to give below.` : ''}`, '',
     ...(broken.length ? [`**${broken.length === 1 ? 'A check of this repo fails' : `${broken.length} checks of this repo fail`} after the upgrade** and did not fail before it: do not merge until ${broken.length === 1 ? 'it passes' : 'they pass'}.`, ''] : []),
     ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
   if (broken.length) {
@@ -538,10 +554,9 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
     }
   }
   if (pending.length) {
-    // a free-text value, not a choice: not in the questions (nQ); the marker lets /pr-feedback find the key
+    // a free-text value, not a choice: not in the questions (nQ); the marker names the key
     L.push('## 📝 Values the upgrade needs from you', '',
       'The templates need a value that `.claude/bootstrap.json` does not have. The part that needs it stays off in this PR until the value is set. Give the value in one of these ways:', '',
-      ...(prFeedback ? ['- Reply on this PR with `<key>: <value>`, then run `/pr-feedback <PR number>` in the upgrade worktree. `/pr-feedback` takes a value only from the PR author or a repo member, and asks you before it writes it.'] : []),
       ...(chat ? ['- Give the value in the upgrade chat (💬 on the dashboard).'] : []),
       "- In the upgrade worktree, run `node ~/.claude/skills/bootstrap-project/scripts/render.mjs . --set '<key>=<value>'`. Merge each `mergeByHand` file of its output by hand (from its `before` and `after` stage files), run `render.mjs . --rehash` when it says `\"rehash\": true`, then commit and push.", '',
       'The values:', '',
@@ -586,6 +601,7 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   L.push(`- **Your project settings**: ${configFiles.length ? `${configFiles.map((f) => `\`${f.path}\``).join(', ')} keep their own CONFIG values (commands, run rules, folder lists).` : 'no CONFIG value differs from the answers.'}`);
   L.push(`- **New files**: ${newFiles.length ? newFiles.map((f) => `\`${f.path}\`${f.status === 'merge' ? ' (merged lines)' : ''}`).join(', ') : 'none.'}`);
   L.push(`- **Not deleted**: ${orphans.length ? orphans.map((f) => `\`${f.path}\``).join(', ') : 'none.'}`);
+  if (retired.length) L.push(`- **Deleted** (module removed from the templates): ${retired.map((f) => `\`${f.path}\``).join(', ')}`);
   L.push(`- **Template updates** (go into the bootstrap templates, not this repo): ${decisions.templateUpdates.length ? '' : 'none.'}`,
     ...decisions.templateUpdates.map((t) => `  - \`${cell(t.path)}\`: ${cell(t.feature)} (${cell(t.why)})`));
   if (config.length) {
@@ -760,7 +776,14 @@ async function upgradeInWorktree(ctx, opt) {
     const pending = Array.isArray(rendered.pending) ? rendered.pending : [];
     const changed = files.filter((f) => f.status === 'changed').map((f, i) => ({ ...f, n: i + 1 }));
     const todo = files.filter((f) => ['changed', 'new', 'merge'].includes(f.status));
-    if (!todo.length && ctx.saved === hash) {
+    // the files of a retired module: the run deletes them, also when the project changed them
+    const retired = files.filter((f) => f.status === 'orphan' && f.retired).map((f) => f.path);
+    // ctx.params is the bootstrap.json of the main checkout: an old module key there is work too (the apply drops it)
+    const retiredKey = Object.keys(RETIRED_MODULES).some((m) => Object.hasOwn(ctx.params.modules || {}, m));
+    // check each retired path on its own, not only the render rows: the run never deletes through a symlink
+    const retiredLinked = symlinkedPath(wt, retiredPresent(wt));
+    if (retiredLinked) throw new Error(`${retiredLinked} is a symlink or lies under one: the upgrade does not delete through a symlink; delete this file by hand`);
+    if (!todo.length && !retired.length && !retiredKey && ctx.saved === hash) {
       dropWorktree(repo, wt, branch);
       // no wave line: no Claude session looked at the repo, so this run knows nothing new about its
       // features. An `of: 0` line would hide the updates that an earlier run of this wave found.
@@ -785,7 +808,8 @@ async function upgradeInWorktree(ctx, opt) {
         // for a continued session: the run has ended by then, and the status file names the worktree, branch and PR
         repo, status: statusFile(repo),
         changed: changed.map((c) => ({ n: c.n, path: c.path, current: `current/${c.n}`, stage: `stage/${c.n}`, merged: `merged/${c.n}`, note: c.note || '', diff: c.diff || [] })),
-        orphans: files.filter((f) => f.status === 'orphan').map((f) => f.path),
+        // the run deletes the files of a retired module itself: they are no orphan question
+        orphans: files.filter((f) => f.status === 'orphan' && !f.retired).map((f) => f.path),
         // the PR asks for these values itself: the session keeps their part off (unattended.md)
         pending: pending.map(({ key, part }) => ({ key, part })),
       };
@@ -815,7 +839,9 @@ async function upgradeInWorktree(ctx, opt) {
       const text = readFileSync(path.join(wt, '.claude', 'bootstrap.json'), 'utf8');
       paramsWrites ||= JSON.stringify(JSON.parse(text), null, 2) + '\n' !== text;
     } catch { paramsWrites = true; }
-    if (list.length || mergeWrites || paramsWrites) checksBefore = await runChecks();
+    // the apply removes a retired module key from bootstrap.json
+    paramsWrites ||= retiredKey;
+    if (list.length || mergeWrites || paramsWrites || retired.length) checksBefore = await runChecks();
 
     // verify.mjs before the apply runs after the install, as the run after the apply does:
     // a file that the install writes is then in both runs, and cannot show as a new failure
@@ -828,6 +854,11 @@ async function upgradeInWorktree(ctx, opt) {
       const dest = path.join(wt, c.path);
       copyFileSync(path.join(runDir, 'merged', String(c.n)), dest);
       if (isExecutable(c.path)) chmodSync(dest, 0o755);
+    }
+    if (retired.length) {
+      // git rm stages the delete of a tracked file; rmSync removes a file that git does not track
+      must('git', ['-C', wt, 'rm', '-q', '--ignore-unmatch', '--', ...retired], wt);
+      for (const p of retired) rmSync(path.join(wt, p), { force: true });
     }
 
     writeStatus(repo, { step: 'verify' });
@@ -853,7 +884,7 @@ async function upgradeInWorktree(ctx, opt) {
     writeStatus(repo, { step: 'checks' });
     const checksAfter = await repoChecks(wt, ctx.params);
     writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs,
-      checks: { before: checksBefore, after: checksAfter }, pending, prFeedback: moduleOn(ctx.params, 'pr-feedback'), chat: claudeRan }));
+      checks: { before: checksBefore, after: checksAfter }, pending, chat: claudeRan }));
     writeStatus(repo, { step: 'commit' });
     // the wave lines wait in the saved file until the commit exists (flushWave())
     const runAt = now();

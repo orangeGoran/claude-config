@@ -54,7 +54,7 @@ jobs:
           done_n="$(printf '%s\n' "$sheet" | grep -cE '^- \[[xX]\] [0-9]+\.' || true)"
           if [ -n "$open" ]; then
             open_n="$(printf '%s\n' "$open" | wc -l | tr -d ' ')"
-            echo "::error::$open_n decision(s) open, $done_n ticked. Tick each box you agree with, or comment and run /pr-feedback."
+            echo "::error::$open_n decision(s) open, $done_n ticked. Tick each box you agree with, or answer in the plan chat."
             printf '%s\n' "$open"
             exit 1
           fi
