@@ -82,7 +82,9 @@ export const redactText = (s) => String(s ?? '')
   .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<email>')
   .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')
   .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '<ip>')
-  .replace(/\b(Bearer|token|key|secret|password)([=: ]+)\S+/gi, '$1$2<redacted>');
+  .replace(/\b(Bearer|token|key|secret|password)(\s*[=:][=: ]*|\s+)(\S+)/gi, (m, k, sep, v) =>
+    // after a space only: a word such as "key concepts" or "token to" stays; a value with a digit or 20+ characters goes
+    (/[=:]/.test(sep) || /^bearer$/i.test(k) || /\d/.test(v) || v.length >= 20 ? `${k}${sep}<redacted>` : m));
 
 /** Removes secrets and personal data from an error text and cuts it to 500 characters. */
 export const redactError = (s) => redactText(s).slice(0, 500);

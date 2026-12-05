@@ -1576,3 +1576,9 @@ test('a run whose commit hook fails leaves no saved file, and the next run with 
     assert.deepEqual(allWaveLines(t).map((l) => [l.kind, l.of]), [['run', 0]]);
   } finally { done(t); }
 });
+
+test('redactText keeps plain words after "key" and "token" (a PR body stays readable) and still removes values', async () => {
+  const { redactText } = await import(SCRIPT);
+  assert.equal(redactText('Key Concepts, Testing; the GitHub App token to check out'), 'Key Concepts, Testing; the GitHub App token to check out');
+  assert.equal(redactText('token=abc password: hunter token ghp_0000000000000000000000'), 'token=<redacted> password: <redacted> token <redacted>');
+});
