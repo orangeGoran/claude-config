@@ -20,6 +20,7 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 - **Never:** sign in, send an authenticated request, send POST, PUT, PATCH or DELETE to any service, open a browser, or change a database row, a storage object or a file. Also never: restart or stop the real dashboard service (com.plans-dashboard) or a chat-relay process.
 - **Never read or print secrets:** no password, token, key or other secret from `.env` files, the shell environment or a database.
 - **Allowed:** reading the repo's files, git read commands, `ls`, `rg` and `grep`.
+- On macOS, the read-only sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'` and `xcodebuild … DVTDeveloperPaths …`. These lines are harmless noise: when the normal output follows them, the command worked. Use that output and do not stop the review.
 - A claim you cannot prove within these limits is "not verified". Say what would prove it. Do not work around the limits.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
 

@@ -11,6 +11,7 @@
 //   node scripts/handoff-pilot.mjs measure --repo <path> <slug>
 //   node scripts/handoff-pilot.mjs compare --repo <path> [--repo <path> ...]
 //   node scripts/handoff-pilot.mjs cleanup --repo <path> <slug> [--arm A|B | --all]
+//   node scripts/handoff-pilot.mjs night --repo <path> <plan-file> [--offline]   (launch → pause → snapshot → A → B → 0 → measure)
 //
 // <path> is the main checkout of the repo (default: the current folder). Every file goes to
 // <repo>/.plans/auto-runs/pilot/<slug>/ with mode 600; no command prints the contents of a file.
@@ -768,6 +769,71 @@ export function runArm(p, arm, { offline }) {
 }
 function pidAlive(pid) { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } }
 
+// ---- night: one pilot run, unattended ------------------------------------------------------
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const FINAL_RE = /^(DONE|FAILED|ENDED|BLOCKED|CLEANED)/;
+
+/** Calls check() every pollMs until it returns a value other than null. Returns that value, or 'timeout'. */
+function waitFor(check, { pollMs, maxMs }) {
+  const end = Date.now() + maxMs;
+  for (;;) {
+    const v = check();
+    if (v !== null) return v;
+    if (Date.now() > end) return 'timeout';
+    sleepSync(pollMs);
+  }
+}
+
+/** Returns 'pause' when the run is at the pilot pause with its Session line, the status when it ended in another way, else null. */
+export function pauseState(text) {
+  const s = reportStatus(text) || '';
+  if (s.startsWith(PAUSE_STATUS)) return reportField(text, 'Session') ? 'pause' : null;
+  return FINAL_RE.test(s) ? s : null;
+}
+
+/**
+ * The night command: one pilot run from the launch to measure, with no owner. It launches the plan
+ * with --to-pr --pilot (not when the run is already at the pause), waits for the pause, takes the
+ * snapshot, runs arms A, B and 0 one after the other and waits for each, then runs measure.
+ * A step that is already complete is skipped, so a second call continues. It stops at the first failure.
+ */
+export function night(p, plan, { offline, home, pollMs, maxMs }) {
+  const log = (m) => console.log(`${nowIso()} night ${p.slug}: ${m}`);
+  const wait = { pollMs, maxMs };
+  let state = readState(p);
+  if (!state || state.failed) {
+    const at = pauseState(readText(p.report));
+    if (at !== 'pause') {
+      if (readText(p.report) !== null) return refuse(`the run exists and is not at the pilot pause (${reportStatus(readText(p.report))}): night launches only a new run`);
+      const launcher = path.join(p.repo, '.claude/scripts/auto-pipeline.sh');
+      const r = spawnSync('bash', [launcher, '--to-pr', '--pilot', plan], { cwd: p.repo, encoding: 'utf8', env: process.env });
+      if (r.status !== 0 || readText(p.report) === null) return refuse(`the launch failed (exit ${r.status}): ${String(r.stdout || '').trim()} ${String(r.stderr || '').trim()}`.trim());
+      log('launched; waiting for the pilot pause');
+      const end = waitFor(() => pauseState(readText(p.report)), wait);
+      if (end !== 'pause') return refuse(`the run did not reach the pilot pause: ${end}`);
+    }
+    log('at the pilot pause; snapshot');
+    if (snapshot(p, { home }) !== 0) return 1;
+  }
+  for (const arm of ['A', 'B', '0']) {
+    state = readState(p);
+    const mine = state.attempts.filter((a) => a.arm === arm);
+    if (mine.some((a) => a.status === 'complete')) { log(`arm ${arm} is complete already`); continue; }
+    log(`arm ${arm}: start`);
+    if (runArm(p, arm, { offline: arm === '0' && offline }) !== 0) return 1;
+    const end = waitFor(() => {
+      const a = readState(p).attempts.filter((x) => x.arm === arm).pop();
+      if (a.status === 'running') return pidAlive(a.pid) ? null : 'the driver stopped while the attempt was running';
+      return a.status === 'ready' ? null : a.status + (a.reason ? ` (${a.reason})` : '');
+    }, wait);
+    if (end !== 'complete') return refuse(`arm ${arm} ended: ${end}`);
+    log(`arm ${arm}: complete`);
+  }
+  log('measure');
+  return measure(p, { home });
+}
+
 // ---- measure ------------------------------------------------------------------------------
 
 /** Reads a JSONL file; a bad line is skipped. A missing file gives []. */
@@ -1258,7 +1324,7 @@ export function parseArgs(argv) {
   return { cmd, pos, opts };
 }
 
-const USAGE = readFileSync(SELF, 'utf8').split('\n').slice(4, 13).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
+const USAGE = readFileSync(SELF, 'utf8').split('\n').slice(4, 14).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
 
 /** Runs one command. Returns the exit code. */
 export function main(argv) {
@@ -1325,6 +1391,14 @@ export function main(argv) {
       case 'cleanup': {
         if (!SLUG_RE.test(a.pos[0] || '') || (a.opts.arm && !['A', 'B'].includes(a.opts.arm))) break;
         return cleanup(pathsOf(repo, a.pos[0]), { arm: a.opts.arm, all: a.opts.all });
+      }
+      case 'night': {
+        const plan = path.basename(a.pos[0] || '');
+        const slug = plan.replace(/\.md$/, '');
+        if (!plan.endsWith('.md') || !SLUG_RE.test(slug)) break;
+        if (!process.env.PILOT_GH_READONLY_TOKEN) return refuse('PILOT_GH_READONLY_TOKEN is not set (arms A and B need the read-only token)');
+        const pollMs = Number(process.env.HANDOFF_PILOT_POLL_MS || 60000);
+        return night(pathsOf(repo, slug), plan, { offline: a.opts.offline, home, pollMs, maxMs: 10 * 60 * 60 * 1000 });
       }
       default: break;
     }
