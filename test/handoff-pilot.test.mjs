@@ -763,3 +763,56 @@ test('snapshot refuses a report whose Worktree line is not the worktree of auto/
   assert.equal(r.status, 1);
   assert.match(r.stderr, /the Session line is not a session id/);
 });
+
+test('night: from the pause it runs snapshot, arms A, B and 0 (offline) one after the other, then measure; a second call skips the complete arms', (t) => {
+  const f = fixture(t, { changes: 'clean' });
+  const calls = fakeLauncher(f);
+  // a Codex that accepts the preflight read
+  writeFileSync(path.join(f.bin, 'codex'), '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\necho OK > "$2"\n', { mode: 0o755 });
+  const env = { CALLS: calls, PILOT_GH_READONLY_TOKEN: 'ghp-test-0000', HANDOFF_PILOT_POLL_MS: '50' };
+  let r = f.run(['night', '--repo', f.repo, `${SLUG}.md`, '--offline'], env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = readFileSync(calls, 'utf8').trim().split('\n');
+  assert.ok(lines.every((l) => l.startsWith('--pilot-arm ')), 'no launch: the run was at the pause already');
+  assert.equal(lines.length, 8, lines.join('\n'));
+  assert.ok(lines.slice(6).every((l) => l.endsWith('--offline')), 'arm 0 runs offline');
+  assert.ok(lines.slice(0, 6).every((l) => !l.endsWith('--offline')), 'arms A and B get no --offline');
+  assert.deepEqual(hp.readState(f.p).attempts.map((a) => `${a.arm}-${a.n} ${a.status}`), ['A-1 complete', 'B-1 complete', '0-1 complete']);
+  assert.ok(existsSync(path.join(f.p.dir, 'measure.json')), 'measure ran');
+  assert.match(r.stdout, /arm A: complete[\s\S]*arm B: complete[\s\S]*arm 0: complete[\s\S]*measure/);
+  rmSync(calls);
+  r = f.run(['night', '--repo', f.repo, `${SLUG}.md`, '--offline'], env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!existsSync(calls), 'no session started again');
+});
+
+test('night: launches a new run and stops when it ends without the pilot pause; refuses without the token or with an existing run', (t) => {
+  const f = fixture(t, { changes: 'clean' });
+  rmSync(f.report);
+  const calls = path.join(f.dir, 'calls.txt');
+  writeFileSync(path.join(f.repo, '.claude/scripts/auto-pipeline.sh'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$CALLS"
+printf '# run\\n\\n- **Mode**: pr (to PR)\\n\\n## Status: FAILED: install\\n' > "${f.report}"
+`, { mode: 0o755 });
+  let r = f.run(['night', '--repo', f.repo, `${SLUG}.md`], { CALLS: calls });
+  assert.equal(r.status, 1); assert.match(r.stderr, /PILOT_GH_READONLY_TOKEN is not set/);
+  assert.ok(!existsSync(calls));
+  const env = { CALLS: calls, PILOT_GH_READONLY_TOKEN: 'ghp-test-0000', HANDOFF_PILOT_POLL_MS: '50' };
+  r = f.run(['night', '--repo', f.repo, `${SLUG}.md`], env);
+  assert.equal(r.status, 1);
+  assert.equal(readFileSync(calls, 'utf8').trim(), `--to-pr --pilot ${SLUG}.md`);
+  assert.match(r.stderr, /the run did not reach the pilot pause: FAILED: install/);
+  assert.ok(!existsSync(f.p.state), 'no snapshot');
+  // the run exists now: night does not launch it a second time
+  r = f.run(['night', '--repo', f.repo, `${SLUG}.md`], env);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /the run exists and is not at the pilot pause \(FAILED: install\)/);
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 1);
+});
+
+test('night: a pause status without the Session line is no pause yet', () => {
+  assert.equal(hp.pauseState(`- **Mode**: pr\n\n## Status: ${hp.PAUSE_STATUS} — do not resume\n`), null);
+  assert.equal(hp.pauseState(`- **Session**: abc-123\n\n## Status: ${hp.PAUSE_STATUS} — do not resume\n`), 'pause');
+  assert.equal(hp.pauseState('## Status: RUNNING\n'), null);
+  assert.equal(hp.pauseState('## Status: ENDED — session exited\n'), 'ENDED — session exited');
+});

@@ -25,6 +25,7 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 @@VALIDATOR_LIMITS@@
 @@END@@
 - **Allowed:** reading the repo's files, git read commands, `ls`, `rg` and `grep`.
+- On macOS, the read-only sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'` and `xcodebuild … DVTDeveloperPaths …`. These lines are harmless noise: when the normal output follows them, the command worked. Use that output and do not stop the review.
 - A claim you cannot prove within these limits is "not verified". Say what would prove it. Do not work around the limits.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
 

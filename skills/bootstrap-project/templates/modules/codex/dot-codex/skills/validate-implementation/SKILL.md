@@ -28,6 +28,7 @@ Say which base and which plan you use before you continue.
 
 - **Never:** sign in, send an authenticated request, send POST, PUT, PATCH or DELETE to any service, open a browser, or change a database row, a storage object or a file.
 - **Never read or print secrets:** no password, token, key or other secret from `.env` files, the shell environment or a database.
+- On macOS, the read-only sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'` and `xcodebuild … DVTDeveloperPaths …`. These lines are harmless noise: when the normal output follows them, the command worked. Use that output and do not stop the review.
 - A claim you cannot prove within these limits is "not verified". Say what would prove it.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
 

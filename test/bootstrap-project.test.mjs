@@ -1747,6 +1747,8 @@ test('decision 3B: in "to PR" mode the decision sheet runs before the one commit
     assert.ok(commit.includes("the decision sheet's fixes"));
     assert.ok(between(pipe, '**Resume:**', '## Report protocol').includes('Which case → After the commit'));
     assert.ok(readF(def.repo, '.codex/skills/validate-implementation/SKILL.md').includes('git ls-files --others --exclude-standard'));
+    // the macOS sandbox noise of git (xcrun cache) does not stop a Codex review
+    for (const s of ['validate-implementation', 'validate-plan']) assert.match(readF(def.repo, `.codex/skills/${s}/SKILL.md`), /xcrun_db-.*harmless noise/);
     assert.match(readF(def.repo, 'AGENTS.md'), /`\/decision-sheet` \("to PR" mode\) → one commit for the whole plan/);
     assert.ok(readF(def.repo, 'AGENTS.md').includes('In "to PR" mode the pipeline runs it before the commit'));
     // codex off: the sheet runs without --fix

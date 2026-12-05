@@ -383,3 +383,8 @@ test('notifyFirst with args as a function gives each program the flags of its ow
   assert.equal(await notifyFirst(['/a', '/b'], ['-message', 'hi'], { exists, run }), true);
   assert.deepEqual(calls, [['/a', ['-message', 'hi']], ['/b', ['-message', 'hi']]]);
 });
+
+test('redact: a word after "key" or "token" stays; a value after = or :, after Bearer, or with a digit goes', () => {
+  assert.equal(redact('Key Concepts, Testing; the GitHub App token to check out'), 'Key Concepts, Testing; the GitHub App token to check out');
+  assert.equal(redact('password: hunter api key sk-test-00000000 Bearer abcdef'), 'password: <redacted> api key <redacted> Bearer <redacted>');
+});

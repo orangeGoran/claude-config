@@ -49,7 +49,9 @@ export const redact = (s) => String(s ?? '')
   .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<email>')
   .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')
   .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '<ip>')
-  .replace(/\b(Bearer|token|key|secret|password)([=: ]+)\S+/gi, '$1$2<redacted>');
+  .replace(/\b(Bearer|token|key|secret|password)(\s*[=:][=: ]*|\s+)(\S+)/gi, (m, k, sep, v) =>
+    // after a space only: a word such as "key concepts" or "token to" stays; a value with a digit or 20+ characters goes
+    (/[=:]/.test(sep) || /^bearer$/i.test(k) || /\d/.test(v) || v.length >= 20 ? `${k}${sep}<redacted>` : m));
 
 // /v1/cases/3f2a…/report?x=1 → /v1/cases/:id/report, so one endpoint is one row
 export const normalizeRoute = (url) => String(url || '').split('?')[0].split('/').map((seg) =>
