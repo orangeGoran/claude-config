@@ -53,10 +53,10 @@ Also read `.claude/decision-policy.md` (the kinds of Step 3), the plan's `## Dec
 @@IF HAS_BROWSER_TEST@@
 
 @@IF HAS_TICKETS@@
-Browser test: read the plan's **Browser test** section, the `## Browser test` section of the pipeline report, and the PR body's `## Screens` section when the PR is open (`gh pr view --json body`). Count the tickets of the plan and the tickets whose evidence comment has pictures. These counts are the sheet's "Browser test" line, and they must match the PR body.
+Browser test: read the plan's **Browser test** section, the `## Browser test` section of the pipeline report, and the PR body's links line and `### Done when` section when the PR is open (`gh pr view --json body`). Count the tickets of the plan and the tickets whose evidence comment has pictures. These counts are the sheet's "Browser test" line, and they must match the PR body.
 @@END@@
 @@IFNOT HAS_TICKETS@@
-Browser test: read the plan's **Browser test** section, the `## Browser test` section of the pipeline report, and the PR body's `## Screens` section when the PR is open (`gh pr view --json body`). Note whether the test ran, its rounds, its report page link and its open findings. These facts are the sheet's "Browser test" line, and they must match the PR body.
+Browser test: read the plan's **Browser test** section, the `## Browser test` section of the pipeline report, and the PR body's links line and `### Done when` section when the PR is open (`gh pr view --json body`). Note whether the test ran, its rounds, its report page link and its open findings. These facts are the sheet's "Browser test" line, and they must match the PR body.
 @@END@@
 @@END@@
 
@@ -99,8 +99,8 @@ Collect the items from the facts: each change of behavior for existing users, ea
 
 Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
-- The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. OK?`. A tick means "yes, keep option A".
-- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). In this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`).
+- The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. Keep it?`. A tick means "yes, keep option A".
+- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). First the two action lines, always visible, as in the Step 5 shape: "✔ Tick = keep option A. Nothing else to do." and "✘ Disagree = comment <n>B on the PR, then run /pr-feedback <PR#>. The run changes the code and pushes. Then tick the box." (with <n> the number of the item, and the code marks of the shape). Then the explanation, folded: the line `<details><summary>Why, with an example</summary>`, a blank line, then in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. The `<details>` and `</details>` lines are indented 2 spaces too, so the fold stays inside its item.
 - One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
 - Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
@@ -118,6 +118,16 @@ Only the Needs you items count:
 - 🟡 no Needs you item, and a check was OFF or skipped;
 - 🔴 one or more Needs you items (and "split suggested" with more than 5), or a Decided by policy line that the owner unticked (Step 5).
 
+The `Status:` line says the result and the goal in plain words, so the owner sees at once what is left: `Status: 🔴 <n> question(s), then merge` (add `(split suggested)` with more than 5), `Status: 🔴 <n> line(s) that you unticked, then merge` (no Needs you item, an unticked policy line), `Status: 🟢 nothing to answer, ready to merge`, `Status: 🟡 nothing to answer, ready to merge (<check> did not run)`.
+
+Under it, after a blank line, the **path to merge**: the line `Your path to merge:`, then a numbered list (never a checkbox: the CI check counts each box) with only the steps that are left:
+
+1. With Needs you items: `Answer the <n> question(s) below. A tick keeps option A (the recommended one).` With an unticked policy line: `Comment why on each line that you unticked (in Checks and details), then run /pr-feedback <PR#>.`
+2. With 1.: `The "Decision Sheet" check turns green by itself after your last tick.`
+3. `Merge. After merge: see "After merge" below.` (`skill-5-ship` Step 5 writes the real steps there.)
+
+With nothing left, the list has one step, `Merge. After merge: see "After merge" below.`, and an optional step before it: `Optional: open the report page and look at the pictures.` when the PR body has a report page.
+
 ## Step 5: Write the sheet
 
 Write `--out` with the Write tool, in exactly this shape. The markers and the checkbox format are a contract: the "Decision Sheet" CI check and `/pr-feedback` read them.
@@ -125,9 +135,20 @@ Write `--out` with the Write tool, in exactly this shape. The markers and the ch
 ```markdown
 <!-- decision-sheet:start v1 -->
 ## Needs you
-Status: 🔴 1 item needs you
+Status: 🔴 1 question, then merge
 
-- [ ] 1. Production data: the run drops the column `invoices.legacy_total`. OK?
+Your path to merge:
+1. Answer the 1 question below. A tick keeps option A (the recommended one).
+2. The "Decision Sheet" check turns green by itself after your last tick.
+3. Merge. After merge: see "After merge" below.
+
+- [ ] 1. Production data: the run drops the column `invoices.legacy_total`. Keep it?
+
+  ✔ Tick = keep option A. Nothing else to do.
+
+  ✘ Disagree = comment `1B` on the PR, then run `/pr-feedback <PR#>`. The run changes the code and pushes. Then tick the box.
+
+  <details><summary>Why, with an example</summary>
 
   **The facts.** <2 to 4 sentences>
 
@@ -143,7 +164,7 @@ Status: 🔴 1 item needs you
 
   (src/…:88)
 
-Tick a box to keep option A. For option B, comment on the PR, then run `/pr-feedback <PR#>`.
+  </details>
 
 ## Decided by policy
 - [x] 2. Decided in the plan: <choice>.

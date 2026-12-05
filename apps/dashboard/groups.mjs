@@ -19,7 +19,7 @@ export function safeGroup(s) {
  * Reads the `- **Tickets**: <#n, owner/repo#n …>` line of a plan header.
  * The header is the text before the first line that starts with `## `. Lines inside ``` fences do not count.
  * Only the first such line counts. Each part must be `#<n>` or `owner/repo#<n>` (n has 1 to 7 digits);
- * other parts are skipped. Returns `[{ repo, number }]` (`repo` is `'owner/name'` or null), without repeats.
+ * a Markdown link counts as its text; other parts are skipped. Returns `[{ repo, number }]` (`repo` is `'owner/name'` or null), without repeats.
  * Returns `[]` when there is no line or no good part.
  */
 export function parseTickets(content) {
@@ -32,7 +32,8 @@ export function parseTickets(content) {
     if (!m) continue;
     const out = [];
     const seen = new Set();
-    for (const part of m[1].replace(/`/g, '').split(/[\s,;]+/)) {
+    // a Markdown link `[#41](https://…)` counts as its text
+    for (const part of m[1].replace(/`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').split(/[\s,;]+/)) {
       const t = part.match(TICKET_RE);
       if (!t) continue;
       const repo = t[1] || null;

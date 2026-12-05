@@ -170,6 +170,9 @@ export function parseSprint(text) {
   return out;
 }
 
+/** The longest "Waits for" note of a sprint ticket (POST /api/sprint/note, dash sprint-note), in characters. */
+export const SPRINT_NOTE_MAX = 300;
+
 /** Tells if `v` is a text value that a sprint file can hold on one line: a string with no line end and no ``` fence, of at most `max` characters. */
 const lineOk = (v, max) => typeof v === 'string' && v.length <= max && !/[\r\n]/.test(v) && !v.includes('```');
 
@@ -209,34 +212,65 @@ export function sprintText(f) {
 }
 
 /**
- * Gives `text` with the value of its first `- **Status**:` header line replaced by `status`; the rest stays byte for byte.
- * Returns null when the header has no Status line.
+ * Gives `text` with the value of its first `- **<key>**:` header line (`Status`, `Priority`, `Deadline` or
+ * `Everything else`) replaced by `value`; the rest stays byte for byte. Returns null when the header has no such line.
+ * Example: `setSprintHeader(text, 'Deadline', '2026-12-05 20:00')` moves the deadline.
  */
-export function setSprintStatus(text, status) {
+export function setSprintHeader(text, key, value) {
   const lines = String(text).split('\n');
+  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('^(\\s*[-*]\\s*\\*\\*' + esc + '\\*\\*:\\s*)(.*?)(\\s*)$');
   let fence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*```/.test(line)) { fence = !fence; continue; }
     if (fence) continue;
     if (line.startsWith('## ')) break;
-    const m = line.match(/^(\s*[-*]\s*\*\*Status\*\*:\s*)(.*?)(\s*)$/);
-    if (m) { lines[i] = m[1] + status + m[3]; return lines.join('\n'); }
+    const m = line.match(re);
+    if (m) { lines[i] = m[1] + value + m[3]; return lines.join('\n'); }
   }
   return null;
 }
 
+/** Gives `text` with its Status line set to `status` (setSprintHeader()); null when it has no Status line. */
+export function setSprintStatus(text, status) {
+  return setSprintHeader(text, 'Status', status);
+}
+
+/**
+ * Gives the note key of the ticket ref `ref` (`#n` or `owner/repo#n`): `#n`, or `owner/repo#n` in lower case.
+ * Returns null for a text that is no ref. Example: `Example/Acme-Web#41` gives `example/acme-web#41`.
+ */
+export function sprintRefKey(ref) {
+  const r = parseRef(ref);
+  return r ? refKey(r) : null;
+}
+
+/**
+ * Tells if a plan of `project` whose Tickets line gives `planTickets` (`[{ repo, number }]`, parseTickets()) works on a
+ * ticket of `tickets` (the parseSprint() tickets of a sprint): the same number, the same repo when both name one, and
+ * the plan's repo is one of the ticket's `@project` names (a ticket with none takes every repo). The same rule as the
+ * rows with no Sprint line in sprintView(). Example: `#737 @acme-web` takes an acme-web plan with `Tickets: #737`.
+ */
+export function plansSprintTicket(tickets, planTickets, project) {
+  return (tickets || []).some((t) => (!(t.projects || []).length || t.projects.includes(project))
+    && (planTickets || []).some((p) => p.number === t.number && (!p.repo || !t.repo || p.repo.toLowerCase() === t.repo.toLowerCase())));
+}
+
 /**
  * Gives the view of the sprint `name` (a parseSprint() result) for the checklist. `rows` are the planRows() rows of the
- * group; only rows whose `sprint` is `name` count (D10). Each ticket gets `done` and `plans`; each checkpoint gets
+ * group. A row counts for a ticket when it names the ticket and its `sprint` is `name`, or when it has no Sprint line
+ * and is in a repo of the ticket (`@project`; a ticket with no `@project` takes every repo) (D10). A row of another
+ * sprint never counts. Each ticket gets `done` and `plans`; each checkpoint gets
  * `reached`, `missed`, `reachedAt` and `missedAt` (from `saved`, the sprint's entry of sprint-state.json, or null).
  * A checkpoint with a `reachedAt` is never `missed`: it was reached once.
  * The sprint is `done` when its deadline checkpoint is reached.
  */
 export function sprintView(name, sprint, rows, saved, now) {
-  const own = (rows || []).filter((r) => r.sprint === name);
+  const own = (rows || []).filter((r) => r.sprint === name || !r.sprint);
   const tickets = sprint.tickets.map((t) => {
-    const match = own.filter((r) => (r.keys || []).some((k) => refMatches(t, k)));
+    const inRepo = (r) => r.sprint === name || !(t.projects || []).length || t.projects.includes(r.project);
+    const match = own.filter((r) => inRepo(r) && (r.keys || []).some((k) => refMatches(t, k)));
     // a parent plan is never launched: like buildChain(), only its child plans count when the ticket has them
     const work = match.filter((r) => !r.parent);
     const counted = work.length ? work : match;

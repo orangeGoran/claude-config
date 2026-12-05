@@ -69,6 +69,17 @@
   .scopebox #scopeClr { flex-shrink:0; padding:2px 7px; border-left:0; border-color:var(--accent);
                         border-top-left-radius:0; border-bottom-left-radius:0; }
   .scopebox #scopeClr[hidden] { display:none; }
+  /* the recent picks next to the picker: one click switches; a long name ends in … */
+  .scoperecent { display:flex; gap:4px; min-width:0; }
+  .scoperecent:empty { display:none; }
+  .scoperecent .scoperc { display:flex; min-width:0; opacity:.75; }
+  .scoperecent .scoperc:hover, .scoperecent .scoperc:focus-within { opacity:1; }
+  .scoperecent .scoperc-go { max-width:calc(120px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* the × shows on hover or keyboard focus; it removes the chip from the recent picks */
+  .scoperecent .scoperc-x { display:none; padding:2px 6px; border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-go, .scoperecent .scoperc:focus-within .scoperc-go { border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-x, .scoperecent .scoperc:focus-within .scoperc-x { display:block; }
+  .scoperecent .scoperc .ppill { font-size:calc(11px * var(--fs)); }
   /* the picker menu: a filter box, then client names, groups and projects in sidebar order */
   .scopemenu { min-width:calc(280px * var(--fs)); max-height:70vh; }
   .scopemenu:popover-open { overflow:hidden; }
@@ -733,6 +744,10 @@
   details.prsec > summary, details.prfold > summary { cursor:pointer; }
   details.prsec > summary { font-size:calc(17px * var(--fs)); font-weight:600; line-height:1.3; }
   details.prfold > summary { color:var(--dim); }
+  /* the "Why, with an example" fold of a Needs you question, inside its section */
+  details.mdfold { margin:2px 0 8px 22px; }
+  details.mdfold > summary { cursor:pointer; color:var(--link); }
+  details.mdfold[open] { border-left:2px solid var(--line); padding-left:10px; }
   details.prsec.prdec { margin-bottom:0; }
   /* a label-led paragraph of a section (prLabelNotes): the label on its own line, the other customer-note locales folded */
   .prbody p { line-height:1.55; }
@@ -1146,7 +1161,7 @@
   .insgrid { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:12px; }
   .inspanel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
   .inspanel.w8 { grid-column:span 8; } .inspanel.w4 { grid-column:span 4; }
-  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; }
+  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; } .inspanel.w6 { grid-column:span 6; }
   .insph { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
   .insph h2 { font-size:calc(13px * var(--fs)); margin:0; flex:1; }
   .insnone { margin:6px 0; }
@@ -1175,23 +1190,23 @@
   .insflow { margin-top:4px; }
   .insrate { display:inline-block; width:48px; height:6px; border-radius:3px; background:var(--sel); overflow:hidden; margin-right:6px; vertical-align:middle; }
   .insrate i { display:block; height:100%; background:var(--merge); }
-  .insfunnel { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
   .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
   .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
   .insstep .k { font-size:calc(11px * var(--fs)); }
-  .insnote { font-size:calc(11.5px * var(--fs)); margin:8px 0 0; }
+  /* the Speed panel: the two tiles and the phase heading */
+  .insduo { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin-bottom:10px; }
+  .inssub { font-size:calc(12px * var(--fs)); color:var(--dim); font-weight:600; margin:4px 0 2px; }
   .instip { position:fixed; z-index:40; pointer-events:none; white-space:pre-line; background:var(--panel); color:var(--fg);
             border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:calc(12px * var(--fs));
             box-shadow:0 6px 20px rgba(0,0,0,.3); }
   .instip[hidden] { display:none; }
   @media (max-width:900px) {
-    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5 { grid-column:1 / -1; }
+    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5, .inspanel.w6 { grid-column:1 / -1; }
     .inskpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
   }
   @media (max-width:520px) {
     section#insights { padding:10px 10px 30px; }
     .inskpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .insfunnel { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   }
   .bbar input[type=search] { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px;
           padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }
@@ -1273,9 +1288,9 @@
   .grpcnt { color:var(--dim); font-size:calc(12px * var(--fs)); white-space:nowrap; }
   .grpyou { margin-left:auto; white-space:nowrap; font-size:calc(11.5px * var(--fs)); font-weight:600; color:var(--warn);
             border:1px solid var(--warn); border-radius:99px; padding:1px 8px; }
-  #grpdlg { width:min(380px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
+  #grpdlg, #boarddlg { width:min(380px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
             border:1px solid var(--line); border-radius:12px; }
-  #grpdlg::backdrop { background:rgba(5,7,12,.5); }
+  #grpdlg::backdrop, #boarddlg::backdrop { background:rgba(5,7,12,.5); }
   .grpform h3 { margin:0 0 4px; }
   .grpform p { margin:4px 0 8px; }
   .grpf-name { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-top:10px; }
@@ -1300,6 +1315,8 @@
   h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
+  /* a checklist with a sprint table takes the whole width, so the table fits on one line per ticket when the room allows */
+  .ckv:has(.ck-tt-wrap) { max-width:none; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
   .ck-key .dim { font-weight:400; }
   .ck-head h2 { margin:0 0 2px; }
@@ -1314,7 +1331,7 @@
   .ck-key code { font-weight:400; }
   .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
   /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
-  .ckv .bad, #grperr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
+  .ckv .bad, #grperr, #boarderr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
   .ck-jump { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
@@ -1391,15 +1408,47 @@
   .ck-dot.bad, .ck-mk-s.bad { color:var(--bad); border-color:var(--bad); }
   .ck-dot.warn, .ck-mk-s.warn { color:var(--warn); border-color:var(--warn); }
   .ck-mk-s { color:var(--dim); }
-  /* a ticket row: number, ref, label, repos on the right; its plans below */
-  .ck-tk { display:grid; grid-template-columns:18px auto minmax(0,1fr) auto; align-items:center; gap:2px 8px; padding:5px 6px; }
-  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
-  .ck-tk-ref { font-weight:600; }
-  .ck-tk-l { min-width:0; }
-  .ck-tk-r { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; }
-  .ck-tk-r .ppill { margin:0; }
-  .ck-tk-sub { grid-column:3 / -1; display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(12px * var(--fs)); }
+  /* the sprint table: one row per ticket in the sprint's order (the .instable look) */
+  .ck-tt-wrap { overflow-x:auto; margin:10px 0 0; }
+  .ck-tt { border-collapse:collapse; width:100%; }
+  .ck-tt th { text-align:left; color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .ck-tt td { padding:6px; vertical-align:top; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt tr:last-child td { border-bottom:0; }
+  .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
+  .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tr-done td { color:var(--dim); }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); white-space:nowrap; }
+  .ck-tt-tools { display:flex; justify-content:flex-end; gap:6px; margin:10px 0 -4px; }
+  .ck-tk-ref { font-weight:600; white-space:nowrap; }
+  .ck-tk-l { min-width:12em; }
+  .ck-tk-repo { white-space:nowrap; }
+  .ck-tk-repo .ppill { margin:0 4px 0 0; }
+  .ck-tk-plan .ck-tk-p { display:flex; margin:0 0 2px; white-space:nowrap; }
+  .ck-tk-plan .ck-tk-p > a[data-sopen] { overflow:hidden; text-overflow:ellipsis; max-width:22em; }
+  .ck-tk-w { min-width:10em; font-size:calc(12.5px * var(--fs)); }
   .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  /* a sprint table that does not fit its room (fitSprintTable() sets .stack): each ticket is a small card, so every column shows without a side scroll */
+  .ck-tt-wrap.stack .ck-tt, .ck-tt-wrap.stack tbody { display:block; }
+  .ck-tt-wrap.stack thead { display:none; }
+  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:minmax(2em,auto) minmax(0,1fr) auto auto; column-gap:8px;
+              grid-template-areas:"n l ref st" ". repo repo repo" ". plan plan plan" ". w w w";
+              padding:6px 0; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt-wrap.stack tr:last-child { border-bottom:0; }
+  .ck-tt-wrap.stack td { display:block; border:0; padding:2px 6px; min-width:0; }
+  .ck-tt-wrap.stack td:empty { display:none; }
+  .ck-tt-wrap.stack .ck-tk-n { grid-area:n; }
+  .ck-tt-wrap.stack .ck-tk-l { grid-area:l; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-ref { grid-area:ref; }
+  .ck-tt-wrap.stack .ck-tk-st { grid-area:st; }
+  .ck-tt-wrap.stack .ck-tk-repo { grid-area:repo; }
+  .ck-tt-wrap.stack .ck-tk-plan { grid-area:plan; }
+  .ck-tt-wrap.stack .ck-tk-w { grid-area:w; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-w::before { content:'waits for: '; color:var(--dim); }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p { flex-wrap:wrap; }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p > a[data-sopen] { max-width:100%; }
+  .ck-tt-wrap.stack .ck-tr-next { background:color-mix(in srgb, var(--warn) 8%, transparent); box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tt-wrap.stack .ck-tr-next td { background:none; }
+  .ck-tt-wrap.stack .ck-tr-next td:first-child { box-shadow:none; }
   .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
   .ck-other.ck-wait { border-left-color:var(--run); }
   .ck-other-h { margin:10px 0 2px; }
