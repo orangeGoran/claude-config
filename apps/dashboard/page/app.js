@@ -1620,6 +1620,8 @@ function bindPrTabs(p) {
 const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
 /** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
+/** The slug of lead chat slot 1: the server fills it from conductor.mjs LEAD_SLUG (plan 3f D6). */
+const LEAD_SLUG = /*@LEAD_SLUG*/'lead';
 /** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
 const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
@@ -1704,7 +1706,7 @@ function chatBind(p) {
     (p.group || p.lead ? '<div class="ckchats" id="ckchats" role="group" aria-label="Chats of this group" hidden></div>' : '') +
     // the conductor chat gets the conductor bar under the tabs: state, switch, started plans and settings (paintCkChats() fills it)
     (p.group ? '<div class="ckcond" id="ckcond" hidden></div>' : '') +
-    '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat of ' + p.lead) + '">' + esc(p.lead) + ' lead</span>'
+    '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
@@ -7916,20 +7918,24 @@ const ckFolds = new Map();
 const ckOpenAttr = (key, dflt) => ((ckFolds.has(key) ? ckFolds.get(key) : dflt) ? ' open' : '');
 /** Gives the state word of the lead chat `l` (GET /api/ledger `conductor.leads`): closed, asks you, working or idle. */
 const ckLeadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle');
+/** Gives the slot of the lead chat `l` (plan 3f D6); an answer of an older server has none: slot 1 (LEAD_SLUG). */
+const ckLeadSlot = (l) => l.lead || LEAD_SLUG;
 /**
  * Gives the HTML of the chat tabs above the chat beside the checklist: one tab for the conductor `K` (GET /api/ledger
- * `conductor`) and one per lead chat, each with a dot for its state (red: asks you, blue: working, green: idle, grey:
- * closed). The tab of `ckChat` (a project; null: the conductor) is the current one. Gives '' with no conductor field.
+ * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
+ * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed). The
+ * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
  */
 function ckChatTabsHtml(K, ckChat) {
   if (!K) return '';
   const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
-  const tab = (lead, label, st) => {
-    const cur = (lead || null) === (ckChat || null);
-    return '<button class="cktab' + (cur ? ' cur' : '') + '" data-lead="' + escA(lead) + '" aria-pressed="' + cur + '" title="' + escA(st) + '">' + dot(st) + label + '</button>';
+  const tab = (lead, slot, label, st) => {
+    const cur = lead ? !!ckChat && ckChat.project === lead && ckChat.slug === slot : !ckChat;
+    return '<button class="cktab' + (cur ? ' cur' : '') + '" data-lead="' + escA(lead) + '"' + (lead ? ' data-slot="' + escA(slot) + '"' : '') +
+      ' aria-pressed="' + cur + '" title="' + escA(st) + '">' + dot(st) + label + '</button>';
   };
   const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
-  return tab('', 'Conductor', cst) + (K.leads || []).map((l) => tab(l.project, projPill(l.project) + ' lead', ckLeadState(l))).join('');
+  return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => tab(l.project, ckLeadSlot(l), projPill(l.project) + ' ' + esc(ckLeadSlot(l)), ckLeadState(l))).join('');
 }
 /**
  * Gives the lines of the conductor's owner message `text` for the checklist. A message in one long paragraph (no line
@@ -7962,8 +7968,8 @@ function ckAskHtml(text, since) {
     md(lines.join('\n'), true) + '</details>' + reply + '</div></div>';
 }
 /**
- * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the project whose lead chat shows
- * beside the checklist (then the Conductor box has a Conductor button to go back), or null for the conductor chat.
+ * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
+ * the checklist, `{ project, slug }`, or null for the conductor chat.
  * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
@@ -8054,7 +8060,7 @@ function checklistHtml(d, ckChat) {
         // breaks: the owner message keeps its lines (a git add line must not run into the text)
         h += (ask ? ckAskHtml(String(ask.text || ''), hm(ask.at)) : '') +
           leadAsks.map((l) => '<div class="ck-ask ck-lead-ask"><div class="ck-ask-top"><span class="ck-badge warn">Answer</span>' + projPill(l.project) +
-            '<b>' + esc(l.project) + ' lead chat asks you</b><button class="mini ck-wide" data-lead="' + escA(l.project) + '">Open</button></div></div>').join('');
+            '<b>' + esc(l.project) + ' ' + esc(ckLeadSlot(l)) + ' asks you</b><button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(ckLeadSlot(l)) + '">Open</button></div></div>').join('');
       }
       if (proposed.length && shows('confirm')) {
         h += sec('confirm', 'Confirm', proposed.length, 'starts the sprint', proposed.map((s) => {
@@ -8182,7 +8188,7 @@ function ckCondBarHtml(K) {
     '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
     ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>';
 }
-// the project whose lead chat shows beside the checklist (null: the conductor chat), and the group it was opened in
+// the lead chat that shows beside the checklist, { project, slug } (null: the conductor chat), and the group it was opened in
 let ckChat = null, ckChatGroup = null;
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
@@ -8256,21 +8262,23 @@ async function renderChecklist(byUser) {
     return;
   }
   const d = JSON.parse(text);
-  // the lead chat shown stays only while the pick is the same group and the project is one of its leads
-  if (ckChat && (ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || []).some((l) => l.project === ckChat))) ckChat = null;
-  const key = want + '|' + (ckChat || '') + '|' + text;
+  // the lead chat shown stays only while the pick is the same group and its slot is one of the group's leads
+  if (ckChat && (ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
+    .some((l) => l.project === ckChat.project && (l.lead || LEAD_SLUG) === ckChat.slug))) ckChat = null;
+  const key = want + '|' + (ckChat ? ckChat.project + '/' + ckChat.slug : '') + '|' + text;
   // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
   // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
   // Insights hides the right area
   if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
-    : ckChat ? { key: 'lead:' + ckChat + '/lead', lead: ckChat, slug: 'lead' }
+    : ckChat ? { key: 'lead:' + ckChat.project + '/' + ckChat.slug, lead: ckChat.project, slug: ckChat.slug }
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (!drawer) paintCkChats(d.conductor, pick, body);
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
   paint(checklistHtml(d, ckChat));
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
-    ckChat = btn.dataset.lead || null;
+    // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
+    ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || LEAD_SLUG } : null;
     ckChatGroup = pick;
     body._ck = null;
     renderChecklist(true);
@@ -8323,7 +8331,7 @@ function paintCkChats(K, pick, body) {
     el.innerHTML = h;
     el.hidden = !h;
     el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
-      ckChat = b.dataset.lead || null;
+      ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || LEAD_SLUG } : null;
       ckChatGroup = pick;
       body._ck = null;
       renderChecklist(true);

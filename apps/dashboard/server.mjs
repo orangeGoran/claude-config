@@ -49,7 +49,7 @@ import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mj
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
+  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
   leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
@@ -1782,7 +1782,8 @@ const ledgerState = async (group) => {
 /**
  * Gives the `conductor` field of GET /api/ledger for `group`: the settings (with `maxRounds`), the number of events in
  * the queue and in the `sending` file, the pause, the state of its chat (`live`, `busy`, `asks`), its context
- * (`{ used, max }` or null), the open owner message (`ask`), one `leads` entry per project of the group, and the
+ * (`{ used, max }` or null), the open owner message (`ask`), one `leads` entry per lead chat slot of each project of
+ * the group (`lead` always, `lead-2` and `lead-3` once they have a state file or a live chat), and the
  * go records that the watcher has not started (`go`, oldest first, each with the reason it is `held` or null).
  * A file that cannot be read counts as empty: the checklist must still load.
  */
@@ -1800,9 +1801,16 @@ const conductorState = async (group) => {
     if (x && typeof x === 'object' && typeof x.text === 'string') ask = { at: x.at || null, text: x.text };
   } catch {}
   const members = allProjects().filter((p) => p.group === group);
-  const leads = members.map((p) => {
-    const lc = chats.get('lead:' + p.name + '/' + LEAD_SLUG);
-    return { project: p.name, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0) };
+  // one entry per lead chat slot: slot `lead` always, `lead-2` and `lead-3` only when their state file exists or their
+  // chat is live (plan 3f D6)
+  const leads = members.flatMap((p) => {
+    const lp = leadChatProj(p.name);
+    return LEAD_SLUGS.flatMap((slug) => {
+      const lc = chats.get('lead:' + p.name + '/' + slug);
+      let has = slug === LEAD_SLUG || !!lc;
+      if (!has && lp) try { has = existsSync(chatFile(lp, slug)); } catch {}
+      return has ? [{ project: p.name, lead: slug, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0) }] : [];
+    });
   });
   const go = [];
   for (const p of members) {
@@ -2275,17 +2283,18 @@ const leadChatProj = (name) => {
 };
 
 /**
- * Gives the chat of a request `q` that names a group chat (`group`, slug `conductor`) or a lead chat (`lead`, slug
- * `lead`): `{ proj, slug }`. Gives `{ bad: true }` when the chat does not exist, the slug differs or both keys are
- * given, and null when neither key is given (a plan chat). A key counts when it is not null or undefined.
+ * Gives the chat of a request `q` that names a group chat (`group`, slug `conductor`) or a lead chat (`lead`, a slug of
+ * LEAD_SLUGS: `lead`, `lead-2`, `lead-3`): `{ proj, slug }`. Gives `{ bad: true }` when the chat does not exist, the
+ * slug is not one of these or both keys are given, and null when neither key is given (a plan chat). A key counts when
+ * it is not null or undefined.
  */
 const chatKind = (q) => {
   const g = q.group, l = q.lead;
   if (g == null && l == null) return null;
   if (g != null && l != null) return { bad: true };
   const proj = g != null ? groupChatProj(String(g).toLowerCase()) : leadChatProj(String(l));
-  const slug = g != null ? CONDUCTOR_SLUG : LEAD_SLUG;
-  return proj && q.slug === slug ? { proj, slug } : { bad: true };
+  const ok = g != null ? q.slug === CONDUCTOR_SLUG : LEAD_SLUGS.includes(q.slug);
+  return proj && ok ? { proj, slug: q.slug } : { bad: true };
 };
 
 // ---------- contracts jump: one jump plan for a watched submodule that is behind ----------
@@ -5657,7 +5666,7 @@ const chatOnLine = (ch, j) => {
         if (j.request_id && a.lastAskId !== j.request_id) {
           // the key and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastAskId: j.request_id,
-            pending: leadPendingAdd(a, { type: 'lead-asks', tool: String(j.request.tool_name || '') }) });
+            pending: leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || '') }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -5701,7 +5710,7 @@ const chatOnLine = (ch, j) => {
           // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
-            pending: leadPendingAdd(a, { type: 'lead-reply', ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
+            pending: leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
               ...leadTickets(proj.group, text) }) });
           leadFlushOne(proj);
         }
@@ -5869,7 +5878,7 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { CONDUCTOR_IO.remove(askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
   }
   if (proj.isLead) {
-    const la = loadChat(proj, slug), intro = leadIntro(proj);
+    const la = loadChat(proj, slug), intro = leadIntro(proj, slug);
     if (!ch.introSent && !la.current) {
       // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
       ch.introSent = true;
@@ -6400,8 +6409,8 @@ const conductorSoon = (group) => {
 const NOT_OWNER = 'The conductor runs in the dashboard that runs the watcher.';
 /** The longest text of the conductor's owner message (D11). */
 const ASK_MAX = 8000;
-/** Gives the intro of a new lead chat session of the lead chat project `proj` (D9). */
-const leadIntro = (proj) => leadIntroText({ project: proj.project, group: proj.group, repos: groupRepos(proj.group) });
+/** Gives the intro of a new lead chat session of the lead chat project `proj` in the slot `slug` (D9; plan 3f D7, D12). */
+const leadIntro = (proj, slug = LEAD_SLUG) => leadIntroText({ project: proj.project, group: proj.group, lead: slug, repos: groupRepos(proj.group) });
 /**
  * Gives `{ tickets: [{ ref, project }] }` for the tickets that the lead reply `text` names on its `Tickets created:`
  * line (`project`: the project of the group with that repo, else null), or `{}` when it names none.
@@ -6444,23 +6453,33 @@ const LEAD_PENDING_MAX = 100;
  */
 const leadPendingAdd = (a, e) => [...(Array.isArray(a.pending) ? a.pending : []), { at: new Date().toISOString(), ...e }].slice(-LEAD_PENDING_MAX);
 /**
- * Moves the waiting events of the lead chat project `lp` to its project's events (and so to the conductor queue when
- * the conductor is on), then tries a delivery. Only in the dashboard that holds the watcher lock; else they wait for
- * the next watcher tick (leadFlush). The events go first and the list is shortened second, so a crash in between
- * repeats an event and never loses one (at least once, as the conductor queue). It never throws: an error is logged,
- * and the events stay for the next try.
+ * Moves the waiting events of each lead chat slot (LEAD_SLUGS) of the lead chat project `lp` to its project's events
+ * (and so to the conductor queue when the conductor is on), then tries a delivery. Only in the dashboard that holds the
+ * watcher lock; else they wait for the next watcher tick (leadFlush). Each slot's list is read and shortened by itself:
+ * the events go first and the list is shortened second, so a crash in between repeats an event and never loses one
+ * (at least once, as the conductor queue). It never throws: an error in one slot is logged, its events stay for the
+ * next try, and the loop goes on to the next slot.
  */
 const leadFlushOne = (lp) => {
+  if (!lp) return;
+  let real = null;
   try {
-    if (!lp || !holdsLock()) return;
-    const real = projByName(lp.project);
-    const list = loadChat(lp, LEAD_SLUG).pending;
-    if (!real || !Array.isArray(list) || !list.length) return;
-    addEvents(real, list);
-    const now = loadChat(lp, LEAD_SLUG);
-    saveChat(lp, LEAD_SLUG, { ...now, pending: (Array.isArray(now.pending) ? now.pending : []).slice(list.length) });
-    conductorSoon(real.group);
-  } catch (err) { console.log('lead ' + ((lp && lp.project) || '?') + ': cannot add the event (' + redact(String(err.message || err)) + ')'); }
+    if (!holdsLock()) return;
+    real = projByName(lp.project);
+  } catch (err) { console.log('lead ' + lp.project + ': cannot add the event (' + redact(String(err.message || err)) + ')'); return; }
+  if (!real) return;
+  let moved = false;
+  for (const slug of LEAD_SLUGS) {
+    try {
+      const list = loadChat(lp, slug).pending;
+      if (!Array.isArray(list) || !list.length) continue;
+      addEvents(real, list);
+      moved = true;
+      const now = loadChat(lp, slug);
+      saveChat(lp, slug, { ...now, pending: (Array.isArray(now.pending) ? now.pending : []).slice(list.length) });
+    } catch (err) { console.log('lead ' + lp.project + ' ' + slug + ': cannot add the event (' + redact(String(err.message || err)) + ')'); }
+  }
+  if (moved) try { conductorSoon(real.group); } catch (err) { console.log('lead ' + lp.project + ': ' + redact(String(err.message || err))); }
 };
 /** Moves the waiting events of every lead chat (leadFlushOne). Called by each watcher tick that holds the lock. */
 const leadFlush = () => {
@@ -6468,36 +6487,101 @@ const leadFlush = () => {
 };
 
 /**
- * Sends the conductor's text `b.text` to the lead chat of the project `b.project` (POST /api/lead/send, D8).
- * With `b.fresh === true` it starts a new session first, as New chat does. Refuses a busy lead chat, one that waits
- * for a permission answer, and one with a background task that still runs. Returns `{ code, body }` of the HTTP answer.
+ * The lead chat slots that a POST /api/lead/send holds from its pick until chatMessage() returns (`<chat project
+ * name>/<slug>`, plan 3f D2): chatMessage() can wait for a closing chat, so the free test alone does not stop two
+ * requests from taking one slot.
+ */
+const leadSlotBusy = new Set();
+// a lead chat that works: a turn, a permission card, or a background task (agent or shell) that still runs (bgTrack)
+const leadWorking = (ch) => !!(ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size));
+/**
+ * Tells why the lead chat slot `slug` of the lead chat project `lp` is not free for new work (plan 3f D2): `starting`
+ * (a send holds it), `closing`, `working`, `unread` (its last reply has no `readAt`: `dash lead` did not read it; this
+ * includes a reply saved before the slots, as plan 3f D2 says), or null when it is free. No await: the caller reserves
+ * the slot right after.
+ */
+const leadSlotWhy = (lp, slug) => {
+  const key = lp.name + '/' + slug;
+  if (leadSlotBusy.has(key)) return 'starting';
+  const ch = chats.get(key);
+  if (ch && ch.closing) return 'closing';
+  if (leadWorking(ch)) return 'working';
+  const r = loadChat(lp, slug).lastReply;
+  return r && typeof r === 'object' && !r.readAt ? 'unread' : null;
+};
+
+/**
+ * Sends the conductor's text `b.text` to a lead chat of the project `b.project` (POST /api/lead/send, D8; plan 3f D2).
+ * `b.lead` (optional, a slug of LEAD_SLUGS, else 400 `bad lead`) names the slot. With `b.fresh === true` it starts a
+ * new session first, as New chat does: with no `b.lead` in the first free slot (no reservation, not closing, not
+ * working, its last reply read), with `b.lead` in that slot only when it is free. With no `b.fresh` it sends into the
+ * open session of `b.lead` (default `lead`), and refuses only a reserved or a working slot. The slot is reserved until
+ * chatMessage() returns. Returns `{ code, body }` of the HTTP answer; a sent message answers `{ ok: true, lead }`.
  */
 const leadSend = async (b) => {
   const lp = leadChatProj(String(b.project || ''));
   if (!lp) return { code: 400, body: { error: 'bad project' } };
   const text = typeof b.text === 'string' ? b.text.trim() : '';
   if (!text || text.length > MESSAGE_MAX) return { code: 400, body: { error: 'bad text' } };
+  if (b.lead != null && !LEAD_SLUGS.includes(b.lead)) return { code: 400, body: { error: 'bad lead' } };
   if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
-  let ch = chats.get(lp.name + '/' + LEAD_SLUG);
-  // a background task (agent or shell) that still runs means the lead's work is not done yet (bgTrack)
-  if (ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size))
-    return { code: 200, body: { ok: false, output: 'The lead chat of ' + lp.project + ' is working. Wait for its lead-reply event.' } };
-  if (b.fresh === true) {
-    const r = chatRestart(lp, LEAD_SLUG, false);
-    if (!r.ok) return { code: 200, body: r };
-    ch = null;
+  const fresh = b.fresh === true;
+  const no = (output) => ({ code: 200, body: { ok: false, output } });
+  const num = (s) => LEAD_SLUGS.indexOf(s) + 1;
+  let slug = b.lead == null ? null : b.lead;
+  if (fresh && !slug) {
+    // --new with no slot: the first free slot; none free names each slot and why
+    const why = LEAD_SLUGS.map((s) => [s, leadSlotWhy(lp, s)]);
+    const free = why.find(([, w]) => !w);
+    if (!free) return no('no free lead chat in ' + lp.project + ': ' + why.map(([s, w]) => s + ' '
+      + (w === 'unread' ? 'has an unread reply (dash lead ' + lp.project + ' ' + num(s) + ')' : w)).join(', '));
+    slug = free[0];
+  } else {
+    const named = slug != null;
+    slug = slug || LEAD_SLUG;
+    const key = lp.name + '/' + slug;
+    if (leadSlotBusy.has(key)) return no(slug + ' of ' + lp.project + ' is starting: try again');
+    if (leadWorking(chats.get(key)))
+      return no(named ? slug + ' of ' + lp.project + ' is working. Wait for its lead-reply event.'
+        : 'The lead chat of ' + lp.project + ' is working. Wait for its lead-reply event.');
+    if (fresh) {
+      // a new session in a named slot: the slot must be free too, so a reply that was not read is never overwritten
+      const w = leadSlotWhy(lp, slug);
+      if (w === 'unread') return no(slug + ' of ' + lp.project + ' has a reply you did not read: run dash lead ' + lp.project + ' ' + num(slug) + ' first');
+      if (w) return no(slug + ' of ' + lp.project + ' is ' + w + ': try again');
+    }
   }
-  const r = await chatMessage(lp, LEAD_SLUG, { text, ...savedModeModel(ch, loadChat(lp, LEAD_SLUG)) });
-  return { code: 200, body: r };
+  const key = lp.name + '/' + slug;
+  // checked above and reserved here with no await in between: a second request sees the slot as starting
+  leadSlotBusy.add(key);
+  try {
+    let ch = chats.get(key);
+    if (fresh) {
+      const r = chatRestart(lp, slug, false);
+      if (!r.ok) return { code: 200, body: r };
+      ch = null;
+    }
+    const r = await chatMessage(lp, slug, { text, ...savedModeModel(ch, loadChat(lp, slug)) });
+    return { code: 200, body: { ...r, lead: slug } };
+  } finally { leadSlotBusy.delete(key); }
 };
 
-/** Gives the answer of GET /api/lead for the project `name`: `{ project, live, busy, asks, lastReply }`, or null. */
-const leadState = (name) => {
+/**
+ * Gives the answer of GET /api/lead for the project `name` and the lead chat slot `slug` (default `lead`):
+ * `{ project, lead, live, busy, asks, lastReply }`, or null for a bad project. In the dashboard that owns the
+ * conductors, it marks the returned reply as read (`readAt`, plan 3f D2): the load and the save have no await in
+ * between, so a newer reply is never marked or overwritten. Another dashboard answers but marks nothing.
+ */
+const leadState = (name, slug = LEAD_SLUG) => {
   const lp = leadChatProj(name);
   if (!lp) return null;
-  const ch = chats.get(lp.name + '/' + LEAD_SLUG), r = loadChat(lp, LEAD_SLUG).lastReply;
-  return { project: lp.project, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0),
-    lastReply: r && typeof r === 'object' ? r : null };
+  const ch = chats.get(lp.name + '/' + slug), a = loadChat(lp, slug);
+  const r = a.lastReply && typeof a.lastReply === 'object' ? a.lastReply : null;
+  if (r && !r.readAt && ownsConductors()) {
+    try { saveChat(lp, slug, { ...a, lastReply: { ...r, readAt: new Date().toISOString() } }); }
+    catch (e) { console.log('lead ' + lp.project + ' ' + slug + ': cannot mark the reply as read (' + redact(String(e.message || e)) + ')'); }
+  }
+  return { project: lp.project, lead: slug, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), lastReply: r };
 };
 
 /**
@@ -7299,9 +7383,11 @@ const server = http.createServer(async (req, res) => {
       const r = await readBoard((url.searchParams.get('group') || '').toLowerCase(), url.searchParams.has('column') ? url.searchParams.get('column') : null);
       return json(res, r.code, r.body);
     }
-    // the lead chat of a project: its state and its full last reply (dash lead)
+    // a lead chat slot of a project (`lead`, default slot 1): its state and its full last reply (dash lead)
     if (url.pathname === '/api/lead' && req.method === 'GET') {
-      const r = leadState(pname || '');
+      const ls = url.searchParams.get('lead');
+      if (ls != null && !LEAD_SLUGS.includes(ls)) return json(res, 400, { error: 'bad lead' });
+      const r = leadState(pname || '', ls == null ? LEAD_SLUG : ls);
       return r ? json(res, 200, r) : json(res, 400, { error: 'bad project' });
     }
     if (url.pathname.startsWith('/api/chat') && req.method === 'GET') {
@@ -7643,14 +7729,16 @@ const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-
 // The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
 // the macOS icon grid would only make the 16 px tab icon smaller.
 const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
-const PAGE = fill(fill(fill(fill(fill(fill(fill(uiFile('page.html'),
+const PAGE = fill(fill(fill(fill(fill(fill(fill(fill(uiFile('page.html'),
   '<!--@CSS-->', uiFile('app.css')),
   '<!--@JS-->', uiFile('app.js')),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI),
   '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
   "/*@BOOT*/''", JSON.stringify(BOOT)),
-  '/*@RINGS*/{}', JSON.stringify(RINGS));
+  '/*@RINGS*/{}', JSON.stringify(RINGS)),
+  // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
+  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
 
 // Report pages of the browser-usability-test skill, read-only, so a chat link can open
 // them: http://localhost:4898/<project>/<file>.html, and the list of all of them at /. A separate port is a separate
