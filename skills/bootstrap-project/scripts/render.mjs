@@ -1182,33 +1182,56 @@ export function configDiff(current, rendered) {
   const a = c.slice(cb[0] + 1, cb[1]), b = r.slice(rb[0] + 1, rb[1]);
   return [...a.filter((l) => !b.includes(l)).map((l) => '- ' + l), ...b.filter((l) => !a.includes(l)).map((l) => '+ ' + l)];
 }
-// one setting of a CONFIG block: `NAME=…` (bash) or `const NAME = …` (JS)
-const settingName = (l) => l.match(/^([A-Z][A-Z0-9_]*)=/)?.[1] ?? l.match(/^const ([A-Z][A-Z0-9_]*) =/)?.[1] ?? null;
+// one definition of a CONFIG block: a setting `NAME=…` (bash) or `const NAME = …` (JS), or a JS
+// helper `const name = …` / `function name(` (for example areaOf in plan-lanes.mjs)
+const settingName = (l) => l.match(/^([A-Z][A-Z0-9_]*)=/)?.[1]
+  ?? l.match(/^const ([A-Za-z_$][\w$]*) =/)?.[1] ?? l.match(/^function ([A-Za-z_$][\w$]*)\(/)?.[1] ?? null;
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
- * The settings of the rendered block that the repo block lacks (a template update added
- * them), each with its comment lines, so a kept block still defines every setting the
- * generic code reads. A JS setting runs to the line that ends with ";".
+ * The definitions of the rendered block that the repo block lacks (a template update added
+ * them), each with its comment lines, so a kept block still defines every name the generic
+ * code reads. A definition is added only when something reads it: the generic code
+ * (`outside`, the rendered lines outside the block), the kept block, or another added
+ * definition. Example: a kept block with its own areaOf() gets no LABEL_PATTERNS (nothing
+ * would read it, and a lint rule fails on an unused constant), and a kept block with
+ * LABEL_PATTERNS but no areaOf() gets areaOf(), because the generic code calls it.
+ * A JS definition runs to the line that ends with ";"; one whose first line ends with "{"
+ * runs to its closing "}" or "};" at the start of a line.
  */
-export function newSettings(currentBlock, renderedBlock) {
+export function newSettings(currentBlock, renderedBlock, outside = null) {
   const have = new Set(currentBlock.map(settingName).filter(Boolean));
-  const out = [];
+  const missing = [];
   let comments = [];
   for (let i = 0; i < renderedBlock.length; i++) {
     const l = renderedBlock[i], name = settingName(l);
     if (/^\s*(#|\/\/)/.test(l)) { comments.push(l); continue; }
     if (!name) { comments = []; continue; }
     const lines = [l];
-    while (l.startsWith('const ') && !lines.at(-1).trimEnd().endsWith(';') && i + 1 < renderedBlock.length) lines.push(renderedBlock[++i]);
-    if (!have.has(name)) out.push(...comments, ...lines);
+    const js = l.startsWith('const ') || l.startsWith('function ');
+    const body = js && l.trimEnd().endsWith('{');
+    const done = () => (body ? lines.length > 1 && /^\};?\s*$/.test(lines.at(-1)) : lines.at(-1).trimEnd().endsWith(';'));
+    while (js && !done() && i + 1 < renderedBlock.length) lines.push(renderedBlock[++i]);
+    if (!have.has(name)) missing.push({ name, lines: [...comments, ...lines] });
     comments = [];
   }
-  return out;
+  // no `outside` given: every missing definition is added, as before
+  if (outside === null) return missing.flatMap((m) => m.lines);
+  const readers = [outside.join('\n'), currentBlock.join('\n')];
+  const take = new Set();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const m of missing) {
+      if (take.has(m) || !readers.some((t) => new RegExp('\\b' + escRe(m.name) + '\\b').test(t))) continue;
+      take.add(m); readers.push(m.lines.join('\n')); grew = true;
+    }
+  }
+  return missing.filter((m) => take.has(m)).flatMap((m) => m.lines);
 }
 export function keepConfig(current, rendered) {
   const c = current.split('\n'), r = rendered.split('\n');
   const cb = configBlock(c), rb = configBlock(r);
   if (!cb || !rb) return null;
-  const added = newSettings(c.slice(cb[0] + 1, cb[1]), r.slice(rb[0] + 1, rb[1]));
+  const added = newSettings(c.slice(cb[0] + 1, cb[1]), r.slice(rb[0] + 1, rb[1]), [...r.slice(0, rb[0]), ...r.slice(rb[1] + 1)]);
   return [...r.slice(0, rb[0]), ...c.slice(cb[0], cb[1]), ...added, c[cb[1]], ...r.slice(rb[1] + 1)].join('\n');
 }
 

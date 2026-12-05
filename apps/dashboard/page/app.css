@@ -1583,6 +1583,18 @@
   .sc-checks tr.muted td { color:var(--dim); } .sc-mute { color:var(--warn); white-space:nowrap; }
   .sc-mkeys { margin-top:10px; } .sc-mkeys ul { list-style:none; margin:4px 0 0; padding:0; }
   .sc-mkeys li { display:flex; gap:8px; justify-content:space-between; align-items:center; padding:3px 0; }
+  /* 🚢 fleet drawer: the wave head, its buttons and one table row per project; it wraps, no side scroll */
+  .fl-head { padding:10px 12px; display:flex; flex-direction:column; gap:4px; overflow-wrap:anywhere; }
+  .fl-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }
+  .fl-bad { color:var(--bad); } .fl-warn { color:var(--warn); }
+  /* auto layout: each column is at least as wide as its longest word, so a word never breaks inside at 390 px */
+  .fl-table { width:100%; border-collapse:collapse; font-size:calc(12.5px * var(--fs)); }
+  .fl-table th { text-align:left; font-weight:600; color:var(--dim); padding:4px 6px; font-size:calc(11.5px * var(--fs)); }
+  .fl-table td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:break-word; }
+  .fl-state { display:inline-block; border:1px solid var(--line); border-radius:99px; padding:0 7px; white-space:nowrap; }
+  .fl-state.ok { color:var(--ok); border-color:var(--ok); } .fl-state.warn { color:var(--warn); border-color:var(--warn); }
+  .fl-state.bad { color:var(--bad); border-color:var(--bad); }
+  .fl-err { font-size:calc(11.5px * var(--fs)); margin-top:2px; }
   /* session tabs: one tab per opened plan, in the header row; the strip scrolls sideways when the tabs do not fit */
   #stabs { display:flex; gap:2px; flex:1 1 0; min-width:0; overflow-x:auto; scrollbar-width:none; }
   #stabs::-webkit-scrollbar { display:none; }
