@@ -319,7 +319,7 @@ const autoSlug = (b) => (b.match(/^auto\/(.+)$/) || [])[1];
 const branchSlug = (b) => slugOfBranch.get(b) ?? autoSlug(b);
 
 // --- auto-pipeline reports -----------------------------------------------------------
-const RUN_SIDE_REPORTS = ['-pr-body.md', '-pr-body-live.md', '-codex.md', '-decision-sheet.md', '-test-review.md'];
+const RUN_SIDE_REPORTS = ['-pr-body.md', '-pr-body-live.md', '-codex.md', '-decision-sheet.md', '-test-review.md', '-handoff.md'];
 // the ticket bodies of skill-auto-pipeline item 7.5: <slug>-ticket-D<n>.md
 const TICKET_BODY_RE = /-ticket-D\d+\.md$/;
 const runStatus = Object.create(null);   // no prototype: a plan named `constructor` has no report

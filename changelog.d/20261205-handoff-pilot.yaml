@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  A new script measures whether verify and ship of a pipeline run cost fewer tokens from a
+  compacted session or from a fresh session that reads a handoff file, against one long
+  session, and whether the review findings and the end commit stay the same. It changes no
+  default: a run uses it only when the owner launches it with --to-pr --pilot. Projects get
+  the launcher and skill changes with their bootstrap upgrade.
+internal: |
+  New `scripts/handoff-pilot.mjs` (Node built-ins, git and tar): `snapshot`, `run-arm 0|A|B`,
+  `status`, `check-original`, `preflight-codex`, `measure`, `compare`, `cleanup`; state and
+  copies under `.plans/auto-runs/pilot/<slug>/` (mode 600). Templates: `auto-pipeline.sh`
+  gets `--pilot` (with `--to-pr` only; the session pauses before verify, keeps its context
+  and writes a Session line) and the internal `--pilot-arm` (one foreground session; arms
+  A and B get a read-only GitHub token, write deny rules, a `no-push://pilot` push URL and
+  no edit rights on the original run; the arm comes from the attempt folder). The
+  skill-auto-pipeline template gets `--pilot-stop`, `--start-at` and `--handoff`, with the
+  handoff file `<slug>-handoff.md`. The skill-5-ship template gets the Step 3.6 checkpoint
+  `ship: checks done` and the pinned base (`- **Pilot base**: <sha>`). The skill-3-test
+  template names the browser-test page per attempt. plan-lanes skips `-handoff.md`.

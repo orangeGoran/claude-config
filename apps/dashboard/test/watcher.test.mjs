@@ -3978,10 +3978,15 @@ test('dash launch: the gate holds a go plan; a plan parked after the go waits; d
     assert.deepEqual(argsOf(r.root), [], 'the closed gate holds the go plan');
     const go = await goList('go3g');
     assert.deepEqual(go.map((g) => [g.slug, g.held, g.decisions.length]), [['held', null, 3], ['parked', 'parked', 1]]);
+    // the plan rows of /api/state carry the go too, so the sidebar shows the plan as queued (not as a plain plan)
+    assert.deepEqual((await plan('go3', 'held')).go, { at: go[0].at, held: null });
+    assert.deepEqual((await plan('go3', 'parked')).go, { at: go[1].at, held: 'parked' });
+    assert.equal((await plan('go3', 'held')).launch, null, 'a go is no launch: the watcher still starts the plan');
     setLoad(CALM);
     assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the start after the gate opens'), ['--to-pr held.md']);
     await ticks(3);
     assert.deepEqual(argsOf(r.root), ['--to-pr held.md'], 'the parked go plan does not start');
+    assert.equal((await plan('go3', 'held')).go, null, 'a started plan has no go');
     park('go3', null);
     await until(() => argsOf(r.root).length === 2, 'the start after the unpark');
     assert.equal(argsOf(r.root)[1], '--to-pr parked.md');
