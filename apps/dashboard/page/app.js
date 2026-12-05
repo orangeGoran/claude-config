@@ -7363,6 +7363,7 @@ let ckGen = 0;           // each render takes a number: only the newest request 
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
 let ckPending = '';      // the groups and pick of the newest request on its way ("<groups>|<pick>")
 const CK_CHIP = { done: 'chip ok', failed: 'chip bad', closed: 'chip bad', 'needs-you': 'chip warn', running: 'chip warn', waiting: 'chip warn', planned: 'chip' };
+const CK_QSTATE = { open: 'chip', answered: 'chip ok', unclear: 'chip bad', info: 'chip' };
 /** Gives the sorted group names of the projects in `projects` (the /api/state list). */
 const ckGroups = (projects) => [...new Set(projects.map((p) => p.group).filter(Boolean))].sort();
 /** Gives the group the checklist shows: the group picked last when it still exists, else the first one, else undefined. */
@@ -8212,12 +8213,40 @@ function checklistHtml(d, ckChat) {
         : text ? '<div class="ck-ledger">' + md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
       (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
+    // the PO questions on the tickets: comment text is user input, so every value is escaped (no Markdown)
     const Q = d.questions || { items: [] };
-    const qn = (Q.items || []).length;
-    h += '<details class="ck-box ck-fold" data-ckfold="questions"' + ckOpenAttr('questions', false) + '><summary><h3>Questions <span class="dim">(' + qn + ')</span></h3></summary>' +
-      (qn ? '<ul>' + Q.items.map((q) => '<li>' + esc(q.text || q) + '</li>').join('') + '</ul>'
-        : '<div class="dim" title="' + escA(Q.note || '') + '">None yet. Questions from agents will show here.</div>') + '</details>';
-    const vw = (v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
+    const qItems = Q.items || [], qErrors = Q.errors || [];
+    const qKind = (k) => '<span class="' + (k === 'blocking' ? 'chip bad' : k === 'check-after-push' ? 'chip warn' : 'chip') + '">' +
+      esc(String(k || '').replace(/-/g, ' ')) + '</span>';
+    const qState = (q) => {
+      const cls = CK_QSTATE[q.state] || 'chip';
+      if (q.state === 'answered' && q.answer) {
+        const a = q.answer;
+        return '<span class="' + cls + '">answered ' + esc(String(q.n)) + esc(String(a.choice)) + '</span> by ' +
+          (a.url ? '<a href="' + escA(a.url) + '" target="_blank">' + esc(a.by) + '</a>' : esc(a.by)) +
+          (q.shipped && q.shipped !== a.choice ? ' <span class="dim">(shipped: ' + esc(String(q.shipped)) + ')</span>' : '');
+      }
+      if (q.state === 'unclear') return '<span class="' + cls + '">unclear</span> <span class="dim">' + esc(q.note || '') + '</span>';
+      if (q.state === 'info') return '<span class="' + cls + '">for information</span>';
+      return '<span class="' + cls + '">open</span>';
+    };
+    const qNum = (key) => { const k = String(key || ''); return k.slice(k.lastIndexOf('#')); };
+    h += '<details class="ck-box ck-fold" data-ckfold="questions"' + ckOpenAttr('questions', false) +
+      '><summary><h3>Questions <span class="dim">(' + qItems.length + ')</span></h3></summary>' +
+      qItems.map((q) => '<div class="ck-row ck-q">' + projPill(q.project) + qKind(q.kind) +
+        (q.ticketUrl ? '<a href="' + escA(q.ticketUrl) + '" target="_blank" title="' + escA(q.ticket) + '">' + esc(qNum(q.ticket)) + '</a>'
+          : '<span title="' + escA(q.ticket) + '">' + esc(qNum(q.ticket)) + '</span>') + ' ' +
+        (q.url ? '<a href="' + escA(q.url) + '" target="_blank">' + esc(q.text) + '</a>' : '<span>' + esc(q.text) + '</span>') + ' ' +
+        qState(q) + '</div>').join('') +
+      qErrors.map((e) => '<div class="bad">' + esc('Cannot read the questions of ' + e.ticket + ' (' + e.project + '): ' + e.error) + '</div>').join('') +
+      (Q.full ? '<p class="hint">More than 20 tickets to read: only the 20 newest are read.</p>' : '') +
+      (qItems.length ? '' : '<div class="dim">' + esc(Q.note || 'None yet.') + '</div>') +
+      // the trusted PO logins of the group: their answers count also when GitHub shows no membership
+      '<div class="ck-trusted"><label for="ckTrusted">Also trusted (GitHub logins, comma separated):</label> ' +
+      '<input type="text" id="ckTrusted" size="30" value="' + escA((Q.trusted || []).join(', ')) + '" placeholder="ana-po" aria-label="trusted GitHub logins"> ' +
+      '<button class="mini" id="ckTrustedSave">✓ Save</button></div>' +
+      '<p class="hint">Answers from these logins count, also when GitHub does not show them as members of the repo.</p></details>';
+    const vw =(v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
     return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
   } finally { CUR_ISSUES = keep; }
 }
@@ -8295,6 +8324,8 @@ let ckChat = null, ckChatGroup = null;
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
 const ckDrawer = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === CK_DRAWER;
+// true while the owner types in the trusted-logins field: a refresh tick must not paint over the typed text
+const ckTyping = () => typeof document !== 'undefined' && !!document.activeElement && document.activeElement.id === 'ckTrusted';
 /**
  * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
  * the drawer and the board. With no group, the area shows how to make one. On a narrow screen it opens in the drawer.
@@ -8358,6 +8389,7 @@ async function renderChecklist(byUser) {
     if (!r.ok) { try { err = JSON.parse(text).error || ''; } catch {} err = err || 'HTTP ' + r.status; }
   } catch (e) { err = String(e.message || e); } finally { ckBusy--; }
   if (gen !== ckGen || !showing()) return;
+  if (!byUser && ckTyping()) return;
   if (err) {
     body._ck = null;
     paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + esc(err) + '</div></div>');
@@ -8402,6 +8434,22 @@ async function renderChecklist(byUser) {
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
   body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => ckShowView(body, b.dataset.ckview)));
+  // the trusted PO logins: a failed save keeps the typed text for a correction
+  const ts = byId('ckTrustedSave');
+  if (ts) {
+    const save = async () => {
+      const list = byId('ckTrusted').value.split(/[\s,;]+/).filter(Boolean);
+      try {
+        const r = await post('/api/questions/trusted', { group: pick, trustedLogins: list });
+        // post() already showed the `output` of an answer that is not JSON; any answer without ok keeps the typed text
+        if (!r || !r.ok) { if (r && r.error) alert('⚠️ ' + r.error); return; }
+      } catch (e) { alert('⚠️ Cannot save the trusted logins: ' + String((e && e.message) || e)); return; }
+      body._ck = null;
+      renderChecklist(true);
+    };
+    ts.addEventListener('click', save);
+    byId('ckTrusted').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  }
   byId('ckEdit').addEventListener('click', async (e) => {
     e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
@@ -9568,7 +9616,7 @@ if (new URLSearchParams(location.search).get('fleet')) {
   const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
   fleetWhenPainted();
 }
-// a click on a "submodule behind" notification: the checklist of that group (the first group when it is gone).
+// a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
 // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
 const ckq = new URLSearchParams(location.search).get('checklist');
 if (ckq) {
@@ -9580,6 +9628,8 @@ if (ckq) {
     history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
     urlReplaceNext = true;
     if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
+    // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
+    if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
     showChecklist(ckq);
   };
   checkWhenPainted();

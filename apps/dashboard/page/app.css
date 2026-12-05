@@ -1536,6 +1536,8 @@
   .ck-go-none { color:var(--dim); }
   .ck-gorow > details > summary { cursor:pointer; color:var(--link); }
   .ck-gorow ul { margin:4px 0 0; padding-left:18px; }
+  /* the trusted PO logins field of the Questions box: it fits the drawer at 390 px */
+  .ck-trusted input { max-width:100%; }
   @media (max-width: 600px) { .ck-wide { display:none; } }
   /* a narrow card: the state of a started plan goes under its name */
   @media (max-width: 600px) { .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr); } .ck-go .ck-yrow > :last-child { grid-column:1 / -1; justify-self:start; } }

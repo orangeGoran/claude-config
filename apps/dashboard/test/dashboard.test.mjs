@@ -697,6 +697,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
   const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n  };');
   assert.ok(ck.indexOf("u.delete('checklist')") >= 0 && ck.indexOf('history.replaceState') < ck.indexOf("scopeSet('group:' + ckq)"));
+  // a "PO answered" link (&q=<id>) shows the Sprint view with the Questions fold open, before the checklist paints
+  assert.match(ck, /if \(u\.get\('q'\)\) \{ ckView = 'sprint'; ckFolds\.set\('questions', true\); \}\n\s*showChecklist\(ckq\);/);
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
@@ -5535,9 +5537,13 @@ test('the page: renderChecklist paints only the newest answer and never a remove
       logbody: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
       logpane: { classList: { contains: () => drawerOpen } }, logtitle: { get textContent() { return CK_DRAWER; } },
       ckEdit: { addEventListener() {} },
+      ckTrusted: { value: '', addEventListener() {} }, ckTrustedSave: { addEventListener() {} },
     };
     const byId = (id) => els[id];
     const selectionIn = () => sel;
+    // the harness has no document: the owner types in the trusted-logins field while typing is true
+    let typing = false;
+    const ckTyping = () => typing;
     const esc = (x) => String(x);
     ${pick(/^const ckDrawer = .*$/m)}
     ${pick(/^const ckGroups = .*$/m)}
@@ -5557,13 +5563,15 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
-      text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }) }));
+      text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }),
+      fail: () => res({ ok: false, status: 502, text: async () => JSON.stringify({ error: 'boom' }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
-        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page; } };`;
+        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page;
+        if ('typing' in o) typing = o.typing; } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
@@ -5624,6 +5632,22 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.calls[t.calls.length - 1].answer(6); await own;
   assert.equal(shown(), 'G:a/6', 'the owner’s call paints over the selection');
   t.set({ sel: false });
+
+  // the owner types in the trusted-logins field: a tick paints neither a changed answer nor a failed request
+  t.set({ typing: true });
+  const ty1 = t.renderChecklist();
+  t.calls[t.calls.length - 1].answer(61); await ty1;
+  assert.equal(shown(), 'G:a/6', 'a tick does not paint a changed answer while the owner types');
+  const ty2 = t.renderChecklist();
+  t.calls[t.calls.length - 1].fail(); await ty2;
+  assert.equal(shown(), 'G:a/6', 'a tick does not paint a failed request while the owner types');
+  const ty3 = t.renderChecklist(true);
+  t.calls[t.calls.length - 1].answer(62); await ty3;
+  assert.equal(shown(), 'G:a/62', 'a call by the owner paints while the field has the focus');
+  t.set({ typing: false });
+  const ty4 = t.renderChecklist(true);
+  t.calls[t.calls.length - 1].answer(6); await ty4;
+  assert.equal(shown(), 'G:a/6');
 
   // a plan opened while the answer is on its way: the answer does not paint over the plan
   const p6 = t.renderChecklist(true);
@@ -6085,6 +6109,93 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   assert.equal(t.els.ckcond.innerHTML, 'B', 'the conductor bar shows under the chat tabs');
 });
 
+test('the page: ✓ Save of the trusted logins posts the split list, and a failed save alerts and keeps the typed text', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const body = `
+    let state = [{ name: 'acme-api', group: 'acme' }], checkGroup = 'acme', ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false;
+    const CK_DRAWER = '☑ checklist';
+    const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
+    // each paint gives a new field and button, as the real page does; the stubs keep their listeners
+    const on = {};
+    const field = () => ({ value: '', addEventListener(type, fn) { on.key = fn; } });
+    const els = {
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
+      logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
+      ckEdit: { addEventListener() {} },
+      ckTrusted: field(), ckTrustedSave: { addEventListener(type, fn) { on.click = fn; } },
+    };
+    const byId = (id) => els[id];
+    const selectionIn = () => false;
+    const ckTyping = () => false;
+    const esc = (x) => String(x);
+    ${pick(/^const ckDrawer = .*$/m)}
+    ${pick(/^const ckGroups = .*$/m)}
+    ${pick(/^const ckPick = .*$/m)}
+    ${pick(/^let ckChat = .*$/m)}
+    let paints = 0;
+    const checklistHtml = () => { paints++; els.ckTrusted = field(); return 'G' + paints; };
+    const bindJumpCard = () => {};
+    const bindSprintBox = () => {};
+    const paintCkChats = () => {};
+    const syncChat = () => {};
+    const window = { matchMedia: () => ({ matches: false }) };
+    const matchMedia = window.matchMedia;
+    const pageNow = 'dashboard';
+    const posts = [], alerts = [];
+    let answer = { ok: true };
+    const post = async (url, data) => { posts.push([url, data]); if (answer instanceof Error) throw answer; return answer; };
+    const alert = (m) => alerts.push(m);
+    let n = 0;
+    const fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ group: 'acme', n: ++n }) });
+    ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
+    return { renderChecklist, posts, alerts, els, on, paints: () => paints, setAnswer: (a) => { answer = a; } };`;
+  const t = new Function(body)();
+  const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  await t.renderChecklist(true);
+  assert.equal(t.paints(), 1);
+  // a click splits the text on spaces, commas and semicolons and posts the group's list; success paints again
+  t.els.ckTrusted.value = ' @Ana-PO, bea-po;x  y';
+  await t.on.click();
+  await flush();
+  assert.deepEqual(t.posts.at(-1), ['/api/questions/trusted', { group: 'acme', trustedLogins: ['@Ana-PO', 'bea-po', 'x', 'y'] }]);
+  assert.equal(t.paints(), 2, 'a saved list paints the box again');
+  assert.deepEqual(t.alerts, []);
+  // a 400 { error }: one alert, no paint, the typed text stays
+  t.els.ckTrusted.value = 'bea_po';
+  t.setAnswer({ error: 'bad login: bea_po' });
+  await t.on.click();
+  await flush();
+  assert.deepEqual(t.alerts, ['⚠️ bad login: bea_po']);
+  assert.equal(t.paints(), 2, 'a refused list does not paint');
+  assert.equal(t.els.ckTrusted.value, 'bea_po');
+  // an answer that is not JSON (post() alerted its output already): no second alert and no paint
+  t.setAnswer({ ok: false, output: 'The dashboard server did not answer (HTTP 502).' });
+  await t.on.click();
+  await flush();
+  assert.equal(t.alerts.length, 1);
+  assert.equal(t.paints(), 2);
+  // a failed request: an alert, no paint
+  t.setAnswer(new Error('Failed to fetch'));
+  await t.on.click();
+  await flush();
+  assert.deepEqual(t.alerts.at(-1), '⚠️ Cannot save the trusted logins: Failed to fetch');
+  assert.equal(t.paints(), 2);
+  // Enter in the field saves too; another key does nothing
+  t.setAnswer({ ok: true });
+  t.els.ckTrusted.value = 'ana-po';
+  let prevented = false;
+  t.on.key({ key: 'a', preventDefault() { prevented = true; } });
+  await flush();
+  assert.equal(t.posts.length, 4);
+  assert.equal(prevented, false);
+  t.on.key({ key: 'Enter', preventDefault() { prevented = true; } });
+  await flush();
+  assert.equal(prevented, true);
+  assert.deepEqual(t.posts.at(-1), ['/api/questions/trusted', { group: 'acme', trustedLogins: ['ana-po'] }]);
+  assert.equal(t.paints(), 3);
+});
+
 test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
@@ -6247,7 +6358,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     'let CUR_PR_IMG = null;',
     'const seenIssues = [];',
     'const md = (s) => { seenIssues.push(CUR_ISSUES); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
-    inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^const CK_QSTATE = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick),
@@ -6270,7 +6381,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
       { project: 'acme-api', slug: '20261127-100000-invoice-export', title: 'Invoice export', step: 'needs-you',
         pr: { number: 7, state: 'OPEN', url: 'https://example.test/pull/7' }, waits: null, archived: false },
     ] }], untracked: [] },
-    questions: { source: null, items: [], note: 'No question source is set up yet.' },
+    questions: { source: 'github-comments', items: [], errors: [], full: false, note: 'No PO questions on the tickets of this group yet.', trusted: [] },
     ...over,
   });
   const h = t.checklistHtml(goal());
@@ -6282,9 +6393,52 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.equal(you.split('data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
   assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7 ↗</a>'));
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
-  assert.ok(h.includes('None yet. Questions from agents will show here.'));
-  assert.ok(h.includes('title="No question source is set up yet."'));
+  assert.ok(h.includes('<div class="dim">No PO questions on the tickets of this group yet.</div>'));
+  assert.ok(!h.includes('None yet. Questions from agents'));
   assert.ok(h.includes('id="ckEdit"'));
+  const poQuestions = () => {
+  // the PO questions: one row per item, the kind chip, the ticket and question links, the state, errors and the full hint
+  const qi = (over) => ({ id: 's1-q1', plan: 's1', project: 'acme-web', kind: 'check-after-push', n: 1, text: 'Default sort of the new list.',
+    options: ['A', 'B'], shipped: 'A', ticket: 'example/acme-web#31', ticketUrl: 'https://github.com/example/acme-web/issues/31',
+    url: 'https://github.com/example/acme-web/issues/31#issuecomment-1', askedAt: '2026-12-01T10:00:00Z', state: 'open', answer: null, note: null, ...over });
+  const qh = t.checklistHtml(goal({ questions: { source: 'github-comments', note: '', full: true, trusted: ['ana-po', 'bea-po'],
+    errors: [{ project: 'acme-web', ticket: 'example/acme-web#31', error: 'HTTP 502' }],
+    items: [
+      qi({ id: 's1-q3', n: 3, kind: 'blocking', text: 'Block?' }),
+      qi({ id: 's1-q2', n: 2, state: 'unclear', note: 'the answer names both 2A and 2B' }),
+      qi({ state: 'answered', answer: { choice: 'B', by: 'ana-po', at: '2026-12-01T11:00:00Z', url: 'https://github.com/example/acme-web/issues/31#issuecomment-2' } }),
+    ] } }));
+  // the Questions part is a fold of the Sprint view, with the count of its rows
+  assert.ok(qh.includes('data-ckfold="questions"><summary><h3>Questions <span class="dim">(3)</span></h3></summary>'), 'a closed fold with its count');
+  const qbox = qh.slice(qh.indexOf('<h3>Questions'));
+  for (const s of ['<span class="chip ok">answered 1B</span> by <a href="https://github.com/example/acme-web/issues/31#issuecomment-2" target="_blank">ana-po</a>',
+    '(shipped: A)', '<span class="chip warn">check after push</span>', '<span class="chip bad">blocking</span>',
+    '<a href="https://github.com/example/acme-web/issues/31" target="_blank" title="example/acme-web#31">#31</a>',
+    '<a href="https://github.com/example/acme-web/issues/31#issuecomment-1" target="_blank">Default sort of the new list.</a>',
+    '<span class="chip bad">unclear</span> <span class="dim">the answer names both 2A and 2B</span>', '<span class="chip">open</span>',
+    'Cannot read the questions of example/acme-web#31 (acme-web): HTTP 502', 'More than 20 tickets to read: only the 20 newest are read.',
+    'Also trusted', 'id="ckTrusted"', 'value="ana-po, bea-po"', 'id="ckTrustedSave"'])
+    assert.ok(qbox.includes(s), 'Questions box: ' + s);
+  assert.ok(!qbox.includes('No PO questions'), 'items: no empty text');
+  assert.ok(!/id="ckTrusted"[^>]*maxlength/.test(qbox), 'no maxlength on the field');
+  assert.ok(qh.indexOf('data-ckv="sprint"') > 0 && !qh.slice(0, qh.indexOf('data-ckv="sprint"')).includes('Default sort'), 'questions are not in the Now view');
+  // the shipped choice is not repeated when the answer is the shipped one
+  assert.ok(!t.checklistHtml(goal({ questions: { items: [qi({ state: 'answered', answer: { choice: 'A', by: 'ana-po', at: 'x', url: 'u' } })] } })).includes('(shipped:'));
+  assert.match(t.checklistHtml(goal({ questions: { items: [qi({ kind: 'for-information', state: 'info' })] } })), /<span class="chip">for information<\/span>/);
+  // every value is escaped
+  const evil = '<b>x</b>"';
+  const eh = t.checklistHtml(goal({ questions: { items: [qi({ text: evil, url: 'https://e.test/"x', ticketUrl: 'https://e.test/"t', state: 'unclear', note: evil }),
+    qi({ id: 's1-q2', state: 'answered', answer: { choice: 'B', by: evil, at: 'x', url: 'https://e.test/"a' } })], trusted: ['a"b'] } }));
+  assert.ok(!eh.includes('<b>x</b>'), 'markup is escaped');
+  assert.ok(eh.includes('&lt;b&gt;x&lt;/b&gt;'));
+  assert.ok(!eh.includes('/"x') && !eh.includes('/"t') && !eh.includes('/"a'), 'a " in a URL is &quot;');
+  assert.ok(eh.includes('value="a&quot;b"'), 'a " in a login is &quot;');
+  // the conductor-box page test sends no trusted list: an empty field
+  assert.ok(t.checklistHtml(goal({ questions: { items: [] } })).includes('id="ckTrusted" size="30" value=""'));
+  // 50 logins of 39 characters: the whole list is in the value
+  const many = Array.from({ length: 50 }, (_, i) => String(i).padStart(2, '0') + 'a'.repeat(37));
+  assert.ok(t.checklistHtml(goal({ questions: { items: [], trusted: many } })).includes('value="' + many.join(', ') + '"'));
+  };
   // the ledger shows the written goal under its heading; the template title, help line and empty sections are gone
   assert.ok(h.includes('Goals &amp; rules'));
   assert.ok(h.includes('Invoice export before 15 Dec'));
@@ -6337,6 +6491,8 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
   assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
     'no plan and no triage ticket: no box');
+  // the PO questions run last: each render calls md() once, and the CUR_ISSUES check above counts those calls
+  poQuestions();
   // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
   assert.match(css, /\.ckv \.bad, #grperr, #boarderr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);

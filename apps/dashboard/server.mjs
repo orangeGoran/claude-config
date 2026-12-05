@@ -41,6 +41,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLau
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
+import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
   slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
@@ -1680,6 +1681,17 @@ const saveConductor = (group, s) => {
   writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
   renameSync(tmp, f);
 };
+/** Gives the path of the PO question settings of `group` (the trusted logins; docs/plans-dashboard.md, "Groups and the checklist"). */
+const questionsFile = (group) => path.join(LEDGER_DIR, group, 'questions.json');
+/** Gives the PO question settings of `group`: `{ trustedLogins }`. A missing or bad file gives an empty list. */
+const loadQuestionSettings = (group) => questionSettings(loadJson(questionsFile(group), {}));
+/** Saves the PO question settings `s` of `group`: a write to a temporary file of this process, then a rename. */
+const saveQuestionSettings = (group, s) => {
+  const f = questionsFile(group), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
+  renameSync(tmp, f);
+};
 /**
  * The file API of the conductor helpers on node:fs: `read` gives '' for a missing file, `write` writes a temporary
  * file and renames it, `remove` ignores a missing file, `rename` moves a file, `stat` gives `{ size, mtimeMs }` or null. A path whose folder
@@ -1725,7 +1737,7 @@ const fileState = (f) => {
 
 /**
  * Gives the answer of GET /api/ledger for `group`: the group's projects, its ledger file (at most LEDGER_MAX bytes),
- * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the (empty) questions.
+ * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the PO questions of the group's tickets (questionsState).
  * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
  * A ledger file that cannot be read gives `error` and an empty `text`, never a failure.
  */
@@ -1795,7 +1807,7 @@ const ledgerState = async (group) => {
     ledger,
     chain: buildChain(projs, Date.now(), STALE_RUN_MS),
     triage,
-    questions: { source: null, items: [], note: 'No question source is set up yet.' },
+    questions: questionsState(group, projs),
     contracts: await jumpCards(projs),
     conductor: await conductorState(group),
     sprints: (() => {
@@ -2867,6 +2879,80 @@ const triageReader = (proj, projects) => {
   return !!first && first.name === proj.name;
 };
 
+// ---------- PO questions (gh CLI) ----------
+// The finish step of a "to PR" run posts each product question as a comment on the plan's ticket, with the marker
+// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->`; the PO answers with `<n>A` or `<n>B`.
+// Only the watcher reads the comments (watchProject() step 2b); the checklist shows the cache.
+// Pure helpers: questions.mjs. Guide: docs/plans-dashboard.md, "Groups and the checklist".
+
+/** The jq filter of the comment read: one JSON line per comment, the whole body (never cut). */
+const QUESTION_JQ = '.[] | {id, body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, url: .html_url}';
+/** The cache of the ticket comments: ticket key -> { at, rows, error, loading }; `rows` are the rows of the last good read. */
+const questionLists = {};
+/**
+ * Reads every comment of the ticket `t` ({ repo, number }) in `proj`'s folder. Returns { ok: true, rows } (oldest first)
+ * or { ok: false, output }. A line that is not a JSON object with a string `body` fails the whole read.
+ */
+const listQuestions = async (proj, t) => {
+  const r = await gh(proj, ['api', 'repos/' + t.repo + '/issues/' + t.number + '/comments?per_page=100', '--paginate', '--jq', QUESTION_JQ]);
+  if (!r.ok) return r;
+  const rows = [];
+  for (const line of r.out.split('\n')) {
+    if (!line.trim()) continue;
+    let v;
+    try { v = JSON.parse(line); } catch { return { ok: false, output: 'gh gave a bad comment list' }; }
+    if (!v || typeof v !== 'object' || typeof v.body !== 'string') return { ok: false, output: 'gh gave a bad comment list' };
+    rows.push(v);
+  }
+  rows.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || (+a.id || 0) - (+b.id || 0));
+  return { ok: true, rows };
+};
+/** Reads the comments of the ticket `t` into questionLists, one read at a time per ticket. A failed read keeps the old rows. */
+const refreshQuestions = (proj, t) => {
+  const c = questionLists[t.key] = questionLists[t.key] || { at: 0, rows: null, error: '' };
+  if (c.loading) return c.loading;
+  return c.loading = listQuestions(proj, t).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
+    Object.assign(c, { at: Date.now(), rows: r.ok ? r.rows : c.rows || null, error: r.ok ? '' : ghProblem(r.output), loading: null });
+  });
+};
+/**
+ * Gives the cached { items, error, at } of the ticket `t`, made from the cached rows with the trusted logins `trusted`.
+ * It never starts a read: only the watcher reads.
+ */
+const questionsFor = (t, trusted) => {
+  const c = questionLists[t.key];
+  if (!c) return { items: [], error: '', at: 0 };
+  return { items: ticketQuestions(c.rows || [], { key: t.key, url: t.url }, trusted), error: c.error || '', at: c.at };
+};
+/**
+ * Gives the `questions` field of GET /api/ledger for `group`: the PO questions on the tickets of the plans of
+ * `stateProjects` (the /api/state project objects of the group), from the cache, in the checklist order, with the
+ * read errors, `full` (a project has more tickets than QUESTION_TICKETS_MAX), a note and the trusted logins.
+ */
+const questionsState = (group, stateProjects) => {
+  const trusted = loadQuestionSettings(group).trustedLogins;
+  const items = [], errors = [], seen = new Set(), seenErr = new Set();
+  let full = false;
+  for (const p of stateProjects) {
+    const reads = ticketsToRead(p.name, p.issuesUrl, p.plans || [], Date.now(), QUESTION_KEEP_MS);
+    full ||= reads.length > QUESTION_TICKETS_MAX;
+    for (const t of reads.slice(0, QUESTION_TICKETS_MAX)) {
+      const c = questionsFor(t, trusted);
+      for (const q of planQuestions(c.items, t, p.name)) {
+        if (seen.has(q.id)) continue;
+        seen.add(q.id);
+        items.push(q);
+      }
+      // one cache per ticket: a ticket that two projects of the group name shows its read error once (as triage does per repo)
+      if (c.error && !seenErr.has(t.key)) { seenErr.add(t.key); errors.push({ project: p.name, ticket: t.key, error: c.error }); }
+    }
+  }
+  const note = items.length ? ''
+    : !(WATCH_MS > 0) || !holdsLock() ? 'The watcher reads the PO questions; it does not run in this dashboard.'
+      : 'No PO questions on the tickets of this group yet.';
+  return { source: 'github-comments', items: sortQuestions(items), errors, full, note, trusted };
+};
+
 // ---------- board: a column of a group's GitHub Projects board (gh CLI) ----------
 // The conductor reads one column with dash board to propose a sprint from it. The board is read only when someone asks
 // (never on a timer); the checklist never reads it. Pure helpers: board.mjs. Guide: docs/plans-dashboard.md, "Sprints".
@@ -3329,6 +3415,15 @@ const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the compu
 /** True when the launch queue runs: only together with the watcher (D2). */
 const queueOn = () => WATCH_MS > 0 && QUEUE_MS > 0;
 const STALE_RUN_MS = 30 * 60 * 1000;       // a "running" report older than this and no process: a dead run
+// the PO questions on the tickets (docs/plans-dashboard.md, "Groups and the checklist")
+const QUESTION_TTL = 5 * WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
+const QUESTION_KEEP_MS = 14 * 24 * 60 * 60 * 1000;     // an archived plan's tickets are read while its PR is open or merged this recently
+const QUESTION_TICKETS_MAX = 20;                       // at most this many tickets per project, newest plan slug first
+const QUESTION_POOL = 5;                               // comment reads at the same time
+const QUESTION_TICK_READS = 20;                        // comment reads per watcher tick over all projects
+let questionReadsLeft = 0;                             // the reads left in this tick for a project with no list yet; watchTick() sets it
+const questionReadsOf = new Map();                     // project name -> its ticket list of the last tick (ticketsToRead)
+let questionPicked = new Set();                        // the ticket keys this tick reads: the oldest caches over all projects
 const WATCH_LOCK = path.join(CENTRAL, 'watcher.lock');
 const EVENTS_KEPT = 5000;
 const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
@@ -3353,7 +3448,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null,
+  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null, questions: null,
     prBases: {}, prUpdates: {}, prStops: {}, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
@@ -4187,8 +4282,43 @@ const watchProject = async (proj, projects, cache) => {
     }
   }
   // 2. plans, 3. run outcomes
-  const plans = (await listPlans(proj)).filter((p) => !p.archived);
+  const allPlans = await listPlans(proj);
+  const plans = allPlans.filter((p) => !p.archived);
   const bySlug = new Map(plans.map((p) => [p.slug, p]));
+  // 2b. PO questions on the tickets of the plans (only with a group); the first good read of a ticket is a baseline
+  if (!proj.group) { next.questions = null; questionReadsOf.delete(proj.name); }
+  else {
+    const reads = ticketsToRead(proj.name, proj.issuesUrl, allPlans, Date.now(), QUESTION_KEEP_MS).slice(0, QUESTION_TICKETS_MAX);
+    const atOf = (k) => questionLists[k]?.at ?? null;
+    // a project with a list of the last tick reads only what watchTick() picked over all projects (a ticket that
+    // another project of this tick read already is fresh now); a new project gets the reads that are left
+    const known = questionReadsOf.has(proj.name);
+    const stale = known
+      ? pickStale(reads.filter((t) => questionPicked.has(t.key)), atOf, Date.now(), QUESTION_TTL, QUESTION_TICK_READS)
+      : pickStale(reads, atOf, Date.now(), QUESTION_TTL, questionReadsLeft);
+    if (!known) questionReadsLeft -= stale.length;
+    questionReadsOf.set(proj.name, reads);
+    for (let i = 0; i < stale.length; i += QUESTION_POOL)
+      await Promise.all(stale.slice(i, i + QUESTION_POOL).map((t) => {
+        const c = questionLists[t.key];
+        return c && c.loading ? c.loading : refreshQuestions(proj, t);
+      }));
+    const trusted = loadQuestionSettings(proj.group).trustedLogins;
+    // the rows of a failed read are the last good ones: only a changed trusted list can change their states (D10, D19, D24)
+    const okReads = reads.filter((t) => Array.isArray(questionLists[t.key]?.rows));
+    const items = okReads.flatMap((t) => planQuestions(questionsFor(t, trusted).items, t, proj.name));
+    const { next: nq, events: qEv } = answerEvents(saved.questions ?? null, okReads.map((t) => t.key), items);
+    next.questions = nq;
+    // state, then events, then notifications: a crash can lose an event, never repeat one
+    saveWatch(proj, next);
+    addEvents(proj, qEv);
+    const textOf = (id) => (items.find((q) => q.id === id) || {}).text || '';
+    for (const e of qEv)
+      notifyMac(proj, { title: [proj.short || proj.name, 'PO answered', '#' + e.ticket.slice(e.ticket.lastIndexOf('#') + 1)].join(' · '),
+        subtitle: redact(String(textOf(e.id)).replace(/\s*https?:\/\/\S+/g, '').trim()),
+        message: 'q' + e.n + ': ' + e.choice + (e.shipped && e.shipped !== e.choice ? ' (not the shipped ' + e.shipped + ')' : '') + ' by ' + e.by },
+      '?checklist=' + encodeURIComponent(proj.group) + '&q=' + encodeURIComponent(e.id));
+  }
   if (proj.hasPipeline) {
     next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
     events.push(...outcomeEvents(saved.outcomes ?? null, next.outcomes));
@@ -4382,6 +4512,11 @@ const watchTick = async () => {
     leadFlush();
     for (const [k, at] of buttonMerged) if (Date.now() - at > BUTTON_MARK_MS) buttonMerged.delete(k);
     const projects = allProjects();
+    // the PO question reads of this tick, over all projects (D8): the oldest caches of the ticket lists of the last tick
+    // first, whatever the order of the projects; a project with no list yet gets the reads that are left
+    questionPicked = tickPicks(projects.filter((p) => p.group && questionReadsOf.has(p.name)).map((p) => questionReadsOf.get(p.name)),
+      (k) => questionLists[k]?.at ?? null, Date.now(), QUESTION_TTL, QUESTION_TICK_READS);
+    questionReadsLeft = QUESTION_TICK_READS - questionPicked.size;
     // every PR list is read after the tick started, so no condition reads an old one
     await Promise.all(projects.map(async (p) => {
       const c = prLists[p.root];
@@ -4399,6 +4534,11 @@ const watchTick = async () => {
       try { await watchProject(p, projects, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
     }
+    // the comment cache keeps only the tickets that a registered project of a group reads: the rows of a ticket
+    // that no list names any more (an old plan, a removed project) leave memory
+    for (const n of questionReadsOf.keys()) if (!projects.some((p) => p.group && p.name === n)) questionReadsOf.delete(n);
+    const qLive = new Set([...questionReadsOf.values()].flatMap((l) => l.map((t) => t.key)));
+    for (const k of Object.keys(questionLists)) if (!qLive.has(k) && !questionLists[k].loading) delete questionLists[k];
     // the fleet waves: a new templates hash upgrades the projects, canary first (docs/plans-dashboard.md, "Fleet waves")
     try { fleetTick(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: fleet: ' + redact(e.message || e)); }
     // the insights run log: one line per finished run (docs/plans-dashboard.md, "Insights run log")
@@ -7869,6 +8009,15 @@ const server = http.createServer(async (req, res) => {
         if (b.board !== undefined) s.board = b.board;
         saveConductor(group, s);
         return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
+      }
+      // the trusted PO logins of a group: writes only questions.json (docs/plans-dashboard.md, "Groups and the checklist")
+      if (url.pathname === '/api/questions/trusted') {
+        const group = String(b.group || '').toLowerCase();
+        if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
+        const r = checkLogins(b.trustedLogins);
+        if (!r.ok) return json(res, 400, { error: r.error });
+        saveQuestionSettings(group, { trustedLogins: r.logins });
+        return json(res, 200, { ok: true, trustedLogins: r.logins });
       }
       // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
       if (url.pathname === '/api/project-chat') {
