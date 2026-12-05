@@ -259,16 +259,16 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 @@END@@
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
-   - `## Screens`: the report page link and the rounds from `## Browser test` of this report, and one `### <k>.` block per **Done when** row with its result and no picture (commit mode uploads nothing; the pictures are on the report page). The result comes from `## Tests` and `## Browser test` of this report, else `not checked`. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.
+   - The links line (the last line of `## Summary`, no heading): the tickets and the report page link from `## Browser test` of this report, as Step 5 says. In the details block, `### Done when`: one line per **Done when** row with its result and no picture (commit mode uploads nothing; the pictures are on the report page). The result comes from `## Tests` and `## Browser test` of this report, else `not checked`. The plan's Browser test section is `None`: `Report page: none (<the reason of the plan>)`.
 @@END@@
 @@IFNOT HAS_TICKETS@@
-   - `## Screens`: the report page link and the rounds from `## Browser test` of this report, or the line `None: <the reason of the plan>`.
+   - The links line (the last line of `## Summary`, no heading): the report page link from `## Browser test` of this report, or `Report page: none (<the reason of the plan>)`.
 @@END@@
 @@END@@
 @@IFNOT HAS_BROWSER_TEST@@
-   - `## Screens`: the one line `None: this project has no browser test`.
+   - The links line (the last line of `## Summary`, no heading): the tickets of the plan, when it has any.
 @@END@@
-   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Commit mode makes no sheet, so never write that a sheet checked it.
+   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), merge, and the `## After merge` steps in short, or `Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
    - `## Findings`, `## Architecture` and `## After merge`, as Step 5 says.
    - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
 2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5).

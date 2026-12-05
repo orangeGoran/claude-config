@@ -14,6 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { jumpSlug, planStamp } from '../contracts-jump.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
@@ -68,7 +69,11 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.
 // A message "ask <tool> [<command>]" also asks for permission: request id req-<tool>-<n>, input.command = <command>
 // (default git status).
+// the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
+process.env.FAKE_OWNER_PID = String(process.pid);
 const FAKE_CLAUDE = `#!/usr/bin/env node
+// a run that stops before after() leaves its relays: end with the test process that started this fake
+if (process.env.FAKE_OWNER_PID) setInterval(() => { try { process.kill(+process.env.FAKE_OWNER_PID, 0); } catch { process.exit(0); } }, 2000).unref();
 require('fs').appendFileSync(require('path').join(process.env.FAKE_GH_DIR, 'claude-calls.log'), process.argv.slice(2).join(' ') + '\\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 let held = false, buf = '', asks = 0;
@@ -1697,6 +1702,77 @@ test('contracts jump: with no open upstream PR the card offers "jump now", and i
     for (const s of stamps) try { unlinkSync(s); } catch {}
     unregister(['cj4-api', 'cj4-web']);
   }
+});
+
+// the conductor path (plan 3e D6, D9, D10): dash ledger, dash jump, dash push and dash launch of a jump plan
+const jumpPushable = (web) => { git(web, 'config', 'user.name', 'Ana Example'); git(web, 'config', 'user.email', 'ana@example.test'); };
+const jumpTrust = (name) => { try { return JSON.parse(readFileSync(path.join(stateDir(name), 'jump-plans.json'), 'utf8')); } catch { return null; } };
+
+test('contracts jump: dash ledger prints the card; dash jump writes the plan; dash push and dash launch take it unchanged, not edited or hand-written', async () => {
+  const w = subWorld('cj9');
+  setPrs('cj9-api', []);
+  setPrs('cj9-web', []);
+  jumpPushable(w.web);
+  w.push();
+  try {
+    register(jumpEntries('cj9'));
+    const card = await cardIn('cj9-group', 'now');
+    let d = dashRun('ledger', 'cj9-group');
+    assert.equal(d.code, 0, d.stderr);
+    assert.ok(d.stdout.includes('contracts cj9-web contracts: now (pin ' + card.pin.slice(0, 7) + ', tip ' + card.tip.slice(0, 7) + ')'), d.stdout);
+    const led = await getLedger('cj9-group');
+    for (const p of led.body.projects) assert.ok('bootstrap' in p && 'upgradeRun' in p, JSON.stringify(p));
+    // a path that is not watched, and a project with no bootstrap.json
+    d = dashRun('jump', 'cj9-web', 'nope');
+    assert.deepEqual([d.code, d.stderr.trim()], [1, 'dash: 400 not a watched submodule']);
+    d = dashRun('upgrade', 'cj9-web');
+    assert.deepEqual([d.code, d.stderr.trim()], [1, 'dash: nothing to upgrade']);
+    d = dashRun('jump', 'cj9-web', 'contracts');
+    assert.equal(d.code, 0, d.stderr);
+    const [, slug] = d.stdout.match(/^wrote: (\S+)\n/) || [];
+    assert.match(slug || '', /^\d{8}-\d{6}-contracts-jump-contracts$/, d.stdout);
+    assert.equal(d.stdout, 'wrote: ' + slug + '\nWrote .plans/' + slug + '.md. Launch it by hand after the push.\n', 'no git push line');
+    const file = path.join(w.web, '.plans', slug + '.md');
+    const text = readFileSync(file, 'utf8');
+    assert.equal(jumpTrust('cj9-web')[slug], createHash('sha256').update(text).digest('hex'));
+    // one edited line: no validation log is a refusal for both
+    writeFileSync(file, text.replace('## Goal', '## Goal\n\nEdited by hand.'));
+    assert.deepEqual(await pushGo('cj9-web', [slug]), { status: 409, body: { error: 'validate the plan first: ' + slug } });
+    assert.deepEqual(await launchGo('cj9-web', slug), { status: 409, body: { error: 'validate the plan first' } });
+    // a hand-written plan with a Contracts jump line and no log
+    writeFileSync(path.join(w.web, '.plans', 'hand.md'), '# Plan: hand\n\n- **Base**: main\n- **Contracts jump**: contracts\n\n## Goal\n\nx\n');
+    assert.deepEqual(await pushGo('cj9-web', ['hand']), { status: 409, body: { error: 'validate the plan first: hand' } });
+    assert.deepEqual(await launchGo('cj9-web', 'hand'), { status: 409, body: { error: 'validate the plan first' } });
+    unlinkSync(path.join(w.web, '.plans', 'hand.md'));
+    // the server's own text: pushed and launched with no log
+    writeFileSync(file, text);
+    d = dashRun('push', 'cj9-web', slug);
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 1 file\)\n$/);
+    assert.equal(git(path.join(tmp, 'cj9-web-origin.git'), 'show', 'main:.plans/' + slug + '.md'), text.trimEnd());
+    assert.equal((await launchGo('cj9-web', slug)).status, 200);
+  } finally { unregister(['cj9-api', 'cj9-web']); }
+});
+
+test('contracts jump: a jump plan with PRs (Waits for lines) is pushed with dash push, and dash launch refuses it', async () => {
+  const w = subWorld('cj10');
+  setPrs('cj10-api', [prRow(41, 'OPEN', { headRefName: 'f/41' })]);
+  setPrs('cj10-web', []);
+  jumpPushable(w.web);
+  w.push();
+  try {
+    register(jumpEntries('cj10'));
+    const card = await cardIn('cj10-group', 'batch');
+    const d0 = dashRun('ledger', 'cj10-group');
+    assert.ok(d0.stdout.includes('contracts cj10-web contracts: batch (pin ' + card.pin.slice(0, 7) + ', tip ' + card.tip.slice(0, 7) + ', PRs #41)'), d0.stdout);
+    const d = dashRun('jump', 'cj10-web', 'contracts', '--pr', '41');
+    assert.equal(d.code, 0, d.stderr);
+    const slug = d.stdout.split('\n')[0].slice('wrote: '.length);
+    assert.match(d.stdout, /It starts by itself when #41 is merged\.\n$/);
+    const p = dashRun('push', 'cj10-web', slug);
+    assert.equal(p.code, 0, p.stderr);
+    assert.deepEqual(await launchGo('cj10-web', slug), { status: 409, body: { error: 'the plan waits for its Waits for lines: the watcher starts it when they are met' } });
+  } finally { unregister(['cj10-api', 'cj10-web']); }
 });
 
 test('contracts jump: a pin that is not behind gives no event and nothing to jump; setup errors give one submodule-error', async () => {
@@ -3702,12 +3778,16 @@ const goRepo = (name, group, plans) => {
   git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'remote', 'add', 'origin', origin);
+  // the dashboard commits with the repo's own identity (dash push)
+  git(root, 'config', 'user.name', 'Ana Example');
+  git(root, 'config', 'user.email', 'ana@example.test');
   git(root, 'commit', '-q', '--allow-empty', '-m', 'start');
   git(root, 'push', '-q', '-u', 'origin', 'main');
   setPrs(name, []);
   register([{ name, root, group }]);
   return {
     root,
+    origin,
     push: (...slugs) => { git(root, 'add', ...slugs.map((s) => '.plans/' + s + '.md')); git(root, 'commit', '-qm', 'plans'); git(root, 'push', '-q'); },
     validate: (...slugs) => {
       mkdirSync(path.join(root, '.plans', '.validations'), { recursive: true });
@@ -3757,7 +3837,7 @@ test('dash launch: the watcher starts a pushed and validated go plan at its next
 
 test('dash launch: the refusals write no go record, and a plan with no go and no Waits for line never starts', async () => {
   const r = goRepo('go2', 'go2g', {
-    unpushed: goPlan(), edited: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(),
+    asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(),
     waits: planText(['go2 PR #1 merged']), parkd: goPlan(), ran: goPlan(), failed: goPlan(), quiet: goPlan(),
   });
   const gen = makeRepo('go2gen', { plans: { a: goPlan() }, pipeline: false });
@@ -3765,9 +3845,8 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
   register([{ name: 'go2gen', root: gen, group: 'go2g' }, { name: 'go2solo', root: solo }]);
   try {
     await seen('go2');
-    r.push('edited', 'asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet');
-    r.validate('unpushed', 'edited', 'asks', 'waits', 'parkd', 'ran', 'failed', 'quiet');
-    r.edit('edited', goPlan() + '\nlocal edit\n');
+    r.push('asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet');
+    r.validate('asks', 'waits', 'parkd', 'ran', 'failed', 'quiet');
     park('go2', 'parkd');
     report(r.root, 'ran', 'RUNNING');
     // a launch of the watcher that failed before; the watcher keeps it in watch.json
@@ -3778,8 +3857,6 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
       return false;
     }, 'the failed launch in watch.json');
     const want = [
-      ['go2', 'unpushed', 409, 'push the plan to main first'],
-      ['go2', 'edited', 409, 'the local plan differs from origin/main: push it first'],
       ['go2', 'asks', 409, 'the plan has questions for the owner'],
       ['go2', 'novalid', 409, 'validate the plan first'],
       ['go2', 'waits', 409, 'the plan waits for its Waits for lines: the watcher starts it when they are met'],
@@ -3804,6 +3881,85 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ project: 'go2', slug: 'quiet' }) });
     assert.equal(cross.status, 403);
   } finally { unregister(['go2', 'go2gen', 'go2solo']); }
+});
+
+test('dash push: commits only the plan and its logs on the base branch and pushes them; dash launch pushes first (the push test of main, on the plan 3e push)', async () => {
+  const r = goRepo('gop', 'gopg', { fresh: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(), later: goPlan() });
+  const onOrigin = (rel) => { try { return git(r.root, 'rev-parse', 'origin/main:' + rel); } catch { return null; } };
+  try {
+    await seen('gop');
+    r.validate('fresh', 'asks', 'later');
+    writeFileSync(path.join(r.root, 'notes.txt'), 'work in progress\n');
+    let d = dashRun('push', 'gop', 'fresh');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 2 files\)\n$/);
+    assert.equal(git(r.root, 'log', '-1', '--format=%s', 'origin/main'), 'docs(plans): add fresh plan');
+    assert.deepEqual(git(r.root, 'show', '--name-only', '--format=', 'origin/main').split('\n').sort(),
+      ['.plans/.validations/fresh-validation-round-1.md', '.plans/fresh.md']);
+    assert.equal(onOrigin('.plans/fresh.md'), git(r.root, 'hash-object', '.plans/fresh.md'));
+    assert.match(git(r.root, 'status', '--porcelain'), /\?\? notes\.txt/, 'the other changes stay');
+    assert.equal(dashRun('push', 'gop', 'fresh').stdout, 'nothing to push: all plans are on origin/main\n');
+    // refusals: questions for the owner, no validation log, another branch, local commits that are not on origin
+    d = dashRun('push', 'gop', 'asks');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 the plan has questions for the owner: asks/);
+    assert.match(dashRun('push', 'gop', 'novalid').stderr, /dash: 409 validate the plan first: novalid/);
+    r.edit('fresh', goPlan() + '\nchanged\n');
+    git(r.root, 'checkout', '-q', '-b', 'side');
+    assert.match(dashRun('push', 'gop', 'fresh').stderr, /is on side, not main: push the plans by hand/);
+    git(r.root, 'checkout', '-q', 'main');
+    git(r.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    assert.match(dashRun('push', 'gop', 'fresh').stderr, /local main differs from origin\/main: push the plans by hand/);
+    git(r.root, 'reset', '-q', '--hard', 'HEAD~1');
+    assert.equal(onOrigin('.plans/asks.md'), null);
+    // origin moved on: the push brings main up to date first
+    const other = path.join(tmp, 'gop-other');
+    git(tmp, 'clone', '-q', r.origin, other);
+    git(other, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'from elsewhere');
+    git(other, 'push', '-q', 'origin', 'main');
+    r.edit('fresh', goPlan() + '\nchanged\n');
+    d = dashRun('push', 'gop', 'fresh');
+    assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 1 file\)\n$/, d.stderr);
+    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): add fresh plan\nfrom elsewhere');
+    // dash launch pushes a validated plan that is not on origin
+    assert.equal((await launchGo('gop', 'later')).status, 200);
+    assert.equal(onOrigin('.plans/later.md'), git(r.root, 'hash-object', '.plans/later.md'));
+  } finally { unregister(['gop']); }
+});
+
+test('dash launch: a plan that it cannot push waits for the owner\'s push, and the watcher starts it after a push from another clone', async () => {
+  const r = goRepo('go8', 'go8g', { later: goPlan(['W1 only']), edited: goPlan() });
+  try {
+    await seen('go8');
+    r.validate('later', 'edited');
+    // a local commit that is not on origin: dash push refuses, so the owner pushes by hand
+    git(r.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    const d = dashRun('launch', 'go8', 'later');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^queued: later waits for the push \(local main differs from origin\/main: push the plans by hand\): for a refusal that says try again, run push again; else ask the owner to push it/);
+    const body = (await launchGo('go8', 'edited')).body;
+    assert.equal(body.waitsForPush, true);
+    const rec = JSON.parse(readFileSync(path.join(goDir('go8'), 'later.json'), 'utf8'));
+    assert.deepEqual([rec.push, rec.blob, rec.decisions], [true, git(r.root, 'hash-object', '.plans/later.md'), ['W1 only']]);
+    r.edit('edited', goPlan() + '\nchanged after the launch\n');
+    await ticks(3);
+    assert.deepEqual(argsOf(r.root), [], 'no plan starts before the push');
+    assert.deepEqual((await goList('go8g')).map((g) => [g.slug, g.held]).sort(),
+      [['edited', 'changed after dash launch'], ['later', 'waits for the push to origin/main']]);
+    // the owner pushes the plan from another clone: only the watcher's fetch can see it
+    const other = path.join(tmp, 'go8-other');
+    git(tmp, 'clone', '-q', r.origin, other);
+    mkdirSync(path.join(other, '.plans'), { recursive: true });
+    writeFileSync(path.join(other, '.plans', 'later.md'), readFileSync(path.join(r.root, '.plans', 'later.md')));
+    git(other, 'add', '.plans/later.md');
+    git(other, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '-m', 'plan');
+    git(other, 'push', '-q', 'origin', 'main');
+    assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the start after the push'), ['--to-pr later.md']);
+    const ev = await until(async () => { const e = ofType(await events('go8'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(ev.map((e) => [e.slug, e.by]), [['later', 'conductor']]);
+    await ticks(2);
+    assert.deepEqual(argsOf(r.root), ['--to-pr later.md'], 'the edited plan does not start');
+  } finally { unregister(['go8']); }
 });
 
 test('dash launch: the gate holds a go plan; a plan parked after the go waits; dash launch prints the decisions', async () => {
@@ -3927,6 +4083,330 @@ test('dash launch: go requests at the same time, also from a second dashboard, a
   } finally { await stop(second); unregister(['go5']); setLoad(CALM); }
 });
 
+// ---- dash push: the conductor commits validated plan files and pushes them to origin/<base> (conductor plan 3e, D4–D8) ----
+const PUSH_IGNORE = '.plans/.validations/*-pre-round-*.md\n';
+// a goRepo with a git identity (the server commits under the test HOME, which has none) and the snapshot ignore rule
+const pushRepo = (name, group, plans) => {
+  const r = goRepo(name, group, plans);
+  git(r.root, 'config', 'user.name', 'Ana Example');
+  git(r.root, 'config', 'user.email', 'ana@example.test');
+  writeFileSync(path.join(r.root, '.gitignore'), PUSH_IGNORE);
+  r.origin = path.join(tmp, name + '-origin.git');
+  r.originHead = () => git(r.origin, 'rev-parse', 'main');
+  r.head = () => git(r.root, 'rev-parse', 'HEAD');
+  r.valid = (file, text = '# log\n') => {
+    mkdirSync(path.join(r.root, '.plans', '.validations'), { recursive: true });
+    writeFileSync(path.join(r.root, '.plans', '.validations', file), text);
+  };
+  // the files of the newest commit of origin/main, and its subject
+  r.shown = () => git(r.origin, 'show', '--name-only', '--format=%s', 'main').split('\n').filter(Boolean);
+  // a second clone that commits `file` on origin/main
+  let n = 0;
+  r.otherCommit = (file, text, branch = 'main') => {
+    const c = path.join(tmp, name + '-clone-' + ++n);
+    git(tmp, 'clone', '-q', r.origin, c);
+    if (branch !== 'main') git(c, 'checkout', '-q', '-b', branch);
+    mkdirSync(path.dirname(path.join(c, file)), { recursive: true });
+    writeFileSync(path.join(c, file), text);
+    git(c, 'add', '--', file); git(c, 'commit', '-qm', 'other ' + n); git(c, 'push', '-q', 'origin', branch);
+    return git(c, 'rev-parse', 'HEAD');
+  };
+  r.hook = (hookName, body, dir = path.join(r.root, '.git', 'hooks')) => writeFileSync(path.join(dir, hookName), '#!/bin/sh\n' + body, { mode: 0o755 });
+  r.unhook = (hookName, dir = path.join(r.root, '.git', 'hooks')) => rmSync(path.join(dir, hookName), { force: true });
+  return r;
+};
+const pushGo = async (project, slugs, { p = port, headers = {} } = {}) => {
+  const r = await fetch(`http://127.0.0.1:${p}/api/conductor/push`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ project, slugs }) });
+  return { status: r.status, body: await r.json() };
+};
+
+test('dash push: one commit with the plan and its validation logs only; staged owner work stays; then dash launch; a second push is skipped', async () => {
+  const r = pushRepo('gp1', 'gp1g', { alpha: goPlan(), 'alpha-beta': goPlan() });
+  try {
+    await seen('gp1');
+    r.validate('alpha');
+    r.valid('alpha-validation-claude-1.md');
+    r.valid('alpha-pre-round-1.md', 'snapshot');
+    r.valid('alpha-beta-validation-round-1.md');
+    mkdirSync(path.join(r.root, 'src'), { recursive: true });
+    writeFileSync(path.join(r.root, 'src', 'x.txt'), 'owner work');
+    git(r.root, 'add', '--', 'src/x.txt');
+    const before = r.originHead();
+    const res = await pushGo('gp1', ['alpha']);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    assert.deepEqual([res.body.pushed, res.body.skipped, res.body.files, res.body.base], [['alpha'], [], 3, 'main']);
+    assert.equal(res.body.commit, r.originHead());
+    assert.equal(git(r.origin, 'rev-parse', 'main^'), before, 'one commit on top of origin/main');
+    assert.deepEqual(r.shown(), ['docs(plans): add alpha plan', '.plans/.validations/alpha-validation-claude-1.md',
+      '.plans/.validations/alpha-validation-round-1.md', '.plans/alpha.md'], 'not the snapshot, not the file of alpha-beta');
+    assert.equal(git(r.root, 'diff', '--cached', '--name-only'), 'src/x.txt', 'the owner work stays staged');
+    assert.throws(() => git(r.origin, 'cat-file', '-e', 'main:src/x.txt'), 'the owner work is not on origin');
+    assert.equal((await launchGo('gp1', 'alpha')).status, 200, 'dash launch takes the pushed plan');
+    const again = await pushGo('gp1', ['alpha']);
+    assert.deepEqual(again, { status: 200, body: { ok: true, commit: null, pushed: [], skipped: ['alpha'], files: 0, base: 'main' } });
+    assert.equal(r.originHead(), res.body.commit, 'no new commit');
+    const d = dashRun('push', 'gp1', 'alpha');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'nothing to push: all plans are on origin/main\n');
+  } finally { unregister(['gp1']); }
+});
+
+test('dash push: two plans and a duplicate give one commit with each file once', async () => {
+  const r = pushRepo('gp2', 'gp2g', { a: goPlan(), b: goPlan() });
+  try {
+    await seen('gp2');
+    r.validate('a', 'b');
+    const d = dashRun('push', 'gp2', 'a', 'b', 'a');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'pushed: ' + r.originHead().slice(0, 7) + ' to origin/main (2 plans, 4 files)\n');
+    assert.deepEqual(r.shown(), ['docs(plans): add 2 plans', '.plans/.validations/a-validation-round-1.md',
+      '.plans/.validations/b-validation-round-1.md', '.plans/a.md', '.plans/b.md']);
+    assert.equal(git(r.origin, 'log', '-1', '--format=%b', 'main'), 'a\nb');
+  } finally { unregister(['gp2']); }
+});
+
+test('dash push: a file staged by hand, a refused commit and a failed fetch make no commit', async () => {
+  const r = pushRepo('gp3', 'gp3g', { c: goPlan() });
+  try {
+    await seen('gp3');
+    r.validate('c');
+    const vf = '.plans/.validations/c-validation-round-1.md';
+    // the owner staged an older version of the validation log
+    writeFileSync(path.join(r.root, vf), 'older\n');
+    git(r.root, 'add', '--', vf);
+    writeFileSync(path.join(r.root, vf), 'newer\n');
+    const before = r.originHead(), head = r.head();
+    assert.deepEqual(await pushGo('gp3', ['c']), { status: 409, body: { error: vf + ' is staged by hand: push the plans by hand' } });
+    assert.equal(git(r.root, 'show', ':' + vf), 'older', 'the staged text stays');
+    git(r.root, 'reset', '-q', '--', vf);
+    // a commit-msg hook refuses the commit and prints a made-up secret
+    r.hook('commit-msg', 'echo secret-0000 >&2\nexit 1\n');
+    const refused = await pushGo('gp3', ['c']);
+    assert.deepEqual(refused, { status: 200, body: { ok: false, output: 'not committed: a git hook or the index refused the commit. The dashboard log has the details.' } });
+    assert.equal(git(r.root, 'diff', '--cached', '--name-only'), '', 'the index is back as it was');
+    assert.ok(!server.out().includes('secret-0000'), 'the server log holds no hook output');
+    assert.match(server.out(), /conductor push gp3: commit failed/);
+    r.unhook('commit-msg');
+    // the origin cannot be fetched
+    git(r.root, 'remote', 'set-url', 'origin', path.join(tmp, 'gp3-missing.git'));
+    assert.deepEqual(await pushGo('gp3', ['c']), { status: 409, body: { error: 'cannot fetch origin/main: push the plans by hand' } });
+    git(r.root, 'remote', 'set-url', 'origin', r.origin);
+    assert.equal(r.head(), head, 'no local commit');
+    assert.equal(r.originHead(), before, 'origin unchanged');
+  } finally { unregister(['gp3']); }
+});
+
+test('dash push: one push at a time per repo', async () => {
+  const r = pushRepo('gp4', 'gp4g', { a: goPlan(), b: goPlan() });
+  const marker = path.join(tmp, 'gp4-pre-push');
+  try {
+    await seen('gp4');
+    r.validate('a', 'b');
+    const before = r.originHead();
+    r.hook('pre-push', 'touch "' + marker + '"\nsleep 2\n');
+    const first = pushGo('gp4', ['a']);
+    await until(() => existsSync(marker), 'the first push in its pre-push hook');
+    assert.deepEqual(await pushGo('gp4', ['b']), { status: 200, body: { ok: false, output: 'a push of gp4 is running: try again' } });
+    const one = await first;
+    assert.equal(one.body.ok, true, JSON.stringify(one.body));
+    assert.equal(git(r.origin, 'rev-parse', 'main^'), before, 'one commit on origin');
+    assert.deepEqual(r.shown(), ['docs(plans): add a plan', '.plans/.validations/a-validation-round-1.md', '.plans/a.md']);
+  } finally { r.unhook('pre-push'); unregister(['gp4']); }
+});
+
+test('dash push and the pull after a merge: a push skips the pull, and a pull refuses the push (D8)', async () => {
+  const r = pushRepo('gp9', 'gp9g', { a: goPlan(), b: goPlan() });
+  const held = path.join(tmp, 'gp9-held'), release = path.join(tmp, 'gp9-release');
+  // a hook that waits for the release file: it holds its git step until the test lets it go
+  const hold = 'touch "' + held + '"\nwhile [ ! -f "' + release + '" ]; do sleep 0.1; done\nrm -f "' + held + '"\n';
+  try {
+    await seen('gp9');
+    r.validate('a', 'b');
+    // a push holds the root: the pull after a merge makes no git call
+    r.hook('pre-push', hold);
+    const first = pushGo('gp9', ['a']);
+    await until(() => existsSync(held), 'the push in its pre-push hook');
+    setPrs('gp9', [prRow(901, 'MERGED')], 'updated.json');
+    const ev1 = await until(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 901), 'the first merge');
+    assert.match(ev1.pull, /^Not pulled: a plan push runs in .*gp9\. Pull by hand\.$/);
+    writeFileSync(release, '');
+    assert.equal((await first).body.ok, true);
+    r.unhook('pre-push');
+    rmSync(release, { force: true });
+    // a pull holds the root: a push answers "try again" and changes nothing
+    r.otherCommit('docs/other.md', 'other\n');
+    r.hook('post-merge', hold);
+    setPrs('gp9', [prRow(901, 'MERGED'), prRow(902, 'MERGED')], 'updated.json');
+    await until(() => existsSync(held), 'the pull in its post-merge hook');
+    const before = r.originHead();
+    assert.deepEqual(await pushGo('gp9', ['b']), { status: 200, body: { ok: false, output: 'a pull runs in gp9: try again' } });
+    assert.equal(r.originHead(), before, 'no push during the pull');
+    writeFileSync(release, '');
+    const ev2 = await until(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 902), 'the second merge');
+    assert.match(ev2.pull, /^Pulled main in /);
+    assert.equal((await pushGo('gp9', ['b'])).body.ok, true, 'the push runs after the pull');
+  } finally { writeFileSync(release, ''); r.unhook('pre-push'); r.unhook('post-merge'); unregister(['gp9']); }
+});
+
+test('dash push: the fast-forward comes first, the plan guards read the files after it, and another upstream is never used', async () => {
+  const r = pushRepo('gp5', 'gp5g', { q: goPlan(), w: goPlan(), m: goPlan() });
+  try {
+    await seen('gp5');
+    r.validate('q', 'w', 'm');
+    r.push('q');
+    // (1) origin gets owner questions in plan q from another clone; local q is validated and unchanged
+    r.otherCommit('.plans/q.md', goPlan(['D1 one'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'));
+    const after = r.originHead();
+    assert.deepEqual(await pushGo('gp5', ['q']), { status: 409, body: { error: 'the plan has questions for the owner: q' } });
+    assert.equal(r.head(), after, 'local main moved to origin/main, with no commit of its own');
+    // (2) behind again: the push moves local main first, then pushes on top
+    const other = r.otherCommit('notes.txt', 'from the other clone');
+    const res = await pushGo('gp5', ['w']);
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    assert.equal(git(r.origin, 'rev-parse', 'main^'), other, 'both commits are on origin');
+    // (3) local main tracks another remote branch: the push still moves it to origin/main by name
+    const onOther = r.otherCommit('other.txt', 'other branch', 'other');
+    git(r.root, 'fetch', '-q', 'origin');
+    git(r.root, 'branch', '-q', '-u', 'origin/other');
+    const mainNew = r.otherCommit('main2.txt', 'main again');
+    const res2 = await pushGo('gp5', ['m']);
+    assert.equal(res2.body.ok, true, JSON.stringify(res2.body));
+    git(r.root, 'merge-base', '--is-ancestor', mainNew, 'HEAD');
+    assert.throws(() => git(r.root, 'merge-base', '--is-ancestor', onOther, 'HEAD'), 'the commit of origin/other is not in local main');
+  } finally { unregister(['gp5']); }
+});
+
+test('dash ledger: projects[] carries the bootstrap state, and a broken bootstrap.json prints the upgrade line "error (by hand)"', async () => {
+  const r = pushRepo('gp11', 'gp11g', {});
+  const ok = pushRepo('gp11b', 'gp11g', {});
+  try {
+    await seen('gp11');
+    writeFileSync(path.join(r.root, '.claude', 'bootstrap.json'), 'not json');
+    const p = await until(async () => { const x = (await getLedger('gp11g')).body.projects.find((y) => y.name === 'gp11'); return x && x.bootstrap === 'error' && x; }, 'the error state');
+    assert.equal(p.upgradeRun, null);
+    const other = (await getLedger('gp11g')).body.projects.find((y) => y.name === 'gp11b');
+    assert.deepEqual([other.bootstrap, other.upgradeRun], ['missing', null], 'a project never set up');
+    const d = dashRun('ledger', 'gp11g');
+    assert.equal(d.code, 0, d.stderr);
+    assert.ok(d.stdout.includes('\nupgrade gp11: error (by hand)\n'), d.stdout);
+    assert.ok(!d.stdout.includes('upgrade gp11b'), 'missing prints no line');
+  } finally { unregister(['gp11', 'gp11b']); }
+});
+
+test('dash push: a plan with Waits for lines is pushed, never launched', async () => {
+  const r = pushRepo('gp6', 'gp6g', { waits: planText(['gp6 PR #1 merged']) });
+  try {
+    await seen('gp6');
+    r.validate('waits');
+    const d = dashRun('push', 'gp6', 'waits');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 2 files\)\n$/);
+    assert.deepEqual(await launchGo('gp6', 'waits'), { status: 409, body: { error: 'the plan waits for its Waits for lines: the watcher starts it when they are met' } });
+  } finally { unregister(['gp6']); }
+});
+
+test('dash push: the refusals change nothing on origin', async () => {
+  const r = pushRepo('gp7', 'gp7g', { ok: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan() });
+  const gen = makeRepo('gp7gen', { plans: { a: goPlan() }, pipeline: false });
+  const solo = makeRepo('gp7solo', { plans: { a: goPlan() } });
+  register([{ name: 'gp7gen', root: gen, group: 'gp7g' }, { name: 'gp7solo', root: solo }]);
+  try {
+    await seen('gp7');
+    r.validate('ok', 'asks');
+    const before = r.originHead();
+    const want = [
+      ['nobody', ['ok'], 400, 'bad project'],
+      ['gp7solo', ['a'], 400, 'bad project'],
+      ['gp7gen', ['a'], 400, 'not a pipeline project'],
+      ['gp7', [], 400, 'bad slugs'],
+      ['gp7', Array.from({ length: 11 }, (_, i) => 'p' + i), 400, 'bad slugs'],
+      ['gp7', ['../x'], 400, 'bad slugs'],
+      ['gp7', ['..'], 400, 'bad slugs'],
+      ['gp7', 'ok', 400, 'bad slugs'],
+      ['gp7', ['nope'], 404, 'plan not found: nope'],
+      ['gp7', ['ok', 'asks'], 409, 'the plan has questions for the owner: asks'],
+      ['gp7', ['novalid'], 409, 'validate the plan first: novalid'],
+    ];
+    for (const [project, slugs, status, error] of want)
+      assert.deepEqual(await pushGo(project, slugs), { status, body: { error } }, project + ' ' + JSON.stringify(slugs));
+    // the checkout on another branch
+    git(r.root, 'checkout', '-q', '-b', 'feature');
+    assert.deepEqual(await pushGo('gp7', ['ok']), { status: 409, body: { error: r.root + ' is on feature, not main: push the plans by hand' } });
+    git(r.root, 'checkout', '-q', 'main');
+    // local main one commit ahead of origin
+    git(r.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    assert.deepEqual(await pushGo('gp7', ['ok']), { status: 409, body: { error: 'local main differs from origin/main: push the plans by hand' } });
+    git(r.root, 'reset', '-q', '--hard', 'origin/main');
+    assert.equal(r.originHead(), before, 'origin unchanged');
+    // a cross-site request, and a second dashboard on the same HOME
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/conductor/push`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ project: 'gp7', slugs: ['ok'] }) })).status, 403);
+    const p2 = await freePort(), q2 = await freePort();
+    const second = await startServer(envFor(home, p2, q2));
+    extraServers.push(second);
+    try {
+      assert.deepEqual(await pushGo('gp7', ['ok'], { p: p2 }), { status: 200, body: { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' } });
+    } finally { await stop(second); }
+    assert.equal(r.originHead(), before, 'origin unchanged');
+    const d = dashRun('push', 'gp7', 'novalid');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 validate the plan first: novalid/);
+  } finally { unregister(['gp7', 'gp7gen', 'gp7solo']); }
+});
+
+test('dash push: a refused push keeps the local commit and gives no hook output; a file changed by a hook is not pushed', async () => {
+  const r = pushRepo('gp8', 'gp8g', { a: goPlan(), b: goPlan(), c: goPlan(), d: goPlan() });
+  try {
+    await seen('gp8');
+    r.validate('a', 'b', 'c', 'd');
+    const before = r.originHead();
+    // the origin refuses, and its hook prints a made-up token
+    r.hook('pre-receive', 'echo token=sk-test-0000 >&2\nexit 1\n', path.join(r.origin, 'hooks'));
+    const res = await pushGo('gp8', ['a']);
+    const sha = r.head();
+    assert.deepEqual(res, { status: 200, body: { ok: false, output: 'not pushed: the remote refused it. The commit ' + sha + ' stays on local main. The dashboard log has the details.' } });
+    assert.equal(git(r.root, 'rev-parse', 'HEAD^'), before, 'local main is one commit ahead');
+    assert.equal(r.originHead(), before);
+    assert.match(server.out(), /conductor push gp8: push failed \(the remote refused it\)/);
+    assert.ok(!server.out().includes('sk-test-0000'), 'the server log holds no hook output');
+    assert.deepEqual(await pushGo('gp8', ['b']), { status: 409, body: { error: 'local main differs from origin/main: push the plans by hand' } });
+    r.unhook('pre-receive', path.join(r.origin, 'hooks'));
+    git(r.root, 'reset', '-q', '--hard', 'origin/main');
+    // a pre-commit hook adds a line to the plan after its guard: the commit is not pushed
+    r.hook('pre-commit', 'echo "added by a hook" >> .plans/b.md\ngit add .plans/b.md\n');
+    const changed = await pushGo('gp8', ['b']);
+    assert.deepEqual(changed, { status: 200, body: { ok: false, output: 'a file changed during the push: not pushed. The commit ' + r.head() + ' stays on local main.' } });
+    assert.equal(r.originHead(), before, 'origin unchanged');
+    git(r.root, 'reset', '-q', '--hard', 'origin/main');
+    // a pre-commit hook adds a file outside the selected list (also one below .plans/): the commit is not pushed
+    r.hook('pre-commit', 'echo extra > .plans/extra.txt\ngit add .plans/extra.txt\n');
+    const other = await pushGo('gp8', ['c']);
+    assert.deepEqual(other, { status: 200, body: { ok: false, output: 'the commit ' + r.head() + ' holds other files: not pushed' } });
+    assert.equal(r.originHead(), before, 'origin unchanged');
+    r.unhook('pre-commit');
+    git(r.root, 'reset', '-q', '--hard', 'origin/main');
+    // origin/main moves after the fetch and before the push (another clone pushes from the pre-commit hook): "origin/main moved"
+    const clone = path.join(tmp, 'gp8-mover');
+    git(tmp, 'clone', '-q', r.origin, clone);
+    writeFileSync(path.join(clone, 'moved.txt'), 'moved');
+    git(clone, 'add', '--', 'moved.txt'); git(clone, 'commit', '-qm', 'moved');
+    r.hook('pre-commit', 'env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE git -C "' + clone + '" push -q origin main\n');
+    const moved = await pushGo('gp8', ['d']);
+    assert.deepEqual(moved, { status: 200, body: { ok: false, output: 'not pushed: origin/main moved. The commit ' + r.head() + ' stays on local main. The dashboard log has the details.' } });
+    assert.equal(r.originHead(), git(clone, 'rev-parse', 'HEAD'), 'origin has only the other commit');
+    r.unhook('pre-commit');
+    git(r.root, 'reset', '-q', '--hard', 'origin/main');
+    // the push fails, but origin has the commit (the pre-push hook pushes it, then exits 1): the fetch after it says success
+    writeFileSync(path.join(r.root, '.plans', 'e.md'), goPlan());
+    r.validate('e');
+    r.hook('pre-push', 'read lr ls rr rs\nenv -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE git push --no-verify -q origin "$ls:refs/heads/main"\nexit 1\n');
+    const landed = await pushGo('gp8', ['e']);
+    assert.equal(landed.body.ok, true, JSON.stringify(landed.body));
+    assert.equal(landed.body.commit, r.originHead(), 'origin has the commit of the answer');
+  } finally { r.unhook('pre-commit'); r.unhook('pre-push'); unregister(['gp8']); }
+});
+
 // ---------- sprints: the run slots and the dash launch refusals (conductor plan 3c) ----------
 
 const two2 = (n) => String(n).padStart(2, '0');
@@ -3966,10 +4446,11 @@ for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
 
 test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
   const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
-  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2') });
+  const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2'),
+    ticketplan: sprintPlanText([], ['- **Tickets**: #41']) });
   try {
     await seen('gos');
-    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan');
+    r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan');
     writeSprint('gosg', 's9', { status: 'proposed' });
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
     rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'gosg', 'sprints', 's9.md'));
@@ -3979,6 +4460,12 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
     writeSprint('gosg', 's1');
     assert.deepEqual(await launchGo('gos', 'nosprint'), { status: 409, body: { error: 'sprint s1 is active and everything else waits: put the plan in a sprint, or start it by hand' } });
     for (const s of ['s9plan', 'errplan', 'nosprint']) assert.equal(existsSync(path.join(goDir('gos'), s + '.json')), false, s);
+    // a plan with no Sprint line for a ticket of the active sprint is sprint work: not held
+    setLoad(HIGH);
+    assert.equal((await launchGo('gos', 'ticketplan')).body.queued, true);
+    assert.equal((await goList('gosg')).find((g) => g.slug === 'ticketplan').held, null);
+    rmSync(path.join(goDir('gos'), 'ticketplan.json'));
+    setLoad(CALM);
     const d = dashRun('launch', 'gos', 'nosprint');
     assert.equal(d.code, 1);
     assert.match(d.stderr, /dash: 409 sprint s1 is active and everything else waits/);

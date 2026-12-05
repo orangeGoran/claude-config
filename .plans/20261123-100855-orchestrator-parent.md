@@ -121,5 +121,5 @@ The research read three real sessions of one client project (a frontend "parent"
 
 ## Open decisions
 
-- ~~Where each project names its priority columns or labels for the conductor (a project setting).~~ Decided in plan 3c (`.plans/20261130-150001-conductor-sprints.md`, D1): no project setting; the owner's pasted request becomes the ordered tickets of a sprint that the owner confirms.
+- ~~Where each project names its priority columns or labels for the conductor (a project setting).~~ Decided in plan 3c (`.plans/20261130-150001-conductor-sprints.md`, D1): no project setting; the owner's pasted request becomes the ordered tickets of a sprint that the owner confirms. Plan 3c-2 (`.plans/done/20261202-214358-conductor-board-columns.md`) lets a sprint take its tickets from a column of the group's GitHub Projects board (`conductor.json` `board`).
 - ~~The parent issue of the questions: one per ticket, or one per delivery (a push or release with several tickets).~~ Decided in plan 4a (D1): one per ticket, and the plan's ticket itself is the parent issue.

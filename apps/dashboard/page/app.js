@@ -293,6 +293,21 @@ function scopeHas(scope, project, projects) {
 function scopeFor(scope, project, projects) {
   return scopeHas(scope, project, projects) ? scope : project;
 }
+/**
+ * Gives the list of recent picks `list` with the pick `v` first, without doubles, at most `max` long.
+ * '' (all projects) is not a recent pick: it gives `list` unchanged.
+ */
+function scopeRecentAdd(list, v, max = 4) {
+  if (!v) return list;
+  return [v, ...list.filter((x) => x !== v)].slice(0, max);
+}
+/**
+ * Gives the recent picks of `list` that the header shows as one-click chips: picks that are still in `projects`,
+ * not the current pick `cur`, at most `n`. The first one is the pick that Ctrl+` goes back to.
+ */
+function scopeRecentShown(list, cur, projects, n = 2) {
+  return list.filter((v) => v && v !== cur && scopeValid(v, projects) === v).slice(0, n);
+}
 /** Gives `scope` when its project or group is in `projects`, else '' (all projects). */
 function scopeValid(scope, projects) {
   if (!scope) return '';
@@ -402,8 +417,11 @@ function inline(s) {
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
   s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<"'\u0000\u0001]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
-  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g,
-    '$1<a href="' + CUR_ISSUES + '$2" target="_blank">#$2</a>');
+  // CUR_ISSUES is the issues address of one repo, or a function (number, text before it) that gives the address or ''
+  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g, (m, pre, n, off, all) => {
+    const u = typeof CUR_ISSUES === 'function' ? CUR_ISSUES(+n, all.slice(0, off)) : CUR_ISSUES + n;
+    return u ? pre + '<a href="' + href(u) + '" target="_blank">#' + n + '</a>' : m;
+  });
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
 }
 /**
@@ -438,7 +456,8 @@ function prImgSrc(url) {
   return ok ? '/api/pr-image?project=' + encodeURIComponent(CUR_PR_IMG.project) + '&amp;number=' + encodeURIComponent(CUR_PR_IMG.number) +
     '&amp;src=' + encodeURIComponent(url) : '';
 }
-// breaks: a single newline is a line break, as GitHub shows PR and issue text
+// breaks: a single newline is a line break, as GitHub shows PR and issue text. In this mode a line
+// `<details><summary>…</summary>` opens a fold and a line `</details>` closes it, as on GitHub.
 function md(src, breaks) {
   src = (src || '').replace(/[\u0000\u0001]/g, '');   // the marks of the fences and kept parts are never text
   const fences = [];
@@ -451,7 +470,7 @@ function md(src, breaks) {
       : '<pre><code>' + esc(code) + '</code></pre>');
     return '\u0001' + (fences.length - 1) + '\u0001';
   });
-  const out = []; let list = null, para = [], tbl = null;
+  const out = []; let list = null, para = [], tbl = null, folds = 0;
   const flushPara = () => {
     if (para.length) out.push('<p>' + (breaks ? para.map(inline).join('<br>') : inline(para.join(' '))) + '</p>');
     para = [];
@@ -482,6 +501,9 @@ function md(src, breaks) {
     } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
       flushPara(); if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; }
       out.push('<li>' + inline(m[1]) + '</li>');
+    } else if (breaks && (m = line.match(/^\s*<details>\s*<summary>(.*?)<\/summary>$/))) {
+      flushPara(); flushList(); out.push('<details class="mdfold"><summary>' + inline(m[1]) + '</summary>'); folds++;
+    } else if (breaks && folds && /^\s*<\/details>$/.test(line)) { flushPara(); flushList(); out.push('</details>'); folds--;
     } else if ((m = line.match(/^>\s?(.*)$/))) {
       flushPara(); flushList(); out.push('<blockquote>' + inline(m[1]) + '</blockquote>');
     } else if (!line.trim()) { flushPara(); flushList();
@@ -489,6 +511,7 @@ function md(src, breaks) {
     } else { para.push(line.trim()); }
   }
   flushPara(); flushList(); flushTbl();
+  while (folds-- > 0) out.push('</details>');
   return out.join('\n').replace(/\u0001(\d+)\u0001/g, (m, i) => fences[+i]);
 }
 // an answer still arriving: finish the marks it left open, so # or ** never show on the way
@@ -1674,6 +1697,10 @@ function chatBind(p) {
   const C = byId('chat');
   if (chatW) C.style.width = chatW + 'px';
   C.innerHTML =
+    // a conductor or lead chat gets the chat tabs of its group above its head (paintCkChats() fills them)
+    (p.group || p.lead ? '<div class="ckchats" id="ckchats" role="group" aria-label="Chats of this group" hidden></div>' : '') +
+    // the conductor chat gets the conductor bar under the tabs: state, switch, started plans and settings (paintCkChats() fills it)
+    (p.group ? '<div class="ckcond" id="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
@@ -2036,7 +2063,37 @@ const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.
 const selChip = (label, text) => text
   ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
   : '<span class="cchip">⧉ ' + esc(label) + '</span>';
+/**
+ * Gives the CUR_ISSUES value of the chat `p`: its own issues address, the issues address of a lead chat's project,
+ * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
+ * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
+ * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
+ */
+function chatIssues(p) {
+  if (!p) return '';
+  if (p.issuesUrl) return p.issuesUrl;
+  if (p.lead) return (state.find((sp) => sp.name === p.lead) || {}).issuesUrl || '';
+  if (!p.group) return '';
+  const repos = state.filter((sp) => sp.group === p.group && sp.issuesUrl);
+  if (!repos.length) return '';
+  const names = repos.flatMap((sp) => [sp.name, projLook(sp.name).short].filter(Boolean).map((nm) => ({ sp,
+    re: new RegExp('(^|[^\\w-])' + nm.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])', 'g') })));
+  return (n, before) => {
+    const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
+    let best = null, at = -1;
+    for (const { sp, re } of names) for (const m of text.matchAll(re)) if (m.index > at) { at = m.index; best = sp; }
+    if (best) return best.issuesUrl + n;
+    if (repos.length === 1) return repos[0].issuesUrl + n;
+    const prs = new Set([...plans, ...wts].filter((x) => x.pr && +x.pr.number === n && repos.some((sp) => sp.name === x.project))
+      .map((x) => x.pr.url));
+    return prs.size === 1 ? [...prs][0] : '';
+  };
+}
 function chatItemHtml(it, c) {
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  try { return chatItemBody(it, c); } finally { CUR_ISSUES = keep; }
+}
+function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
@@ -2107,6 +2164,8 @@ function paintLive() {
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
   const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c.p);
+  try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
     (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
     (st.partial ? '<div class="amsg agent mdc live">' + mdLive(st.partial) + '</div>' : '') +
@@ -2117,6 +2176,7 @@ function paintLive() {
     (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
     (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
       : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
+  } finally { CUR_ISSUES = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
 }
 function paintWaits(waits) {
@@ -2124,6 +2184,8 @@ function paintWaits(waits) {
   const sig = waits.map((w) => w.id).join();
   if (W.dataset.sig === sig) return;
   W.dataset.sig = sig;
+  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  try {
   W.innerHTML = waits.map((w) => w.ask ? askHtml(w) : '<div class="cwait" data-w="' + escA(w.id) + '">' +
     (w.plan ? '<b>The agent has a plan and asks to start:</b><div class="mdc cplan">' + md(w.detail) + '</div>'
       : '<b>Allow ' + esc(w.tool) + '?</b>' + (w.description ? '<div class="dim">' + esc(w.description) + '</div>' : '') +
@@ -2133,6 +2195,7 @@ function paintWaits(waits) {
       (w.edits && !w.plan ? '<button data-a="3" title="The agent edits files in this folder without asking until the chat closes. The mode picker shows Edit automatically.">Allow all edits in this chat</button>' : '') +
       '<button data-a="0">' + (w.plan ? 'Keep planning' : 'Deny') + '</button>' +
       '<span class="dim">' + (w.plan ? '' : 'To say what to do instead, type it below and click Deny.') + '</span></div></div>').join('');
+  } finally { CUR_ISSUES = keep; }
   W.querySelectorAll('.cask').forEach((Q) => {
     const multi = Q.dataset.multi === '1', other = Q.querySelector('.cother');
     Q.querySelectorAll('.copt').forEach((o) => o.addEventListener('click', () => {
@@ -2727,7 +2790,9 @@ function prSections(body) {
     const l = lines[i], t = l.trim();
     if (inFence[i] || inComment[i] || opens[i]) { add(l); continue; }
     if (t === '<summary>Checks and details</summary>') found = true;
-    if (closeOf[i] != null) {
+    // only a <details> at the start of the line is a fold of the body; an indented one (the "Why, with an
+    // example" fold of a Needs you question) stays in its section, and md() draws it there
+    if (closeOf[i] != null && l === t) {
       const end = closeOf[i], inner = [];
       let title = (t.replace(OPEN, '').trim().match(SUM) || [])[1];
       for (let k = i + 1; k < end; k++) {
@@ -2783,13 +2848,39 @@ function prBodyHtml(items, render, isOpen) {
   const attr = (t) => esc(t).replace(/"/g, '&quot;');
   return items.map((it) => {
     if (it.kind === 'sec' || it.kind === 'fold') {
-      const sec = it.kind === 'sec';
+      const sec = it.kind === 'sec', html = render(it.src);
       return '<details class="' + (sec ? 'prsec' + (it.dec ? ' prdec' : '') : 'prfold') + '" data-sec="' + attr(it.title) + '"' +
-        (isOpen(it.title, sec) ? ' open' : '') + '><summary>' + inline(it.title) + '</summary>' + render(it.src) + '</details>';
+        (isOpen(it.title, sec) ? ' open' : '') + '><summary>' + inline(it.title) + '</summary>' + (sec ? prLabelNotes(html) : html) + '</details>';
     }
     if (it.kind === 'checks') return '<div class="prchecks ' + checksTone(it.text) + '">' + inline(it.text) + '</div>';
     return it.src.trim() ? render(it.src) : '';
   }).join('');
+}
+/**
+ * Makes the rendered HTML of a PR section easy to scan. A paragraph that starts with a bold label
+ * (`**Developer note:** ...`) gets the label on its own line above the text. A run of
+ * `**Customer note (<locale>):**` paragraphs shows the first one and folds the others under one line
+ * that names their locales. Other HTML stays as it is.
+ */
+function prLabelNotes(html) {
+  const NOTE = /^<p><b>([^<]{1,60}?):<\/b>\s*([\s\S]*)<\/p>$/, LANG = /^Customer note \(([\w-]+)\)$/;
+  const note = (k, v) => '<div class="prnote"><div class="prnote-k">' + k + '</div><p>' + v.replace(/^(<br>)+/, '') + '</p></div>';
+  const out = []; let langs = [];
+  const flush = () => {
+    if (!langs.length) return;
+    const [first, ...rest] = langs; langs = [];
+    out.push(note(first.k, first.v));
+    if (rest.length) out.push('<details class="prlangs"><summary>Customer note in ' + rest.map((r) => r.lang).join(', ') +
+      '</summary>' + rest.map((r) => note(r.k, r.v)).join('') + '</details>');
+  };
+  for (const l of html.split('\n')) {
+    const m = l.match(NOTE), g = m && m[1].match(LANG);
+    if (g) { langs.push({ k: m[1], v: m[2], lang: g[1] }); continue; }
+    flush();
+    out.push(m ? note(m[1], m[2]) : l);
+  }
+  flush();
+  return out.join('\n');
 }
 // --- end pr body sections ---
 // PR tab: what was unfolded, kept across repaints (plan key -> open); prFoldOpen: the <details> folds of the
@@ -3047,6 +3138,17 @@ const layoutSplit = (w) => {
 const splitObs = new ResizeObserver((es) => es.forEach((e) => layoutSplit(e.target)));
 new MutationObserver(() => document.querySelectorAll('.dwrap:not([data-obs])').forEach((w) => {
   w.dataset.obs = '1'; splitObs.observe(w);
+})).observe(document.body, { childList: true, subtree: true });
+/** Shows the sprint table in the wrap `w` as a full table when all its columns fit the room, else as stacked cards (.stack). */
+const fitSprintTable = (w) => {
+  const t = w.querySelector('.ck-tt');
+  if (!t) return;
+  w.classList.remove('stack');
+  w.classList.toggle('stack', t.offsetWidth > w.clientWidth + 1);
+};
+const sprintObs = new ResizeObserver((es) => es.forEach((e) => fitSprintTable(e.target)));
+new MutationObserver(() => document.querySelectorAll('.ck-tt-wrap:not([data-obs])').forEach((w) => {
+  w.dataset.obs = '1'; sprintObs.observe(w);
 })).observe(document.body, { childList: true, subtree: true });
 const setDiffRatio = (r, save) => {
   diffRatio = Math.round(clampRatio(r) * 1000) / 1000;
@@ -5557,7 +5659,7 @@ async function refreshOnce() {
     else if (!selected) renderEmptyDetail();
     renderBoard();
     // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
-    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn) renderInsights(); }
+    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
     if (!firstPaint && !state.length && !byId('onb').classList.contains('open')) {
       let closed = null;
       try { closed = sessionStorage.getItem('dash-guide-closed'); } catch {}
@@ -6143,7 +6245,7 @@ document.addEventListener('mousedown', (e) => {
 });
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
@@ -6166,6 +6268,13 @@ document.addEventListener('keydown', (e) => {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
   if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
+  // Ctrl+`: back to the previous project or group pick, as Alt+Tab; a second press comes back
+  if (ctrlOnly && e.code === 'Backquote') {
+    const prev = scopeRecentShown(scopeRecent, projScope, state, 1)[0];
+    e.preventDefault();
+    if (prev) setProjScope(prev);
+    return;
+  }
   // Ctrl+Tab and Ctrl+Shift+Tab: the recently used tabs, as in VS Code (most browsers keep these keys; Shipyard gives them
   // to the page). ⌘⇧[ and ⌘⇧] in Shipyard still step along the strip (nextSession).
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return tabSwStep(e.shiftKey); }
@@ -6409,13 +6518,6 @@ function insProjects(rs, names, metric = 'usd') {
       prs: own.filter((r) => r.pr).length, failed: own.filter((r) => r.outcome === 'failed').length };
   }).sort((a, b) => b.spend - a.spend);
 }
-/** Gives the plan pipeline { open, parent, started, prs, done } of the projects and runs not in `off`, over all time; `open` leaves the parent plans out. */
-function insFunnel(projects, runs, off) {
-  const ps = projects.filter((p) => !off.includes(p.name)), rs = runs.filter((r) => !off.includes(r.project));
-  const add = (f) => ps.reduce((s, p) => s + (f(p.plans) || 0), 0);
-  return { open: add((c) => c.open - c.parent), parent: add((c) => c.parent), started: rs.length,
-    prs: rs.filter((r) => r.pr).length, done: add((c) => c.done) };
-}
 /** Gives a dollar text: two decimals under $10, else whole dollars with thousands marks. */
 function insUsd(v) {
   if (v == null) return '–';
@@ -6557,6 +6659,59 @@ function insPlanProjects(names, plans, rows, span) {
     const f = insPrFlow(rows.filter((r) => r.project === name), span);
     return { name, plans: plans.filter((p) => p.project === name).length, opened: f.opened, merged: f.merged, closed: f.closed };
   }).sort((a, b) => b.plans - a.plans || b.opened - a.opened);
+}
+/** Gives a duration text of `ms`: "<1 min", "21 min", "3 h 10 min" or "2 d 4 h" (the whole minutes, or the whole hours from a day, are rounded first); null gives '–'. */
+function insDur(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '–';
+  if (ms < 60e3) return '<1 min';
+  const m = Math.round(ms / 60e3);
+  if (m < 60) return m + ' min';
+  if (m < 1440) return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  const h = Math.round(ms / 3600e3);
+  return Math.floor(h / 24) + ' d ' + (h % 24) + ' h';
+}
+/** Gives the `n` runs with the highest cost [{ project, slug, cost, minutes, launched, pr, big }], highest first; a run with no cost is left out. `big` is the phase with the highest cost { name, cost }, or null. */
+function insTop(rs, n = 8) {
+  return rs.filter((r) => typeof r.cost === 'number').sort((a, b) => b.cost - a.cost).slice(0, n).map((r) => {
+    let big = null;
+    for (const [name, p] of Object.entries(r.phases || {})) if (p && typeof p.cost === 'number' && (!big || p.cost > big.cost)) big = { name, cost: p.cost };
+    return { project: r.project, slug: r.slug, cost: r.cost, minutes: r.minutes, launched: r.launched, pr: r.pr, big };
+  });
+}
+/** Gives the median minutes per phase [{ name, median, n, max }] over the runs whose `wall` of that phase is above 0, largest median first. */
+function insPhaseMinutes(rs) {
+  const by = {};
+  for (const r of rs) for (const [name, p] of Object.entries(r.phases || {})) {
+    if (!p || typeof p.wall !== 'number' || !(p.wall > 0)) continue;
+    (by[name] = by[name] || []).push(p.wall);
+  }
+  return Object.entries(by).map(([name, w]) => ({ name, median: insMedian(w), n: w.length, max: Math.max(...w) }))
+    .sort((a, b) => b.median - a.median);
+}
+/**
+ * Gives the time from launch to PR { median (ms), n } of the runs with a PR: the plan's PR open time (`pr.createdAt`) minus `launched`.
+ * A run counts only when its plan (key `project/slug` in `plans`) has a PR with the same number and an open time that is not before the launch.
+ */
+function insLaunchToPr(rs, plans) {
+  const byKey = new Map(plans.map((p) => [p.key, p]));
+  const v = [];
+  for (const r of rs) {
+    const l = Date.parse(r.launched), p = byKey.get(r.project + '/' + r.slug);
+    if (!r.pr || Number.isNaN(l) || !p || !p.pr || p.pr.number !== r.pr.number) continue;
+    const c = Date.parse(p.pr.createdAt);
+    if (!Number.isNaN(c) && c >= l) v.push(c - l);
+  }
+  return { median: insMedian(v), n: v.length };
+}
+/** Gives the time from PR open to merge { median (ms), n } of the plan PRs that merged in the period `span` (null: all time), of the projects not in `off`. */
+function insPrToMerge(plans, { span, off }) {
+  const v = [];
+  for (const p of plans) {
+    if (!p.pr || p.pr.state !== 'MERGED' || off.includes(p.project)) continue;
+    const c = Date.parse(p.pr.createdAt), m = Date.parse(p.pr.mergedAt);
+    if (!Number.isNaN(c) && insIn(m, span) && m >= c) v.push(m - c);
+  }
+  return { median: insMedian(v), n: v.length };
 }
 // --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
@@ -6986,6 +7141,9 @@ let scopeKey = null;         // the plan key the last scope check in renderDetai
 let scopePush = false;       // the next syncUrl() adds a history entry for a pick of the owner
 let urlReplaceNext = false;  // the next syncUrl() replaces the entry for any change (a start link)
 const saveScope = () => { try { localStorage.setItem('dash-scope', projScope); } catch {} };
+// the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
+let scopeRecent = [];
+try { const r = JSON.parse(localStorage.getItem('dash-scope-recent') || '[]'); if (Array.isArray(r)) scopeRecent = r.filter((x) => typeof x === 'string'); } catch {}
 /**
  * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
  * On Insights, the pick also goes into the waiting Dashboard query (dashSearch), so Ship does not bring back the old pick;
@@ -7000,6 +7158,7 @@ function scopeSet(v) {
     dashSearch = '?' + q;
   }
   drawScopeBtn(); renderList(); drawSessionTabs(); renderBoard(); renderBar();
+  if (pageNow === 'insights' && insData) renderInsights();   // the chips and every panel but Quota follow the pick
 }
 /**
  * Sets the pick that the owner made (a picker row, ✕, "+N other"). An open plan outside the pick closes: the first tab
@@ -7007,6 +7166,8 @@ function scopeSet(v) {
  */
 function setProjScope(v) {
   scopePush = true;
+  scopeRecent = scopeRecentAdd(scopeRecentAdd(scopeRecent, projScope), v);
+  try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
   const was = selected, p = selected && find(selected);
   if (p && !scopeHas(v, p.project, state))
     selected = boardOn ? null : tabsShown(sessionTabs, (k) => !!find(k) && scopeHas(v, find(k).project, state))[0] || null;
@@ -7025,6 +7186,14 @@ function drawScopeBtn() {
   b.title = !s ? 'All projects. Click to show one project or one group' : (g ? 'Group ' + g : s) + '. Click to pick another';
   b.closest('.scopebox')?.classList.toggle('on', !!s);
   byId('scopeClr').hidden = !s;
+  const rc = byId('scopeRecent');
+  if (rc) rc.innerHTML = scopeRecentShown(scopeRecent, s, state).map((v, i) => {
+    const rg = v.startsWith('group:') ? v.slice(6) : null;
+    const name = rg ? 'group ' + rg : v;
+    return '<span class="scoperc"><button class="hdbtn scoperc-go" data-recent="' + escA(v) + '" title="' + escA((rg ? 'Group ' + rg : v) + (i ? '' : ' (Ctrl+`)')) + '">' +
+      (rg ? '☑ ' + esc(rg) : projPill(v) + ' ' + esc(v)) + '</button>' +
+      '<button class="hdbtn scoperc-x" data-recent-drop="' + escA(v) + '" title="' + escA('Remove ' + name + ' from the recent picks') + '" aria-label="' + escA('Remove ' + name + ' from the recent picks') + '">×</button></span>';
+  }).join('');
   byId('q').placeholder = s ? 'search in ' + (g || s) + '…' : 'search plans, archived too…';
   const sa = byId('suggestAll');
   if (s && !g) {
@@ -7254,11 +7423,12 @@ const cpName = (c) => (String(c.id || '').startsWith('deadline ') ? 'deadline' :
 /**
  * Gives the HTML of the time line of the sprint `s` at `now` (ms): one marker per checkpoint with a time (the deadline
  * last) and a "now" mark. A marker is ✓ (reached), ✗ (missed), ! (due soon) or ○ (ahead; ◎ for the deadline), with its
- * name, its time and "in 20 h" / "missed 14:00" / "reached 12:30". Gives '' when no checkpoint has a time.
+ * name, its time and "in 20 h" / "missed 14:00" / "reached 12:30". Gives '' when only the deadline (or no checkpoint) has a
+ * time: the header line of the card names the deadline.
  */
 function sprintLineHtml(s, now) {
   const cps = (s.checkpoints || []).filter((c) => c.at != null).sort((a, b) => a.at - b.at);
-  if (!cps.length) return '';
+  if (!cps.some((c) => !String(c.id || '').startsWith('deadline '))) return '';
   const times = [now, ...cps.map((c) => c.at), ...cps.flatMap((c) => [c.reachedAt, c.missedAt]).filter(Boolean).map((x) => Date.parse(x))].filter(Number.isFinite);
   const lo = Math.min(...times), hi = Math.max(...times);
   const pos = (t) => (hi > lo ? ((t - lo) / (hi - lo)) * 100 : 50);
@@ -7284,132 +7454,273 @@ function sprintLineHtml(s, now) {
 }
 // the order in which a ticket shows the step of its plans: what needs the owner first
 const CK_STEP_RANK = ['needs-you', 'failed', 'closed', 'running', 'waiting', 'planned', 'done'];
+// the sections of a sprint card, in the order it shows them: [key, title, dot color, hint]
+const CK_TK_BUCKETS = [
+  ['you', 'Needs you', 'bad', 'open the plan to unblock it'],
+  ['failed', 'Failed', 'bad', 'open the plan to see why'],
+  ['plan', 'Needs plan', 'warn', 'a lead writes each plan'],
+  ['going', 'In progress', 'run', ''],
+  ['planned', 'Planned & ready', 'ok', ''],
+  ['done', 'Done', 'dim', ''],
+];
+// the section of a plan step (CK_TK_BUCKETS key)
+const CK_STEP_BUCKET = { 'needs-you': 'you', failed: 'failed', closed: 'failed', running: 'going', waiting: 'going', planned: 'planned', done: 'done' };
+// the filter of each sprint card (sprint name → CK_TK_BUCKETS key or 'all'), for the open page only
+const ckSprintTab = new Map();
 /**
- * Gives the HTML of the ticket `t` (number `n`) of a sprint: its ref, label and `also in` chips, one status (✓ done,
- * the step of its most urgent plan, or "no plan yet"), and below it one line per plan (project, title, step) and per
- * `@project` that has no plan yet. `next` marks the first ticket that is not done.
+ * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; needs you or failed when a plan is in that step;
+ * needs plan when a repo of the ticket has no plan; in progress when a plan runs or waits; planned when its plans are
+ * planned. A ticket whose plans are all done but that is not done (it waits for its last merge) is in progress.
  */
-function sprintTicketHtml(t, n, next) {
+function sprintBucket(t) {
+  if (t.done) return 'done';
   const plans = t.plans || [];
-  const live = plans.filter((p) => p.step !== 'done').sort((a, b) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(b.step));
-  const missing = (t.projects || []).filter((p) => !plans.some((x) => x.project === p));
-  const status = t.done ? '<span class="chip ok">✓ done</span>'
-    : live.length ? '<span class="' + (CK_CHIP[live[0].step] || 'chip') + '">' + esc(String(live[0].step).replace(/-/g, ' ')) + '</span>'
-    : plans.length && missing.length ? '<span class="chip warn">needs a plan</span>'
-    : '<span class="chip">no plan yet</span>';
-  const sub = plans.map((p) => '<span class="ck-tk-p">' + projPill(p.project) + '<a href="#" data-sopen="' + escA(p.project + '/' + p.slug) + '">' + esc(p.title || p.slug) + '</a> ' +
-      '<span class="' + (CK_CHIP[p.step] || 'chip') + '">' + esc(String(p.step).replace(/-/g, ' ')) + '</span></span>').join('') +
-    (plans.length ? missing.map((p) => '<span class="ck-tk-p">' + projPill(p) + '<span class="chip warn">no plan yet</span></span>').join('') : '');
-  return '<div class="ck-tk' + (next ? ' ck-next' : '') + '"><span class="ck-tk-n">' + n + '</span><b>' + esc(t.ref) + '</b>' +
-    '<span class="ck-tk-l">' + esc(t.label || '') +
-    (!plans.length && (t.projects || []).length ? ' <span class="dim">' + t.projects.map((p) => esc('@' + p)).join(' ') + '</span>' : '') +
-    (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</span>' + status +
-    (sub ? '<div class="ck-tk-sub">' + sub + '</div>' : '') + '</div>';
+  const steps = plans.filter((p) => p.step !== 'done').map((p) => p.step);
+  if (steps.includes('needs-you')) return 'you';
+  if (steps.includes('failed') || steps.includes('closed')) return 'failed';
+  if (!plans.length || (t.projects || []).some((p) => !plans.some((x) => x.project === p))) return 'plan';
+  if (steps.includes('planned') && !steps.some((s) => s === 'running' || s === 'waiting')) return 'planned';
+  return 'going';
+}
+// the State cell of a sprint ticket per sprintBucket() key: [text, chip class]
+const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
+  going: ['in progress', 'chip warn'], planned: ['planned', 'chip'], done: ['✓ done', 'chip ok'] };
+/**
+ * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
+ * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
+ * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
+ * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
+ * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
+ * time), else what the state waits for, dimmed. `next` marks the row of the Next card. All text is escaped.
+ */
+function sprintRowHtml(t, n, now, next) {
+  const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
+  const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
+  const missing = projects.filter((p) => !plans.some((x) => x.project === p));
+  const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
+  // the short name of a plan: its slug without the time stamp; the title is the tooltip
+  const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
+  const link = (p) => '<span class="ck-tk-p">' + (many ? projPill(p.project) : '') + '<a href="#" data-sopen="' + escA(p.project + '/' + p.slug) + '" title="' + escA(p.title || p.slug) + '">' + esc(short(p.slug)) + '</a>' +
+    (p.pr && p.pr.number ? ' <a class="dim" href="' + escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + esc(String(p.pr.number)) + '</a>' : '') + '</span>';
+  const prs = plans.filter((p) => p.pr && p.pr.number).slice(0, 4);
+  let plan = open.map(link).join('');
+  if (!open.length && plans.length) plan = prs.length
+    ? '<span class="dim">merged:</span> ' + prs.map((p) => (many ? projPill(p.project) : '') + '<a href="' + escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + esc(String(p.pr.number)) + '</a>').join(' ')
+    : '<span class="dim">' + plans.length + ' done plan' + (plans.length > 1 ? 's' : '') + '</span>';
+  if (missing.length && b !== 'done') plan += '<span class="ck-tk-p dim">no plan: ' + missing.map((p) => projPill(p)).join('') + '</span>';
+  if (!plan) plan = '<span class="dim">no plan yet</span>';
+  let [state, cls] = CK_TK_STATE[b];
+  if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
+  const auto = { you: 'you: open the plan', failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
+    planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
+  const waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
+    : auto ? '<span class="dim">' + auto + '</span>' : '';
+  return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
+    '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
+    '<td class="ck-tk-ref">' + esc(t.ref) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
+    '<td class="ck-tk-plan">' + plan + '</td><td class="ck-tk-st"><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
 }
 /**
- * Gives the HTML of the "Next:" line of the sprint `s` at `now` (ms): what happens next and who acts, with at most one
- * main button. `cond` is the conductor of GET /api/ledger (or null: no conductor field). The first rule that fits wins:
- * proposed (confirm it); errors (✎ Edit); every ticket done (End sprint); the conductor is off (Turn on the conductor);
- * a plan of the sprint needs you (Open plan); a missed checkpoint (the cut rule); the first open ticket has no plan for
- * one of its projects (the conductor asks the leads; Open <project> lead); else the step of that ticket's plans.
+ * Gives what happens next in the sprint `s` at `now` (ms) and who acts, or null (an ended sprint, nothing open):
+ * `{ i, who, cls, text, btns, note }`. `i` is the index of the ticket it is about (-1: the whole sprint), `btns` holds at
+ * most one main button. `cond` is the conductor of GET /api/ledger (or null: no conductor field). The first rule that
+ * fits wins: proposed (Confirm, with the info line of sprintConfirmHtml()); errors (✎ Edit); every ticket done (End
+ * sprint); the conductor is off (Turn on the conductor); a plan of the sprint needs you (Open plan); a missed checkpoint
+ * (the cut rule); the first open ticket has no plan for one of its projects (sprintNeedPlan(): what the leads and the
+ * conductor do now, and whether you must act); else the step of that ticket's plans. All text is escaped.
+ */
+function sprintNext(s, now, cond) {
+  const name = String(s.name || '');
+  const act = (a, label, cls = 'mini primary') => '<button class="' + cls + '" data-sprint-act="' + a + '" data-sprint="' + escA(name) + '">' + label + '</button>';
+  const you = (text, btns = '', note = '') => ({ i: -1, who: 'you', cls: 'warn', text, btns, note });
+  if (s.status === 'proposed') {
+    // Discard removes the proposal (POST /api/sprint/discard): the owner never has to confirm a sprint they do not want
+    const discard = ' ' + act('discard', 'Discard…', 'mini');
+    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit') + discard);
+    // the server refuses a Confirm after the deadline or a checkpoint time (POST /api/sprint/status)
+    const late = !(s.deadline > now) ? 'The deadline' : (s.checkpoints || []).some((c) => c.at != null && c.at <= now && !String(c.id || '').startsWith('deadline ')) ? 'A checkpoint time' : '';
+    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit') + discard);
+    const n = (s.tickets || []).length;
+    return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
+      '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
+  }
+  if (s.status !== 'active') return null;
+  if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
+  const f = sprintFacts(s, now);
+  if (f.total && f.done === f.total) return you('All ' + f.total + ' tickets are done. End the sprint, so the other plans run again.', act('ended', 'End sprint…'));
+  if (cond && !cond.on) return you('Nobody works on this sprint: the conductor is off.', '<button class="mini primary" data-ck-cond-on="1">Turn on the conductor</button>');
+  const tickets = s.tickets || [];
+  for (let i = 0; i < tickets.length; i++) {
+    const p = (tickets[i].plans || []).find((x) => x.step === 'needs-you');
+    if (p) return { i, who: 'you', cls: 'warn', text: 'Plan “' + esc(p.title || p.slug) + '” needs you.',
+      btns: '<button class="mini primary" data-sopen="' + escA(p.project + '/' + p.slug) + '">Open plan</button>', note: '' };
+  }
+  if (f.missed.length) return { i: -1, who: 'conductor', cls: 'bad', text: esc(f.missed.map(cpName).join(', ')) + ' missed' + (s.cut ? ' — cut rule: ' + esc(s.cut) : '') +
+    '. The conductor proposes the cut: answer it in the conductor chat.', btns: '', note: '' };
+  const i = tickets.findIndex((x) => !x.done);
+  if (i < 0) return null;
+  const plans = tickets[i].plans || [];
+  const need = (tickets[i].projects || []).filter((p) => !plans.some((x) => x.project === p));
+  if (!plans.length || need.length) return sprintNeedPlan(tickets[i], i, need, cond);
+  const live = plans.filter((x) => x.step !== 'done').sort((a, b) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(b.step));
+  if (!live.length) return { i, who: 'waits for merge', cls: 'dim', text: 'Its plans are done; the ticket waits for its last merge.', btns: '', note: '' };
+  return { i, who: 'on its way', cls: 'run', text: 'On its way: ' + live.map((x) => esc(x.project) + ' ' + esc(String(x.step).replace(/-/g, ' '))).join(', ') + '.', btns: '', note: '' };
+}
+/**
+ * Gives the "Next" item (sprintNext()) of the ticket `t` (index `i`) when the projects `need` have no plan yet. It reads
+ * the lead chats and the conductor of `cond` and says what really happens: a lead waits for your answer (Open lead), a
+ * lead writes the plan now, the conductor sends the request now, or nobody works on it (Ask the conductor sends the plan
+ * request to the conductor chat, which also starts a closed chat; the lead buttons stay for a manual
+ * plan). With no conductor data it says only who must write the plan. All text is escaped.
+ */
+function sprintNeedPlan(t, i, need, cond) {
+  const ref = esc(t.ref || 'this ticket');
+  const names = (ps) => 'the ' + ps.map(esc).join(' and ') + ' lead' + (ps.length > 1 ? 's' : '');
+  const leadBtn = (p, cls = 'mini') => '<button class="' + cls + ' ck-wide ck-lead-btn" data-lead="' + escA(p) + '">' + projPill(p) + 'Open ' + esc(p) + ' lead</button>';
+  // at most one main button: the first lead in `main`
+  const btns = (ps, main = []) => ps.map((p) => leadBtn(p, p === main[0] ? 'mini primary' : 'mini')).join('');
+  if (!need.length) return { i, who: 'needs plan', cls: 'acc', text: 'No plan yet for ' + ref + ': the lead of its repo must write one.', btns: '', note: '' };
+  const leads = (cond && cond.leads) || null;
+  if (!leads) return { i, who: 'needs plan', cls: 'acc', text: 'No plan yet for ' + ref + ': ' + names(need) + ' must write one.', btns: btns(need), note: '' };
+  const st = (p) => { const l = leads.find((x) => x.project === p); return l ? ckLeadState(l) : 'closed'; };
+  const asks = need.filter((p) => st(p) === 'asks you');
+  if (asks.length) return { i, who: 'you', cls: 'warn', text: names(asks).replace(/^t/, 'T') + ' wait' + (asks.length > 1 ? '' : 's') +
+    ' for your answer in ' + (asks.length > 1 ? 'their chats' : 'its chat') + '. Open ' + (asks.length > 1 ? 'them' : 'it') + ' and answer, so the plan for ' + ref + ' can go on.', btns: btns(need, asks), note: '' };
+  const working = need.filter((p) => st(p) === 'working'), idle = need.filter((p) => st(p) !== 'working');
+  const parts = [];
+  if (working.length) parts.push(names(working).replace(/^t/, 'T') + (working.length > 1 ? ' write' : ' writes') + ' the plan for ' + ref + ' now.');
+  if (idle.length && cond.busy) parts.push('The conductor is working: it sends the plan request to ' + names(idle) + '.');
+  if (!idle.length || cond.busy) return { i, who: working.length ? 'lead' : 'conductor', cls: 'run', text: parts.join(' ') + ' Nothing to do: the plan shows here when it is saved.', btns: btns(need), note: '' };
+  parts.push('Nobody asked ' + names(idle) + ' for a plan yet' + (cond.live ? ', and the conductor is idle' : ', and the conductor chat is closed') +
+    '. Click Ask the conductor: it sends the plan request to the lead and takes it from there.');
+  // the main button sends this message to the conductor chat (it starts a closed chat); the lead buttons stay for a manual plan
+  const raw = String(t.ref || 'this ticket'), who = idle.join(' and ');
+  const msg = 'Sprint ticket ' + raw + (t.label ? ' (' + t.label + ')' : '') + ' has no plan yet for ' + who + '. Ask the ' + who + ' lead' + (idle.length > 1 ? 's' : '') +
+    ' for the plan now and take it from there.';
+  const ask = '<button class="mini primary ck-wide" data-ck-cond-plan="' + escA(msg) + '" title="' + escA(msg) + '">Ask the conductor to plan ' + ref + '</button>';
+  return { i, who: 'you', cls: 'warn', text: parts.join(' '), btns: ask + btns(need), note: '' };
+}
+/**
+ * Gives the HTML of the "Next" card of the sprint `s` at `now` (ms): sprintNext() with `cond`, the conductor. A card
+ * about one ticket shows that ticket (its number, ref and label) on top; the card names who acts on the right, then
+ * says what happens, then its buttons. Gives '' when nothing is next.
  */
 function sprintNextHtml(s, now, cond) {
-  const name = String(s.name || '');
-  const line = (text, button = '') => '<div class="ck-next-step"><b>Next:</b> <span>' + text + '</span>' + (button ? '<span class="ck-next-btns">' + button + '</span>' : '') + '</div>';
-  const act = (a, label, cls = 'mini primary') => '<button class="' + cls + '" data-sprint-act="' + a + '" data-sprint="' + escA(name) + '">' + label + '</button>';
-  if (s.status === 'proposed') return (s.errors || []).length ? line('fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit'))
-    : line('check the tickets and the checkpoints, then confirm the sprint.');
-  if (s.status !== 'active') return '';
-  if ((s.errors || []).length) return line('fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
-  const f = sprintFacts(s, now);
-  if (f.total && f.done === f.total) return line('all ' + f.total + ' tickets are done. End the sprint, so the other plans run again.', act('ended', 'End sprint…'));
-  if (cond && !cond.on) return line('nobody works on this sprint: the conductor is off.', '<button class="mini primary" data-ck-cond-on="1">Turn on the conductor</button>');
-  const tickets = s.tickets || [];
-  for (const t of tickets) {
-    const p = (t.plans || []).find((x) => x.step === 'needs-you');
-    if (p) return line(esc(t.ref) + ': plan “' + esc(p.title || p.slug) + '” needs you.',
-      '<button class="mini primary" data-sopen="' + escA(p.project + '/' + p.slug) + '">Open plan</button>');
-  }
-  if (f.missed.length) return line(esc(f.missed.map(cpName).join(', ')) + ' missed' + (s.cut ? ' — cut rule: ' + esc(s.cut) : '') +
-    '. The conductor proposes the cut: answer it in the conductor chat.');
-  const t = tickets.find((x) => !x.done);
-  if (!t) return '';
-  const plans = t.plans || [];
-  const need = (t.projects || []).filter((p) => !plans.some((x) => x.project === p));
-  if (!plans.length || need.length) {
-    const who = need;
-    return line(esc(t.ref) + ' needs a plan: the conductor asks ' + (who.length ? 'the ' + who.map(esc).join(' and ') + ' lead' + (who.length > 1 ? 's' : '') : 'the lead of its repo') + '.',
-      who.map((p) => '<button class="mini ck-wide" data-lead="' + escA(p) + '">Open ' + esc(p) + ' lead</button>').join(''));
-  }
-  const live = plans.filter((x) => x.step !== 'done').sort((a, b) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(b.step));
-  if (!live.length) return line(esc(t.ref) + ': its plans are done; the ticket waits for its last merge.');
-  return line(esc(t.ref) + ' is on its way: ' + live.map((x) => esc(x.project) + ' ' + esc(String(x.step).replace(/-/g, ' '))).join(', ') + '.');
+  const x = sprintNext(s, now, cond);
+  if (!x) return '';
+  const t = x.i >= 0 ? (s.tickets || [])[x.i] : null;
+  return '<div class="ck-nx' + (t ? ' ck-nx-t' : '') + '"><div class="ck-nx-top"><span class="ck-nx-tag">Next' + (t ? ' · item ' + (x.i + 1) : '') + '</span>' +
+    (t ? '<span class="ck-tk-ref">' + esc(t.ref) + '</span><b class="ck-nx-l">' + esc(t.label || '') + '</b>' : '') +
+    '<span class="ck-nx-who ' + x.cls + '">' + esc(x.who) + '</span></div>' +
+    '<div class="ck-nx-say">' + x.text + '</div>' + (x.btns ? '<div class="ck-nx-btns">' + x.btns + '</div>' : '') + x.note + '</div>';
+}
+/**
+ * Gives the one-line info text of the proposed sprint `s`: what Confirm does (docs/plans-dashboard.md, "Sprints").
+ * It names the ticket count, says that other plans wait when the sprint says "everything else waits", and that the owner
+ * pushes the plans and merges the PRs (the conductor never does). All text is escaped.
+ */
+function sprintConfirmHtml(s) {
+  const n = (s.tickets || []).length;
+  return '<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> ' + esc('Confirm starts the sprint: the conductor begins work on these ' + n +
+    ' ticket' + (n === 1 ? '' : 's') + ' in this order, and their plans start before ' + (s.everythingElse === 'runs' ? 'any other plans.' : 'other plans, which wait until the sprint ends.') +
+    ' You push the plans and merge the PRs; each step that needs you shows in Needs you now.') + '</div>';
+}
+/**
+ * Gives the HTML of the filter pills of a card: `items` are [key, label, count]; `cur` is the key shown now; `attr` is the
+ * data attribute a pill sets (with `extra`, more attributes); `right` is HTML on the right of the row.
+ */
+function ckPillsHtml(items, cur, attr, extra, right) {
+  return '<div class="ck-pills"><div class="ck-pills-l" role="tablist">' + items.map(([k, label, n]) => '<button class="ck-pill' + (k === cur ? ' cur' : '') +
+    '" role="tab" aria-selected="' + (k === cur) + '" ' + attr + '="' + k + '"' + extra + '>' + esc(label) + ' (' + n + ')</button>').join('') + '</div>' +
+    (right ? '<span class="ck-pills-r">' + right + '</span>' : '') + '</div>';
 }
 /**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. Each active or
- * proposed sprint shows its status, priority, deadline, goal, a progress bar, the time line of its checkpoints, its
- * tickets, the "Next:" line (sprintNextHtml() with `cond`, the conductor), the holds and cut rule, the go plans of `go`
- * (the conductor's go list) that it holds, its errors, and the
- * buttons Confirm (a proposed sprint with no errors), ✎ Edit and, in the ⋯ menu, End. Ended sprints are in
- * sprintHistoryHtml(). All text is escaped. It has no side effects.
+ * proposed sprint is one card: its name, status, priority, time left and ✎ Edit and ⋯ (End) on top; its goal; the
+ * filter pills of its sections (ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
+ * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
+ * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
+ * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(). All text is
+ * escaped. It has no side effects.
  */
 function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
   if (!Array.isArray(list) || !list.some((s) => s.status === 'active' || s.status === 'proposed' || (s.others || []).length)) return '';
   const btn = (act, name, label, cls = 'mini') => '<button class="' + cls + '" data-sprint-act="' + act + '" data-sprint="' + escA(name) + '">' + label + '</button>';
-  const warn = (s) => (s.others || []).map((o) => '<div class="ck-row ck-other">' + projPill(o.project) + '<a href="#" data-sopen="' + escA(o.project + '/' + o.slug) + '">' +
-    esc(o.title || o.slug) + '</a> <span class="dim">names sprint ' + esc(String(s.name || '')) + ', which is not active</span></div>').join('');
-  let h = '<div class="ck-box ck-sprint"><h3>Sprints</h3>';
+  // a plan that names a proposed sprint waits for its Confirm; a plan that names a missing or ended sprint is a warning
+  const warn = (s) => {
+    const wait = s.status === 'proposed';
+    // under a proposed sprint, a plan that already shows under its ticket is not listed again
+    const shown = new Set((s.tickets || []).flatMap((t) => (t.plans || []).map((p) => p.project + '/' + p.slug)));
+    const o = (s.others || []).filter((x) => !wait || !shown.has(x.project + '/' + x.slug));
+    if (!o.length) return '';
+    return (wait ? '<div class="ck-other-h"><b>Waiting for Confirm (' + o.length + ')</b> <span class="dim">these plans name this sprint but no ticket of it; they can launch after Confirm</span></div>' : '') +
+      o.map((x) => '<div class="ck-row ck-other' + (wait ? ' ck-wait' : '') + '">' + projPill(x.project) + '<a href="#" data-sopen="' + escA(x.project + '/' + x.slug) + '">' +
+        esc(x.title || x.slug) + '</a>' + (wait ? '' : ' <span class="dim">names sprint ' + esc(String(s.name || '')) + ', which is not active</span>') + '</div>').join('');
+  };
+  let h = '<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3>';
   for (const s of list) {
     const name = String(s.name || '');
-    if (s.status === 'missing') {
-      h += '<div class="ck-sprint-t"><div class="ck-key"><b>' + esc(name) + '</b> <span class="chip bad">missing</span></div>' + warn(s) + '</div>';
-      continue;
-    }
-    if (s.status !== 'active' && s.status !== 'proposed') {
-      if ((s.others || []).length) h += '<div class="ck-sprint-t"><div class="ck-key"><b>' + esc(name) + '</b> <span class="chip">' + esc(String(s.status || 'no status')) + '</span></div>' + warn(s) + '</div>';
+    if (s.status === 'missing' || (s.status !== 'active' && s.status !== 'proposed')) {
+      if (s.status === 'missing' || (s.others || []).length) {
+        h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
+          '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) + '</div>';
+      }
       continue;
     }
     const f = sprintFacts(s, now);
-    const errs = s.errors || [];
-    const chip = s.status === 'active' ? 'chip ok' : 'chip warn';
-    const left = Number.isFinite(s.deadline) && s.deadline > now ? ' (in ' + ckSpan(s.deadline - now) + ')' : '';
-    h += '<div class="ck-sprint-t"><div class="ck-sprint-top"><b class="ck-sprint-n">' + esc(name) + '</b> <span class="' + chip + '">' + esc(s.status) + '</span> ' +
-      '<span class="dim">priority ' + esc(String(s.priority ?? '?')) + ' · deadline ' + esc(String(s.deadlineText || '?')) + esc(left) +
-      ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div>';
+    const errs = s.errors || [], tickets = s.tickets || [];
+    const left = !Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
+    h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i>' + esc(name) + '</span>' +
+      '<span class="' + (s.status === 'active' ? 'chip ok' : 'chip warn') + '">' + esc(s.status) + '</span>' +
+      '<span class="ck-sp-meta">priority ' + esc(String(s.priority ?? '?')) + (left ? ' · ' + esc(left) : '') + '</span>' +
+      (f.missed.length ? '<span class="ck-sp-meta bad">' + esc(f.missed.map(cpName).join(', ')) + ' missed</span>'
+        : f.soon ? '<span class="ck-sp-meta ck-soon">' + esc(cpName(f.next)) + ' due in ' + esc(ckSpan(f.next.at - now)) + '</span>' : '') +
+      '<span class="ck-sp"></span>' + btn('open', name, '✎ Edit') +
+      '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
+      '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
+        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
     if (s.goal) h += '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>';
-    h += sprintNextHtml(s, now, cond);
+    // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
+    const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
+    tickets.forEach((t, i) => by.get(sprintBucket(t)).push(i));
+    const secs = CK_TK_BUCKETS.filter(([k]) => by.get(k).length);
+    const want = ckSprintTab.get(name);
+    const tab = secs.some(([k]) => k === want) ? want : 'all';
     if (f.total) {
       const pc = (k) => ((k / f.total) * 100).toFixed(1);
-      h += '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
-        '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>' +
-        '<div class="ck-barline"><span>' + f.done + ' of ' + f.total + ' tickets done' + (f.going ? ' · ' + f.going + ' in progress' : '') + '</span>' +
-        (f.missed.length ? '<span class="bad">behind: ' + esc(f.missed.map(cpName).join(', ')) + ' missed' + (s.cut ? ' — cut rule: ' + esc(s.cut) : '') + '</span>'
-          : f.soon ? '<span class="ck-soon">' + esc(cpName(f.next)) + ' due in ' + esc(ckSpan(f.next.at - now)) + '</span>' : '') + '</div>';
+      h += ckPillsHtml([['all', 'All', f.total], ...secs.map(([k, label]) => [k, label, by.get(k).length])], tab, 'data-sprint-tab', ' data-sprint="' + escA(name) + '"',
+        f.done + '/' + f.total + ' done' + (f.going ? ' · ' + f.going + ' in progress' : '')) +
+        '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
+        '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
     }
     h += sprintLineHtml(s, now);
-    const firstOpen = (s.tickets || []).findIndex((t) => !t.done);
-    h += '<div class="ck-tks">' + (s.tickets || []).map((t, i) => sprintTicketHtml(t, i + 1, s.status === 'active' && i === firstOpen)).join('') + '</div>';
-    if ((s.holds || []).length || s.cut) {
-      h += '<details><summary>' + ((s.holds || []).length ? 'Holds (' + s.holds.length + ')' + (s.cut ? ' and cut rule' : '') : 'Cut rule') + '</summary>' +
-        ((s.holds || []).length ? '<ul>' + s.holds.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
-        (s.cut ? '<div><b>Cut rule:</b> ' + esc(s.cut) + '</div>' : '') + '</details>';
-    }
+    // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
+    const nx = s.status === 'active' ? sprintNext(s, now, cond) : null;
+    const nxI = nx && nx.i >= 0 ? nx.i : -1;
+    h += sprintNextHtml(s, now, cond);
+    const rows = tickets.map((t, i) => [t, i]).filter(([t]) => tab === 'all' || sprintBucket(t) === tab);
+    // copy the table as a picture or as text, to share it in a chat (Telegram)
+    if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
+      '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>';
+    if (rows.length) h += '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
+      rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI)).join('') + '</tbody></table></div>';
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
     if (held.length) {
-      h += '<details><summary>Held by this sprint (' + held.length + ' plan' + (held.length > 1 ? 's' : '') + ')</summary><ul>' +
+      h += '<details class="ck-sp-held"><summary>Held by this sprint (' + held.length + ' plan' + (held.length > 1 ? 's' : '') + ')</summary><ul>' +
         held.map((g) => '<li>' + projPill(g.project) + '<a href="#" data-sopen="' + escA(g.project + '/' + g.slug) + '">' + esc(g.slug) + '</a> <span class="dim">' + esc(g.held) + '</span></li>').join('') +
         '</ul></details>';
     }
     h += errs.map((e) => '<div class="bad">' + esc(e) + '</div>').join('');
     h += warn(s);
-    h += '<div class="ck-sprint-btns">' +
-      (s.status === 'proposed' && !errs.length ? btn('active', name, 'Confirm', 'mini primary') : '') +
-      btn('open', name, '✎ Edit') + '<span class="ck-sp"></span>' +
-      '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
-      '<div class="ck-menu-pop">' + btn('ended', name, 'End sprint…', 'mini ck-danger') + '</div></details></div></div>';
+    h += '<div class="ck-sp-foot">' + ((s.holds || []).length || s.cut
+      ? '<details><summary>' + ((s.holds || []).length ? 'Holds (' + s.holds.length + ')' + (s.cut ? ' and cut rule' : '') : 'Cut rule') + '</summary>' +
+        ((s.holds || []).length ? '<ul>' + s.holds.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
+        (s.cut ? '<div><b>Cut rule:</b> ' + esc(s.cut) + '</div>' : '') + '</details>'
+      : '<span></span>') +
+      '<span class="ck-sp-dl">deadline ' + esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></div>';
   }
   return h + '</div>';
 }
@@ -7422,7 +7733,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
 function sprintHistoryHtml(list, now = Date.now()) {
   const ended = (Array.isArray(list) ? list : []).filter((s) => s.status === 'ended');
   if (!ended.length) return '';
-  return '<details class="ck-box ck-hist"><summary><b>Sprint history</b> <span class="dim">(' + ended.length + ')</span></summary>' +
+  return '<details class="ck-box ck-hist" data-ckfold="hist"' + ckOpenAttr('hist', false) + '><summary><b>Sprint history</b> <span class="dim">(' + ended.length + ')</span></summary>' +
     ended.map((s) => {
       const f = sprintFacts(s, now);
       const cps = (s.checkpoints || []).map((c) => {
@@ -7435,19 +7746,158 @@ function sprintHistoryHtml(list, now = Date.now()) {
         '<button class="mini" data-sprint-act="open" data-sprint="' + escA(String(s.name || '')) + '">✎ Edit</button></div>';
     }).join('') + '</details>';
 }
-/** Binds the Confirm, End, ✎ Edit and "Turn on the conductor" buttons of the sprints of `group` in `body`, after each paint of the checklist. */
+/**
+ * Binds the Confirm, End, ✎ Edit and "Turn on the conductor" buttons and the filter pills of the sprints of `group` in
+ * `body`, after each paint of the checklist.
+ */
+/**
+ * Gives the plain text of the sprint table cell `td`: each project pill as `@<project>`, the plans of the Plan cell
+ * separated by commas, and the white space made single.
+ */
+function ckCellText(td) {
+  const c = td.cloneNode(true);
+  c.querySelectorAll('.ppill').forEach((p) => p.replaceWith('@' + (p.getAttribute('title') || p.textContent) + ' '));
+  c.querySelectorAll('.ck-tk-p').forEach((p, k) => { if (k) p.before(', '); });
+  return c.textContent.replace(/\s+/g, ' ').replace(/ ,/g, ',').trim();
+}
+/**
+ * Gives what Copy image and Copy text of the sprint card `card` share: `{ title, sub, head, rows }`. `title` is the
+ * sprint name, `sub` the done count and the time left, `head` the column names, and `rows` one `{ cells, bucket, next }`
+ * per table row shown now (the pill filter applies): the cell texts, the sprintBucket() key and the Next card mark.
+ */
+function sprintShareData(card) {
+  const txt = (sel) => { const e = card.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim() : ''; };
+  const sub = [txt('.ck-pills-r'), ...[...card.querySelectorAll('.ck-sp-head .ck-sp-meta')].map((e) => e.textContent.trim())].filter(Boolean).join(' · ');
+  return { title: 'Sprint ' + txt('.ck-sp-name'), sub, head: [...card.querySelectorAll('.ck-tt thead th')].map((th) => th.textContent),
+    rows: [...card.querySelectorAll('.ck-tt tbody tr')].map((tr) => ({ cells: [...tr.cells].map(ckCellText),
+      bucket: ((tr.className.match(/ck-tr-(\w+)/) || [])[1]) || '', next: tr.classList.contains('ck-tr-next') })) };
+}
+/**
+ * Gives the sprint table `d` (sprintShareData()) as plain text for a chat: the title line, then per ticket one line
+ * `<#>. <ticket> <item> <repos> — <state>`, and indented lines for its plan and what it waits for. The Next ticket
+ * gets "👉". Empty parts are left out.
+ */
+function sprintShareText(d) {
+  const out = [d.title + (d.sub ? ' — ' + d.sub : '')];
+  for (const r of d.rows) {
+    const [n, item, ref, repo, plan, state, waits] = r.cells;
+    out.push((r.next ? '👉 ' : '') + n + '. ' + [ref, item, repo].filter(Boolean).join(' ') + (state ? ' — ' + state : ''));
+    if (plan) out.push('   Plan: ' + plan);
+    if (waits) out.push('   Waits for: ' + waits);
+  }
+  return out.join('\n');
+}
+// the column widths (CSS px) of the shared picture, in the order of the table's columns
+const SHARE_COLS = [30, 230, 70, 150, 280, 100, 250];
+const SHARE_STATE = { you: '#cb2431', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
+/**
+ * Gives a canvas with the sprint table `d` (sprintShareData()) drawn as a light picture at 2x: the title, the sub line,
+ * the column names and one row per ticket. Long cell text wraps inside its column; the # column never wraps. The Next
+ * row has a yellow background, and the State text has the color of its sprintBucket() key.
+ */
+function sprintShareCanvas(d) {
+  const pad = 20, lh = 18, cellPad = 6, W = pad * 2 + SHARE_COLS.reduce((a, b) => a + b, 0), font = '-apple-system, "Segoe UI", sans-serif';
+  const cv = document.createElement('canvas'), g = cv.getContext('2d');
+  const wrap = (text, w, bold) => {
+    g.font = (bold ? '600 ' : '') + '13px ' + font;
+    const lines = [];
+    let line = '';
+    for (const word of String(text).split(' ')) {
+      const t = line ? line + ' ' + word : word;
+      if (line && g.measureText(t).width > w) { lines.push(line); line = word; } else line = t;
+    }
+    if (line) lines.push(line);
+    return lines.length ? lines : [''];
+  };
+  const layout = d.rows.map((r) => r.cells.map((c, k) => (k === 0 ? [c] : wrap(c, SHARE_COLS[k] - cellPad * 2, k === 2))));
+  const rowH = layout.map((cells) => Math.max(...cells.map((l) => l.length)) * lh + cellPad * 2);
+  const top = pad + 26 + (d.sub ? 20 : 0) + 8, headH = 26;
+  const H = top + headH + rowH.reduce((a, b) => a + b, 0) + pad;
+  cv.width = W * 2; cv.height = H * 2;
+  g.scale(2, 2);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  g.textBaseline = 'top';
+  g.fillStyle = '#24292e'; g.font = '600 17px ' + font; g.fillText(d.title, pad, pad);
+  if (d.sub) { g.fillStyle = '#586069'; g.font = '13px ' + font; g.fillText(d.sub, pad, pad + 26); }
+  let x = pad;
+  g.fillStyle = '#586069'; g.font = '600 12px ' + font;
+  d.head.forEach((h, k) => { g.fillText(h, x + cellPad, top + 6); x += SHARE_COLS[k]; });
+  let y = top + headH;
+  g.fillStyle = '#d0d7de'; g.fillRect(pad, y - 1, W - pad * 2, 1);
+  d.rows.forEach((r, i) => {
+    if (r.next) { g.fillStyle = '#fff8c5'; g.fillRect(pad, y, W - pad * 2, rowH[i]); g.fillStyle = '#d4a72c'; g.fillRect(pad, y, 3, rowH[i]); }
+    x = pad;
+    layout[i].forEach((lines, k) => {
+      g.font = (k === 2 ? '600 ' : '') + '13px ' + font;
+      g.fillStyle = k === 0 ? '#586069' : k === 5 ? (SHARE_STATE[r.bucket] || '#24292e') : '#24292e';
+      lines.forEach((l, j) => g.fillText(l, x + cellPad, y + cellPad + j * lh));
+      x += SHARE_COLS[k];
+    });
+    y += rowH[i];
+    g.fillStyle = '#eaeef2'; g.fillRect(pad, y - 1, W - pad * 2, 1);
+  });
+  return cv;
+}
+/**
+ * Copies the sprint table of the card `card` as `kind` ('img': a PNG picture, else plain text) and gives true when
+ * it worked. A picture goes through navigator.clipboard in a secure context, else through POST /api/clipboard-image
+ * (the server puts it on the macOS clipboard).
+ */
+async function copySprint(card, kind) {
+  const d = sprintShareData(card);
+  if (kind !== 'img') return copyText(sprintShareText(d));
+  const cv = sprintShareCanvas(d);
+  if (window.isSecureContext && navigator.clipboard && window.ClipboardItem) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Promise((r) => cv.toBlob(r, 'image/png')) })]);
+      return true;
+    } catch {}
+  }
+  const url = cv.toDataURL('image/png');
+  const r = await post('/api/clipboard-image', { png: url.slice(url.indexOf(',') + 1) });
+  return !!(r && r.ok);
+}
 function bindSprintBox(body, group) {
+  // Copy image / Copy text of a sprint table; the button says the result for 1.5 s
+  body.querySelectorAll('[data-sprint-copy]').forEach((b) => b.addEventListener('click', async () => {
+    const label = b.textContent, card = b.closest('.ck-sprint');
+    b.disabled = true;
+    let ok = false;
+    try { ok = !!card && await copySprint(card, b.dataset.sprintCopy); } catch {}
+    b.textContent = ok ? 'Copied ✓' : 'Copy failed';
+    setTimeout(() => { b.textContent = label; b.disabled = false; }, 1500);
+  }));
   body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async () => {
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
     if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
+    if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
     try {
-      const r = act === 'open' ? await post('/api/sprint/open', { group, name }) : await post('/api/sprint/status', { group, name, status: act });
+      const r = act === 'open' ? await post('/api/sprint/open', { group, name })
+        : act === 'discard' ? await post('/api/sprint/discard', { group, name })
+        : await post('/api/sprint/status', { group, name, status: act });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot change the sprint: ' + String((e && e.message) || e)); }
     body._ck = null;
     renderChecklist(true);
   }));
-  // "Turn on the conductor" of a sprint's Next line: the same post as the conductor switch
+  // a filter pill of a sprint card shows one section of its tickets (or all of them)
+  body.querySelectorAll('[data-sprint-tab]').forEach((b) => b.addEventListener('click', () => {
+    ckSprintTab.set(b.dataset.sprint, b.dataset.sprintTab);
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // "Ask the conductor to plan" of a sprint's Next card: sends its message to the conductor chat and shows that chat
+  body.querySelectorAll('[data-ck-cond-plan]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      const r = await post('/api/chat/send', { group, slug: 'conductor', text: b.dataset.ckCondPlan });
+      if (!r || !r.ok) { alert('⚠️ ' + ((r && (r.output || r.error)) || 'The conductor did not get the message.')); b.disabled = false; return; }
+    } catch (e) { alert('⚠️ Cannot send to the conductor: ' + String((e && e.message) || e)); b.disabled = false; return; }
+    ckChat = null;
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // "Turn on the conductor" of a sprint's Next card: the same post as the conductor switch
   body.querySelectorAll('[data-ck-cond-on]').forEach((b) => b.addEventListener('click', async () => {
     try {
       const r = await post('/api/conductor', { group, on: true });
@@ -7457,10 +7907,64 @@ function bindSprintBox(body, group) {
     renderChecklist(true);
   }));
 }
+// the folds of the checklist that the owner opened or closed, by their data-ckfold key: a refresh paints them the same way
+const ckFolds = new Map();
+/** Gives ' open' when the checklist fold `key` is open: the owner's last toggle in this tab, else `dflt`. */
+const ckOpenAttr = (key, dflt) => ((ckFolds.has(key) ? ckFolds.get(key) : dflt) ? ' open' : '');
+/** Gives the state word of the lead chat `l` (GET /api/ledger `conductor.leads`): closed, asks you, working or idle. */
+const ckLeadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle');
+/** Gives the slot of the lead chat `l` (plan 3f D6); an answer of an older server has none: slot 1 (LEAD_SLUG). */
+const ckLeadSlot = (l) => l.lead || LEAD_SLUG;
 /**
- * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat that shows beside the
- * checklist, `{ project, slug }` (then the Conductor box has a Conductor button to go back), or null for the conductor
- * chat. Each lead chat slot gets one chip with an Open button (`data-lead` the project, `data-slot` the slot).
+ * Gives the HTML of the chat tabs above the chat beside the checklist: one tab for the conductor `K` (GET /api/ledger
+ * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
+ * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed). The
+ * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
+ */
+function ckChatTabsHtml(K, ckChat) {
+  if (!K) return '';
+  const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
+  const tab = (lead, slot, label, st) => {
+    const cur = lead ? !!ckChat && ckChat.project === lead && ckChat.slug === slot : !ckChat;
+    return '<button class="cktab' + (cur ? ' cur' : '') + '" data-lead="' + escA(lead) + '"' + (lead ? ' data-slot="' + escA(slot) + '"' : '') +
+      ' aria-pressed="' + cur + '" title="' + escA(st) + '">' + dot(st) + label + '</button>';
+  };
+  const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
+  return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => tab(l.project, ckLeadSlot(l), projPill(l.project) + ' ' + esc(ckLeadSlot(l)), ckLeadState(l))).join('');
+}
+/**
+ * Gives the lines of the conductor's owner message `text` for the checklist. A message in one long paragraph (no line
+ * break, more than CK_ASK_SHORT characters) gets a line break before each lettered item " (A) ", " (B) " …, so each
+ * item starts its own line. Other text is kept as it is.
+ */
+const CK_ASK_SHORT = 280;
+function ckAskLines(text) {
+  const t = String(text || '').trim();
+  const one = !t.includes('\n') && t.length > CK_ASK_SHORT ? t.replace(/ \(([A-Z])\) /g, '\n($1) ') : t;
+  return one.split('\n').map((x) => x.trim()).filter(Boolean);
+}
+/**
+ * Gives the HTML of the Answer card of the conductor's owner message `text` (since `since`, a HH:MM text) in "Needs you
+ * now": an Answer badge, the title and the time on top. A short message shows whole. A long one shows its first line (at
+ * most 200 characters) and folds the rest under "Show the whole message" (the fold `ask`, closed by default), so the
+ * list below it stays in view. The foot has "Reply in chat" (data-ck-reply), which shows the conductor chat beside the
+ * checklist and puts the cursor in its box; a narrow screen has no chat there, so it hides the button.
+ */
+function ckAskHtml(text, since) {
+  const lines = ckAskLines(text);
+  const top = '<div class="ck-ask-top"><span class="ck-badge warn">Answer</span><b>The conductor asks you</b>' +
+    '<span class="ck-ask-at" title="since ' + escA(since) + ' · answer in the conductor chat">' + esc(since) + '</span></div>';
+  const reply = '<button class="mini ck-wide" data-ck-reply="1">Reply in chat</button>';
+  if (lines.join(' ').length <= CK_ASK_SHORT && lines.length <= 3)
+    return '<div class="ck-ask">' + top + '<div class="ck-ask-sum">' + md(lines.join('\n'), true) + '</div><div class="ck-ask-foot"><span></span>' + reply + '</div></div>';
+  const first = lines[0].length > 200 ? lines[0].slice(0, 199) + '…' : lines[0];
+  return '<div class="ck-ask">' + top + '<div class="ck-ask-sum">' + inline(first) + '</div><div class="ck-ask-foot">' +
+    '<details class="ck-ask-more" data-ckfold="ask"' + ckOpenAttr('ask', false) + '><summary>Show the whole message (' + lines.length + ' lines)</summary>' +
+    md(lines.join('\n'), true) + '</details>' + reply + '</div></div>';
+}
+/**
+ * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
+ * the checklist, `{ project, slug }`, or null for the conductor chat.
  * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
@@ -7468,17 +7972,6 @@ function checklistHtml(d, ckChat) {
   const keep = CUR_ISSUES; CUR_ISSUES = '';
   try {
     const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
-    const leadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle');
-    // the slot of a lead entry (plan 3f D6); an answer of an older server has none: slot 1
-    const leadSlot = (l) => l.lead || LEAD_SLUG;
-    const row = (r) => '<div class="ck-row">' + projPill(r.project) +
-      '<a href="#" data-sopen="' + escA(r.project + '/' + r.slug) + '">' + inline(r.title || r.slug) + '</a>' +
-      '<span class="' + (CK_CHIP[r.step] || 'chip') + '">' + esc(String(r.step).replace(/-/g, ' ')) + '</span>' +
-      (r.pr ? (r.pr.url ? '<a href="' + escA(r.pr.url) + '" target="_blank" title="' + escA(r.pr.state || '') + '">PR #' + esc(String(r.pr.number)) + '</a>'
-        : '<span>PR #' + esc(String(r.pr.number)) + '</span>') + ' <span class="dim">' + esc(String(r.pr.state || '').toLowerCase()) + '</span>' : '') +
-      (r.sprint ? '<span class="chip">sprint ' + esc(r.sprint) + '</span>' : '') +
-      (r.waits && r.waits.length ? '<span class="ck-waits">waits for ' + r.waits.map((w) => esc(w.text) + ' ' + (w.met ? '✓' : '✗') +
-        (w.error ? ' (' + esc(w.error) + ')' : '')).join(' · ') + '</span>' : '') + '</div>';
     const C = d.chain || { tickets: [], untracked: [] };
     let h = '<div class="ckv"><div class="ck-head"><h2>☑ ' + esc(d.group) + '</h2><div class="dim">' +
       (d.projects || []).map((p) => esc(p.name)).join(' · ') + ' — updates every 5 s</div></div>';
@@ -7496,13 +7989,16 @@ function checklistHtml(d, ckChat) {
     const K0 = d.conductor || {}, ask = K0.ask, leadAsks = (K0.leads || []).filter((l) => l.asks);
     // a sprint that the conductor proposed waits for the owner's Confirm (docs/plans-dashboard.md, "Sprints")
     const proposed = (d.sprints || []).filter((s) => s.status === 'proposed');
-    // the status row: what is going on at a glance (needs you, the first active sprint, its next checkpoint, running plans)
+    // the status row: what is going on at a glance (needs you, the first active sprint and its next checkpoint);
+    // the cards only show facts; the tabs under them switch the view of the checklist (ckView: now or sprint)
     const now = Date.now();
     const youN = (ask ? 1 : 0) + leadAsks.length + you.length + tItems.length + proposed.length;
     const active = (d.sprints || []).filter((s) => s.status === 'active');
-    const rows = [...C.tickets.flatMap((t) => t.plans), ...C.untracked].filter((r) => !r.archived);
-    const running = new Set(rows.filter((r) => r.step === 'running').map((r) => r.project + '/' + r.slug)).size;
-    const stat = (n, label, cls = '') => '<div class="ck-stat' + (cls ? ' ' + cls : '') + '"><div class="ck-stat-n">' + esc(n) + '</div><div class="ck-stat-l">' + esc(label) + '</div></div>';
+    // two views: Now and Sprint (the Sprint view also holds the goals and the questions, so it is always there)
+    const views = ['now', 'sprint'];
+    const cur = views.includes(ckView) ? ckView : 'now';
+    const stat = (n, label, cls) => '<div class="ck-stat' + (cls ? ' ' + cls : '') + '"><span class="ck-stat-n">' + esc(n) +
+      '</span><span class="ck-stat-l">' + esc(label) + '</span></div>';
     let strip = stat(String(youN), 'needs you', youN ? 'hot' : 'calm');
     if (active.length) {
       const f0 = sprintFacts(active[0], now);
@@ -7511,116 +8007,184 @@ function checklistHtml(d, ckChat) {
       const ahead = active.map((s) => ({ s, f: sprintFacts(s, now) })).filter((x) => x.f.next).sort((a, b) => a.f.next.at - b.f.next.at)[0];
       strip += late ? stat('missed', cpName(late.c) + ' · sprint ' + late.s.name, 'bad')
         : ahead ? stat('in ' + ckSpan(ahead.f.next.at - now), 'next checkpoint · ' + cpName(ahead.f.next), ahead.f.soon ? 'hot' : '')
-        : stat('—', 'no checkpoint ahead');
+        : stat('—', 'no checkpoint ahead', '');
     } else {
-      strip += stat(String(C.tickets.filter((t) => !t.done).length), 'open tickets');
+      strip += proposed.length ? stat(String(proposed.length), proposed.length === 1 ? 'sprint proposed' : 'sprints proposed', 'hot')
+        : stat('—', 'no active sprint', '');
     }
-    strip += stat(String(running), running === 1 ? 'plan running' : 'plans running');
-    h += '<div class="ck-strip">' + strip + '</div>';
-    if (ask || leadAsks.length || you.length || tItems.length || tErrors.length || proposed.length) {
-      h += '<div class="ck-box ck-you"><h3>Needs you now</h3>' +
+    h += '<div class="ck-strip">' + strip + '</div>' +
+      '<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist">' + [['now', 'Now'], ['sprint', 'Sprint']].map(([v, label]) =>
+        '<button class="ck-pill' + (v === cur ? ' cur' : '') + '" role="tab" aria-selected="' + (v === cur) + '" data-ckview="' + v + '">' + label + '</button>').join('') + '</div>';
+    // the views: each part of the checklist is in one view; only the view of ckView shows (the others are hidden)
+    const K = d.conductor;
+    const top = h;
+    h = '';
+    if (youN || tErrors.length) {
+      // "Needs you now" sorts its items by what the owner does: answer, confirm, merge, review a plan, triage;
+      // the pills show one kind (ckYouTab) or all of them
+      // the place of a plan in the active and proposed sprints: the Merge rows follow the sprint's ticket order
+      const inSprint = new Map();
+      (d.sprints || []).filter((s) => s.status === 'active' || s.status === 'proposed').forEach((s, si) => (s.tickets || []).forEach((t, ti) =>
+        (t.plans || []).forEach((p) => { const k = p.project + '/' + p.slug; if (!inSprint.has(k)) inSprint.set(k, { name: s.name, n: ti + 1, rank: si * 1000 + ti }); })));
+      const where = (r) => inSprint.get(r.project + '/' + r.slug);
+      const yRow = (r, act) => {
+        const sp = where(r);
+        const tag = sp ? 'sprint ' + sp.name + ' · item ' + sp.n : r.sprint ? 'sprint ' + r.sprint : '';
+        return '<div class="ck-yrow">' + projPill(r.project) +
+          '<a class="ck-yt" href="#" data-sopen="' + escA(r.project + '/' + r.slug) + '" title="' + escA(r.title || r.slug) + '">' + inline(r.title || r.slug) + '</a>' +
+          '<span class="ck-ytag">' + (tag ? '<span class="chip">' + esc(tag) + '</span>' : '') + '</span>' + act + '</div>';
+      };
+      const merge = you.filter((r) => r.pr && String(r.pr.state || '').toUpperCase() === 'OPEN');
+      const review = you.filter((r) => !merge.includes(r));
+      const rank = (r) => (where(r) ? where(r).rank : 1e9);
+      merge.sort((a, b) => rank(a) - rank(b) || (+a.pr.number || 0) - (+b.pr.number || 0));
+      const nAnswer = (ask ? 1 : 0) + leadAsks.length;
+      const kinds = [['answer', 'Answer', nAnswer], ['confirm', 'Confirm', proposed.length], ['merge', 'Merge', merge.length],
+        ['review', 'Review plan', review.length], ['triage', 'Triage', tItems.length]].filter((k) => k[2] || (k[0] === 'triage' && tErrors.length));
+      const yTab = kinds.some((k) => k[0] === ckYouTab) ? ckYouTab : 'all';
+      const shows = (k) => yTab === 'all' || yTab === k;
+      // where the items come from: the sprints of the rows, and "backlog" for rows in no sprint
+      const from = [...new Set([...proposed.map((s) => s.name), ...you.map((r) => (where(r) || {}).name || r.sprint || '')])];
+      const scope = from.filter(Boolean).concat(from.includes('') ? ['backlog'] : []).join(' + ');
+      const sec = (key, label, n, hint, body) => '<div class="ck-sec ck-ysec-' + key + '"><div class="ck-sec-h"><b>' + esc(label) + ' (' + n + ')</b>' +
+        (hint ? '<span class="ck-sec-hint">' + esc(hint) + '</span>' : '') + '</div><div class="ck-list">' + body + '</div></div>';
+      h += '<div class="ck-box ck-you" id="ckYou"><div class="ck-you-h"><h3>Needs you now <span class="ck-cnt">' + youN + '</span></h3>' +
+        (scope ? '<span class="ck-you-scope">' + esc(scope) + '</span>' : '') + '</div>' +
+        (kinds.length > 1 ? ckPillsHtml([['all', 'All', youN], ...kinds], yTab, 'data-ck-you-tab', '', '') : '');
+      if (nAnswer && shows('answer')) {
         // breaks: the owner message keeps its lines (a git add line must not run into the text)
-        (ask ? '<div class="ck-ask"><b>The conductor asks you</b>' + md(String(ask.text || ''), true) +
-          '<span class="dim">since ' + esc(hm(ask.at)) + ' · answer in the conductor chat</span></div>' : '') +
-        leadAsks.map((l) => '<div class="ck-row ck-lead">' + projPill(l.project) + '<span>' + esc(l.project) + ' ' + esc(leadSlot(l)) + ' asks you</span>' +
-          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(leadSlot(l)) + '">Open</button></div>').join('') +
-        proposed.map((s) => {
+        h += (ask ? ckAskHtml(String(ask.text || ''), hm(ask.at)) : '') +
+          leadAsks.map((l) => '<div class="ck-ask ck-lead-ask"><div class="ck-ask-top"><span class="ck-badge warn">Answer</span>' + projPill(l.project) +
+            '<b>' + esc(l.project) + ' ' + esc(ckLeadSlot(l)) + ' asks you</b><button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(ckLeadSlot(l)) + '">Open</button></div></div>').join('');
+      }
+      if (proposed.length && shows('confirm')) {
+        h += sec('confirm', 'Confirm', proposed.length, 'starts the sprint', proposed.map((s) => {
           const also = (s.tickets || []).filter((t) => (t.alsoIn || []).length).length;
           const errs = (s.errors || []).length;
-          return '<div class="ck-row ck-sprint-ask"><span>Sprint <b>' + esc(s.name) + '</b> waits for your confirm' +
+          return '<div class="ck-yrow ck-sprint-ask"><span class="ck-yt">Sprint <b>' + esc(s.name) + '</b> waits for your confirm' +
             '<span class="dim">' + (s.deadlineText ? ' · deadline ' + esc(s.deadlineText) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
             (errs ? ' <span class="bad">· ' + errs + (errs > 1 ? ' errors' : ' error') + ': fix the file first</span>' : '') + '</span>' +
-            (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(s.name) + '">Confirm</button>' : '') +
-            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button></div>';
-        }).join('') +
-        you.map(row).join('') +
-        // an issue title is text from anyone who can open an issue: escaped, no links
-        tItems.map((i) => '<div class="ck-row ck-triage">' + projPill(i.project) + '<span class="chip warn">needs triage</span>' +
-          '<a href="' + escA(i.url) + '" target="_blank">#' + esc(String(i.number)) + '</a> ' + esc(i.title) + '</div>').join('') +
-        tErrors.map((e) => '<div class="bad">' + esc('Cannot read the triage tickets of ' + e.project + ': ' + e.error) + '</div>').join('') +
-        (T.full ? '<p class="hint">A repo has more triage tickets: only its newest 100 are shown.</p>' : '') + '</div>';
+            '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(s.name) + '">Confirm</button>' : '') +
+            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button>' +
+            '<button class="mini" data-sprint-act="discard" data-sprint="' + escA(s.name) + '">Discard…</button></span></div>';
+        }).join(''));
+      }
+      if (merge.length && shows('merge')) {
+        h += sec('merge', 'Merge', merge.length, 'sprint items first',
+          merge.map((r) => yRow(r, r.pr.url ? '<a class="ck-pr" href="' + escA(r.pr.url) + '" target="_blank">PR #' + esc(String(r.pr.number)) + ' ↗</a>'
+            : '<span class="ck-pr">PR #' + esc(String(r.pr.number)) + '</span>')).join(''));
+      }
+      if (review.length && shows('review')) {
+        h += sec('review', 'Review a plan', review.length, 'open the plan to unblock it',
+          review.map((r) => yRow(r, '<button class="mini ck-review" data-sopen="' + escA(r.project + '/' + r.slug) + '">Review</button>')).join(''));
+      }
+      if ((tItems.length || tErrors.length) && shows('triage')) {
+        h += sec('triage', 'Triage', tItems.length, 'a run could not tell which repo has the defect',
+          // an issue title is text from anyone who can open an issue: escaped, no links
+          tItems.map((i) => '<div class="ck-yrow ck-triage">' + projPill(i.project) + '<span class="ck-yt">' + esc(i.title) + '</span><span class="ck-ytag"></span>' +
+            '<a class="ck-pr" href="' + escA(i.url) + '" target="_blank">#' + esc(String(i.number)) + ' ↗</a></div>').join('') +
+          tErrors.map((e) => '<div class="bad">' + esc('Cannot read the triage tickets of ' + e.project + ': ' + e.error) + '</div>').join('') +
+          (T.full ? '<p class="hint">A repo has more triage tickets: only its newest 100 are shown.</p>' : ''));
+      }
+      h += '</div>';
     }
-    // the conductor: the group's chat that gets the events of the group (docs/plans-dashboard.md, "The conductor")
-    const K = d.conductor;
-    if (K) {
-      // one line when all is calm: the switch, the counts and the lead chats; the settings fold away
-      const used = K.context && Number.isFinite(K.context.used) ? K.context.used : null;
-      const ctx = used == null ? '' : K.freshAtTokens > 0
-        ? ' · <span title="' + escA(used + '/' + K.freshAtTokens + ' tokens: the conductor starts a fresh chat at the limit') + '">context ' + Math.round((used / K.freshAtTokens) * 100) + '%</span>'
-        : ' · context ' + esc(String(used));
-      h += '<div class="ck-box ck-cond"><div class="ck-cond-top"><h3>Conductor</h3>' +
-        '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
-        '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
-        '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
-        '<span class="dim">' + esc(String(K.queued || 0)) + ' events wait' + ctx + '</span>' +
-        // one chip per lead chat slot (plan 3f D6): the project, the slot and its state
-        (K.leads || []).map((l) => '<span class="ck-lead">' + projPill(l.project) + '<span class="' + (l.asks ? 'chip bad' : 'dim') + '">' + esc(leadSlot(l)) + ' ' + esc(leadState(l)) + '</span>' +
-          // ck-wide: a lead chat shows only beside the checklist, so a screen of 600 px or less hides these buttons
-          '<button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(leadSlot(l)) + '" title="Open the ' + escA(l.project + ' ' + leadSlot(l)) + ' chat beside the checklist">Open</button></span>').join('') +
-        '</div>' +
-        (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
-        (K.asks ? '<div><span class="chip bad">asks you</span></div>' : '') +
-        (ckChat ? '<div class="ck-wide"><button class="mini" data-lead="">Conductor</button> <span class="dim">' + esc(ckChat.project + ' ' + ckChat.slug) + ' chat shows beside the checklist</span></div>' : '') +
-        ((K.go || []).length ? '<div class="ck-go"><b>Started by the conductor</b><ul>' + K.go.map((g) => {
-          const ds = g.decisions || [];
-          return '<li>' + esc(g.project + ' ' + g.slug) + ' · ' + esc(String(ds.length)) + ' decisions taken for you · ' +
-            (g.held ? '<span class="chip warn">held: ' + esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') +
-            // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
-            (ds.length ? '<details><summary>Decisions</summary><ul>' + ds.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul></details>' : '') + '</li>';
-        }).join('') + '</ul></div>' : '') +
-        // the validation rounds that the conductor adds to each /skill-1-plan request (ask: it asks the owner first);
-        // the range comes from the server (K.rounds), so the page and the server always accept the same numbers
-        '<details class="ck-set"><summary>Settings</summary>' +
-        '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
-          ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
-          '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label></details>' +
-        '<p class="hint ck-cond-narrow">Open the conductor on a wider screen.</p></div>';
-    }
-    h += sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null);
-    // the tickets: Open (not done), Done or All; plans with no ticket follow their own step (ckTab, saved per browser)
-    const tab = ['open', 'done', 'all'].includes(ckTab) ? ckTab : 'open';
-    const inTab = (done) => tab === 'all' || (tab === 'done') === done;
-    const tickets = C.tickets.filter((t) => inTab(!!t.done)), loose = C.untracked.filter((r) => inTab(r.step === 'done'));
-    h += '<div class="ck-box"><h3>Tickets</h3>';
-    if (!C.tickets.length && !C.untracked.length) h += '<div class="dim">No plans in this group yet.</div>';
-    else {
-      const n = (done) => C.tickets.filter((t) => !!t.done === done).length + C.untracked.filter((r) => (r.step === 'done') === done).length;
-      h += '<div class="ck-tabs" role="tablist" aria-label="Which tickets">' + [['open', 'Open', n(false)], ['done', 'Done', n(true)], ['all', 'All', C.tickets.length + C.untracked.length]]
-        .map(([k, label, c]) => '<button class="mini' + (k === tab ? ' cur' : '') + '" role="tab" aria-selected="' + (k === tab) + '" data-cktab="' + k + '">' + label + ' (' + c + ')</button>').join('') + '</div>';
-      if (!tickets.length && !loose.length) h += '<div class="dim">' + (tab === 'open' ? 'Nothing open: every ticket is done.' : 'Nothing done yet.') + '</div>';
-    }
-    for (const t of tickets) {
-      const i = t.key.lastIndexOf('#'), repo = t.key.slice(0, i);
-      const num = esc(t.key.slice(i));
-      h += '<div class="ck-ticket"><div class="ck-key">' +
-        (t.url ? '<a href="' + escA(t.url) + '" target="_blank" title="' + escA(t.key) + '">' + num + '</a>' : '<b>' + num + '</b>') +
-        ' <span class="dim">· ' + esc(repo.slice(repo.lastIndexOf('/') + 1)) + '</span>' +
-        (t.done ? ' <span class="chip ok">✓ done</span>' : '') + '</div>' + t.plans.map(row).join('') + '</div>';
-    }
-    if (loose.length) h += '<div class="ck-ticket"><div class="ck-key"><b>No ticket</b> <span class="dim">· add <code>- **Tickets**: #41</code> to a plan header to link it</span></div>' +
-      loose.map(row).join('') + '</div>';
-    h += '</div>';
+    if (!youN && !tErrors.length) h += '<div class="ck-box ck-calm">Nothing needs you now.</div>';
+    h += ckNowSprintHtml(active, now, K || null);
     h += jumpCardHtml(d.contracts, ckJumpOff);
+    const vNow = h;
+    // the Sprint view: the sprint cards, the folded history of the ended sprints, and the folded goals and questions
+    h = sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null) + sprintHistoryHtml(d.sprints || [], now);
+    const vSprint = h;
+    h = '';
+    // the reference parts fold at the end of the Sprint view: the goals and the questions
     const L = d.ledger || {};
     const text = L.error ? '' : ledgerBody(L.text);
-    h += '<div class="ck-box"><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + escA(L.path || 'ledger.md') +
-      ' in VS Code (it is made when it is missing)">✎ Edit</button></h3>' +
+    h += '<details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + escA(L.path || 'ledger.md') +
+      ' in VS Code (it is made when it is missing)">✎ Edit</button></h3></summary>' +
       (L.error ? '<div class="bad">' + esc(L.error) + '</div>'
         : text ? '<div class="ck-ledger">' + md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
-      (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</div>';
+      (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
     const Q = d.questions || { items: [] };
-    h += '<div class="ck-box"><h3>Questions</h3>' +
-      (Q.items && Q.items.length ? '<ul>' + Q.items.map((q) => '<li>' + esc(q.text || q) + '</li>').join('') + '</ul>'
-        : '<div class="dim" title="' + escA(Q.note || '') + '">None yet. Questions from agents will show here.</div>') + '</div>';
-    h += sprintHistoryHtml(d.sprints || [], now);
-    return h + '</div>';
+    const qn = (Q.items || []).length;
+    h += '<details class="ck-box ck-fold" data-ckfold="questions"' + ckOpenAttr('questions', false) + '><summary><h3>Questions <span class="dim">(' + qn + ')</span></h3></summary>' +
+      (qn ? '<ul>' + Q.items.map((q) => '<li>' + esc(q.text || q) + '</li>').join('') + '</ul>'
+        : '<div class="dim" title="' + escA(Q.note || '') + '">None yet. Questions from agents will show here.</div>') + '</details>';
+    const vw = (v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
+    return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
   } finally { CUR_ISSUES = keep; }
+}
+// the kind of item that "Needs you now" shows (answer, confirm, merge, review, triage or all), for the open page only
+let ckYouTab = 'all';
+// the view of the checklist: now or sprint (saved per browser)
+let ckView = (() => { try { return localStorage.getItem('dash-ck-view') || 'now'; } catch { return 'now'; } })();
+/**
+ * Shows the view `v` (now or sprint) of the checklist in `body` with no new request: it saves the view, shows
+ * its part, hides the others and marks its tab as the current one.
+ */
+function ckShowView(body, v) {
+  if (!body.querySelector('.ck-view[data-ckv="' + v + '"]')) return;
+  ckView = v;
+  try { localStorage.setItem('dash-ck-view', v); } catch {}
+  body.querySelectorAll('.ck-view').forEach((el) => { el.hidden = el.dataset.ckv !== v; });
+  body.querySelectorAll('.ck-views [data-ckview]').forEach((b) => { b.classList.toggle('cur', b.dataset.ckview === v); b.setAttribute('aria-selected', String(b.dataset.ckview === v)); });
+  body.scrollTop = 0;
+}
+/**
+ * Gives the HTML of the one sprint line at the end of the Now view: the first active sprint of `active` at `now` (ms),
+ * its done count and time left, what is next (sprintNext() with `cond`, the conductor) and an "Open sprint" button that
+ * shows the Sprint view. Gives '' with no active sprint. All text is escaped.
+ */
+function ckNowSprintHtml(active, now, cond) {
+  const s = (active || [])[0];
+  if (!s) return '';
+  const f = sprintFacts(s, now), x = sprintNext(s, now, cond);
+  const t = x && x.i >= 0 ? (s.tickets || [])[x.i] : null;
+  const left = Number.isFinite(s.deadline) ? (s.deadline > now ? ' · ' + ckSpan(s.deadline - now) + ' left' : ' · deadline passed') : '';
+  return '<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint ' + esc(String(s.name || '')) + '</b>' +
+    '<span class="dim">' + f.done + '/' + f.total + ' done' + esc(left) + '</span><span class="ck-sp"></span><button class="mini" data-ckview="sprint">Open sprint</button></div>' +
+    (x ? '<div class="ck-nowsp-next"><b>Next:</b> ' + (t ? '<span class="ck-tk-ref">' + esc(t.ref) + '</span> ' + esc(t.label || '') : x.text) +
+      ' <span class="ck-nx-who ' + x.cls + '">' + esc(x.who) + '</span></div>' : '') + '</div>';
+}
+/**
+ * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
+ * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
+ * "paused" line, and a fold (ckFolds key `cond`) with the plans it started (each with its decisions) and the Settings
+ * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change). Gives '' with no conductor. All text is escaped.
+ */
+function ckCondBarHtml(K) {
+  if (!K) return '';
+  const used = K.context && Number.isFinite(K.context.used) ? K.context.used : null;
+  const ctx = used == null ? '' : K.freshAtTokens > 0
+    ? ' · <span title="' + escA(used + '/' + K.freshAtTokens + ' tokens: the conductor starts a fresh chat at the limit') + '">context ' + Math.round((used / K.freshAtTokens) * 100) + '%</span>'
+    : ' · context ' + esc(String(used));
+  const st = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
+  const go = K.go || [];
+  return '<div class="ck-cond-top"><span class="ck-cond-name"><i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') +
+    '" aria-hidden="true"></i><b>Conductor</b></span><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '">' + esc(st) + '</span>' +
+    '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
+    '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
+    '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
+    '<span class="ck-cond-n">' + esc(String(K.queued || 0)) + ' events wait' + ctx + '</span></div>' +
+    (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
+    '<details class="ck-cond-more" data-ckfold="cond"' + ckOpenAttr('cond', false) + '><summary>' + (go.length ? 'Started by the conductor (' + go.length + ') · ' : '') + 'Settings</summary>' +
+    (go.length ? '<div class="ck-list ck-go">' + go.map((g) => {
+      const ds = g.decisions || [];
+      return '<div class="ck-gorow"><div class="ck-yrow">' + projPill(g.project) + '<span class="ck-yt" title="' + escA(g.slug) + '">' + esc(g.slug) + '</span>' +
+        (g.held ? '<span class="chip warn">held: ' + esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') + '</div>' +
+        // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
+        (ds.length ? '<details><summary>' + ds.length + ' decision' + (ds.length > 1 ? 's' : '') + ' taken for you</summary><ul>' + ds.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul></details>'
+          : '<div class="ck-go-none">no decisions taken for you</div>') + '</div>';
+    }).join('') + '</div>' : '') +
+    '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
+      ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
+      '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+    // the GitHub Projects board that dash board reads (plan 3c-2): plain text, as the owner can be a user or an organization
+    '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
+    ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>';
 }
 // the lead chat that shows beside the checklist, { project, slug } (null: the conductor chat), and the group it was opened in
 let ckChat = null, ckChatGroup = null;
-// the Tickets tab of the checklist: open, done or all (saved per browser)
-let ckTab = (() => { try { return localStorage.getItem('dash-ck-tab') || 'open'; } catch { return 'open'; } })();
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
 const ckDrawer = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === CK_DRAWER;
@@ -7703,24 +8267,10 @@ async function renderChecklist(byUser) {
   if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
     : ckChat ? { key: 'lead:' + ckChat.project + '/' + ckChat.slug, lead: ckChat.project, slug: ckChat.slug }
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+  if (!drawer) paintCkChats(d.conductor, pick, body);
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
   paint(checklistHtml(d, ckChat));
-  const rounds = byId('ckRounds');
-  if (rounds) rounds.addEventListener('change', async () => {
-    try {
-      const r = await post('/api/conductor', { group: pick, maxRounds: rounds.value === 'ask' ? null : +rounds.value });
-      if (r && r.error) alert('⚠️ ' + r.error);
-    } catch (e) { alert('⚠️ Cannot save the validation rounds: ' + String((e && e.message) || e)); }
-    body._ck = null;
-    renderChecklist(true);
-  });
-  body.querySelectorAll('[data-cktab]').forEach((btn) => btn.addEventListener('click', () => {
-    ckTab = btn.dataset.cktab;
-    try { localStorage.setItem('dash-ck-tab', ckTab); } catch {}
-    body._ck = null;
-    renderChecklist(true);
-  }));
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
     // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
     ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || LEAD_SLUG } : null;
@@ -7728,16 +8278,25 @@ async function renderChecklist(byUser) {
     body._ck = null;
     renderChecklist(true);
   }));
-  const cond = byId('ckCond');
-  if (cond) cond.addEventListener('change', async () => {
-    try {
-      const r = await post('/api/conductor', { group: pick, on: cond.checked });
-      if (r && r.error) alert('⚠️ ' + r.error);
-    } catch (e) { alert('⚠️ Cannot save the conductor switch: ' + String((e && e.message) || e)); }
+  // a pill of "Needs you now" shows one kind of item (or all of them)
+  body.querySelectorAll('[data-ck-you-tab]').forEach((btn) => btn.addEventListener('click', () => {
+    ckYouTab = btn.dataset.ckYouTab;
     body._ck = null;
     renderChecklist(true);
-  });
-  byId('ckEdit').addEventListener('click', async () => {
+  }));
+  // "Reply in chat" of the conductor's message: the conductor chat shows beside the checklist, with the cursor in its box
+  body.querySelectorAll('[data-ck-reply]').forEach((btn) => btn.addEventListener('click', async () => {
+    ckChat = null;
+    body._ck = null;
+    await renderChecklist(true);
+    const inp = byId('cin');
+    if (inp) inp.focus();
+  }));
+  // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
+  body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
+  body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => ckShowView(body, b.dataset.ckview)));
+  byId('ckEdit').addEventListener('click', async (e) => {
+    e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
     try {
       const r = await post('/api/ledger/open', { group: pick });
@@ -7753,6 +8312,87 @@ async function renderChecklist(byUser) {
   }));
   bindJumpCard(body);
   bindSprintBox(body, pick);
+}
+/**
+ * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in
+ * `#ckchats` of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
+ * only a changed tab row.
+ */
+function paintCkChats(K, pick, body) {
+  const el = byId('ckchats');
+  const h = el ? ckChatTabsHtml(K, ckChat) : '';
+  if (el && el._h !== h) {
+    el._h = h;
+    el.innerHTML = h;
+    el.hidden = !h;
+    el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
+      ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || LEAD_SLUG } : null;
+      ckChatGroup = pick;
+      body._ck = null;
+      renderChecklist(true);
+    }));
+  }
+  // the conductor bar is only in the conductor chat (a lead chat has no #ckcond)
+  const bar = byId('ckcond');
+  const b = bar ? ckCondBarHtml(K) : '';
+  if (!bar || bar._h === b) return;
+  bar._h = b;
+  bar.innerHTML = b;
+  bar.hidden = !b;
+  bindCkCond(bar, pick, body);
+}
+/**
+ * Binds the conductor bar `bar` of group `pick`: the on/off switch and the validation rounds post to /api/conductor and
+ * paint the checklist `body` again; the fold keeps its state over a new paint.
+ */
+function bindCkCond(bar, pick, body) {
+  const save = async (data, what) => {
+    try {
+      const r = await post('/api/conductor', { group: pick, ...data });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the ' + what + ': ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  };
+  const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
+  if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
+  if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  const boardBtn = bar.querySelector('#ckBoard');
+  // the board form: Cancel changes nothing, an empty answer removes the board; a refused save shows in the form
+  if (boardBtn) boardBtn.addEventListener('click', () => openBoardForm(pick, boardBtn.dataset.board || '', async (board) => {
+    try {
+      const r = await post('/api/conductor', { group: pick, board });
+      if (r && r.error) return r.error;
+    } catch (e) { return 'Cannot save the board: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
+  bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
+}
+/**
+ * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.
+ * Save gives the trimmed text, or null for an empty field, to `save`, which gives '' when it saved or the error text to
+ * show in the form. Cancel and Esc close it and save nothing. The group and the board are escaped.
+ */
+function openBoardForm(group, current, save) {
+  const D = byId('boarddlg');
+  D.innerHTML = '<form id="boardform" class="grpform"><h3 id="boarddlgt">GitHub board of ' + esc(group) + '</h3>' +
+    '<label class="grpf-name">Board <input id="boardval" maxlength="60" placeholder="owner/number" autocomplete="off" spellcheck="false" value="' +
+      escA(current) + '" aria-describedby="boardhint"></label>' +
+    '<p class="hint" id="boardhint">The owner and the number of a GitHub Projects board, for example example/1. Empty: no board.</p>' +
+    '<p class="bad" id="boarderr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="boardcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  byId('boardcancel').addEventListener('click', () => D.close());
+  byId('boardform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(byId('boardval').value.trim() || null);
+    const errEl = byId('boarderr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  byId('boardval').select();
 }
 /**
  * Opens the "Group these repos" form for the projects of `client` that have no group: a name and one ticked box per project.
@@ -8314,9 +8954,15 @@ const usagePill = (label, u, none) => {
   return '<span class="' + (top >= 90 ? 'bad' : top >= 75 ? 'warn' : '') + '" title="' + escA(tip) + '" aria-label="' + escA(tip) + '">'
     + USAGE_ICON[label] + ws.map((w) => w.pct + '%').join(' · ') + '</span>';
 };
+// a failed request keeps the last reading in the header
 const usagePeek = async () => {
   let u;
-  try { u = await (await fetch('/api/usage')).json(); } catch { return; }
+  try {
+    const res = await fetch('/api/usage');
+    if (!res.ok) return;
+    u = await res.json();
+  } catch { return; }
+  if (!u || typeof u !== 'object') return;
   byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
 };
@@ -8375,6 +9021,17 @@ byId('scopemenu').addEventListener('keydown', (e) => {
   }
 });
 byId('scopeClr').addEventListener('click', () => setProjScope(''));
+byId('scopeRecent').addEventListener('click', (e) => {
+  // × removes the pick from the recent picks; the current pick stays
+  const x = e.target.closest('[data-recent-drop]');
+  if (x) {
+    scopeRecent = scopeRecent.filter((v) => v !== x.dataset.recentDrop);
+    try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
+    return drawScopeBtn();
+  }
+  const b = e.target.closest('[data-recent]');
+  if (b) setProjScope(b.dataset.recent);
+});
 // the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
 // The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
 // ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
@@ -8392,6 +9049,8 @@ byId('home').addEventListener('click', (e) => {
 // counts; the page does the sums (the insights math block), so a period or chip click needs no request.
 let insData = null, insErr = null, insReq = 0, insTable = false;
 let insLookDrawn = null;   // the projLook() key of the last drawing with data; refreshOnce draws again only when it changes
+let insPrDrawn = null;     // the insPrKey() of the last drawing with data; refreshOnce draws again when the PRs of the plans or the pick change
+let insHidden = [];        // the project names that every sum leaves out: the chips that are off and the projects outside the header pick
 let insF = { days: 30, off: [] };
 try { insF = insFilter(localStorage.getItem('dash-insights')); } catch {}
 const saveInsF = () => { try { localStorage.setItem('dash-insights', JSON.stringify(insF)); } catch {} };
@@ -8428,6 +9087,15 @@ function insNames() {
   for (const r of insData.runs) if (!names.includes(r.project)) names.push(r.project);
   return names;
 }
+// the chip names that show: the names of insNames() that the header project pick holds (a run-log-only project shows only with All projects)
+const insChipNames = () => insNames().filter((n) => scopeHas(projScope, n, state));
+// the hidden chips of insF.off that the pick does not show (`names`: the chips that show): a chip click inside a pick keeps them hidden
+const insOffOutside = (names) => { const all = insNames(); return insF.off.filter((n) => !names.includes(n) && all.includes(n)); };
+// the key of the PR data of the plans, the pick and the groups of the projects: refreshOnce draws Insights again when it changes
+// (Waiting for you, PR to merge; a project that joins or leaves the picked group changes the chips)
+const insPrKey = () => projScope + '#' + state.map((s) => s.name + ':' + (s.group || '')).join(',') + '#' +
+  plans.map((p) => p.key + ':' + (p.archived ? 'a' : '') + ':' +
+  (p.pr ? [p.pr.number, p.pr.state, p.pr.isDraft, p.pr.createdAt, p.pr.mergedAt].join(',') : '')).join('|');
 // the groups of the projects (Settings → group) that have a chip: [[group, member names]], sorted by group
 function insGroups(names) {
   return ckGroups(state).map((g) => [g, state.filter((p) => p.group === g).map((p) => p.name).filter((n) => names.includes(n))])
@@ -8547,12 +9215,27 @@ function insPlanProjPanel(rows, look) {
         (rate == null ? '–' : '<span class="insrate"><i style="width:' + (rate * 100).toFixed(0) + '%"></i></span>' + Math.round(rate * 100) + '%') + '</td></tr>'; }).join('') +
     '</table></div>';
 }
-// the Plans pipeline: plan files now and all runs (it ignores the period)
-function insFunnelPanel(f) {
-  const steps = [['Open plans', f.open], ['Parent plans', f.parent], ['Runs started', f.started], ['Draft PRs', f.prs], ['Plans done', f.done]];
-  return '<div class="insfunnel">' + steps.map(([k, v]) => '<div class="insstep"><div class="v">' + esc(String(v)) +
-    '</div><div class="k dim">' + esc(k) + '</div></div>').join('') + '</div>' +
-    '<p class="dim insnote">Plan files now and all runs, for every period. Plans done also counts plans done by hand, with no run.</p>';
+// Most expensive runs: the runs with the highest cost; the row tooltip names the launch day, the most expensive phase and the PR
+function insTopPanel(list, look) {
+  if (!list.length) return insEmpty;
+  return '<div class="instscroll"><table class="instable"><tr><th>Plan</th><th>Project</th><th>Cost</th><th>Time</th></tr>' +
+    list.map((r) => {
+      const tip = [r.launched ? 'Launched ' + insDay(r.launched) : '', r.big ? 'Most expensive phase: ' + r.big.name + ' (' + insUsd(r.big.cost) + ')' : '',
+        r.pr && r.pr.number != null ? 'Draft PR #' + r.pr.number : ''].filter(Boolean).join('\n');
+      return '<tr' + (tip ? ' data-tip="' + escA(tip) + '"' : '') + '><td>' + esc(r.slug) + '</td><td><span class="pcx insdot" style="' + escA(look(r.project)) + '"></span>' +
+        esc(r.project) + '</td><td>' + esc(insUsd(r.cost)) + '</td><td>' + esc(insMin(r.minutes)) + '</td></tr>';
+    }).join('') + '</table></div>';
+}
+// Speed: launch to PR and PR to merge, then the median minutes per phase
+function insSpeedPanel(l2p, p2m, mins) {
+  const tile = (k, v, s) => '<div class="insstep"><div class="v">' + esc(v) + '</div><div class="k dim">' + esc(k) + ' · ' + esc(s) + '</div></div>';
+  const max = mins.length ? mins[0].median || 1 : 1;
+  return '<div class="insduo">' + tile('Launch to PR', insDur(l2p.median), l2p.n + (l2p.n === 1 ? ' run' : ' runs')) +
+    tile('PR to merge', insDur(p2m.median), p2m.n + (p2m.n === 1 ? ' PR' : ' PRs')) + '</div>' +
+    '<h3 class="inssub">Minutes per phase</h3>' + (!mins.length ? insEmpty : mins.map((p) => '<div class="inshb" data-tip="' +
+      escA('median of ' + p.n + (p.n === 1 ? ' run' : ' runs') + ' · slowest ' + insMin(p.max)) + '"><span class="n">' + esc(p.name) +
+      '</span><span class="bar"><i style="width:' + (Math.max(0, p.median / max) * 100).toFixed(1) + '%"></i></span><span class="v">' +
+      esc(insMin(p.median)) + '</span></div>').join(''));
 }
 /**
  * Draws the Insights page from insData and insF: the period and the chips, the KPI row and the panels. Before the first
@@ -8571,12 +9254,17 @@ function renderInsights() {
     : fa.dataset.insmetric != null ? '[data-insmetric="' + fa.dataset.insmetric + '"]'
     : fa.dataset.insstep != null ? '[data-insstep="' + fa.dataset.insstep + '"]'
     : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
-  projLook(''); insLookDrawn = projLookKey;
-  const names = insNames();
+  projLook(''); insLookDrawn = projLookKey; insPrDrawn = insPrKey();
+  // the chips are the projects of the header pick; the colours come from the whole list
+  const all = insNames(), names = insChipNames();
   const off = insOff(insF.off, names);   // every chip off: all turn on
-  const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, names);
+  insHidden = [...off, ...all.filter((n) => !names.includes(n))];
+  const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, all);
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
-  const rs = insPick(runs, { span, off }), prev = insPrevious(runs, { span, off });
+  const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
+  // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
+  // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
+  const pickPlans = plans.filter((p) => names.includes(p.project));
   // the period button: the preset name and its days; it opens #insperpop (the presets and the range calendar)
   const pt = insPeriodText(insF, now);
   const step = (dir) => { const nx = insShift(insF, dir, now);
@@ -8595,12 +9283,12 @@ function renderInsights() {
   const unit = insUnit(Math.round((end - (span ? span.from : firstRun)) / INS_DAY));   // whole days: a daylight-saving hour does not count
   // the Plans view: the plans created and the PR flow of the period, from the plan file names and the PR lists
   const projs = insData.projects || [], plansView = insMetric === 'plans';
-  const pitems = plansView ? insPlanItems(projs, { span, off }) : [], prRows = plansView ? insPrRows(projs, off) : [];
+  const pitems = plansView ? insPlanItems(projs, { span, off: insHidden }) : [], prRows = plansView ? insPrRows(projs, insHidden) : [];
   const pstart = span ? span.from : Math.min(...pitems.map(insDate), ...prRows.map((r) => r.open).filter((t) => !Number.isNaN(t)), end);
   const punit = plansView && !span ? insUnit(Math.round((end - pstart) / INS_DAY)) : unit;
   const flow = plansView ? insPrFlow(prRows, span) : null;
   const tiles = plansView
-    ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off }) : null,
+    ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off: insHidden }) : null,
       flow, prRows.filter((r) => r.state === 'OPEN').length, insSpanDays(span))
     : insKpis(rs, prev, insSpanDays(span), insMetric);
   const kpis = tiles.map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
@@ -8613,7 +9301,7 @@ function renderInsights() {
     '<button data-insmetric="' + v + '" aria-pressed="' + (insMetric === v) + '"' + (insMetric === v ? ' class="on"' : '') + '>' + n + '</button>').join('') + '</div>';
   el.innerHTML = '<div class="insbar"><div class="insper-g" role="group" aria-label="Period">' + per + '</div>' + met +
     (grps ? '<div class="inschips" role="group" aria-label="Groups">' + grps + '</div>' : '') +
-    '<div class="inschips" role="group" aria-label="Projects">' + chips + '</div></div>' +
+    '<div class="inschips" role="group" aria-label="Projects">' + (chips || '<span class="dim">No project of this pick is in the run log or the registry.</span>') + '</div></div>' +
     (runs.length ? '' : '<p class="insmsg">The run log is empty. Run <code>node apps/dashboard/insights.mjs --migrate</code> once to add the old runs.</p>') +
     '<div class="inskpis">' + kpis + '</div><div class="insgrid">' +
     (plansView
@@ -8624,7 +9312,8 @@ function renderInsights() {
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
-    panel('w5', 'Plans pipeline', insFunnelPanel(insFunnel(insData.projects || [], runs, off))) +
+    panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
+    panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }
@@ -8639,11 +9328,12 @@ byId('insights').addEventListener('click', (e) => {
     const nx = insShift(insF, +st.dataset.insstep, Date.now());
     if (nx) { insF = { ...insF, ...nx }; if (insF.days !== 'custom') { delete insF.from; delete insF.to; } saveInsF(); renderInsights(); }
   } else if (g && insData) {
-    const names = insNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
-    insF.off = insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members);
+    const names = insChipNames(), members = insGroups(names).find(([n]) => n === g.dataset.group)?.[1] || [];
+    insF.off = [...insOffOutside(names), ...(insGroupOn(insOff(insF.off, names), names, members) ? [] : insGroupOff(names, members))];
     saveInsF(); renderInsights();
   } else if (c && insData) {
-    insF.off = insToggle(insF.off, insNames(), c.dataset.proj);   // the last chip that is on stays on
+    const names = insChipNames();
+    insF.off = [...insOffOutside(names), ...insToggle(insF.off, names, c.dataset.proj)];   // the last chip that is on stays on
     saveInsF(); renderInsights();
   } else if (t) { insTable = !insTable; renderInsights(); }
 });
