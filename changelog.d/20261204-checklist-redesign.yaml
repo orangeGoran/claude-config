@@ -1,0 +1,8 @@
+kind: changed
+audience: internal
+scope: dashboard-checklist
+summary: |
+  The group checklist is easier to follow. "Needs you now" groups its items by what you do (Answer, Confirm, Merge, Review a plan, Triage), one line per item, and numbers the merges with the sprint items first. The Sprints box comes right after it. Tabs above the chat switch between the conductor and the lead chats, with a dot for the state of each, so you always see which chat shows. The status cards jump to their part. The ticket counts are tickets only, plans with no ticket fold into their own group, an open ticket folds its done plans, and a parent plan no longer keeps its ticket open. Goals & rules and Questions fold at the end. A proposed sprint says in one line what Confirm does, and lists the plans that wait for its Confirm. A long owner message of the conductor shows its first line and folds the rest.
+internal: |
+  groups.mjs: buildChain() and planRows() rows get `parent` (the plan has `kids`); new `workRows()`; a ticket is done when its non-parent rows are done. sprints.mjs sprintView() uses the same rule.
+  Page: checklistHtml() reorders the parts and groups "Needs you now" (`ck-grp`, `ck-yrow`); new `ckFolds`, `ckOpenAttr()`, `ckLeadState()`, `ckChatTabsHtml()` and `paintCkChats()` (the `#ckchats` row that chatBind() adds to a conductor or lead chat). The status cards are buttons with `data-ckgo`. The lead Open buttons and the Conductor button left the Conductor box. New `sprintConfirmHtml()`, `ckAskLines()` and `ckAskHtml()`; sprintNextHtml() says when a passed time blocks Confirm.

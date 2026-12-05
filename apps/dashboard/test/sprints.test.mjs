@@ -1,0 +1,289 @@
+// Unit tests of apps/dashboard/sprints.mjs, the pure helpers of the sprints.
+//
+//   node --test apps/dashboard/test/sprints.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader,
+  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey,
+} from '../sprints.mjs';
+
+test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+  const src = readFileSync(new URL('../sprints.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /^\s*import\s/m);
+  assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
+});
+
+test('safeSprintName: good and bad names', () => {
+  for (const s of ['lang-demo', 's1', 'a'.repeat(40)]) assert.equal(safeSprintName(s), true, s);
+  for (const s of ['-x', 'Lang', 'a_b', 'a'.repeat(41), '..', '', 7, null]) assert.equal(safeSprintName(s), false, String(s));
+});
+
+const plan = (...lines) => ['# Plan: x', '', '- **Base**: main', ...lines, '', '## Goal', '', 'Body.'].join('\n');
+
+test('parseSprintLine: header line, fences, body, bad names, backticks, the first line', () => {
+  assert.equal(parseSprintLine(plan('- **Sprint**: lang-demo')), 'lang-demo');
+  assert.equal(parseSprintLine(plan('```', '- **Sprint**: lang-demo', '```')), null);
+  assert.equal(parseSprintLine(plan() + '\n- **Sprint**: lang-demo'), null);
+  assert.equal(parseSprintLine(plan('- **Sprint**: bad_name')), null);
+  assert.equal(parseSprintLine(plan('- **Sprint**: `Lang-Demo`')), 'lang-demo');
+  assert.equal(parseSprintLine(plan('- **Sprint**: one', '- **Sprint**: two')), 'one');
+  assert.equal(parseSprintLine(''), null);
+});
+
+test('parseTime: the local time, and null for forms and dates that do not exist', () => {
+  assert.equal(parseTime('2026-12-01 18:00'), new Date(2026, 11, 1, 18, 0).getTime());
+  for (const s of ['2026-02-30 10:00', '2026-12-01 24:00', '2026-12-01T18:00', '', null]) assert.equal(parseTime(s), null, String(s));
+});
+
+test('parseRef: bare and full refs', () => {
+  assert.deepEqual(parseRef('#41'), { ref: '#41', repo: null, number: 41 });
+  assert.deepEqual(parseRef('example/acme-api#41'), { ref: 'example/acme-api#41', repo: 'example/acme-api', number: 41 });
+  for (const s of ['owner/repo#x', '41', '#12345678', '']) assert.equal(parseRef(s), null, s);
+});
+
+// the sprint file of the Goal example (plan 3c)
+const EXAMPLE = {
+  name: 'lang-demo', goal: 'Language support demo', deadline: '2026-12-01 18:00', priority: 1,
+  tickets: ['#41 Language support @acme-api @acme-web', '#42 Language picker', '#50 MUST bug', '#51 MUST bug'],
+  checkpoints: ['2026-12-01 14:00 #41'],
+  holds: ['Do not merge acme-web #41 before acme-api #41'],
+  cut: 'If time runs out, #41 first; #42, #50 and #51 move to the next sprint',
+};
+const exampleText = () => sprintText(EXAMPLE);
+
+test('parseSprint: the example file', () => {
+  const s = parseSprint(exampleText());
+  assert.deepEqual(s.errors, []);
+  assert.equal(s.status, 'proposed');
+  assert.equal(s.priority, 1);
+  assert.equal(s.everythingElse, 'waits');
+  assert.equal(s.goal, 'Language support demo');
+  assert.deepEqual(s.tickets.map((t) => t.ref), ['#41', '#42', '#50', '#51']);
+  assert.deepEqual(s.tickets[0].projects, ['acme-api', 'acme-web']);
+  assert.equal(s.tickets[0].label, 'Language support');
+  assert.equal(s.checkpoints.length, 2);
+  assert.equal(s.checkpoints[0].id, '2026-12-01 14:00 #41');
+  assert.equal(s.checkpoints[0].text, 'by 2026-12-01 14:00: #41');
+  assert.equal(s.checkpoints[0].at, parseTime('2026-12-01 14:00'));
+  assert.equal(s.checkpoints[1].id, 'deadline 2026-12-01 18:00');
+  assert.deepEqual(s.checkpoints[1].refs, ['#41', '#42', '#50', '#51']);
+  assert.deepEqual(s.holds, EXAMPLE.holds);
+  assert.equal(s.cut, EXAMPLE.cut);
+});
+
+test('parseSprint: each error has its sentence', () => {
+  const t = exampleText();
+  const errs = (text) => parseSprint(text).errors;
+  assert.deepEqual(errs(t.replace('- **Status**: proposed\n', '')), ['the Status line is missing or is not proposed, active or ended']);
+  assert.deepEqual(errs(t.replace('**Priority**: 1', '**Priority**: 0')), ['the Priority line is missing or is not a number from 1 to 99']);
+  // a bad deadline: no deadline checkpoint and no "after the deadline" check
+  assert.deepEqual(errs(t.replace('**Deadline**: 2026-12-01 18:00', '**Deadline**: tomorrow')), ['the Deadline line is missing or is not YYYY-MM-DD HH:MM']);
+  assert.deepEqual(errs(t.replace('**Everything else**: waits', '**Everything else**: maybe')), ['the Everything else line is not waits or runs']);
+  assert.deepEqual(errs(t.replace(/## Tickets\n\n(?:\d+\. .*\n)+/, '## Tickets\n\n').replace('- 2026-12-01 14:00 #41\n', '')), ['the sprint has no ticket']);
+  assert.deepEqual(errs(t.replace('2. #42', '2. #41')), ['ticket #41 is listed twice']);
+  assert.deepEqual(errs(t.replace('- 2026-12-01 14:00 #41', '- 2026-12-01 14:00 #99')), ['checkpoint 2026-12-01 14:00 #99: #99 is not a ticket of the sprint']);
+  assert.deepEqual(errs(t.replace('- 2026-12-01 14:00 #41', '- 2026-12-01 19:00 #41')), ['checkpoint 2026-12-01 19:00 #41: the time is after the deadline']);
+  assert.deepEqual(errs(t.replace('2. #42', '2. owner/repo#x')), ['ticket 2: owner/repo#x is not #n or owner/repo#n']);
+  const many = sprintText({ ...EXAMPLE, tickets: Array.from({ length: 51 }, (_, i) => '#' + (i + 1) + ' T'), checkpoints: [] });
+  assert.deepEqual(errs(many), ['the sprint has more than 50 tickets']);
+  // a line that is no item of its list is an error, not a dropped ticket or checkpoint
+  assert.deepEqual(errs(t.replace('2. #42', '2) #42')), ['the tickets line "2) #42 Language picker" is not "<n>. <ref> <label>"']);
+  assert.deepEqual(errs(t.replace('- 2026-12-01 14:00 #41', '2026-12-01 14:00 #41')), ['the checkpoints line "2026-12-01 14:00 #41" is not "- <time> <ref>, <ref>"']);
+  // a ## Tickets heading inside a fence does not count
+  const fenced = t.replace(/## Tickets\n\n(?:\d+\. .*\n)+/, '```\n## Tickets\n1. #41 x\n```\n').replace('- 2026-12-01 14:00 #41\n', '');
+  assert.deepEqual(errs(fenced), ['the sprint has no ticket']);
+});
+
+test('sprintText: round trip and bad fields', () => {
+  const s = parseSprint(exampleText());
+  const again = parseSprint(sprintText({ ...EXAMPLE }));
+  assert.deepEqual(again.tickets, s.tickets);
+  assert.deepEqual(again.checkpoints, s.checkpoints);
+  assert.deepEqual(again.holds, EXAMPLE.holds);
+  assert.equal(again.cut, EXAMPLE.cut);
+  assert.deepEqual(sprintText({ ...EXAMPLE, goal: 'a\nb' }), { error: 'bad goal' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, goal: '## Tickets' }), { error: 'bad goal' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, tickets: ['#1 ' + 'x'.repeat(298)] }), { error: 'bad tickets' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, tickets: 'x' }), { error: 'bad tickets' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, tickets: [] }), { error: 'bad tickets' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, holds: ['```'] }), { error: 'bad holds' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, priority: 100 }), { error: 'bad priority' });
+  assert.deepEqual(sprintText({ ...EXAMPLE, everythingElse: 'maybe' }), { error: 'bad everythingElse' });
+  assert.equal(parseSprint(sprintText({ ...EXAMPLE, everythingElse: 'runs' })).everythingElse, 'runs');
+});
+
+test('setSprintStatus: changes only the Status line', () => {
+  const t = exampleText();
+  const out = setSprintStatus(t, 'active');
+  assert.equal(out, t.replace('- **Status**: proposed', '- **Status**: active'));
+  assert.equal(parseSprint(out).status, 'active');
+  assert.equal(setSprintStatus('# x\n\n## Goal\n', 'active'), null);
+});
+
+test('setSprintHeader: changes only the first header line of the key, never a line in a section or a fence', () => {
+  const t = exampleText();
+  const out = setSprintHeader(t, 'Deadline', '2030-01-02 20:00');
+  assert.equal(out.split('\n').filter((l, i) => l !== t.split('\n')[i]).length, 1, 'one line changed');
+  assert.equal(parseSprint(out).deadlineText, '2030-01-02 20:00');
+  assert.equal(setSprintHeader(out, 'Everything else', 'runs').includes('- **Everything else**: runs'), true);
+  // a Deadline line under a section or inside a fence is no header line
+  assert.equal(setSprintHeader('# x\n\n```\n- **Deadline**: 2030-01-01 10:00\n```\n## Goal\n- **Deadline**: 2030-01-01 10:00\n', 'Deadline', 'y'), null);
+});
+
+const row = (project, slug, keys, step, sprint, archived = false) => ({ project, slug, keys, step, sprint, archived, pr: null });
+
+test('sprintView: a parent plan does not keep a sprint ticket open', () => {
+  const s = parseSprint(exampleText());
+  const at = parseTime('2026-12-01 14:00');
+  const parent = { ...row('acme-api', 'p41', ['example/acme-api#41'], 'planned', 'lang-demo'), parent: true };
+  const rows = [parent, row('acme-api', 'a41', ['example/acme-api#41'], 'done', 'lang-demo', true), row('acme-web', 'w41', ['example/acme-api#41'], 'done', 'lang-demo')];
+  const v = sprintView('lang-demo', s, rows, null, at - 1);
+  assert.equal(v.tickets[0].done, true, 'the done child plans count, the parent plan does not');
+  assert.equal(v.tickets[0].plans.length, 3, 'the parent plan still shows under its ticket');
+  assert.equal(sprintView('lang-demo', s, [parent], null, at - 1).tickets[0].done, false, 'a ticket with only a parent plan follows it');
+});
+
+test('sprintView: done tickets, the sprint filter, @project, ref matches and checkpoints', () => {
+  const s = parseSprint(exampleText());
+  const rows = [
+    row('acme-api', 'a41', ['example/acme-api#41'], 'done', 'lang-demo', true),
+    row('acme-web', 'w41', ['example/acme-api#41'], 'done', 'lang-demo'),
+    row('acme-api', 'a42', ['example/acme-api#42'], 'needs-you', 'lang-demo'),
+    row('acme-api', 'a50', ['example/acme-api#50'], 'done', 'old'),
+  ];
+  const at = parseTime('2026-12-01 14:00');
+  const v = sprintView('lang-demo', s, rows, null, at - 1);
+  const by = (ref) => v.tickets.find((t) => t.ref === ref);
+  assert.equal(by('#41').done, true);
+  assert.equal(by('#41').plans.length, 2);
+  assert.equal(by('#42').done, false);
+  assert.equal(by('#50').done, false);
+  assert.deepEqual(by('#50').plans, []);
+  assert.deepEqual(by('#42').plans, [{ project: 'acme-api', slug: 'a42', title: '', step: 'needs-you', pr: null, archived: false }], 'a plan with no title gives an empty title');
+  assert.equal(sprintView('lang-demo', s, [{ ...rows[2], title: 'Language picker' }], null, at - 1).tickets[1].plans[0].title, 'Language picker');
+  assert.equal(v.checkpoints[0].reached, true);
+  assert.equal(v.checkpoints[0].reachedAt, null);
+  assert.equal(v.done, false);
+  // #41 with @acme-web and only the acme-api row: not done
+  const v2 = sprintView('lang-demo', s, rows.filter((r) => r.slug !== 'w41'), null, at - 1);
+  assert.equal(v2.tickets[0].done, false);
+  assert.equal(v2.checkpoints[0].reached, false);
+  assert.equal(v2.checkpoints[0].missed, false);
+  // after the time, not reached → missed; the saved times come through
+  const saved = { reached: {}, missed: { '2026-12-01 14:00 #41': '2026-12-01T13:01:00.000Z' } };
+  const v3 = sprintView('lang-demo', s, rows.filter((r) => r.slug !== 'w41'), saved, at + 1);
+  assert.equal(v3.checkpoints[0].missed, true);
+  assert.equal(v3.checkpoints[0].missedAt, '2026-12-01T13:01:00.000Z');
+  // a bare #41 matches a full key and a project key; a full ref only its own key
+  const bare = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#41 x'], checkpoints: [] }));
+  for (const k of ['example/acme-api#41', 'acme-web#41'])
+    assert.equal(sprintView('lang-demo', bare, [row('acme-api', 'p', [k], 'done', 'lang-demo')], null, 0).tickets[0].done, true, k);
+  const full = parseSprint(sprintText({ ...EXAMPLE, tickets: ['example/acme-web#41 x'], checkpoints: [] }));
+  assert.equal(sprintView('lang-demo', full, [row('acme-web', 'p', ['example/acme-web#41'], 'done', 'lang-demo')], null, 0).tickets[0].done, true);
+  assert.equal(sprintView('lang-demo', full, [row('acme-api', 'p', ['example/acme-api#41'], 'done', 'lang-demo')], null, 0).tickets[0].done, false);
+});
+
+test('sprintView: a plan with no Sprint line counts for a ticket of its repo; a plan of another sprint never does', () => {
+  const s = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#41 x @acme-web', '#42 y'], checkpoints: [] }));
+  const v = sprintView('lang-demo', s, [
+    row('acme-web', 'w41', ['example/acme-web#41'], 'running', null),
+    row('acme-api', 'a41', ['example/acme-api#41'], 'running', null),
+    row('acme-api', 'a42', ['example/acme-api#42'], 'done', null, true),
+    row('acme-web', 'w42', ['example/acme-web#42'], 'running', 'other'),
+  ], null, 0);
+  assert.deepEqual(v.tickets[0].plans.map((p) => p.slug), ['w41'], 'only the repo of @acme-web');
+  assert.deepEqual(v.tickets[1].plans.map((p) => p.slug), ['a42'], 'no @project: every repo, but not a plan of another sprint');
+  assert.equal(v.tickets[1].done, true, 'a done plan in done/ with no Sprint line makes the ticket done');
+  assert.equal(sprintView('lang-demo', s, [row('acme-api', 'a41', ['example/acme-api#41'], 'running', 'lang-demo')], null, 0).tickets[0].plans.length, 1,
+    'a plan with the Sprint line counts in any repo, as before');
+});
+
+test('plansSprintTicket and sprintRefKey', () => {
+  const t = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#737 x @acme-web', 'example/acme-api#9 y'], checkpoints: [] })).tickets;
+  assert.equal(plansSprintTicket(t, [{ repo: null, number: 737 }], 'acme-web'), true);
+  assert.equal(plansSprintTicket(t, [{ repo: null, number: 737 }], 'acme-api'), false, 'not a repo of the ticket');
+  assert.equal(plansSprintTicket(t, [{ repo: 'example/acme-api', number: 9 }], 'acme-web'), true, 'no @project: any repo');
+  assert.equal(plansSprintTicket(t, [{ repo: 'example/other', number: 9 }], 'acme-web'), false, 'another repo');
+  assert.equal(plansSprintTicket(t, [], 'acme-web'), false);
+  assert.equal(sprintRefKey('Example/Acme-Web#41'), 'example/acme-web#41');
+  assert.equal(sprintRefKey('#41'), '#41');
+  assert.equal(sprintRefKey('41'), null);
+});
+
+test('sprintOverlaps: other proposed and active sprints, case, repos, and none', () => {
+  const tk = (...refs) => refs.map((r) => parseRef(r));
+  const others = [
+    { name: 'a', status: 'active', tickets: tk('example/acme-api#41') },
+    { name: 'c', status: 'proposed', tickets: tk('#42') },
+    { name: 'old', status: 'ended', tickets: tk('example/acme-api#41') },
+    { name: 'b', status: 'proposed', tickets: tk('example/acme-api#41', '#42') },
+  ];
+  assert.deepEqual(sprintOverlaps('b', tk('example/acme-api#41', '#42'), others), [
+    { ref: 'example/acme-api#41', sprints: [{ name: 'a', status: 'active' }] },
+    { ref: '#42', sprints: [{ name: 'c', status: 'proposed' }] },
+  ]);
+  assert.deepEqual(sprintOverlaps('b', tk('EXAMPLE/acme-api#41'), others), [{ ref: 'EXAMPLE/acme-api#41', sprints: [{ name: 'a', status: 'active' }] }]);
+  assert.deepEqual(sprintOverlaps('b', tk('example/acme-web#41'), others), []);
+  assert.deepEqual(sprintOverlaps('b', tk('#41'), others), [{ ref: '#41', sprints: [{ name: 'a', status: 'active', may: true }] }]);
+  assert.deepEqual(sprintOverlaps('b', tk('#77'), others), []);
+});
+
+test('checkpointChanges: reach once, miss once, a late reach, no time, the deadline', () => {
+  const s = parseSprint(sprintText({ ...EXAMPLE, tickets: ['#41 x', '#42 y'], checkpoints: ['2026-12-01 14:00 #41', '#42'] }));
+  const at = parseTime('2026-12-01 14:00'), dl = parseTime('2026-12-01 18:00');
+  const done41 = [row('acme-api', 'a', ['example/acme-api#41'], 'done', 'lang-demo')];
+  const both = [...done41, row('acme-api', 'b', ['example/acme-api#42'], 'done', 'lang-demo')];
+  const step = (rows, saved, now) => checkpointChanges(sprintView('lang-demo', s, rows, saved, now), saved, now);
+  // reached before the time
+  let r = step(done41, null, at - 1);
+  assert.deepEqual(r.events.map((e) => [e.type, e.id]), [['sprint-checkpoint', '2026-12-01 14:00 #41']]);
+  assert.equal(r.events[0].sprint, 'lang-demo');
+  assert.equal(r.events[0].checkpoint, 'by 2026-12-01 14:00: #41');
+  assert.ok(r.state.reached['2026-12-01 14:00 #41']);
+  assert.deepEqual(step(done41, r.state, at - 1).events, []);
+  // missed after the time, once; the checkpoint with no time is never missed
+  r = step([], null, at + 1);
+  assert.deepEqual(r.events.map((e) => [e.type, e.id]), [['sprint-checkpoint-missed', '2026-12-01 14:00 #41']]);
+  const missed = r.state;
+  assert.deepEqual(step([], missed, at + 2).events, []);
+  // then reached: one more event
+  r = step(done41, missed, at + 3);
+  assert.deepEqual(r.events.map((e) => [e.type, e.id]), [['sprint-checkpoint', '2026-12-01 14:00 #41']]);
+  // the deadline: missed after it, then reached with all tickets
+  r = step(done41, r.state, dl + 1);
+  assert.deepEqual(r.events.map((e) => [e.type, e.id]), [['sprint-checkpoint-missed', 'deadline 2026-12-01 18:00']]);
+  r = step(both, r.state, dl + 2);
+  assert.deepEqual(r.events.map((e) => [e.type, e.id]), [['sprint-checkpoint', 'any #42'], ['sprint-checkpoint', 'deadline 2026-12-01 18:00']]);
+  // reached on time, then a later plan of #41 that is not done: no miss after the time
+  const early = step(done41, null, at - 1).state;
+  const later = [...done41, row('acme-api', 'a2', ['example/acme-api#41'], 'planned', 'lang-demo')];
+  assert.deepEqual(step(later, early, at + 1).events, []);
+  assert.equal(sprintView('lang-demo', s, later, early, at + 1).checkpoints[0].missed, false);
+});
+
+test('parseSprint: a heading with the name of an Object key does not throw', () => {
+  for (const h of ['constructor', 'toString', '__proto__']) {
+    const p = parseSprint(sprintText(EXAMPLE) + '\n## ' + h + '\n\nx\n');
+    assert.equal(p.status, 'proposed', h);
+  }
+});
+
+test('slotOrder: sprint plans first by priority and ticket order, the rest in input order', () => {
+  const p = (slug, sprint, keys) => ({ slug, sprint, keys });
+  const plans = [p('a', null, []), p('b', 's2', ['x/y#42']), p('c', 's1', ['x/y#42']), p('d', 's1', ['x/y#41']), p('e', 'old', ['x/y#41'])];
+  const before = plans.map((x) => x.slug);
+  const sprints = [
+    { name: 's2', priority: 2, tickets: [parseRef('#42')] },
+    { name: 's1', priority: 1, tickets: [parseRef('#41'), parseRef('#42')] },
+  ];
+  const keysOf = (x) => x.keys;
+  assert.deepEqual(slotOrder(plans, sprints, keysOf).map((x) => x.slug), ['d', 'c', 'b', 'a', 'e']);
+  assert.deepEqual(slotOrder(plans, [], keysOf).map((x) => x.slug), before);
+  // the priority wins over the name: zeta (priority 1) before alpha (priority 2)
+  const named = [p('x', 'alpha', ['x/y#1']), p('y', 'zeta', ['x/y#1'])];
+  const byPrio = [{ name: 'alpha', priority: 2, tickets: [parseRef('#1')] }, { name: 'zeta', priority: 1, tickets: [parseRef('#1')] }];
+  assert.deepEqual(slotOrder(named, byPrio, keysOf).map((x) => x.slug), ['y', 'x']);
+  assert.deepEqual(plans.map((x) => x.slug), before);
+});

@@ -40,13 +40,18 @@ import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
+import {
+  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
+  slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
+} from './sprints.mjs';
+import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
-  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, createdTickets,
+  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -469,6 +474,43 @@ const parseReport = (content) => {
   };
 };
 
+/**
+ * Gives the start of the last pipeline session of a run report as an ISO time, or null.
+ * The last "pipeline session started" line wins (a relaunch adds one); else the `**Launched**` line.
+ * auto-pipeline.sh writes local time (`date '+%Y-%m-%d %H:%M:%S'`), so the time is read as local time.
+ */
+const reportStartedAt = (content) => {
+  const at = [...content.matchAll(/^- (20\d\d-\d\d-\d\d \d\d:\d\d:\d\d) — pipeline session started/gm)].at(-1)?.[1]
+    || (content.match(/^- \*\*Launched\*\*:\s*(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)/m) || [])[1];
+  const t = at ? new Date(at.replace(' ', 'T')) : null;
+  return t && !isNaN(t) ? t.toISOString() : null;
+};
+// The phases of a pipeline run per mode, and the status that closes each one
+// (the status chain of skill-auto-pipeline: RUNNING → IMPLEMENTED → TESTED → VERIFIED → DOCUMENTED → …).
+const PHASES_OF_MODE = {
+  verify: ['Implement', 'Test', 'Verify'],
+  commit: ['Implement', 'Test', 'Verify', 'Document', 'Commit'],
+  pr: ['Implement', 'Test', 'Verify', 'Document', 'Ship'],
+};
+const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
+/**
+ * Gives the phase a pipeline run is in: { name, n, of } (n counts from 1), from its report.
+ * The status names the last phase that ended. A resumed run sets the status back to RUNNING,
+ * so a later "<Phase> starts" line of the timeline wins over it.
+ */
+const reportPhase = (content, status, mode) => {
+  const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
+  const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
+  if (said) i = Math.max(i, names.indexOf(said[1]));
+  i = Math.min(i, names.length - 1);
+  return { name: names[i], n: i + 1, of: names.length };
+};
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 const pipelineRunInfo = (proj, slug) => {
   const report = path.join(proj.autoRunsDir, slug + '.md');
@@ -480,8 +522,8 @@ const pipelineRunInfo = (proj, slug) => {
   // the launcher writes Outcome only after its own sessions; a chat that later fixes
   // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
-  return { ...r, status, lastEvent: timeline.at(-1) || '',
-    outcome: !stale && r.outcome || outcomeOf(status) };
+  return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
+    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status) };
 };
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
@@ -564,7 +606,7 @@ const genericRunInfo = (proj, slug) => {
   const told = !live && (rep.outcome === 'needs-you' || rep.outcome === 'failed');
   return {
     run: { status: told && rep.status || status, outcome: told ? rep.outcome : outcomeOf(status),
-      links: rep.links,
+      links: rep.links, startedAt: r.startedAt || null,
       lastEvent: (finishedAt ? 'finished ' + finishedAt : 'started ' + r.startedAt) || '' },
     live,
   };
@@ -646,7 +688,7 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
-        tickets: parseTickets(content), parent: planParent(content),
+        tickets: parseTickets(content), parent: planParent(content), sprint: parseSprintLine(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
@@ -678,16 +720,18 @@ const listPlans = async (proj) => {
       let title = slug;
       let tickets = [];
       let parent = null;
+      let sprint = null;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
         parent = planParent(content);
+        sprint = parseSprintLine(content);
         branches[slug] = planBranch(content);
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets, parent,
+        slug, file: slug + '.md', key, title, tickets, parent, sprint,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
@@ -1740,13 +1784,20 @@ const ledgerState = async (group) => {
   }
   return {
     group,
-    projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color })),
+    // bootstrap and upgradeRun: what dash ledger needs to propose dash upgrade (plan 3e D10)
+    projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color, bootstrap: p.bootstrap || '',
+      upgradeRun: p.bootstrapRun ? { state: p.bootstrapRun.state || null, pr: p.bootstrapRun.pr?.number ?? null,
+        prState: p.bootstrapRun.prState || null } : null })),
     ledger,
     chain: buildChain(projs, Date.now(), STALE_RUN_MS),
     triage,
     questions: { source: null, items: [], note: 'No question source is set up yet.' },
     contracts: await jumpCards(projs),
     conductor: await conductorState(group),
+    sprints: (() => {
+      // a sprint error must not stop the checklist from loading
+      try { return sprintsState(group, st); } catch (e) { console.log('sprints ' + group + ': ' + redact(String(e.message || e))); return []; }
+    })(),
   };
 };
 
@@ -1845,6 +1896,390 @@ const groupChatProj = (group) => {
   const d = path.join(LEDGER_DIR, group);
   return { name: 'group:' + group, group, isGroup: true, root: d, plansDir: d + '/no-plans', doneDir: d + '/no-plans',
     stateDir: d, logsDir: d + '/logs', hasPipeline: false, launchers: [] };
+};
+
+// ---------- sprints: an ordered list of tickets with a goal, a deadline and checkpoints, per group ----------
+// Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: sprints.mjs. The conductor proposes (POST /api/sprint),
+// the owner confirms, discards and ends in the checklist (POST /api/sprint/status, /discard), the conductor moves the
+// deadline (POST /api/sprint/deadline); the watcher checks the checkpoints (sprintTick).
+
+/** The largest sprint file that the server reads. */
+const SPRINT_MAX = 64 * 1024;
+/** The number of ended sprints that the checklist shows (the newest). */
+const ENDED_SHOWN = 5;
+/** Gives the folder of the sprint files of `group`. */
+const sprintsDir = (group) => path.join(LEDGER_DIR, group, 'sprints');
+/** Gives the path of the sprint file `name` of `group`. */
+const sprintFile = (group, name) => path.join(sprintsDir(group), name + '.md');
+/** Gives the path of the checkpoint state of `group`: `{ <sprint>: { reached: { <id>: at }, missed: { <id>: at } } }`. */
+const sprintStateFile = (group) => path.join(LEDGER_DIR, group, 'sprint-state.json');
+
+/**
+ * Gives one error per `@<project>` of the sprint `tickets` that is not in `members` (a Set of the group's project
+ * names): `@<project> is not a project of the group`, each project once.
+ */
+const sprintProjectErrors = (tickets, members) => {
+  const bad = new Set();
+  for (const t of tickets || []) for (const p of t.projects || []) if (!members.has(p)) bad.add(p);
+  return [...bad].map((p) => '@' + p + ' is not a project of the group');
+};
+
+/**
+ * Reads every sprint file of `group` (no count limit). First puts back each `<name>.md` that an interrupted
+ * writeIfUnchanged() left as `<name>.md.note-old`. Gives `[{ name, path, file, text, stamp, sprint }]` sorted by name:
+ * `stamp` is the stat taken before the read, `sprint` the parseSprint() result, plus one error per `@<project>` of a
+ * ticket that is no project of the group. A file over 64 KB, or one that cannot be read, gives the empty parseSprint('')
+ * shape with that one error.
+ */
+const loadSprints = (group) => {
+  if (!safeGroup(group)) return [];
+  const dir = sprintsDir(group);
+  let names = [];
+  try { names = readdirSync(dir); } catch { return []; }
+  for (const n of names) {
+    if (!n.endsWith('.md.note-old')) continue;
+    try { noteRecover(CONDUCTOR_IO, path.join(dir, n.slice(0, -'.note-old'.length))); } catch {}
+  }
+  try { names = readdirSync(dir); } catch { return []; }
+  const members = new Set(allProjects().filter((p) => p.group === group).map((p) => p.name));
+  const out = [];
+  for (const n of names.sort()) {
+    if (!n.endsWith('.md') || !safeSprintName(n.slice(0, -3))) continue;
+    const f = path.join(dir, n), name = n.slice(0, -3);
+    const stamp = CONDUCTOR_IO.stat(f);
+    const broken = (err) => ({ ...parseSprint(''), errors: [err] });
+    let text = '', sprint;
+    if (!stamp) continue;
+    if (stamp.size > SPRINT_MAX) sprint = broken('the sprint file is larger than 64 KB');
+    else {
+      try { text = readFileSync(f, 'utf8'); sprint = parseSprint(text); }
+      catch (e) { sprint = broken('cannot read the sprint file: ' + ((e && e.code) || 'unknown')); }
+      sprint.errors.push(...sprintProjectErrors(sprint.tickets, members));
+    }
+    out.push({ name, path: tilde(f), file: f, text, stamp, sprint });
+  }
+  return out;
+};
+/**
+ * Gives loadSprints(`group`), read once per watcher tick: `cache` is the tick's Map (watchTick()); with no `cache`
+ * it reads the files now.
+ */
+const sprintsOnce = (group, cache) => {
+  if (!cache) return loadSprints(group);
+  const k = 'sprints:' + group;
+  if (!cache.has(k)) cache.set(k, loadSprints(group));
+  return cache.get(k);
+};
+/** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
+const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+/** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
+const sprintNotesFile = (group) => path.join(LEDGER_DIR, group, 'sprint-notes.json');
+/** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
+const loadSprintNotes = (group) => {
+  const s = loadJson(sprintNotesFile(group), {});
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+};
+/**
+ * Sets the "Waits for" note of one ticket of a sprint (POST /api/sprint/note, dash sprint-note): the body is
+ * `{ group, name, ref, text }`; an empty `text` removes the note. The sprint must be proposed or active and list the
+ * ticket; the text is one line of at most SPRINT_NOTE_MAX characters. Gives `{ code, body }`.
+ * Example: `{ group: 'acme', name: 'lang-demo', ref: '#42', text: 'merge after #41' }` shows "merge after #41" in the row of #42.
+ */
+const sprintNote = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const key = sprintRefKey(b.ref);
+  if (!key) return no(400, 'bad ref');
+  const text = typeof b.text === 'string' ? b.text.trim() : null;
+  if (text == null || text.length > SPRINT_NOTE_MAX || /[\r\n]/.test(text)) return no(400, 'bad text: one line of at most ' + SPRINT_NOTE_MAX + ' characters');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed' && s.sprint.status !== 'active') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+  if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
+  const all = loadSprintNotes(group);
+  const mine = { ...(all[name] || {}) };
+  if (text) mine[key] = { text, at: new Date().toISOString() };
+  else delete mine[key];
+  const next = { ...all, [name]: mine };
+  if (!Object.keys(mine).length) delete next[name];
+  const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, f);
+  return { code: 200, body: { ok: true, cleared: !text } };
+};
+/** Gives the saved checkpoint state of `group` (an object; a missing or bad file gives {}). */
+const loadSprintState = (group) => {
+  const s = loadJson(sprintStateFile(group), {});
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+};
+
+/**
+ * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
+ * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
+ * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
+ * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
+ * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
+ * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
+ */
+const sprintsState = (group, st, { all = false } = {}) => {
+  const now = Date.now();
+  const rows = planRows(groupProjects(group, st), now, STALE_RUN_MS);
+  const saved = loadSprintState(group), notes = loadSprintNotes(group);
+  const files = loadSprints(group);
+  const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+    .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+  // a done plan of an ended sprint is history, not a warning: only the plans that can still run count
+  const open = (r) => !r.archived && r.step !== 'done';
+  const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
+  const list = files.map((s) => {
+    const v = sprintView(s.name, s.sprint, rows, saved[s.name], now);
+    const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
+    return {
+      ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
+      tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
+      others: s.sprint.status === 'active' ? [] : othersOf(s.name),
+      // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
+      endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
+    };
+  });
+  const have = new Set(files.map((s) => s.name));
+  for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
+    list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
+      goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
+  const rank = (s) => (s.status === 'active' ? 0 : s.status === 'proposed' ? 1 : s.status === 'ended' ? 3 : 2);
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 3 ? b.mtime - a.mtime : 0)
+    || (rank(a) === 0 ? (a.priority ?? 100) - (b.priority ?? 100) : 0) || byName(a, b));
+  const ended = list.filter((s) => s.status === 'ended');
+  const cut = all ? list : [...list.filter((s) => s.status !== 'ended'), ...ended.slice(0, ENDED_SHOWN)];
+  return cut.map(({ mtime, ...s }) => s);
+};
+
+/**
+ * Proposes the sprint of the body `b` of POST /api/sprint (D5, D6): builds the file with sprintText(), checks it with
+ * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). An active
+ * or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
+ */
+const sprintPropose = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const now = Date.now();
+  const dl = typeof b.deadline === 'string' ? parseTime(b.deadline) : null;
+  if (dl == null || dl <= now) return no(400, 'bad deadline');
+  if (Array.isArray(b.checkpoints)) for (const c of b.checkpoints) {
+    const m = typeof c === 'string' && c.trim().match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\b/);
+    if (m && !(parseTime(m[1]) > now)) return no(400, 'bad checkpoints');
+  }
+  const f = sprintFile(group, name);
+  mkdirSync(path.dirname(f), { recursive: true });
+  noteRecover(CONDUCTOR_IO, f);
+  const others = loadSprints(group).filter((s) => s.name !== name);
+  const stamp = CONDUCTOR_IO.stat(f);
+  let old = null;
+  if (stamp) {
+    old = parseSprint(CONDUCTOR_IO.read(f));
+    if (!old.status) return no(409, 'sprint ' + name + ' has no good Status line: the owner edits it with ✎ Edit');
+    if (old.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + old.status + ': the owner edits it with ✎ Edit');
+  }
+  let priority = b.priority;
+  if (priority == null) {
+    if (old && old.priority) priority = old.priority;
+    else {
+      const ps = others.filter((s) => s.sprint.status === 'active' || s.sprint.status === 'proposed').map((s) => s.sprint.priority || 0);
+      priority = ps.length ? Math.min(99, Math.max(...ps) + 1) : 1;
+    }
+  }
+  const text = sprintText({ ...b, name, priority });
+  if (typeof text !== 'string') return no(400, text.error);
+  const parsed = parseSprint(text);
+  // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(400, parsed.errors[0]);
+  if (stamp) {
+    if (!writeIfUnchanged(CONDUCTOR_IO, f, stamp, text)) return no(409, 'sprint changed, try again');
+  } else {
+    try { writeFileSync(f, text, { flag: 'wx' }); }
+    catch (e) { if (e && e.code === 'EEXIST') return no(409, 'sprint changed, try again'); throw e; }
+  }
+  const live = others.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+    .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+  return { code: 200, body: { ok: true, path: tilde(f), priority, replaced: !!stamp, overlaps: sprintOverlaps(name, parsed.tickets, live) } };
+};
+
+/**
+ * Sets the status of a sprint for the owner's Confirm (`active`) or End (`ended`) in the checklist (D7). Confirm needs a
+ * proposed sprint with no errors whose deadline and checkpoint times are in the future. Only the Status line changes
+ * (writeIfUnchanged()). The event `sprint-confirmed` or `sprint-ended` goes to the group only in the dashboard that
+ * holds the watcher lock (D8). Returns `{ code, body }`.
+ */
+const sprintStatus = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const to = b.status;
+  if (to !== 'active' && to !== 'ended') return no(400, 'bad status');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (to === 'active') {
+    if (cur !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed sprint can be confirmed');
+    if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
+    const now = Date.now();
+    if (!(s.sprint.deadline > now)) return no(409, 'the deadline has passed: edit it first');
+    const late = s.sprint.checkpoints.find((c) => c.at != null && c.at <= now);
+    if (late) return no(409, 'checkpoint ' + late.text + ' has passed: edit it first');
+  } else if (cur !== 'proposed' && cur !== 'active') {
+    return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint can end');
+  }
+  const text = setSprintStatus(s.text, to);
+  if (text == null || !writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  if (holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: to === 'active' ? 'sprint-confirmed' : 'sprint-ended', sprint: name }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, status: to } };
+};
+
+/**
+ * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
+ * `{ group, name, deadline }` with a future `YYYY-MM-DD HH:MM`. Only the Deadline line changes (writeIfUnchanged()); a
+ * deadline before a checkpoint time is refused with that error of the file. The new deadline is a new checkpoint, so a
+ * missed old deadline no longer counts. The event `sprint-deadline` goes to the group only in the dashboard that holds
+ * the watcher lock. Returns `{ code, body }`; a good answer is `{ ok, from, to }`.
+ * Example: `{ group: 'acme', name: 'demo', deadline: '2026-12-05 20:00' }` gives `{ ok: true, from: '2026-12-05 14:00', to: '2026-12-05 20:00' }`.
+ */
+const sprintDeadline = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const to = typeof b.deadline === 'string' ? b.deadline.trim() : '';
+  const at = parseTime(to);
+  if (at == null) return no(400, 'bad deadline: YYYY-MM-DD HH:MM');
+  if (!(at > Date.now())) return no(400, 'bad deadline: the time has passed');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+  const text = setSprintHeader(s.text, 'Deadline', to);
+  if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
+  const parsed = parseSprint(text);
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+  if (!writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  const from = s.sprint.deadlineText;
+  if (cur === 'active' && holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-deadline', sprint: name, from, to }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, from, to } };
+};
+
+/**
+ * Removes the file of a proposed sprint for the owner's Discard in the checklist (POST /api/sprint/discard), with its
+ * "Waits for" notes: the body is `{ group, name }`. An active or ended sprint is never removed (409: end it). A file that
+ * changed after the read gives 409. The event `sprint-discarded` goes to the group only in the dashboard that holds the
+ * watcher lock. Returns `{ code, body }`.
+ */
+const sprintDiscard = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
+  const now = CONDUCTOR_IO.stat(s.file);
+  if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
+  try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  const all = loadSprintNotes(group);
+  if (all[name]) {
+    const { [name]: _gone, ...next } = all;
+    const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+  }
+  if (holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true } };
+};
+
+/** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
+const sprintOpen = (b) => {
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return { code: 400, body: { error: 'bad group' } };
+  if (!safeSprintName(b.name)) return { code: 400, body: { error: 'bad name' } };
+  const f = sprintFile(group, b.name);
+  noteRecover(CONDUCTOR_IO, f);
+  if (fileState(f) !== 'file') return { code: 404, body: { error: 'sprint not found' } };
+  openFolderInVsCode(f);
+  return { code: 200, body: { ok: true, path: tilde(f) } };
+};
+
+/**
+ * The watcher's sprint step for `group` (D9): drops the saved state of sprints whose file is gone or ended (also with
+ * no active sprint), then, when `st` (the parsed /api/state body) is set, gives each checkpoint of each active sprint
+ * its first `sprint-checkpoint` (reached) and `sprint-checkpoint-missed` (time passed, not reached) event. The state is
+ * saved first, then the events go to the group, then one notification per event (the step 7 rule). `cache` is the
+ * tick's Map, so the sprint files are read once per tick.
+ */
+const sprintTick = async (group, st, cache) => {
+  const saved = loadSprintState(group);
+  const list = sprintsOnce(group, cache);
+  const byName = new Map(list.map((s) => [s.name, s]));
+  const next = { ...saved };
+  let changed = false;
+  for (const k of Object.keys(next)) {
+    const s = byName.get(k);
+    // a file that is only out of sight for a moment (a stat error, or a write of another dashboard between its
+    // rename and its link) keeps its state: a drop would give its reached checkpoints a second event
+    const gone = !s && safeSprintName(k) && fileState(sprintFile(group, k)) === 'none' && fileState(sprintFile(group, k) + '.note-old') === 'none';
+    if (gone || !safeSprintName(k) || (s && s.sprint.status === 'ended')) { delete next[k]; changed = true; }
+  }
+  const events = [];
+  const act = list.filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+  if (st && act.length) {
+    const now = Date.now();
+    const rows = planRows(groupProjects(group, st), now, STALE_RUN_MS);
+    for (const s of act) {
+      const r = checkpointChanges(sprintView(s.name, s.sprint, rows, next[s.name], now), next[s.name] || { reached: {}, missed: {} }, now);
+      if (r.events.length) { next[s.name] = r.state; events.push(...r.events); }
+    }
+  }
+  if (!changed && !events.length) return;
+  fence();
+  const f = sprintStateFile(group), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, f);
+  if (!events.length) return;
+  addEvents(groupChatProj(group), events);
+  // the notification rings for the group while one of its projects is not muted (a group's 🔔 mutes all of them),
+  // as the triage notification does; the event log and the conductor get the events either way
+  const voice = canNotify() ? allProjects().find((p) => p.group === group && !mutedNow(p.name)) : null;
+  for (const e of events)
+    notifyMac(voice, { title: group + ' · sprint ' + e.sprint, subtitle: e.checkpoint,
+      message: e.type === 'sprint-checkpoint' ? 'Checkpoint reached.' : 'Checkpoint missed: the conductor applies the cut rule.' },
+    '?checklist=' + encodeURIComponent(group) + '&sprint=' + encodeURIComponent(e.sprint) + '&cp=' + encodeURIComponent(e.id));
 };
 
 /**
@@ -1958,6 +2393,32 @@ const jumpCards = async (stateProjects) => {
   return cards.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 };
 
+/** Gives the file of the jump plan records of `proj`: slug → the sha256 of the text that jumpConfirm() wrote (plan 3e D6). */
+const jumpTrustFile = (proj) => path.join(proj.stateDir, 'jump-plans.json');
+/** Gives the jump plan records of `proj` (`{ <slug>: <sha256 hex> }`); a missing or bad file gives {}. */
+const loadJumpTrust = (proj) => {
+  const r = loadJson(jumpTrustFile(proj), null);
+  return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
+};
+/** Saves the sha256 `hash` of the jump plan `slug` of `proj`: a temporary file of this process, then a rename (as saveGo()). */
+const saveJumpTrust = (proj, slug, hash) => {
+  const f = jumpTrustFile(proj), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify({ ...loadJumpTrust(proj), [slug]: hash }, null, 2) + '\n');
+  renameSync(tmp, f);
+};
+/**
+ * Tells if the plan text `text` of the plan `slug` of `proj` is a jump plan that the server wrote, unchanged (plan 3e
+ * D6): its `Contracts jump` line names a watched submodule of `proj`, and the sha256 of `text` equals the record that
+ * jumpConfirm() saved. Such a plan needs no validation log for dash push and dash launch.
+ */
+const jumpPlanTrusted = (proj, slug, text) => {
+  const p = parseJumpLine(text);
+  if (!p || !proj.watchSubmodules.includes(p)) return false;
+  const want = loadJumpTrust(proj)[slug];
+  return typeof want === 'string' && want === createHash('sha256').update(text).digest('hex');
+};
+
 /**
  * Handles POST /api/contracts/jump for `proj` with `b = { path, prs }`. Sync from the card check to the write,
  * so two Confirms cannot both write. Returns null for a path that is not watched, 'bad prs' for a bad `prs`,
@@ -1995,6 +2456,11 @@ const jumpConfirm = (proj, b) => {
   } catch (e) {
     if (e && e.code === 'EEXIST') return { ok: false, output: 'A plan with this name exists. Try again in one second.' };
     return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };
+  }
+  // the trust record of the server's own text (plan 3e D6), only after the write: a refused write (a plan with this
+  // name exists) must not replace the record of that plan. A failed save only costs the exception
+  try { saveJumpTrust(proj, slug, createHash('sha256').update(text).digest('hex')); } catch (e) {
+    console.log('contracts jump ' + proj.name + ': cannot save the jump plan record (' + redact(String((e && e.code) || (e && e.message) || e)) + ')');
   }
   const output = [
     'Wrote ' + path.relative(proj.root, file) + '. ' + (prs.length && card.upstream
@@ -2317,7 +2783,8 @@ const refreshPrList = (proj) => {
     if (r.ok) for (const p of r.prs) {   // newest first: keep the first PR per branch
       if (allByBranch[p.headRefName]) continue;
       const pr = allByBranch[p.headRefName] = { number: p.number, state: p.state, isDraft: p.isDraft, title: p.title,
-        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null };
+        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null,
+        createdAt: p.createdAt || null };
       if (p.headRefName.startsWith('auto/')) byBranch[p.headRefName] = pr;
     }
     // flow: every listed PR, for the PR flow of Insights (the times only, no titles or branches)
@@ -2385,6 +2852,92 @@ const triageReader = (proj, projects) => {
   if (!repo) return false;
   const first = projects.find((p) => p.group && (repoOf(p.issuesUrl) || '').toLowerCase() === repo.toLowerCase());
   return !!first && first.name === proj.name;
+};
+
+// ---------- board: a column of a group's GitHub Projects board (gh CLI) ----------
+// The conductor reads one column with dash board to propose a sprint from it. The board is read only when someone asks
+// (never on a timer); the checklist never reads it. Pure helpers: board.mjs. Guide: docs/plans-dashboard.md, "Sprints".
+
+/**
+ * The cache of the board reads: `<group>|<board>|<column lower case>` (or `<group>|<board>|` for the columns) ->
+ * `{ at, value, loading }`. It holds only the parsed gh result (the columns, or the gh items), for PR_TTL.
+ */
+const boardCache = {};
+/** The column of a board read: 1 to 60 characters, no `"`, no `\` and no line end (it goes into the gh query). */
+const BOARD_COLUMN_RE = /^[^"\\\r\n]{1,60}$/;
+/**
+ * Gives the error text of a failed board read: the update hint when gh does not know `--query` (an old gh), the scope
+ * hint when gh names the project scope, else ghProblem().
+ */
+const boardProblem = (out) => (/unknown flag: --query/i.test(out) ? 'gh is too old for board columns: update gh (it needs project item-list --query)'
+  : /read:project/i.test(out) || (/\bproject\b/i.test(out) && /scope/i.test(out))
+    ? 'gh needs the project scope: run gh auth refresh -s read:project' : ghProblem(out));
+/**
+ * Reads the board with `gh <args>` in the folder of `proj`, once at a time per cache `key` (two calls during a read
+ * share its promise), and gives `{ ok: true, value }` or `{ ok: false, error }`. `parse` turns the gh JSON into the
+ * value to keep, or `{ error }`. A good value is kept for PR_TTL; a failed read is not kept.
+ */
+const boardRead = (key, proj, args, parse) => {
+  const now = Date.now();
+  for (const k of Object.keys(boardCache)) if (!boardCache[k].loading && now - boardCache[k].at > PR_TTL) delete boardCache[k];
+  const c = boardCache[key];
+  if (c && c.loading) return c.loading;
+  if (c) return Promise.resolve({ ok: true, value: c.value });
+  const e = boardCache[key] = { at: 0, value: null, loading: null };
+  const drop = (error) => { if (boardCache[key] === e) delete boardCache[key]; return { ok: false, error }; };
+  return e.loading = gh(proj, args).catch((x) => ({ ok: false, output: String(x.message) })).then((r) => {
+    e.loading = null;
+    if (!r.ok) return drop(boardProblem(r.output));
+    let v = null;
+    try { v = parse(JSON.parse(r.out)); } catch {}
+    if (!v || v.error) return drop((v && v.error) || 'gh gave no board data');
+    e.at = Date.now();
+    e.value = v;
+    return { ok: true, value: v };
+  });
+};
+/**
+ * Reads the GitHub Projects board of `group` (GET /api/board, plan 3c-2). With no `column` (null): `{ board, columns }`.
+ * With a column: `{ board, column, items, skipped, full }` (boardItems()), where `project` and `alsoIn` come from the
+ * registry and the sprint files of now, also when the gh items come from the cache. The column is checked as sent
+ * (a line end anywhere gives 400 `bad column`), then used without its outer spaces. Returns `{ code, body }`.
+ */
+const readBoard = async (group, column) => {
+  const no = (code, error) => ({ code, body: { error } });
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  if (column != null && (!BOARD_COLUMN_RE.test(column) || !column.trim())) return no(400, 'bad column');
+  if (column != null) column = column.trim();
+  const board = loadConductor(group).board;
+  if (!board) return no(409, 'no board for ' + group + ': set it in the conductor bar or with dash board ' + group + ' --set <owner>/<number>');
+  // the registry members of the group, as conductorState() reads them; gh runs in the folder of the first GitHub repo
+  const members = allProjects().filter((p) => p.group === group && repoOf(p.issuesUrl));
+  if (!members.length) return no(409, 'no GitHub repo in ' + group);
+  const proj = members[0];
+  const cols = await boardRead(group + '|' + board + '|', proj, boardArgs(board), boardColumns);
+  if (!cols.ok) return no(502, cols.error);
+  if (column == null) return { code: 200, body: { board, columns: cols.value.map((name) => ({ name })) } };
+  // the board's own spelling of the column: it matches the checked column without case and without outer spaces (the
+  // route trims the asked column), so it has no `"` either
+  const name = cols.value.find((c) => c.trim().toLowerCase() === column.toLowerCase());
+  if (!name) return no(400, 'no column ' + column + ': the columns are ' + cols.value.join(', '));
+  // the cache keeps only the fields that boardItems() reads, not the issue bodies
+  const slim = (it) => (it && typeof it === 'object' ? {
+    title: it.title, priority: it.priority, size: it.size,
+    content: it.content && typeof it.content === 'object'
+      ? { type: it.content.type, repository: it.content.repository, number: it.content.number, title: it.content.title } : null,
+  } : null);
+  const read = await boardRead(group + '|' + board + '|' + name.toLowerCase(), proj, boardArgs(board, name),
+    (v) => (v && Array.isArray(v.items) ? { items: v.items.slice(0, BOARD_ITEMS_MAX + 1).map(slim) } : { error: 'gh gave no item list' }));
+  if (!read.ok) return no(502, read.error);
+  const projects = members.map((p) => ({ name: p.name, repo: repoOf(p.issuesUrl).toLowerCase() }));
+  const others = loadSprints(group).map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+  // the proposed and active sprints that hold the ticket; `maybe` when a sprint names only the bare #<n> (3c D18)
+  const overlapsOf = (ref) => {
+    const t = parseRef(ref);
+    if (!t) return [];
+    return ((sprintOverlaps('', [t], others)[0] || {}).sprints || []).map((s) => ({ name: s.name, status: s.status, maybe: !!s.may }));
+  };
+  return { code: 200, body: { board, column: name, ...boardItems(read.value, projects, overlapsOf) } };
 };
 
 // ---------- worktrees outside the plan pipeline ----------
@@ -2522,6 +3075,17 @@ const gitIn = (root, args) =>
       resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
 const pullRoot = async (proj, base) => {
   const where = tilde(proj.root);
+  // a dash push holds the root (plan 3e D8): no git call; the next push fast-forwards local <base> itself
+  const held = busyOf(proj.root);
+  if (held.push) return 'Not pulled: a plan push runs in ' + where + '. Pull by hand.';
+  busySet(proj.root, { ...held, pulls: held.pulls + 1 });
+  try { return await pullRootNow(proj, base, where); } finally {
+    const now = busyOf(proj.root);
+    busySet(proj.root, { ...now, pulls: Math.max(0, now.pulls - 1) });
+  }
+};
+// the git part of pullRoot(), while the root counts this pull
+const pullRootNow = async (proj, base, where) => {
   const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (!br.ok) return 'Not pulled: ' + where + ' is not a git repository.';
   if (!base || br.out !== base)
@@ -2856,12 +3420,14 @@ const addEvents = (proj, list) => {
   const lines = list.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join('');
   // the conductor's queue first, so a crash between the two writes repeats an event and never loses one (D5)
   // a queue that cannot be written loses the events for the conductor only: the event log and the later watcher steps go on
-  if (proj.group && loadConductor(proj.group).on) {
+  // a run that stays running (only its status text moved) is not news for the conductor (plan 3e D19)
+  const news = list.filter((e) => !conductorSkips(e));
+  if (proj.group && news.length && loadConductor(proj.group).on) {
     const qf = conductorQueueFile(proj.group);
     try {
       mkdirSync(path.dirname(qf), { recursive: true });
-      appendFileSync(qf, lines);
-    } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + list.length + ' events (' + redact(String(e.message || e)) + ')'); }
+      appendFileSync(qf, news.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join(''));
+    } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + news.length + ' events (' + redact(String(e.message || e)) + ')'); }
   }
   appendFileSync(f, lines);
   let t = '';
@@ -3643,7 +4209,13 @@ const watchProject = async (proj, projects, cache) => {
     // no Waits for line any more: the plan waits no more (no event)
     if (!conds) {
       waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug];
-      if (go[p.slug] && !next.launched[p.slug] && !p.run) waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      if (go[p.slug] && !next.launched[p.slug] && !p.run) {
+        // a go plan that waits for the owner's push: one fetch of origin/<base> per tick, so a push from any clone counts
+        const base = pipelineBase(proj);
+        if (go[p.slug].push && (await goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
+          await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
+        waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
+      }
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
       else if (go[p.slug]) { fence(); dropGo(proj, p.slug); }
       continue;
@@ -3703,13 +4275,18 @@ const watchProject = async (proj, projects, cache) => {
         // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
         const rec = loadGo(proj)[p.slug];
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
+        // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
+        if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
       if (!existsSync(path.join(proj.plansDir, p.file))) return true;
       return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
         || existsSync(itemFile(proj.name, p.slug));   // in the launch line: the line owns it (D10)
     };
-    for (const p of plans) {
+    // the run slots go to the plans of the active sprints of the group first (D11), then to the rest in today's order
+    const sprintsNow = proj.group ? activeSprints(proj.group, cache).map((s) => ({ name: s.name, priority: s.sprint.priority, tickets: s.sprint.tickets })) : [];
+    const keysOf = (p) => (p.tickets || []).map((t) => ticketKey(t, proj.issuesUrl, proj.name).key);
+    for (const p of slotOrder(plans, sprintsNow, keysOf)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
@@ -3830,8 +4407,17 @@ const watchTick = async () => {
         for (const f of ledgerLogged) if (!stillFailing.has(f)) ledgerLogged.delete(f);
       }
     } catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: insights: ${redact(e.message || e)}`); }
+    // the sprints: the plan state once per tick, only when a group has an active sprint (D17). fullState(), not
+    // buildStateBody(): the shared /api/state build also queues plan summaries, which a page request does, not the watcher
+    const groups = new Set(projects.map((p) => p.group).filter(Boolean));
+    let st = null;
+    if ([...groups].some((g) => activeSprints(g, cache).length)) {
+      try { st = await fullState(); } catch (e) { console.log(`watcher: sprints: ${redact(e.message || e)}`); }
+    }
     // the conductors: the queued events of each group go out when its chat is idle (docs/plans-dashboard.md, "The conductor")
-    for (const g of new Set(projects.map((p) => p.group).filter(Boolean))) {
+    for (const g of groups) {
+      try { await sprintTick(g, st, cache); }
+      catch (e) { if (e === LOST_LOCK) throw e; console.log(`sprints ${g}: ${redact(e.message || e)}`); }
       try { await conductorDeliver(g); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`conductor ${g}: ${redact(e.message || e)}`); }
     }
@@ -5551,13 +6137,19 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     let a = loadChat(proj, slug);
     // a new conductor session gets the intro first, also before an owner message (D9); a second message
     // sent before claude reports the session id (a.current) must not get it again
+    const intro = conductorIntro(proj.group);
     if ((!a.current && !ch.introSent) || a.introOwed) {
       ch.introSent = true;
       // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
       // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
       const owed = q.startsWith('/');
-      if (!owed) q = conductorIntro(proj.group) + '\n\n' + q;
-      if (owed !== !!a.introOwed) { a = { ...a, introOwed: owed }; saveChat(proj, slug, a); }
+      if (!owed) q = intro + '\n\n' + q;
+      const h = owed ? a.introHash : introHash(intro);
+      if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; saveChat(proj, slug, a); }
+    } else if (a.current && !q.startsWith('/') && a.introHash !== introHash(intro)) {
+      // a session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      a = { ...a, introHash: introHash(intro) }; saveChat(proj, slug, a);
     }
     // an owner message ends a pause (D11)
     if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
@@ -5565,10 +6157,18 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     // is no answer, so the message stays open
     if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { CONDUCTOR_IO.remove(askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
   }
-  if (proj.isLead && !ch.introSent && !loadChat(proj, slug).current) {
-    // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
-    ch.introSent = true;
-    q = leadIntro(proj) + '\n\n' + q;
+  if (proj.isLead) {
+    const la = loadChat(proj, slug), intro = leadIntro(proj);
+    if (!ch.introSent && !la.current) {
+      // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
+      ch.introSent = true;
+      q = intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+    } else if (la.current && !q.startsWith('/') && la.introHash !== introHash(intro)) {
+      // a lead session that started before the dashboard changed its rules gets the new rules once
+      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+    }
   }
   const content = [];
   // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
@@ -5677,6 +6277,8 @@ const chatRestart = (proj, slug, fork) => {
   const a = loadChat(proj, slug);
   if (fork) a.fork = true;
   else { a.current = null; a.fork = false; }
+  // the next session gets the intro again (plan 3e D17): a fork with the refresh, a new chat with the intro
+  delete a.introHash;
   // a conductor's New chat or Fork starts a new measure of the context
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
@@ -5776,6 +6378,8 @@ const chatSwitch = (proj, slug, id) => {
   if (tab.kind === 'run') a.current = { id, base: id, copy: false, at: Date.now() };
   else a.current = { id, base: (a.bases || {})[id] || run?.id || id, copy: true, at: Date.now() };
   a.fork = false;
+  // the other session may know another intro: its next message gets the refresh (plan 3e D17)
+  delete a.introHash;
   // a conductor that switches to another session starts a new measure of the context, as New chat does
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
@@ -5909,6 +6513,10 @@ const ownsConductors = () => ownsWatcher();
  * conversation line from claude for 3 seconds (D12).
  */
 const chatIdleNow = (ch) => !ch.busy && !ch.closing && !ch.waits.size && !ch.bg.size && Date.now() - (ch.lastLineAt || 0) >= 3000;
+/** Gives a short hash of an intro text: the chat state keeps it, so a changed intro reaches a running session once. */
+const introHash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
+/** The line before the intro that a running conductor or lead session gets when the dashboard changed its rules. */
+const INTRO_CHANGED = 'The dashboard changed your rules. These rules replace the rules you got before; follow them from now on:';
 /** Gives the intro of a new conductor session of `group` (D9). */
 const conductorIntro = (group) => introText({
   group, projects: allProjects().filter((p) => p.group === group).map((p) => p.name),
@@ -5989,7 +6597,9 @@ const conductorDeliverOnce = async (group) => {
   let text = SAVE_NOTES_TEXT;
   if (kind === 'batch') {
     const events = readLines(CONDUCTOR_IO, qf);
-    const r = batchText(events, { room: MESSAGE_MAX - (a.current && !a.introOwed ? 0 : conductorIntro(group).length + 2) });
+    const intro = conductorIntro(group);
+    const room = a.current && !a.introOwed && a.introHash === introHash(intro) ? 0 : INTRO_CHANGED.length + intro.length + 3;
+    const r = batchText(events, { room: MESSAGE_MAX - room });
     if (!r.sent) return;
     fence();
     moveLines(CONDUCTOR_IO, qf, sf, r.sent);
@@ -6252,12 +6862,20 @@ const commonDirOf = (root) => {
  * Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`.
  * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
  */
-const goSame = async (proj, file, blob, { cached = false } = {}) => {
+const goSame = async (proj, file, blob, opts) => {
   if (!blob) return false;
+  const { origin, local } = await goBlobs(proj, file, opts);
+  return origin === blob && local === blob;
+};
+/**
+ * Gives the blob ids `{ origin, local }` of the plan file `file` of `proj` on origin/<base> and in the checkout.
+ * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
+ */
+const goBlobs = async (proj, file, { cached = false } = {}) => {
   const rel = path.relative(proj.root, file);
   if (!cached) {
     const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
-    return origin === blob && local === blob;
+    return { origin, local };
   }
   const base = pipelineBase(proj), common = commonDirOf(proj.root);
   const refFiles = common ? [path.join(common, 'refs', 'remotes', 'origin', base), path.join(common, 'packed-refs')] : [];
@@ -6265,7 +6883,42 @@ const goSame = async (proj, file, blob, { cached = false } = {}) => {
     goMemo('origin\0' + proj.root + '\0' + base + '\0' + rel, refFiles, () => goBlob(proj, rel)),
     goMemo('local\0' + proj.root + '\0' + rel, [file, path.join(proj.root, '.gitattributes')], () => localBlob(proj, rel)),
   ]);
-  return origin === blob && local === blob;
+  return { origin, local };
+};
+/**
+ * Gives why the content check holds the go record `rec` of the plan file `file`, or null when local and origin/<base>
+ * both have its blob. A record of a plan that was not on origin at the launch (`rec.push`), whose local file is still
+ * the launched one, waits for the owner's push; any other difference is a change after the launch.
+ */
+const goContentHold = async (proj, file, rec, opts) => {
+  const { origin, local } = await goBlobs(proj, file, opts);
+  if (rec.blob && origin === rec.blob && local === rec.blob) return null;
+  return rec.push && local === rec.blob ? 'waits for the push to origin/' + pipelineBase(proj) : 'changed after dash launch';
+};
+/**
+ * Gives why the sprint rules of the conductor (D12) hold the plan text `text` of a project of `group`, or null when they
+ * do not: a plan whose `Sprint:` line names a sprint that is not active (`the plan's sprint <name> is <why>`), or a plan
+ * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits", unless
+ * the plan of `project` works on a ticket of an active sprint (plansSprintTicket()).
+ * `dash launch` refuses with it, and the watcher holds a go plan with it, so a sprint confirmed after the launch counts too.
+ */
+const sprintHold = (group, text, project) => {
+  const sp = parseSprintLine(text);
+  const sprintsNow = loadSprints(group);
+  if (sp) {
+    const s = sprintsNow.find((x) => x.name === sp);
+    const why = !s ? 'missing' : s.sprint.status !== 'active' ? (s.sprint.status || 'missing a Status line')
+      : s.sprint.errors.length ? 'active with errors' : null;
+    return why ? "the plan's sprint " + sp + ' is ' + why : null;
+  }
+  const now = Date.now();
+  const block = sprintsNow.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+    && x.sprint.everythingElse === 'waits' && x.sprint.deadline > now)
+    .sort((a, c) => a.sprint.priority - c.sprint.priority || (a.name < c.name ? -1 : 1))[0];
+  // a plan for a ticket of an active sprint is sprint work, also with no Sprint line (sprintView() counts it too)
+  if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+    && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
+  return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
 };
 /**
  * Gives the go records of `proj` that the watcher has not started, for the checklist: `{ project, slug, at,
@@ -6284,10 +6937,28 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : !(await goSame(proj, file, r.blob, { cached: true })) ? 'changed after dash launch' : null;
+          : sprintHold(proj.group, text, proj.name) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;
+};
+
+/** Tells if the plan `slug` of `proj` has a validation round log (`<slug>-validation-round-<n>.md` in `validDir`). */
+const hasRoundLog = (proj, slug) => {
+  let logs = [];
+  try { logs = readdirSync(proj.validDir); } catch {}
+  return logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length)));
+};
+
+/**
+ * Pushes the one plan `slug` of `proj` for dash launch, as dash push does (conductorPush). Gives `{ ok: true }` when
+ * origin has the plan after it, else `{ ok: false, output }` with the refusal (an error of a 4xx answer, or the
+ * `output` of a refused push).
+ */
+const pushPlan = async (proj, slug) => {
+  const r = await conductorPush({ project: proj.name, slugs: [slug] });
+  if (r.code !== 200) return { ok: false, output: r.body.error };
+  return r.body.ok ? { ok: true } : { ok: false, output: r.body.output };
 };
 
 /**
@@ -6307,27 +6978,237 @@ const conductorLaunch = async (b) => {
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
+  const sprintWhy = sprintHold(proj.group, text, proj.name);
+  if (sprintWhy) return no(409, sprintWhy);
   const st = loadMeta(proj)[slug]?.status;
   if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
   const launched = loadWatch(proj).launched || {};
   if (launched[slug]) return no(409, 'the watcher started this plan before (' + (launched[slug].state || 'unknown') + '): start it again by hand in the dashboard');
   if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
-  let logs = [];
-  try { logs = readdirSync(proj.validDir); } catch {}
-  if (!logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length))))
-    return no(409, 'validate the plan first');
+  // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
+  if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
   const base = pipelineBase(proj);
   await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
   const rel = path.relative(proj.root, file);
-  const blob = await goBlob(proj, rel);
-  if (!blob) return no(409, 'push the plan to ' + base + ' first');
-  if ((await localBlob(proj, rel)) !== blob) return no(409, 'the local plan differs from origin/' + base + ': push it first');
+  const local = await localBlob(proj, rel);
+  if (!local) return no(404, 'plan not found');
+  let pushWhy = null;
+  if ((await goBlob(proj, rel)) !== local) {
+    // the plan is not on origin or differs from it: push it, as dash push does
+    const p = await pushPlan(proj, slug);
+    if (!p.ok) pushWhy = p.output;
+  }
+  // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
+  const waitsPush = (await goBlob(proj, rel)) !== local;
   const decisions = ownerDecisions(text);
   // the go files that the watcher will ignore: their plan started or is gone
   for (const s of Object.keys(loadGo(proj)))
     if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob, decisions });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions } };
+  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
+  return { code: 200, body: { ok: true, queued: true, slug, decisions,
+    ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
+};
+
+// ---------- dash push: the conductor pushes validated plan files (plan 3e: .plans/20261203-205827-conductor-go.md, D4–D8) ----------
+
+/** Gives the plan names (file names with no `.md`) of the folder `dir`; a missing folder gives []. */
+const planNamesIn = (dir) => { try { return readdirSync(dir).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3)); } catch { return []; } };
+/**
+ * Gives the files of the plan `slug` of `proj` that dash push commits, relative to the root (D5): the plan file, and
+ * each file in `validDir` whose name starts with `<slug>-`. A file of a longer plan name (`<slug>-<more>-…`, a plan in
+ * `plansDir` or `doneDir`) belongs to that plan, and a file that git ignores (the `-pre-round-<n>.md` snapshots) is left out.
+ */
+const planPushFiles = async (proj, slug) => {
+  const longer = [...new Set([...planNamesIn(proj.plansDir), ...planNamesIn(proj.doneDir)])].filter((o) => o !== slug && o.startsWith(slug + '-'));
+  let names = [];
+  try { names = readdirSync(proj.validDir).sort(); } catch {}
+  const out = [path.relative(proj.root, path.join(proj.plansDir, slug + '.md'))];
+  for (const n of names) {
+    if (!n.startsWith(slug + '-') || longer.some((o) => n.startsWith(o + '-'))) continue;
+    const full = path.join(proj.validDir, n);
+    try { if (!statSync(full).isFile()) continue; } catch { continue; }
+    const rel = path.relative(proj.root, full);
+    // exit 0: git ignores the file
+    if ((await gitIn(proj.root, ['check-ignore', '-q', '--', rel])).ok) continue;
+    out.push(rel);
+  }
+  return out;
+};
+
+/**
+ * The git work of each main checkout (D8): root → `{ push, pulls }`. A push holds the root alone; pulls of the same
+ * root can run together. Each check and change runs with no `await` between them; an entry with no push and 0 pulls
+ * is deleted.
+ */
+const rootGitBusy = new Map();
+const busyOf = (root) => rootGitBusy.get(root) || { push: false, pulls: 0 };
+const busySet = (root, v) => { if (!v.push && !v.pulls) rootGitBusy.delete(root); else rootGitBusy.set(root, v); };
+
+/** Gives the fixed cause of a failed `git push` from its stderr `err` (D7); git's own text never goes further. */
+const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/.test(err) ? 'the remote refused it'
+  : /non-fast-forward|fetch first/.test(err) ? 'origin/' + base + ' moved'
+    : /Authentication failed|Permission denied/.test(err) ? 'authentication failed'
+      : /Could not resolve host|unable to access/.test(err) ? 'no connection' : 'git push failed';
+
+/**
+ * Commits the plan files of `b.slugs` of the project `b.project` in its main checkout and pushes the commit to
+ * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
+ * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
+ * A plan whose files are all on origin/<base> already is skipped. Refuses with the 400/404/409 answers of D4, and
+ * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
+ * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
+ * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
+ */
+const conductorPush = async (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const refuse = (output) => ({ code: 200, body: { ok: false, output } });
+  if (!ownsConductors()) return refuse(NOT_OWNER);
+  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
+  if (!proj || !proj.group) return no(400, 'bad project');
+  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
+  const raw = b.slugs;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10
+    || !raw.every((s) => typeof s === 'string' && safeName(s) && !s.startsWith('.'))) return no(400, 'bad slugs');
+  const slugs = [...new Set(raw)];
+  const base = pipelineBase(proj);
+  if (path.resolve(proj.plansDir) !== path.join(proj.root, '.plans'))
+    return no(409, 'A plan must go into ' + tilde(path.join(proj.root, '.plans')) + '/: the launcher reads only that folder on origin/' + base + '.');
+  const root = proj.root;
+  // the lock (D8): checked and taken with no await between
+  const held = busyOf(root);
+  if (held.push) return refuse('a push of ' + proj.name + ' is running: try again');
+  if (held.pulls > 0) return refuse('a pull runs in ' + proj.name + ': try again');
+  busySet(root, { ...held, push: true });
+  const log = (step, cause) => console.log('conductor push ' + proj.name + ': ' + step + ' failed (' + cause + ')');
+  try {
+    const br = await gitIn(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (!br.ok || br.out !== base) return no(409, tilde(root) + ' is on ' + (br.ok ? br.out : 'no branch') + ', not ' + base + ': push the plans by hand');
+    // an explicit refspec: the fetch must update origin/<base>, else a stale ref lets a commit through that cannot be pushed
+    const fetchRef = ['fetch', '-q', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base];
+    if (!(await gitIn(root, fetchRef)).ok) { log('fetch', 'git fetch failed'); return no(409, 'cannot fetch origin/' + base + ': push the plans by hand'); }
+    const originRef = 'refs/remotes/origin/' + base;
+    const [head, origin] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
+    if (head.ok && origin.ok && head.out !== origin.out && (await gitIn(root, ['merge-base', '--is-ancestor', 'HEAD', originRef])).ok) {
+      // local <base> is behind: move it to the fetched ref by name, never to the branch's configured upstream
+      if (!(await gitIn(root, ['merge', '--ff-only', '-q', originRef])).ok) {
+        log('merge', 'git merge --ff-only failed');
+        return no(409, 'cannot fast-forward local ' + base + ' to origin/' + base + ': push the plans by hand');
+      }
+    }
+    const [head2, origin2] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
+    if (!head2.ok || !origin2.ok || head2.out !== origin2.out) return no(409, 'local ' + base + ' differs from origin/' + base + ': push the plans by hand');
+    const verified = head2.out;
+    // the plan guards read the stored content (D5): hash-object -w stores each file as git commits it
+    const plans = [], ids = new Map();
+    for (const slug of slugs) {
+      const file = path.join(proj.plansDir, slug + '.md');
+      if (!existsSync(file)) return no(404, 'plan not found: ' + slug);
+      const files = await planPushFiles(proj, slug);
+      for (const rel of files) {
+        if (ids.has(rel)) continue;
+        const h = await gitIn(root, ['hash-object', '-w', '--', rel]);
+        if (!h.ok || !h.out) return no(404, 'plan not found: ' + slug);
+        ids.set(rel, h.out);
+      }
+      const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
+      if (!t.ok) return no(404, 'plan not found: ' + slug);
+      if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
+      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out)) return no(409, 'validate the plan first: ' + slug);
+      plans.push({ slug, files });
+    }
+    // each file once: a file of two named plans goes with the first
+    const seen = new Set(), pushed = [], skipped = [], paths = [];
+    for (const p of plans) {
+      const own = p.files.filter((f) => !seen.has(f));
+      own.forEach((f) => seen.add(f));
+      const same = !own.length || ((await gitIn(root, ['diff', '--quiet', originRef, '--', ...own])).ok
+        && (await gitIn(root, ['ls-files', '--others', '--exclude-standard', '--', ...own])).out === '');
+      if (same) { skipped.push(p.slug); continue; }
+      pushed.push(p.slug);
+      paths.push(...own);
+    }
+    if (!pushed.length) return { code: 200, body: { ok: true, commit: null, pushed, skipped, files: 0, base } };
+    const staged = await gitIn(root, ['diff', '--cached', '--name-only', '--', ...paths]);
+    if (!staged.ok) { log('add', 'git diff --cached failed'); return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.'); }
+    if (staged.out) return no(409, staged.out.split('\n')[0] + ' is staged by hand: push the plans by hand');
+    const msg = pushed.length === 1 ? ['-m', 'docs(plans): add ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): add ' + pushed.length + ' plans', '-m', pushed.join('\n')];
+    const add = await gitIn(root, ['add', '--', ...paths]);
+    const commit = add.ok ? await gitIn(root, ['commit', '--only', ...msg, '--', ...paths]) : null;
+    if (!add.ok || !commit.ok) {
+      log(add.ok ? 'commit' : 'add', add.ok ? 'git commit failed' : 'git add failed');
+      // the index goes back as it was: these paths were not staged before (the staged check), the work tree stays
+      await gitIn(root, ['reset', '-q', '--', ...paths]);
+      return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.');
+    }
+    const sha = (await gitIn(root, ['rev-parse', 'HEAD'])).out;
+    const parent = await gitIn(root, ['rev-parse', 'HEAD^']);
+    const names = await gitIn(root, ['diff', '--name-only', verified, 'HEAD']);
+    const list = names.ok && names.out ? names.out.split('\n') : [];
+    if (!parent.ok || parent.out !== verified || !names.ok || list.some((f) => !paths.includes(f))) {
+      log('commit', 'the commit holds other files');
+      return refuse('the commit ' + sha + ' holds other files: not pushed');
+    }
+    for (const rel of paths) {
+      const r = await gitIn(root, ['rev-parse', 'HEAD:' + rel]);
+      if (!r.ok || r.out !== ids.get(rel)) {
+        log('commit', 'a file changed during the push');
+        return refuse('a file changed during the push: not pushed. The commit ' + sha + ' stays on local ' + base + '.');
+      }
+    }
+    const push = await gitIn(root, ['push', 'origin', sha + ':refs/heads/' + base]);
+    if (!push.ok) {
+      // the push can have gone through (for example a lost answer): fetch again and compare
+      const again = (await gitIn(root, fetchRef)).ok ? await gitIn(root, ['rev-parse', originRef]) : null;
+      if (!again || !again.ok || again.out !== sha) {
+        const cause = pushCause(push.err, base);
+        log('push', cause);
+        return refuse('not pushed: ' + cause + '. The commit ' + sha + ' stays on local ' + base + '. The dashboard log has the details.');
+      }
+    }
+    return { code: 200, body: { ok: true, commit: sha, pushed, skipped, files: list.length, base } };
+  } finally {
+    const now = busyOf(root);
+    busySet(root, { ...now, push: false });
+  }
+};
+
+/** The plans (`<project>/<slug>`) whose /merge-parent request runs now (plan 3e D18). */
+const mergeParentBusy = new Set();
+/**
+ * Sends `/merge-parent <base>` to the chat of the plan `b.slug` of the project `b.project` (POST
+ * /api/conductor/merge-parent, plan 3e D18), as the /merge-parent button of the chat does. `<base>` is the base of
+ * the plan's open PR. Refuses a dashboard that does not own the conductors, a plan with no open PR by a fresh good
+ * read, no worktree, and a plan whose chat or run works. Returns `{ code, body }`; on success `{ ok: true, base }`.
+ */
+const conductorMergeParent = async (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const busy = { code: 200, body: { ok: false, output: 'the plan\'s chat or run is working: try again later' } };
+  if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
+  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
+  if (!proj || !proj.group) return no(400, 'bad project');
+  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
+  const slug = String(b.slug || '');
+  if (!safeName(slug) || slug.startsWith('.') || !existsSync(path.join(proj.plansDir, slug + '.md'))) return no(404, 'plan not found');
+  await refreshPrList(proj);
+  if (!prOpenNow(proj, slug)) return no(409, 'the plan has no open PR, or the PR list cannot be read now');
+  // the PR's own base, as the /merge-parent button sends it (page/app.js: '/merge-parent ' + d.baseRefName)
+  const base = prLists[proj.root].byBranch['auto/' + slug].base;
+  if (!existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has no worktree: run /merge-parent by hand');
+  const key = proj.name + '/' + slug;
+  // the reservation: checked and added with no await between
+  if (mergeParentBusy.has(key)) return busy;
+  mergeParentBusy.add(key);
+  try {
+    const working = (c) => !!(c && (c.busy || c.waits.size || c.bg.size));
+    if (working(chats.get(key))) return busy;
+    // chatMessage() checks a live run only when no chat is open
+    if (await pipelineLive(proj, slug)) return busy;
+    // the chat can have started a turn during that await
+    const now = chats.get(key);
+    if (working(now)) return busy;
+    const r = await chatMessage(proj, slug, { text: '/merge-parent ' + base, ...savedModeModel(now, loadChat(proj, slug)) });
+    return { code: 200, body: r.ok ? { ok: true, base } : r };
+  } finally { mergeParentBusy.delete(key); }
 };
 
 // ---------- http ----------
@@ -6659,10 +7540,12 @@ const server = http.createServer(async (req, res) => {
       const f = path.join(proj.autoRunsDir, slug + '.md');
       return text(res, existsSync(f) ? readFileSync(f, 'utf8') : '(no report yet)');
     }
-    // the watcher's events of one project, oldest first: the last `limit` (default 200, max 1000)
+    // the watcher's events of one project, or of one group (`group`: the sprint events), oldest first: the last `limit` (default 200, max 1000)
     if (url.pathname === '/api/events') {
-      const proj = getProj();
-      if (!proj) return json(res, 400, { error: 'bad project' });
+      const group = url.searchParams.get('group');
+      if (group != null && url.searchParams.get('project') != null) return json(res, 400, { error: 'bad request' });
+      const proj = group != null ? groupChatProj(String(group).toLowerCase()) : getProj();
+      if (!proj) return json(res, 400, { error: group != null ? 'bad group' : 'bad project' });
       let limit = parseInt(url.searchParams.get('limit') || '', 10);
       if (!(limit >= 1)) limit = 200;
       limit = Math.min(limit, 1000);
@@ -6682,6 +7565,25 @@ const server = http.createServer(async (req, res) => {
       return !r ? json(res, 400, { error: 'bad group' })
         : r.failed ? json(res, 500, { error: 'Cannot build the state. See server.log.' })
         : json(res, 200, r);
+    }
+    // one sprint with its text and its view (dash sprint)
+    if (url.pathname === '/api/sprint' && req.method === 'GET') {
+      const group = (url.searchParams.get('group') || '').toLowerCase(), name = url.searchParams.get('name') || '';
+      if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
+      if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
+      let st;
+      try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+      const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
+      if (!s) return json(res, 404, { error: 'sprint not found' });
+      // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
+      const size = CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
+      return json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
+    }
+    // the columns of the group's GitHub Projects board, or the open tickets of one column (dash board, plan 3c-2)
+    if (url.pathname === '/api/board' && req.method === 'GET') {
+      // readBoard() checks the column as sent, then reads it without its outer spaces
+      const r = await readBoard((url.searchParams.get('group') || '').toLowerCase(), url.searchParams.has('column') ? url.searchParams.get('column') : null);
+      return json(res, r.code, r.body);
     }
     // the lead chat of a project: its state and its full last reply (dash lead)
     if (url.pathname === '/api/lead' && req.method === 'GET') {
@@ -6867,12 +7769,15 @@ const server = http.createServer(async (req, res) => {
         if (f !== undefined && conductorSettings({ freshAtTokens: f }).freshAtTokens !== f) return json(res, 400, { error: 'bad freshAtTokens' });
         // the validation rounds: an integer 1–4, or null (ask the owner); nothing is saved for a bad value (plan 3b D12)
         if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
+        // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
+        if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
         const s = loadConductor(group);
         if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
         if (f !== undefined) s.freshAtTokens = f;
         if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
+        if (b.board !== undefined) s.board = b.board;
         saveConductor(group, s);
-        return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds } });
+        return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
       }
       // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
       if (url.pathname === '/api/project-chat') {
@@ -6885,9 +7790,44 @@ const server = http.createServer(async (req, res) => {
         const r = projectChatArchive(proj, b.slug, b.archived);
         return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
+      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+      if (url.pathname === '/api/clipboard-image') {
+        const png = pngBytes(b.png);
+        if (!png) return json(res, 400, { error: 'bad png' });
+        const file = path.join(COPY_DIR, 'shipyard-share.png');
+        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+      }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
         const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
+        return json(res, r.code, r.body);
+      }
+      // the sprints (docs/plans-dashboard.md, "Sprints"): dash propose-sprint, the checklist's Confirm / End and ✎ Edit
+      if (url.pathname === '/api/sprint') {
+        const r = sprintPropose(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/status') {
+        const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/deadline') {
+        const r = sprintDeadline(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/discard') {
+        const r = sprintDiscard(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/note') {
+        const r = sprintNote(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/open') {
+        const r = sprintOpen(b);
         return json(res, r.code, r.body);
       }
       // dash send: work for the lead chat of a project (plan 3b D8)
@@ -6900,6 +7840,10 @@ const server = http.createServer(async (req, res) => {
         const r = await conductorLaunch(b);
         return json(res, r.code, r.body);
       }
+      // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
+      if (url.pathname === '/api/conductor/push') { const r = await conductorPush(b); return json(res, r.code, r.body); }
+      // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
+      if (url.pathname === '/api/conductor/merge-parent') { const r = await conductorMergeParent(b); return json(res, r.code, r.body); }
       // dash ask: the conductor's one open message to the owner (plan 3b D11)
       if (url.pathname === '/api/conductor/ask') {
         const r = conductorAsk(b);
@@ -7238,6 +8182,19 @@ const pageDownload = (pathname, v) => {
 const COPY_DIR = path.join(os.tmpdir(), 'qa-copy-file');
 const CLIPBOARD_FILE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
   pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(argv[0])]))) throw new Error('clipboard refused'); }`;
+// Copy image: the PNG file as an image on the clipboard, so a paste in a chat (Telegram) attaches a picture
+const CLIPBOARD_IMAGE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  pb.clearContents; if (!img || !pb.writeObjects($([img]))) throw new Error('clipboard refused'); }`;
+/**
+ * Gives the bytes of the PNG in the base64 text `b64` (POST /api/clipboard-image), or null when it is not a string,
+ * is larger than about 7 MB or does not start with the PNG signature.
+ */
+const pngBytes = (b64) => {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 1e7) return null;
+  const buf = Buffer.from(b64, 'base64');
+  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? buf : null;
+};
 // a saved page, or with ?v=<n> one of its older versions, downloaded as <name>-v<n>.html
 const sendSaved = (req, res, file, name) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');
