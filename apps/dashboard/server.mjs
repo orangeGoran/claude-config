@@ -2803,11 +2803,15 @@ const triageReader = (proj, projects) => {
  * `{ at, value, loading }`. It holds only the parsed gh result (the columns, or the gh items), for PR_TTL.
  */
 const boardCache = {};
-/** The column of a board read: 1 to 60 characters, no `"` and no line end (it goes into the gh query). */
-const BOARD_COLUMN_RE = /^[^"\r\n]{1,60}$/;
-/** Gives the error text of a failed board read: the scope hint when gh names the project scope, else ghProblem(). */
-const boardProblem = (out) => (/read:project/i.test(out) || (/\bproject\b/i.test(out) && /scope/i.test(out))
-  ? 'gh needs the project scope: run gh auth refresh -s read:project' : ghProblem(out));
+/** The column of a board read: 1 to 60 characters, no `"`, no `\` and no line end (it goes into the gh query). */
+const BOARD_COLUMN_RE = /^[^"\\\r\n]{1,60}$/;
+/**
+ * Gives the error text of a failed board read: the update hint when gh does not know `--query` (an old gh), the scope
+ * hint when gh names the project scope, else ghProblem().
+ */
+const boardProblem = (out) => (/unknown flag: --query/i.test(out) ? 'gh is too old for board columns: update gh (it needs project item-list --query)'
+  : /read:project/i.test(out) || (/\bproject\b/i.test(out) && /scope/i.test(out))
+    ? 'gh needs the project scope: run gh auth refresh -s read:project' : ghProblem(out));
 /**
  * Reads the board with `gh <args>` in the folder of `proj`, once at a time per cache `key` (two calls during a read
  * share its promise), and gives `{ ok: true, value }` or `{ ok: false, error }`. `parse` turns the gh JSON into the

@@ -6,8 +6,8 @@
 export const BOARD_ITEMS_MAX = 200;
 /** The longest title of a board ticket: board titles are outside text, cut to one line. */
 const TITLE_MAX = 200;
-// the `repository` of a gh project item: `<owner>/<repo>`
-const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+// the `repository` of a gh project item: `<owner>/<repo>` (the owner can have `_`, as in a managed user login)
+const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 // the characters that a title line cannot hold: control characters (line ends, tabs, the ESC of a terminal colour)
 // the Unicode line and paragraph separators, and the bidi controls that can show the line in another order
 const TITLE_BREAK_RE = /[\p{Cc}\p{Zl}\p{Zp}‪-‮⁦-⁩]+/gu;

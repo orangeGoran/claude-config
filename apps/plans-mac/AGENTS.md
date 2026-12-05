@@ -10,7 +10,7 @@ Shipyard, the Mac app of the plans dashboard: a Swift window (`src/main.swift`) 
 - Each menu item is one `NSMenuItem(title:action:keyEquivalent:)` line, and each menu action is one `@objc func … { call("…") }` (or `{ setZoom(…) }`) line: the key tests read them.
 - The header title bar is the app's own script (`headerScript` in `src/main.swift`), not page code. It reads only `header.mainhd`, the Files changed bar `.rbar`, their layout boxes and the `--asw` / `--hdl` sizes (the title bar test checks that the page still has them), and posts `"header"`, `"drag"` and `"zoom"` to the `plans` message handler. The app takes them only from the main frame of its origin.
 - Links to other origins open in the default browser. The menu calls go only to a page of the app's origin, and only while the window is visible.
-- Closing the window hides it. It never stops a run or a chat. A page `alert()`, `confirm()` or `prompt()` shows the hidden window first (`showForPanel()`), so the page never waits on a sheet that nobody sees.
+- Closing the window hides it. It never stops a run or a chat. A page `alert()` or `confirm()` shows the hidden window first (`showForPanel()`), so the page never waits on a sheet that nobody sees.
 - An API newer than macOS 13 needs `#if compiler(…)` around its `if #available` block, so the app still builds with an older SDK.
 - The app never stops another process. After a done Build and install, it quits itself and a helper opens the new build when the old PID is gone (`relaunch()`). `build.mjs` never stops processes.
 - The app calls the server natively only for `GET /api/app`, `POST /api/app/build` and `POST /api/chat/answer`, and only on `appURL`.

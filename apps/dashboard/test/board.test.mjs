@@ -24,6 +24,7 @@ test('boardArgs: the item-list read of one column, and the field-list read of th
     ['project', 'field-list', '1', '--owner', 'example', '--format', 'json', '--limit', '100']);
   assert.deepEqual(boardArgs('my-org/123456', 'In progress').slice(1, 5), ['item-list', '123456', '--owner', 'my-org']);
   assert.equal(boardArgs('my-org/123456', 'In progress').at(-1), 'status:"In progress" is:open');
+  assert.deepEqual(boardArgs('ana_acme/3', 'Ready').slice(1, 5), ['item-list', '3', '--owner', 'ana_acme']);
 });
 
 test('boardColumns: the options of the Status field in order; no Status field is an error', () => {
@@ -100,6 +101,13 @@ test('boardItems: two projects with the same repo give the first name; bad conte
     { content: { type: 'Issue', number: 3, repository: 'not a repo' } }, { content: { type: 'Issue', number: '3', repository: 'example/a' } }] }, two);
   assert.deepEqual([bad.items.length, bad.skipped], [0, 5]);
   assert.deepEqual(boardItems(null, two), { items: [], skipped: 0, full: false });
+});
+
+test('boardItems: an owner with `_` (a managed user login) is read; `_` first is not an owner', () => {
+  const emu = [{ name: 'api', repo: 'ana_acme/api' }];
+  const r = boardItems({ items: [issue('ana_acme/api', 5, 'Login'), issue('_ana/api', 6, 'x')] }, emu);
+  assert.deepEqual(r.items.map((i) => [i.ref, i.project]), [['ana_acme/api#5', 'api']]);
+  assert.equal(r.skipped, 1);
 });
 
 test('boardLine: the three lines of the plan example, byte for byte, and a may-be overlap', () => {

@@ -51,8 +51,9 @@ export function conductorSettings(raw) {
   };
 }
 
-// a GitHub owner (1-39 letters, digits and `-`, not first) and a board number (1-6 digits, no leading zero)
-const BOARD_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[1-9]\d{0,5}$/;
+// a GitHub owner (1-39 letters, digits, `-` and `_`, not first; `_` is in managed user logins such as `ana_acme`)
+// and a board number (1-6 digits, no leading zero)
+const BOARD_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[1-9]\d{0,5}$/;
 
 /**
  * Tells if `s` is a GitHub Projects board of a group: the string `<owner>/<number>`, for example `example/1`.
@@ -228,7 +229,7 @@ export function leadIntroText({ project, group, repos = [] }) {
 export const TICKETS_LINE = 'Tickets created:';
 /** The most tickets that one lead reply gives to the conductor. */
 export const TICKETS_MAX = 10;
-const TICKET_REF_RE = /\b([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#(\d{1,7})\b/g;
+const TICKET_REF_RE = /\b([A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9._-]{1,100})#(\d{1,7})\b/g;
 
 /**
  * Gives the tickets that the lead reply `text` names on its last `Tickets created:` line (any case, also as a list

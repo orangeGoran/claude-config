@@ -159,8 +159,8 @@ test('introText: names the board command and the board column rule', () => {
 });
 
 test('validBoard and conductorSettings: the board of a group', () => {
-  for (const s of ['example/1', 'my-org/123456', 'A1/9']) assert.equal(validBoard(s), true, s);
-  for (const s of ['example', 'example/0x', 'example/0', 'example/007', '-x/1', 'example/1234567', 'a/b/1', '', '1', null, undefined, 1, 'x'.repeat(40) + '/1', 'ex ample/1', 'example/1\n'])
+  for (const s of ['example/1', 'my-org/123456', 'A1/9', 'ana_acme/3']) assert.equal(validBoard(s), true, s);
+  for (const s of ['_ana/1', 'example', 'example/0x', 'example/0', 'example/007', '-x/1', 'example/1234567', 'a/b/1', '', '1', null, undefined, 1, 'x'.repeat(40) + '/1', 'ex ample/1', 'example/1\n'])
     assert.equal(validBoard(s), false, JSON.stringify(s));
   assert.equal(validBoard('x'.repeat(39) + '/1'), true, 'an owner of 39 characters');
   assert.equal(conductorSettings({ board: 'example/1' }).board, 'example/1');
@@ -210,6 +210,7 @@ test('createdTickets: the refs of the last Tickets created line, lower case, onc
   assert.deepEqual(createdTickets('See example/acme-web#12.\nTickets created: none'), [], 'a ref on another line does not count');
   assert.deepEqual(createdTickets('Tickets created: #12, acme-web#3'), [], 'only the owner/repo#n form');
   assert.deepEqual(createdTickets(''), []);
+  assert.deepEqual(createdTickets('Tickets created: ana_acme/api#5'), ['ana_acme/api#5'], 'a managed user login with _');
   assert.deepEqual(createdTickets(null), []);
   const many = 'Tickets created: ' + Array.from({ length: 12 }, (_, i) => 'example/r#' + (i + 1)).join(', ');
   assert.equal(createdTickets(many).length, 10);
@@ -2359,6 +2360,10 @@ test('e2e: dash board: no board, a bad board, no Status field, a missing gh scop
   r = await dash('board', w.g, 'Ready');
   assert.equal(r.code, 1);
   assert.equal(r.stderr, 'dash: 502 gh needs the project scope: run gh auth refresh -s read:project\n');
+  // an old gh without item-list --query: the update hint, not the bare flag error
+  writeFileSync(path.join(ghDir, w.api, 'fail'), 'unknown flag: --query\n\nUsage:  gh project item-list [<number>] [flags]');
+  r = await dash('board', w.g, 'Ready');
+  assert.equal(r.stderr, 'dash: 502 gh is too old for board columns: update gh (it needs project item-list --query)\n');
   writeFileSync(path.join(ghDir, w.api, 'fail'), 'HTTP 502: server error');
   r = await dash('board', w.g, 'Ready');
   assert.equal(r.stderr, 'dash: 502 HTTP 502: server error\n', 'another failure gives the gh text');
@@ -2380,7 +2385,7 @@ test('e2e: GET /api/board and POST /api/conductor board: bad group, bad column, 
   assert.deepEqual(await call(port, '/api/board?group=nobody'), { status: 400, body: { error: 'bad group' } });
   assert.deepEqual(await call(port, '/api/board'), { status: 400, body: { error: 'bad group' } });
   // a line end at either end counts too: the column is checked before its outer spaces go
-  for (const c of ['a"b', '', 'x'.repeat(61), 'a\nb', 'a\rb', '\nReady', 'Ready\n', '\r\nReady', '   '])
+  for (const c of ['a"b', 'To\\Do', 'Ready\\', '', 'x'.repeat(61), 'a\nb', 'a\rb', '\nReady', 'Ready\n', '\r\nReady', '   '])
     assert.deepEqual(await call(port, '/api/board?group=' + w.g + '&column=' + encodeURIComponent(c)), { status: 400, body: { error: 'bad column' } }, JSON.stringify(c));
   assert.equal(boardLog(w).length, 0, 'a bad column is refused before any gh call');
   const evil = { Origin: 'https://evil.example' };

@@ -6243,7 +6243,7 @@ document.addEventListener('mousedown', (e) => {
 });
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
@@ -8350,13 +8350,41 @@ function bindCkCond(bar, pick, body) {
   if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
   const boardBtn = bar.querySelector('#ckBoard');
-  if (boardBtn) boardBtn.addEventListener('click', () => {
-    const v = prompt('GitHub board of ' + pick + ' as owner/number (empty: none)', boardBtn.dataset.board || '');
-    // Cancel changes nothing; an empty answer removes the board
-    if (v === null) return;
-    return save({ board: v.trim() || null }, 'board');
-  });
+  // the board form: Cancel changes nothing, an empty answer removes the board; a refused save shows in the form
+  if (boardBtn) boardBtn.addEventListener('click', () => openBoardForm(pick, boardBtn.dataset.board || '', async (board) => {
+    try {
+      const r = await post('/api/conductor', { group: pick, board });
+      if (r && r.error) return r.error;
+    } catch (e) { return 'Cannot save the board: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
   bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
+}
+/**
+ * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.
+ * Save gives the trimmed text, or null for an empty field, to `save`, which gives '' when it saved or the error text to
+ * show in the form. Cancel and Esc close it and save nothing. The group and the board are escaped.
+ */
+function openBoardForm(group, current, save) {
+  const D = byId('boarddlg');
+  D.innerHTML = '<form id="boardform" class="grpform"><h3 id="boarddlgt">GitHub board of ' + esc(group) + '</h3>' +
+    '<label class="grpf-name">Board <input id="boardval" maxlength="60" placeholder="owner/number" autocomplete="off" spellcheck="false" value="' +
+      escA(current) + '" aria-describedby="boardhint"></label>' +
+    '<p class="hint" id="boardhint">The owner and the number of a GitHub Projects board, for example example/1. Empty: no board.</p>' +
+    '<p class="bad" id="boarderr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="boardcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  byId('boardcancel').addEventListener('click', () => D.close());
+  byId('boardform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(byId('boardval').value.trim() || null);
+    const errEl = byId('boarderr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  byId('boardval').select();
 }
 /**
  * Opens the "Group these repos" form for the projects of `client` that have no group: a name and one ticked box per project.
