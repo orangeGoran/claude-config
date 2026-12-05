@@ -7,7 +7,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--pilot-stop=before-verify|before-ship|ship-checked] [--start-at=verify|document --handoff=<abs-path>]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
@@ -54,12 +54,12 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>` and the optional `--resume`. When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional handoff-pilot options `--pilot-stop=before-verify|before-ship|ship-checked`, `--start-at=verify|document` and `--handoff=<path>` (see **Handoff pilot** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
 - `git branch --show-current` starts with `auto/`.
-- `git status --porcelain` is empty — fresh runs only, skipped with `--resume`.
+- `git status --porcelain` is empty — fresh runs only, skipped with `--resume` and with `--start-at` (the tree holds the run's uncommitted work).
 - The plan file exists in `.plans/`, and the report file exists.
 @@IF HAS_SERVICES@@
 - **Services.** The run needs these local services. Check each one with its bare command:
@@ -77,6 +77,17 @@ A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it d
 The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So before item 7.5, such a resume does `skill-5-ship` Step 6.5 again when the Timeline has no line of it after the `PR: <url>` line (it only sets a Status, so a second pass changes nothing).
 @@END@@
 @@END@@
+
+## Handoff pilot
+
+The handoff pilot measures verify and ship from a compacted session and from a fresh session, against one long session (claude-config `scripts/handoff-pilot.mjs`). Its options are set only by the launcher (`auto-pipeline.sh --to-pr --pilot`) and by the pilot driver. They are used only with `--stop-after=pr`, and the `pr` rules of this skill stay: under `--pilot-stop`, an owner question of the Test or Verify phase is recorded and the run goes on, as in `pr` mode.
+
+- `--pilot-stop=<point>` is a stop point next to `--stop-after`:
+  - `before-verify`: after the Test phase (status `TESTED`), write the handoff file (below), then set status `BLOCKED: pilot pause before verify — do not resume` and end the session.
+  - `before-ship`: after the Verify phase (status `VERIFIED`), update the handoff file, then set status `BLOCKED: pilot cut before ship` and end the session.
+  - `ship-checked`: in the Ship item, `skill-5-ship` stops at its pilot checkpoint with `BLOCKED: pilot ship checked`. Items 7.5 and 7.6 do not run.
+- `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify. Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report.
+- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; the `before-ship` update rewrites the whole file.
 
 ## Report protocol
 

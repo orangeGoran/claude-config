@@ -1174,6 +1174,8 @@
   .inshb .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .inshb .bar { height:10px; background:var(--sel); border-radius:5px; overflow:hidden; }
   .inshb .bar i { display:block; height:100%; background:var(--accent); border-radius:5px; }
+  .inshb.warn .bar i { background:var(--warn); }
+  .inshb.bad .bar i { background:var(--bad); }
   .inshb .v { font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; }
   .instscroll { overflow-x:auto; }
   .instable { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }

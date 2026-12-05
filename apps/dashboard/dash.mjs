@@ -10,8 +10,8 @@
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
 //   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
-//   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
-//   node apps/dashboard/dash.mjs [--port <n>] lead <project>
+//   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
+//   node apps/dashboard/dash.mjs [--port <n>] lead <project> [1|2|3]
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
 //   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
@@ -28,7 +28,7 @@
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
 // It uses only fetch and Node built-ins.
-import { eventLine, hhmm, validRounds, validBoard, upgradeLine, contractsLine } from './conductor.mjs';
+import { eventLine, hhmm, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from './conductor.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from './board.mjs';
 
 const USAGE = `usage:
@@ -36,8 +36,8 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
-  node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
-  node apps/dashboard/dash.mjs [--port <n>] lead <project>
+  node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
+  node apps/dashboard/dash.mjs [--port <n>] lead <project> [1|2|3]
   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
@@ -111,7 +111,7 @@ const ledger = async (rest) => {
     out.push('validation rounds: ' + (c.maxRounds ?? 'ask'));
     out.push('board: ' + (c.board || 'none'));
     if (c.ask) out.push('owner ask open since ' + hhmm(c.ask.at));
-    for (const l of c.leads || []) out.push('lead ' + l.project + ': ' + (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle'));
+    for (const l of c.leads || []) out.push((l.lead || LEAD_SLUG) + ' ' + l.project + ': ' + (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle'));
     for (const g of c.go || []) out.push('go ' + g.project + ' ' + g.slug + ' (' + (g.decisions || []).length + ' decisions)' + (g.held ? ', held: ' + g.held : ''));
   }
   for (const s of d.sprints || []) {
@@ -172,20 +172,27 @@ const refused = (r) => { if (r && r.ok === false) fail(r.output || 'refused'); r
 
 const send = async (rest) => {
   const [project, ...words] = rest;
-  // --new only as the word right after the project: a `--new` in the text stays text
-  const fresh = words[0] === '--new';
-  if (fresh) words.shift();
+  // --new and --lead <1-3> only as the words right after the project, in any order: the same words in the text stay text
+  let fresh = false, slot = null;
+  for (;;) {
+    if (!fresh && words[0] === '--new') { fresh = true; words.shift(); }
+    else if (slot == null && words[0] === '--lead') { slot = leadSlug(words[1]); if (!slot) bad(); words.splice(0, 2); }
+    else break;
+  }
   if (!project || !words.length) bad();
-  refused(await call('/api/lead/send', { method: 'POST', body: { project, text: words.join(' '), ...(fresh ? { fresh: true } : {}) } }));
-  console.log('sent');
+  const r = refused(await call('/api/lead/send', { method: 'POST',
+    body: { project, text: words.join(' '), ...(fresh ? { fresh: true } : {}), ...(slot ? { lead: slot } : {}) } }));
+  console.log('sent to ' + ((r && r.lead) || slot || LEAD_SLUG));
 };
 
 const lead = async (rest) => {
-  const [project] = rest;
-  if (!project) bad();
-  const d = await call('/api/lead?project=' + encodeURIComponent(project));
+  const [project, n] = rest;
+  if (!project || rest.length > 2) bad();
+  const slot = n === undefined ? LEAD_SLUG : leadSlug(n);
+  if (!slot) bad();
+  const d = await call('/api/lead?project=' + encodeURIComponent(project) + '&lead=' + encodeURIComponent(slot));
   const state = !d.live ? 'closed' : d.asks ? 'asks you' : d.busy ? 'working' : 'idle';
-  const out = ['lead ' + d.project + ': ' + state];
+  const out = [(d.lead || slot) + ' ' + d.project + ': ' + state];
   const r = d.lastReply;
   if (r) out.push('last reply ' + (r.at || '?') + ' (' + (r.ok ? 'done' : 'failed: ' + (r.subtype || '?')) + '):', String(r.text || ''));
   else out.push('(no reply yet)');

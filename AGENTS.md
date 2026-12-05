@@ -98,6 +98,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Restart the dashboard service | `npm run restart` (check pgrep -fl chat-relay.mjs first) |
 | Read a group's checklist from the CLI | `node apps/dashboard/dash.mjs ledger <group>` |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
+| Handoff pilot (snapshot, arms, guard, measure, compare, cleanup) | `node scripts/handoff-pilot.mjs <command>` (usage: the file header) |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 
 Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it.
