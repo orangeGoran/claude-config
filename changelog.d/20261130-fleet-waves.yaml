@@ -6,7 +6,8 @@ summary: |
   bootstrap templates, the dashboard upgrades one project first, then the
   others after you merge its PR, then starts the template updates collector.
   The new Fleet drawer shows each project's state and PR, with Start wave,
-  Pause, Retry canary and Next canary.
+  Pause, Retry canary and Next canary. An upgrade no longer breaks
+  plan-lanes.mjs in a project that keeps its own CONFIG block.
 internal: |
   New `apps/dashboard/fleet.mjs` (pure wave rules) and a fleet step in the
   watcher tick (`fleetTick()` in `server.mjs`). State file
@@ -19,3 +20,9 @@ internal: |
   `DASH_WAVE_TEMPLATES` and `DASH_UPGRADE_RUN`. The background `git status`
   runs with `--no-optional-locks`. Guide: docs/plans-dashboard.md,
   "Fleet waves". After the merge, restart the dashboard (AGENTS.md).
+  Fix in `render.mjs` `newSettings()`: a kept CONFIG block also gets a missing
+  helper (for example `areaOf` in plan-lanes.mjs), and a missing definition is
+  added only when the generic code, the kept block or another added
+  definition reads it. Before, a block with no `areaOf` crashed
+  (ReferenceError), and a block with its own `areaOf` got an unused
+  `LABEL_PATTERNS` that failed lint.

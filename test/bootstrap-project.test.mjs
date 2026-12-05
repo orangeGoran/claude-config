@@ -311,6 +311,36 @@ test('an upgrade adds a CONFIG setting that the kept block lacks', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('an upgrade of plan-lanes.mjs gives each kept CONFIG block one areaOf, and LABEL_PATTERNS only when areaOf reads it', async () => {
+  const { keepConfig } = await import('../skills/bootstrap-project/scripts/render.mjs');
+  const START = '// ============================ CONFIG (acme-api) ============================';
+  const END = '// ============================================================================';
+  const LP = 'const LABEL_PATTERNS = [/^(apps\\/[^/]+)/];';
+  const AREA = ['const areaOf = (f) => {', '  for (const re of LABEL_PATTERNS) {', '    const m = f.match(re);', '    if (m) return m[1] ?? m[0];', '  }', '  return f;', '};'];
+  const OWN = ['const areaOf = (f) => f.split(\'/\')[0];'];
+  // the template: LABEL_PATTERNS and areaOf in the block, the generic code calls areaOf
+  const rendered = ['import x from "y";', START, "const BASE = 'main';", '// lane labels', LP, ...AREA, END, 'const areas = files.map(areaOf);', ''].join('\n');
+  const file = (block, after = []) => ['import x from "y";', START, "const BASE = 'develop';", ...block, END, ...after, 'const areas = files.map(areaOf);', ''].join('\n');
+  const count = (s, re) => (s.match(re) || []).length;
+  // the shapes that exist: both in the block; LABEL_PATTERNS in the block and areaOf after it (a hand repair);
+  // a hand-written areaOf with no LABEL_PATTERNS; an old block with neither
+  const cases = [
+    { name: 'both in the block', cur: file([LP, ...AREA]), lp: 1 },
+    { name: 'areaOf after the block', cur: file([LP], AREA), lp: 1 },
+    { name: 'own areaOf', cur: file(OWN), lp: 0 },
+    { name: 'neither', cur: file([]), lp: 1 },
+  ];
+  for (const c of cases) {
+    const out = keepConfig(c.cur, rendered);
+    assert.equal(count(out, /^const areaOf =/gm), 1, c.name + ': one areaOf\n' + out);
+    assert.equal(count(out, /^const LABEL_PATTERNS =/gm), c.lp, c.name + ': LABEL_PATTERNS only when areaOf reads it\n' + out);
+    assert.match(out, /^const BASE = 'develop';$/m, c.name + ': the kept value stays');
+    assert.ok(out.indexOf('const areaOf') < out.indexOf('const areas ='), c.name + ': areaOf comes before the generic code');
+    // a carried multi-line helper is whole: its body and its closing line
+    if (c.name === 'neither') assert.ok(out.includes(AREA.join('\n')), out);
+  }
+});
+
 // ---- run-command allow rules: a repo Commands row with "run": true ----
 const RUN_ROW = { label: 'Run the app', cmd: 'pnpm start:dev --port 3999', run: true };
 const RESTART_ROW = { label: 'Restart the service', cmd: 'pnpm restart:service' };
