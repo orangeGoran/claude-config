@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
-// note to a group's ledger.md, gives work to a lead chat, pushes a validated plan, starts a plan through the watcher, asks the owner, sets
-// the validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
+// note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
+// a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, asks the owner, sets the
+// validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
+// a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
+// "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
@@ -10,7 +13,10 @@
 //   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] lead <project>
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
-//   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>
+//   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
+//   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
+//   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]…
+//   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
@@ -22,7 +28,7 @@
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
 // It uses only fetch and Node built-ins.
-import { eventLine, hhmm, validRounds, validBoard } from './conductor.mjs';
+import { eventLine, hhmm, validRounds, validBoard, upgradeLine, contractsLine } from './conductor.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from './board.mjs';
 
 const USAGE = `usage:
@@ -33,7 +39,10 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] <text…>
   node apps/dashboard/dash.mjs [--port <n>] lead <project>
   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
-  node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>
+  node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
+  node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
+  node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]…
+  node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
@@ -113,6 +122,9 @@ const ledger = async (rest) => {
       + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
       + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));
   }
+  // what dash upgrade and dash jump act on (plan 3e D10)
+  for (const p of d.projects || []) { const l = upgradeLine(p); if (l) out.push(l); }
+  for (const c of d.contracts || []) { const l = contractsLine(c); if (l) out.push(l); }
   out.push('ledger: ' + (d.ledger?.path || '?') + (d.ledger?.exists ? '' : ' (no file yet)'));
   if (d.ledger?.text) out.push('', d.ledger.text.trimEnd());
   console.log(out.join('\n'));
@@ -186,16 +198,49 @@ const launch = async (rest) => {
   const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug } });
   const ds = d.decisions || [];
   console.log([d.waitsForPush
-    ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
+    ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): for a refusal that says try again, run push again; else ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
     : 'queued: ' + d.slug + ' starts at the next watcher check',
     ds.length ? 'Decisions taken for the owner:' : 'Decisions taken for the owner: none', ...ds.map((x) => '- ' + x)].join('\n'));
 };
 
 const push = async (rest) => {
+  const [project, ...slugs] = rest;
+  if (!project || !slugs.length || slugs.some((s) => s.startsWith('--'))) bad();
+  const d = refused(await call('/api/conductor/push', { method: 'POST', body: { project, slugs } }));
+  const out = d.commit
+    ? ['pushed: ' + String(d.commit).slice(0, 7) + ' to origin/' + d.base + ' (' + d.pushed.length + ' plan' + (d.pushed.length === 1 ? '' : 's') + ', ' + d.files + ' file' + (d.files === 1 ? '' : 's') + ')']
+    : ['nothing to push: all plans are on origin/' + d.base];
+  if (d.commit) for (const s of d.skipped || []) out.push('already pushed: ' + s);
+  console.log(out.join('\n'));
+};
+
+const upgrade = async (rest) => {
+  const [project] = rest;
+  if (!project || rest.length > 1) bad();
+  refused(await call('/api/bootstrap-upgrade', { method: 'POST', body: { project } }));
+  console.log('started: the upgrade run of ' + project + ' opens a draft PR');
+};
+
+const jump = async (rest) => {
+  const prs = [];
+  // a --pr with no number is bad: dropping it would write a jump to the tip instead of a jump that waits for the PR
+  while (rest.includes('--pr')) {
+    const v = flag(rest, '--pr');
+    if (v === undefined || !/^\d{1,7}$/.test(v) || +v < 1) bad();
+    prs.push(+v);
+  }
+  const [project, p] = rest;
+  if (!project || !p || rest.length > 2) bad();
+  const d = refused(await call('/api/contracts/jump', { method: 'POST', body: { project, path: p, prs } }));
+  // only the line that says whether it waits for PRs: the push lines are for a person, the conductor runs dash push
+  console.log('wrote: ' + d.slug + '\n' + String(d.output || '').split('\n')[0]);
+};
+
+const mergeParent = async (rest) => {
   const [project, slug] = rest;
   if (!project || !slug || rest.length > 2) bad();
-  const d = refused(await call('/api/conductor/push', { method: 'POST', body: { project, slug } }));
-  console.log(d.pushed ? 'pushed: ' + d.commit + ' ' + d.message : 'already on origin: ' + slug);
+  const d = refused(await call('/api/conductor/merge-parent', { method: 'POST', body: { project, slug } }));
+  console.log('sent: /merge-parent ' + d.base + ' to the chat of ' + slug);
 };
 
 const ask = async (rest) => {
@@ -306,7 +351,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

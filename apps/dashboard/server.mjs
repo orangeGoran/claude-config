@@ -51,7 +51,7 @@ import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -1758,7 +1758,10 @@ const ledgerState = async (group) => {
   }
   return {
     group,
-    projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color })),
+    // bootstrap and upgradeRun: what dash ledger needs to propose dash upgrade (plan 3e D10)
+    projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color, bootstrap: p.bootstrap || '',
+      upgradeRun: p.bootstrapRun ? { state: p.bootstrapRun.state || null, pr: p.bootstrapRun.pr?.number ?? null,
+        prState: p.bootstrapRun.prState || null } : null })),
     ledger,
     chain: buildChain(projs, Date.now(), STALE_RUN_MS),
     triage,
@@ -2364,6 +2367,32 @@ const jumpCards = async (stateProjects) => {
   return cards.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 };
 
+/** Gives the file of the jump plan records of `proj`: slug → the sha256 of the text that jumpConfirm() wrote (plan 3e D6). */
+const jumpTrustFile = (proj) => path.join(proj.stateDir, 'jump-plans.json');
+/** Gives the jump plan records of `proj` (`{ <slug>: <sha256 hex> }`); a missing or bad file gives {}. */
+const loadJumpTrust = (proj) => {
+  const r = loadJson(jumpTrustFile(proj), null);
+  return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
+};
+/** Saves the sha256 `hash` of the jump plan `slug` of `proj`: a temporary file of this process, then a rename (as saveGo()). */
+const saveJumpTrust = (proj, slug, hash) => {
+  const f = jumpTrustFile(proj), tmp = f + '.tmp.' + process.pid;
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(tmp, JSON.stringify({ ...loadJumpTrust(proj), [slug]: hash }, null, 2) + '\n');
+  renameSync(tmp, f);
+};
+/**
+ * Tells if the plan text `text` of the plan `slug` of `proj` is a jump plan that the server wrote, unchanged (plan 3e
+ * D6): its `Contracts jump` line names a watched submodule of `proj`, and the sha256 of `text` equals the record that
+ * jumpConfirm() saved. Such a plan needs no validation log for dash push and dash launch.
+ */
+const jumpPlanTrusted = (proj, slug, text) => {
+  const p = parseJumpLine(text);
+  if (!p || !proj.watchSubmodules.includes(p)) return false;
+  const want = loadJumpTrust(proj)[slug];
+  return typeof want === 'string' && want === createHash('sha256').update(text).digest('hex');
+};
+
 /**
  * Handles POST /api/contracts/jump for `proj` with `b = { path, prs }`. Sync from the card check to the write,
  * so two Confirms cannot both write. Returns null for a path that is not watched, 'bad prs' for a bad `prs`,
@@ -2401,6 +2430,11 @@ const jumpConfirm = (proj, b) => {
   } catch (e) {
     if (e && e.code === 'EEXIST') return { ok: false, output: 'A plan with this name exists. Try again in one second.' };
     return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };
+  }
+  // the trust record of the server's own text (plan 3e D6), only after the write: a refused write (a plan with this
+  // name exists) must not replace the record of that plan. A failed save only costs the exception
+  try { saveJumpTrust(proj, slug, createHash('sha256').update(text).digest('hex')); } catch (e) {
+    console.log('contracts jump ' + proj.name + ': cannot save the jump plan record (' + redact(String((e && e.code) || (e && e.message) || e)) + ')');
   }
   const output = [
     'Wrote ' + path.relative(proj.root, file) + '. ' + (prs.length && card.upstream
@@ -3015,6 +3049,17 @@ const gitIn = (root, args) =>
       resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
 const pullRoot = async (proj, base) => {
   const where = tilde(proj.root);
+  // a dash push holds the root (plan 3e D8): no git call; the next push fast-forwards local <base> itself
+  const held = busyOf(proj.root);
+  if (held.push) return 'Not pulled: a plan push runs in ' + where + '. Pull by hand.';
+  busySet(proj.root, { ...held, pulls: held.pulls + 1 });
+  try { return await pullRootNow(proj, base, where); } finally {
+    const now = busyOf(proj.root);
+    busySet(proj.root, { ...now, pulls: Math.max(0, now.pulls - 1) });
+  }
+};
+// the git part of pullRoot(), while the root counts this pull
+const pullRootNow = async (proj, base, where) => {
   const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (!br.ok) return 'Not pulled: ' + where + ' is not a git repository.';
   if (!base || br.out !== base)
@@ -3349,12 +3394,14 @@ const addEvents = (proj, list) => {
   const lines = list.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join('');
   // the conductor's queue first, so a crash between the two writes repeats an event and never loses one (D5)
   // a queue that cannot be written loses the events for the conductor only: the event log and the later watcher steps go on
-  if (proj.group && loadConductor(proj.group).on) {
+  // a run that stays running (only its status text moved) is not news for the conductor (plan 3e D19)
+  const news = list.filter((e) => !conductorSkips(e));
+  if (proj.group && news.length && loadConductor(proj.group).on) {
     const qf = conductorQueueFile(proj.group);
     try {
       mkdirSync(path.dirname(qf), { recursive: true });
-      appendFileSync(qf, lines);
-    } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + list.length + ' events (' + redact(String(e.message || e)) + ')'); }
+      appendFileSync(qf, news.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join(''));
+    } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + news.length + ' events (' + redact(String(e.message || e)) + ')'); }
   }
   appendFileSync(f, lines);
   let t = '';
@@ -5937,6 +5984,8 @@ const chatRestart = (proj, slug, fork) => {
   const a = loadChat(proj, slug);
   if (fork) a.fork = true;
   else { a.current = null; a.fork = false; }
+  // the next session gets the intro again (plan 3e D17): a fork with the refresh, a new chat with the intro
+  delete a.introHash;
   // a conductor's New chat or Fork starts a new measure of the context
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
@@ -6036,6 +6085,8 @@ const chatSwitch = (proj, slug, id) => {
   if (tab.kind === 'run') a.current = { id, base: id, copy: false, at: Date.now() };
   else a.current = { id, base: (a.bases || {})[id] || run?.id || id, copy: true, at: Date.now() };
   a.fork = false;
+  // the other session may know another intro: its next message gets the refresh (plan 3e D17)
+  delete a.introHash;
   // a conductor that switches to another session starts a new measure of the context, as New chat does
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
@@ -6603,82 +6654,22 @@ const goList = async (proj) => {
   return out;
 };
 
-// one plan push at a time per repo: two pushes would race for the index and the base branch
-const pushLocks = new Map();
-/**
- * Commits the plan `slug` of `proj` and its validation logs on the base branch of the main checkout, and pushes
- * them to origin (POST /api/conductor/push, dash push). It commits only those files: other changes in the checkout
- * stay as they are. It refuses (409) a plan with no validation log or with questions for the owner, a checkout that
- * is not on the base branch, and a base branch with local commits that are not on origin. Gives `{ ok, output }`
- * (refused: `ok: false`) or `{ ok: true, pushed, commit }`; `pushed: false` when origin has the plan already.
- * Example: a validated plan `20261204-091734-pdca` on `develop` gives the commit `docs(plans): add 20261204-091734-pdca plan`.
- */
-const pushPlan = async (proj, slug) => {
-  const prev = pushLocks.get(proj.root) || Promise.resolve();
-  const run = prev.then(() => pushPlanNow(proj, slug));
-  pushLocks.set(proj.root, run.catch(() => {}));
-  return run;
-};
-const pushPlanNow = async (proj, slug) => {
-  const no = (output) => ({ ok: false, output });
-  const file = path.join(proj.plansDir, slug + '.md');
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return no('plan not found'); }
-  if (ownerQuestions(text).length) return no('the plan has questions for the owner: the owner answers them first');
+/** Tells if the plan `slug` of `proj` has a validation round log (`<slug>-validation-round-<n>.md` in `validDir`). */
+const hasRoundLog = (proj, slug) => {
   let logs = [];
-  // the logs of this plan, not those of a plan whose slug starts with this slug (`a` and `a-b`)
-  let longer = [];
-  try { longer = readdirSync(proj.plansDir).filter((n) => n.startsWith(slug + '-') && n.endsWith('.md')).map((n) => n.slice(0, -3) + '-'); } catch {}
-  try { logs = readdirSync(proj.validDir).filter((n) => n.startsWith(slug + '-') && !longer.some((l) => n.startsWith(l))); } catch {}
-  if (!logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length))))
-    return no('validate the plan first');
-  const base = pipelineBase(proj), where = tilde(proj.root);
-  const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (!br.ok) return no(where + ' is not a git repository');
-  if (br.out !== base) return no(where + ' is on ' + br.out + ', not ' + base + ': push the plan by hand');
-  const f = await gitIn(proj.root, ['fetch', '-q', 'origin', base]);
-  if (!f.ok) return no('git fetch failed in ' + where + ': ' + f.err.split('\n').slice(-1)[0]);
-  const ahead = await gitIn(proj.root, ['rev-list', '--count', 'origin/' + base + '..HEAD']);
-  if (!ahead.ok) return no('origin/' + base + ' is unknown in ' + where);
-  if (+ahead.out > 0) return no(base + ' in ' + where + ' has ' + ahead.out + ' commits that are not on origin: push the plan by hand');
-  const behind = await gitIn(proj.root, ['rev-list', '--count', 'HEAD..origin/' + base]);
-  if (+behind.out > 0) {
-    const p = await gitIn(proj.root, ['merge', '-q', '--ff-only', 'origin/' + base]);
-    if (!p.ok) return no('cannot bring ' + base + ' up to date in ' + where + ': ' + p.err.split('\n').filter(Boolean).slice(-1)[0] + ' Push the plan by hand.');
-  }
-  // only the changed files of this plan; an ignored validation folder gives no path
-  const rels = [path.relative(proj.root, file), ...logs.map((n) => path.relative(proj.root, path.join(proj.validDir, n)))];
-  // untrimmed (gitRaw): the first status letter can be a space
-  const st = await gitRaw(proj.root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...rels]);
-  if (!st.ok) return no('git status failed in ' + where);
-  const changed = st.out.split('\0').filter(Boolean).map((l) => l.slice(3)).filter((r) => rels.includes(r));
-  if (!changed.length) return { ok: true, pushed: false };
-  const isNew = !(await goBlob(proj, rels[0]));
-  const add = await gitIn(proj.root, ['add', '--', ...changed]);
-  if (!add.ok) return no('git add failed in ' + where + ': ' + add.err);
-  const msg = 'docs(plans): ' + (isNew ? 'add ' : 'update ') + slug + ' plan';
-  const c = await gitIn(proj.root, ['commit', '-q', '-m', msg, '--only', '--', ...changed]);
-  if (!c.ok) return no('git commit failed in ' + where + ': ' + c.err);
-  const push = await gitIn(proj.root, ['push', '-q', 'origin', base]);
-  if (!push.ok) {
-    // take the commit back, so the next try does not find a local commit that is not on origin
-    await gitIn(proj.root, ['reset', '-q', '--soft', 'HEAD~1']);
-    return no('git push failed in ' + where + ': ' + push.err.split('\n').filter(Boolean).slice(-1)[0]);
-  }
-  const head = await gitIn(proj.root, ['rev-parse', '--short', 'HEAD']);
-  return { ok: true, pushed: true, commit: head.out, message: msg };
+  try { logs = readdirSync(proj.validDir); } catch {}
+  return logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length)));
 };
 
 /**
- * Pushes the plan `b.slug` of the project `b.project` (POST /api/conductor/push): see pushPlan. Gives `{ code, body }`.
+ * Pushes the one plan `slug` of `proj` for dash launch, as dash push does (conductorPush). Gives `{ ok: true }` when
+ * origin has the plan after it, else `{ ok: false, output }` with the refusal (an error of a 4xx answer, or the
+ * `output` of a refused push).
  */
-const conductorPush = async (b) => {
-  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
-  if (!proj || !proj.group) return { code: 400, body: { error: 'bad project' } };
-  if (!proj.hasPipeline) return { code: 400, body: { error: 'not a pipeline project' } };
-  const slug = String(b.slug || '');
-  if (!safeName(slug) || !existsSync(path.join(proj.plansDir, slug + '.md'))) return { code: 404, body: { error: 'plan not found' } };
-  return { code: 200, body: await pushPlan(proj, slug) };
+const pushPlan = async (proj, slug) => {
+  const r = await conductorPush({ project: proj.name, slugs: [slug] });
+  if (r.code !== 200) return { ok: false, output: r.body.error };
+  return r.body.ok ? { ok: true } : { ok: false, output: r.body.output };
 };
 
 /**
@@ -6705,10 +6696,8 @@ const conductorLaunch = async (b) => {
   const launched = loadWatch(proj).launched || {};
   if (launched[slug]) return no(409, 'the watcher started this plan before (' + (launched[slug].state || 'unknown') + '): start it again by hand in the dashboard');
   if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
-  let logs = [];
-  try { logs = readdirSync(proj.validDir); } catch {}
-  if (!logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length))))
-    return no(409, 'validate the plan first');
+  // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
+  if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
   const base = pipelineBase(proj);
   await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
   const rel = path.relative(proj.root, file);
@@ -6729,6 +6718,208 @@ const conductorLaunch = async (b) => {
   saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
   return { code: 200, body: { ok: true, queued: true, slug, decisions,
     ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
+};
+
+// ---------- dash push: the conductor pushes validated plan files (plan 3e: .plans/20261203-205827-conductor-go.md, D4–D8) ----------
+
+/** Gives the plan names (file names with no `.md`) of the folder `dir`; a missing folder gives []. */
+const planNamesIn = (dir) => { try { return readdirSync(dir).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3)); } catch { return []; } };
+/**
+ * Gives the files of the plan `slug` of `proj` that dash push commits, relative to the root (D5): the plan file, and
+ * each file in `validDir` whose name starts with `<slug>-`. A file of a longer plan name (`<slug>-<more>-…`, a plan in
+ * `plansDir` or `doneDir`) belongs to that plan, and a file that git ignores (the `-pre-round-<n>.md` snapshots) is left out.
+ */
+const planPushFiles = async (proj, slug) => {
+  const longer = [...new Set([...planNamesIn(proj.plansDir), ...planNamesIn(proj.doneDir)])].filter((o) => o !== slug && o.startsWith(slug + '-'));
+  let names = [];
+  try { names = readdirSync(proj.validDir).sort(); } catch {}
+  const out = [path.relative(proj.root, path.join(proj.plansDir, slug + '.md'))];
+  for (const n of names) {
+    if (!n.startsWith(slug + '-') || longer.some((o) => n.startsWith(o + '-'))) continue;
+    const full = path.join(proj.validDir, n);
+    try { if (!statSync(full).isFile()) continue; } catch { continue; }
+    const rel = path.relative(proj.root, full);
+    // exit 0: git ignores the file
+    if ((await gitIn(proj.root, ['check-ignore', '-q', '--', rel])).ok) continue;
+    out.push(rel);
+  }
+  return out;
+};
+
+/**
+ * The git work of each main checkout (D8): root → `{ push, pulls }`. A push holds the root alone; pulls of the same
+ * root can run together. Each check and change runs with no `await` between them; an entry with no push and 0 pulls
+ * is deleted.
+ */
+const rootGitBusy = new Map();
+const busyOf = (root) => rootGitBusy.get(root) || { push: false, pulls: 0 };
+const busySet = (root, v) => { if (!v.push && !v.pulls) rootGitBusy.delete(root); else rootGitBusy.set(root, v); };
+
+/** Gives the fixed cause of a failed `git push` from its stderr `err` (D7); git's own text never goes further. */
+const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/.test(err) ? 'the remote refused it'
+  : /non-fast-forward|fetch first/.test(err) ? 'origin/' + base + ' moved'
+    : /Authentication failed|Permission denied/.test(err) ? 'authentication failed'
+      : /Could not resolve host|unable to access/.test(err) ? 'no connection' : 'git push failed';
+
+/**
+ * Commits the plan files of `b.slugs` of the project `b.project` in its main checkout and pushes the commit to
+ * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
+ * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
+ * A plan whose files are all on origin/<base> already is skipped. Refuses with the 400/404/409 answers of D4, and
+ * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
+ * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
+ * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
+ */
+const conductorPush = async (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const refuse = (output) => ({ code: 200, body: { ok: false, output } });
+  if (!ownsConductors()) return refuse(NOT_OWNER);
+  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
+  if (!proj || !proj.group) return no(400, 'bad project');
+  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
+  const raw = b.slugs;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10
+    || !raw.every((s) => typeof s === 'string' && safeName(s) && !s.startsWith('.'))) return no(400, 'bad slugs');
+  const slugs = [...new Set(raw)];
+  const base = pipelineBase(proj);
+  if (path.resolve(proj.plansDir) !== path.join(proj.root, '.plans'))
+    return no(409, 'A plan must go into ' + tilde(path.join(proj.root, '.plans')) + '/: the launcher reads only that folder on origin/' + base + '.');
+  const root = proj.root;
+  // the lock (D8): checked and taken with no await between
+  const held = busyOf(root);
+  if (held.push) return refuse('a push of ' + proj.name + ' is running: try again');
+  if (held.pulls > 0) return refuse('a pull runs in ' + proj.name + ': try again');
+  busySet(root, { ...held, push: true });
+  const log = (step, cause) => console.log('conductor push ' + proj.name + ': ' + step + ' failed (' + cause + ')');
+  try {
+    const br = await gitIn(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (!br.ok || br.out !== base) return no(409, tilde(root) + ' is on ' + (br.ok ? br.out : 'no branch') + ', not ' + base + ': push the plans by hand');
+    // an explicit refspec: the fetch must update origin/<base>, else a stale ref lets a commit through that cannot be pushed
+    const fetchRef = ['fetch', '-q', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base];
+    if (!(await gitIn(root, fetchRef)).ok) { log('fetch', 'git fetch failed'); return no(409, 'cannot fetch origin/' + base + ': push the plans by hand'); }
+    const originRef = 'refs/remotes/origin/' + base;
+    const [head, origin] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
+    if (head.ok && origin.ok && head.out !== origin.out && (await gitIn(root, ['merge-base', '--is-ancestor', 'HEAD', originRef])).ok) {
+      // local <base> is behind: move it to the fetched ref by name, never to the branch's configured upstream
+      if (!(await gitIn(root, ['merge', '--ff-only', '-q', originRef])).ok) {
+        log('merge', 'git merge --ff-only failed');
+        return no(409, 'cannot fast-forward local ' + base + ' to origin/' + base + ': push the plans by hand');
+      }
+    }
+    const [head2, origin2] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
+    if (!head2.ok || !origin2.ok || head2.out !== origin2.out) return no(409, 'local ' + base + ' differs from origin/' + base + ': push the plans by hand');
+    const verified = head2.out;
+    // the plan guards read the stored content (D5): hash-object -w stores each file as git commits it
+    const plans = [], ids = new Map();
+    for (const slug of slugs) {
+      const file = path.join(proj.plansDir, slug + '.md');
+      if (!existsSync(file)) return no(404, 'plan not found: ' + slug);
+      const files = await planPushFiles(proj, slug);
+      for (const rel of files) {
+        if (ids.has(rel)) continue;
+        const h = await gitIn(root, ['hash-object', '-w', '--', rel]);
+        if (!h.ok || !h.out) return no(404, 'plan not found: ' + slug);
+        ids.set(rel, h.out);
+      }
+      const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
+      if (!t.ok) return no(404, 'plan not found: ' + slug);
+      if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
+      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out)) return no(409, 'validate the plan first: ' + slug);
+      plans.push({ slug, files });
+    }
+    // each file once: a file of two named plans goes with the first
+    const seen = new Set(), pushed = [], skipped = [], paths = [];
+    for (const p of plans) {
+      const own = p.files.filter((f) => !seen.has(f));
+      own.forEach((f) => seen.add(f));
+      const same = !own.length || ((await gitIn(root, ['diff', '--quiet', originRef, '--', ...own])).ok
+        && (await gitIn(root, ['ls-files', '--others', '--exclude-standard', '--', ...own])).out === '');
+      if (same) { skipped.push(p.slug); continue; }
+      pushed.push(p.slug);
+      paths.push(...own);
+    }
+    if (!pushed.length) return { code: 200, body: { ok: true, commit: null, pushed, skipped, files: 0, base } };
+    const staged = await gitIn(root, ['diff', '--cached', '--name-only', '--', ...paths]);
+    if (!staged.ok) { log('add', 'git diff --cached failed'); return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.'); }
+    if (staged.out) return no(409, staged.out.split('\n')[0] + ' is staged by hand: push the plans by hand');
+    const msg = pushed.length === 1 ? ['-m', 'docs(plans): add ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): add ' + pushed.length + ' plans', '-m', pushed.join('\n')];
+    const add = await gitIn(root, ['add', '--', ...paths]);
+    const commit = add.ok ? await gitIn(root, ['commit', '--only', ...msg, '--', ...paths]) : null;
+    if (!add.ok || !commit.ok) {
+      log(add.ok ? 'commit' : 'add', add.ok ? 'git commit failed' : 'git add failed');
+      // the index goes back as it was: these paths were not staged before (the staged check), the work tree stays
+      await gitIn(root, ['reset', '-q', '--', ...paths]);
+      return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.');
+    }
+    const sha = (await gitIn(root, ['rev-parse', 'HEAD'])).out;
+    const parent = await gitIn(root, ['rev-parse', 'HEAD^']);
+    const names = await gitIn(root, ['diff', '--name-only', verified, 'HEAD']);
+    const list = names.ok && names.out ? names.out.split('\n') : [];
+    if (!parent.ok || parent.out !== verified || !names.ok || list.some((f) => !paths.includes(f))) {
+      log('commit', 'the commit holds other files');
+      return refuse('the commit ' + sha + ' holds other files: not pushed');
+    }
+    for (const rel of paths) {
+      const r = await gitIn(root, ['rev-parse', 'HEAD:' + rel]);
+      if (!r.ok || r.out !== ids.get(rel)) {
+        log('commit', 'a file changed during the push');
+        return refuse('a file changed during the push: not pushed. The commit ' + sha + ' stays on local ' + base + '.');
+      }
+    }
+    const push = await gitIn(root, ['push', 'origin', sha + ':refs/heads/' + base]);
+    if (!push.ok) {
+      // the push can have gone through (for example a lost answer): fetch again and compare
+      const again = (await gitIn(root, fetchRef)).ok ? await gitIn(root, ['rev-parse', originRef]) : null;
+      if (!again || !again.ok || again.out !== sha) {
+        const cause = pushCause(push.err, base);
+        log('push', cause);
+        return refuse('not pushed: ' + cause + '. The commit ' + sha + ' stays on local ' + base + '. The dashboard log has the details.');
+      }
+    }
+    return { code: 200, body: { ok: true, commit: sha, pushed, skipped, files: list.length, base } };
+  } finally {
+    const now = busyOf(root);
+    busySet(root, { ...now, push: false });
+  }
+};
+
+/** The plans (`<project>/<slug>`) whose /merge-parent request runs now (plan 3e D18). */
+const mergeParentBusy = new Set();
+/**
+ * Sends `/merge-parent <base>` to the chat of the plan `b.slug` of the project `b.project` (POST
+ * /api/conductor/merge-parent, plan 3e D18), as the /merge-parent button of the chat does. `<base>` is the base of
+ * the plan's open PR. Refuses a dashboard that does not own the conductors, a plan with no open PR by a fresh good
+ * read, no worktree, and a plan whose chat or run works. Returns `{ code, body }`; on success `{ ok: true, base }`.
+ */
+const conductorMergeParent = async (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const busy = { code: 200, body: { ok: false, output: 'the plan\'s chat or run is working: try again later' } };
+  if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
+  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
+  if (!proj || !proj.group) return no(400, 'bad project');
+  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
+  const slug = String(b.slug || '');
+  if (!safeName(slug) || slug.startsWith('.') || !existsSync(path.join(proj.plansDir, slug + '.md'))) return no(404, 'plan not found');
+  await refreshPrList(proj);
+  if (!prOpenNow(proj, slug)) return no(409, 'the plan has no open PR, or the PR list cannot be read now');
+  // the PR's own base, as the /merge-parent button sends it (page/app.js: '/merge-parent ' + d.baseRefName)
+  const base = prLists[proj.root].byBranch['auto/' + slug].base;
+  if (!existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has no worktree: run /merge-parent by hand');
+  const key = proj.name + '/' + slug;
+  // the reservation: checked and added with no await between
+  if (mergeParentBusy.has(key)) return busy;
+  mergeParentBusy.add(key);
+  try {
+    const working = (c) => !!(c && (c.busy || c.waits.size || c.bg.size));
+    if (working(chats.get(key))) return busy;
+    // chatMessage() checks a live run only when no chat is open
+    if (await pipelineLive(proj, slug)) return busy;
+    // the chat can have started a turn during that await
+    const now = chats.get(key);
+    if (working(now)) return busy;
+    const r = await chatMessage(proj, slug, { text: '/merge-parent ' + base, ...savedModeModel(now, loadChat(proj, slug)) });
+    return { code: 200, body: r.ok ? { ok: true, base } : r };
+  } finally { mergeParentBusy.delete(key); }
 };
 
 // ---------- http ----------
@@ -7355,11 +7546,10 @@ const server = http.createServer(async (req, res) => {
         const r = await conductorLaunch(b);
         return json(res, r.code, r.body);
       }
-      // dash push: commit and push one validated plan on the base branch
-      if (url.pathname === '/api/conductor/push') {
-        const r = await conductorPush(b);
-        return json(res, r.code, r.body);
-      }
+      // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
+      if (url.pathname === '/api/conductor/push') { const r = await conductorPush(b); return json(res, r.code, r.body); }
+      // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
+      if (url.pathname === '/api/conductor/merge-parent') { const r = await conductorMergeParent(b); return json(res, r.code, r.body); }
       // dash ask: the conductor's one open message to the owner (plan 3b D11)
       if (url.pathname === '/api/conductor/ask') {
         const r = conductorAsk(b);
