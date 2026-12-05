@@ -276,7 +276,7 @@ When the open plan's PR is merged, a card on the right says so. **🧹 Clean up 
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()` and `appStatus()`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleFleet()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()` and `appStatus()`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden.
 
 Known limits:
 
@@ -316,7 +316,7 @@ The build writes a hash of the app's source (`apps/plans-mac/src/*.swift` and `a
 
 The icon is `apps/dashboard/page/icon.svg`: the build makes the app icon from it (with `qlmanage`, `sips` and `iconutil`), and the dashboard uses it as the tab icon. While plans run or wait, the tab icon shows the status emoji instead. When the build cannot make the icon, it warns and the app gets the default icon.
 
-In Shipyard, the items of the ⋯ menu are in the macOS menu bar, and the page has no ⋯ button. The View menu has Board, Scout, Checklist, Sticky Note, QA Reports, Light or Dark Theme and Alerts On or Off. The Shipyard menu has Settings… (⌘,) and Add Project…. QA Reports opens in the default browser.
+In Shipyard, the items of the ⋯ menu are in the macOS menu bar, and the page has no ⋯ button. The View menu has Board, Scout, Checklist, Fleet, Sticky Note, QA Reports, Light or Dark Theme and Alerts On or Off. The Shipyard menu has Settings… (⌘,) and Add Project…. QA Reports opens in the default browser.
 
 Shipyard also sends the notifications of the dashboard server and the scout, with the Shipyard icon. The first notification makes macOS ask "Allow notifications from Shipyard?"; until you allow it (System Settings → Notifications → Shipyard), `terminal-notifier` sends them. A click on a notification opens its page in the Shipyard window. When a notification still shows the Terminal icon and a click opens the browser, Shipyard notifications are off: turn on **Allow notifications** in System Settings → Notifications → Shipyard. To see why Shipyard did not send one, run `~/Applications/Shipyard.app/Contents/MacOS/Shipyard -title Test -message Test`: it prints the reason. The server runs `~/Applications/Shipyard.app/Contents/MacOS/Shipyard` with the `terminal-notifier` flags (`-title`, `-subtitle`, `-message`, `-open`, `-group`).
 
@@ -441,7 +441,7 @@ Example: the templates hash becomes `3f9c0a11d2e4b876`. Three projects are outda
 
 **A newer hash.** A new hash supersedes every wave that is not done, also a blocked one. A superseded wave starts nothing more and does not start the collector; its live runs go on, and the next upgrade run of the project replaces their PRs ("Replaced by #<new>").
 
-**The drawer.** ⋯ → **🚢 Fleet** opens it in the side pane. It shows the templates hash (and why the templates are not ready), the newest wave (hash, stage, canary, the block reason, the collector answer), the buttons, and one row per project: role, state, PR link and files count. It follows the project picker and says how many projects it hides. It reloads every 5 s while it is open. A project that is not a member shows `self`, `no-github`, `no-bootstrap`, `status-error`, `up-to-date` or `not-in-wave`.
+**The drawer.** ⋯ → **🚢 Fleet** (View → Fleet in Shipyard, or "Fleet" in the ⌘K palette) opens it in the side pane. It shows the templates hash (and why the templates are not ready), the newest wave (hash, stage, canary, the block reason, the collector answer), the buttons, and one row per project: role, state, PR link and files count. It follows the project picker and says how many projects it hides. It reloads every 5 s while it is open. A project that is not a member shows `self`, `no-github`, `no-bootstrap`, `status-error`, `up-to-date` or `not-in-wave`.
 
 **Notifications.** "Fleet · canary-pr", "Fleet · blocked", "Fleet · collect" and "Fleet · done", each once. A click opens the drawer. A notification about the canary is not sent when its project is muted; the collect and done notifications belong to the whole wave and are always sent. Each start writes a `wave-launch` event to the project's events, and a failed start a `wave-launch-failed` event.
 
