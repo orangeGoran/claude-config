@@ -6718,6 +6718,37 @@ function insPrToMerge(plans, { span, off }) {
   }
   return { median: insMedian(v), n: v.length };
 }
+/** Gives the sub line of a quality panel: "<have> of <of> runs have this data". */
+const insHave = (have, of) => have + ' of ' + of + ' runs have this data';
+/** Gives the review rounds { have, of, bars: [{ k, n }] } of the runs: one bar per round count that occurs (a number of 1 or more), smallest first. */
+function insRounds(rs) {
+  const by = new Map();
+  for (const r of rs) if (typeof r.rounds === 'number' && r.rounds >= 1) by.set(r.rounds, (by.get(r.rounds) || 0) + 1);
+  const bars = [...by].map(([k, n]) => ({ k, n })).sort((a, b) => a.k - b.k);
+  return { have: bars.reduce((s, b) => s + b.n, 0), of: rs.length, bars };
+}
+/** Gives the review findings { have, of, fixed, deferred, decided, other } summed over the runs that have findings; a missing count is 0. */
+function insFindings(rs) {
+  const out = { have: 0, of: rs.length, fixed: 0, deferred: 0, decided: 0, other: 0 };
+  for (const r of rs) {
+    if (!r.findings || typeof r.findings !== 'object') continue;
+    out.have++;
+    for (const k of ['fixed', 'deferred', 'decided', 'other']) out[k] += Number(r.findings[k]) || 0;
+  }
+  return out;
+}
+/** Gives the revert checks { have, of, killed, survived, invalid, rate } summed over the runs that have them; rate = killed of killed + survived, null when that is 0. */
+function insReverts(rs) {
+  const out = { have: 0, of: rs.length, killed: 0, survived: 0, invalid: 0, rate: null };
+  for (const r of rs) {
+    if (!r.revert || typeof r.revert !== 'object') continue;
+    out.have++;
+    for (const k of ['killed', 'survived', 'invalid']) out[k] += Number(r.revert[k]) || 0;
+  }
+  const valid = out.killed + out.survived;
+  out.rate = valid ? out.killed / valid : null;
+  return out;
+}
 // --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
@@ -9242,6 +9273,40 @@ function insSpeedPanel(l2p, p2m, mins) {
       '</span><span class="bar"><i style="width:' + (Math.max(0, p.median / max) * 100).toFixed(1) + '%"></i></span><span class="v">' +
       esc(insMin(p.median)) + '</span></div>').join(''));
 }
+// the empty text of a quality panel: no run in the period, or no run with this data; null when there is data
+function insQualityNone(q) {
+  if (!q.of) return insEmpty;
+  if (!q.have) return '<p class="dim insnone">No run in this period has this data.</p>';
+  return null;
+}
+// one .inshb bar row of a quality panel: the name, the bar (width n / max) and the value text
+const insQBar = (name, n, max, value, cls = '') => '<div class="inshb' + (cls ? ' ' + cls : '') + '"><span class="n">' + esc(name) +
+  '</span><span class="bar"><i style="width:' + (Math.max(0, n / (max || 1)) * 100).toFixed(1) + '%"></i></span><span class="v">' + esc(value) + '</span></div>';
+// Review rounds: one bar per round count, with the number of runs
+function insRoundPanel(q) {
+  const none = insQualityNone(q);
+  if (none) return none;
+  const max = Math.max(...q.bars.map((b) => b.n));
+  return q.bars.map((b) => insQBar(String(b.k) + (b.k === 1 ? ' round' : ' rounds'), b.n, max, String(b.n) + (b.n === 1 ? ' run' : ' runs'))).join('');
+}
+// Findings: the review findings by state, with the share of the total
+function insFindPanel(q) {
+  const none = insQualityNone(q);
+  if (none) return none;
+  const rows = [['Fixed', q.fixed, ''], ['Deferred', q.deferred, 'warn'], ['Decided', q.decided, ''], ['Invalid or other', q.other, '']];
+  const total = rows.reduce((s, r) => s + r[1], 0), max = Math.max(...rows.map((r) => r[1]));
+  return rows.map(([k, n, cls]) => insQBar(k, n, max, String(n) + (total ? ' · ' + String(Math.round((n / total) * 100)) + '%' : ''), cls)).join('');
+}
+// Revert checks: killed, survived and invalid, and the share of the valid checks that killed
+function insRevertPanel(q) {
+  const none = insQualityNone(q);
+  if (none) return none;
+  const rows = [['Killed', q.killed, ''], ['Survived', q.survived, 'bad'], ['Invalid', q.invalid, '']];
+  const max = Math.max(...rows.map((r) => r[1]));
+  return rows.map(([k, n, cls]) => insQBar(k, n, max, String(n), cls)).join('') +
+    (q.rate == null ? '' : '<p class="dim insnote">' + esc(String(Math.round(q.rate * 100))) + '% of the valid checks killed (' +
+      esc(String(q.killed)) + ' of ' + esc(String(q.killed + q.survived)) + ')</p>');
+}
 /**
  * Draws the Insights page from insData and insF: the period and the chips, the KPI row and the panels. Before the first
  * answer it shows "loading…", or the error of the failed load. A focused period, chip or Table button keeps the focus.
@@ -9300,6 +9365,9 @@ function renderInsights() {
     esc(t.v) + '</div><div class="s dim">' + esc(t.s) + '</div></div>').join('');
   const panel = (cls, title, body, extra = '') => '<section class="inspanel ' + cls + '"><div class="insph"><h2>' + esc(title) +
     '</h2>' + extra + '</div>' + body + '</section>';
+  // the quality panels: review rounds, findings and revert checks of the runs, each with "<have> of <of> runs have this data"
+  const qr = insRounds(rs), qf = insFindings(rs), qv = insReverts(rs);
+  const sub = (q) => '<span class="dim">' + esc(insHave(q.have, q.of)) + '</span>';
   const tbl = '<button class="insmini" data-instable aria-pressed="' + insTable + '">' + (insTable ? 'Chart' : 'Table') + '</button>';
   // the $ / Tokens / Plans switch (Cost by phase stays in dollars: the run log has no tokens per phase)
   const met = '<div class="insmet" role="group" aria-label="Show">' + INS_METRICS.map(([v, n]) =>
@@ -9319,6 +9387,9 @@ function renderInsights() {
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
     panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
     panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
+    panel('w4', 'Review rounds', insRoundPanel(qr), sub(qr)) +
+    panel('w4', 'Findings', insFindPanel(qf), sub(qf)) +
+    panel('w4', 'Revert checks', insRevertPanel(qv), sub(qv)) +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
 }

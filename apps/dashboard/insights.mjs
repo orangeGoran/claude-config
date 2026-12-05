@@ -4,9 +4,10 @@
 //
 //   node apps/dashboard/insights.mjs --migrate [--dry-run]
 //
-// Each line holds `v: 1`, the project, the slug, the size and change time of the run's log
+// Each line holds `v: 2`, the project, the slug, the size and change time of the run's log
 // and report (`src`), the launch and end times, the mode, the outcome, the status, the PR, the
-// cost, the tokens, and the cost and minutes of each phase. The last line of a project + slug
+// review rounds, the review findings, the revert checks, the cost, the tokens, and the cost and
+// minutes of each phase. An older `v: 1` line has no quality fields. The last line of a project + slug
 // pair is the valid one. The dashboard's event watcher (server.mjs, "event watcher") adds the
 // line of a new run by itself; the --migrate command adds the lines of all old runs. Both call
 // syncLedger(), which holds insights.jsonl.lock while it reads and appends.
@@ -35,7 +36,7 @@ const OUTCOME_RE = /^- \*\*Outcome\*\*:\s*(\S+)/m;
 const STATUS_RE = /^## Status:\s*(.+)$/m;
 const PR_RE = /^PR: *(https:\/\/\S+\/pull\/(\d+))/gm;
 const USAGE_FIELDS = ['results', 'cost', 'costSource', 'tokens', 'phases', 'minutes'];
-const CARRIED = ['outcome', 'mode', 'pr', 'launched'];
+const CARRIED = ['outcome', 'mode', 'pr', 'launched', 'rounds', 'findings', 'revert'];
 const defaultProjectsDir = () => path.join(os.homedir(), '.claude', 'projects');
 
 const cents = (x) => (x === null ? null : Math.round(x * 100) / 100);
@@ -79,6 +80,53 @@ function reportFields(reportText) {
   };
 }
 
+/** The format version of the ledger lines that runRecord() writes. A line with a lower `v` is upgraded by syncLedger(). */
+const LINE_V = 2;
+const ROUND_RE = /^\s*[-*]\s+\**Round ([1-9]\d*)\b/;
+const FINDING_RE = /^\s*(?:[-*]\s+)?\**F(\d+)\**(?:\s+\([^)\n]*\))?\.\**(?:\s|$)/;
+const STATE_RE = /^\**(fixed|deferred|decided)\b/i;
+const REVERT_RE = /^\s*Revert checks: (\d+) killed(?:\s*\([^)\n]*\))?, (\d+) survived(?:\s*\([^)\n]*\))?, (\d+) invalid\b/;
+
+/**
+ * Reads the quality fields of a ledger line from the report text: `rounds` (the highest review round),
+ * `findings` (the review findings by state: fixed, deferred, decided, other) and `revert` (the revert checks
+ * killed, survived and invalid). Only the lines under `## Verification` and `## Code review` give rounds and
+ * findings, and only the lines under `## Test review` give the revert checks. A missing report or line gives null.
+ */
+function qualityFields(reportText) {
+  const none = { rounds: null, findings: null, revert: null };
+  if (reportText == null) return none;
+  const review = [], tests = [];
+  let sect = null;
+  for (const line of String(reportText).split('\n')) {
+    if (line.startsWith('## ')) { sect = line.slice(3).trim(); continue; }
+    if (sect === 'Verification' || sect === 'Code review') review.push(line);
+    else if (sect === 'Test review') tests.push(line);
+  }
+  let rounds = null, seen = false;
+  const states = new Map();
+  for (const line of review) {
+    const r = ROUND_RE.exec(line);
+    if (r) { seen = true; rounds = Math.max(rounds ?? 0, +r[1]); continue; }
+    const f = FINDING_RE.exec(line);
+    if (!f) continue;
+    const part = line.split(' — ').slice(1).map((p) => p.trim()).filter((p) => STATE_RE.test(p)).at(-1);
+    // a number that shows twice counts once, with its last line (no state part: other)
+    states.set(+f[1], part ? STATE_RE.exec(part)[1].toLowerCase() : 'other');
+  }
+  let findings = null;
+  if (seen || states.size) {
+    findings = { fixed: 0, deferred: 0, decided: 0, other: 0 };
+    for (const s of states.values()) findings[s]++;
+  }
+  let revert = null;
+  for (const line of tests) {
+    const m = REVERT_RE.exec(line);
+    if (m) revert = { killed: +m[1], survived: +m[2], invalid: +m[3] };
+  }
+  return { rounds, findings, revert };
+}
+
 /** Builds the usage fields of a ledger line from the log text (the calls and order of run-usage.mjs main()). */
 function usageFields(logText, projectsDir) {
   const parsed = parseLog(logText ?? '');
@@ -115,24 +163,26 @@ function usageFields(logText, projectsDir) {
 }
 
 /**
- * Makes one ledger line (an object, `v: 1`) for one run.
+ * Makes one ledger line (an object, `v: 2`) for one run.
  * When `previous` has the same log size and log change time as `src`, the usage fields
  * (results, cost, costSource, tokens, phases, minutes) come from `previous` and the log is
  * not parsed (`logText` can be null). Else the log is parsed with run-usage.mjs, and the
- * subagent transcripts are read from `projectsDir`. The report fields come from `reportText`
- * (null: no report). An outcome, mode, PR or launch time that is null keeps the value of `previous`.
+ * subagent transcripts are read from `projectsDir`. The report fields and the quality fields
+ * (rounds, findings, revert) come from `reportText` (null: no report). An outcome, mode, PR,
+ * launch time, rounds, findings or revert that is null keeps the value of `previous`.
  */
 export function runRecord({ project, slug, logText, reportText, src, previous = null, projectsDir = defaultProjectsDir() }) {
   const reuse = previous && previous.src && src
     && previous.src.logSize === src.logSize && previous.src.logMtimeMs === src.logMtimeMs;
   const usage = reuse ? Object.fromEntries(USAGE_FIELDS.map((k) => [k, previous[k] ?? null])) : usageFields(logText, projectsDir);
-  const rep = reportFields(reportText);
+  const rep = { ...reportFields(reportText), ...qualityFields(reportText) };
   for (const k of CARRIED) if (rep[k] == null && previous && previous[k] != null) rep[k] = previous[k];
   return {
-    v: 1, project, slug, src,
+    v: LINE_V, project, slug, src,
     launched: rep.launched,
     ended: new Date(src.logMtimeMs).toISOString(),
     mode: rep.mode, outcome: rep.outcome, status: rep.status, pr: rep.pr,
+    rounds: rep.rounds, findings: rep.findings, revert: rep.revert,
     ...usage,
   };
 }
@@ -223,19 +273,21 @@ export function planStamps({ plansDir, doneDir }) {
   return out.sort();
 }
 
-const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'results', 'cost', 'tokens', 'phases', 'minutes'];
+const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'rounds', 'findings', 'revert',
+  'results', 'cost', 'tokens', 'phases', 'minutes'];
 const runTime = (r) => { const t = Date.parse(r.launched || r.ended); return Number.isNaN(t) ? 0 : t; };
 
 /**
  * Makes the run list of GET /api/insights from the Map of readLedger(). Keeps the lines with
- * `v === 1`, copies only the fields project, slug, launched, ended, mode, outcome, pr, results,
- * cost, tokens, phases and minutes (a missing field gives null, a missing `phases` gives {}), and sorts
- * the runs newest first by `launched`, else `ended`.
+ * `v` 1 or 2, copies only the fields project, slug, launched, ended, mode, outcome, pr, rounds,
+ * findings, revert, results, cost, tokens, phases and minutes (a missing field gives null, so a
+ * `v: 1` line has no quality data; a missing `phases` gives {}), and sorts the runs newest first
+ * by `launched`, else `ended`.
  */
 export function insightsRuns(ledger) {
   const out = [];
   for (const line of ledger.values()) {
-    if (!line || line.v !== 1) continue;
+    if (!line || (line.v !== 1 && line.v !== LINE_V)) continue;
     const r = {};
     for (const k of RUN_FIELDS) r[k] = line[k] ?? null;
     if (!r.phases || typeof r.phases !== 'object') r.phases = {};
@@ -329,7 +381,10 @@ const statSrc = (logPath, reportPath) => {
 };
 
 /**
- * Adds a ledger line for each finished run whose log or report changed since its last line.
+ * Adds a ledger line for each finished run whose log or report changed since its last line,
+ * or whose last line has an older format (`v` below 2). The new line of an older line with the
+ * same files counts as `upgraded` (its usage fields come from that line, the log is not read),
+ * the others as `added`. A last line of a newer format (`v` above 2) is never replaced.
  * `projects` is `[{ name, autoRunsDir }]`. A run is skipped while `isLive(name, slug)` is true,
  * or while its report says `running` (or has no report or no Outcome line) and its newest file
  * change is less than `staleMs` before `now`. At most `limit` lines, and log reads up to
@@ -338,7 +393,7 @@ const statSrc = (logPath, reportPath) => {
  * tried again when its files change or after 10 minutes. `beforeWrite` runs before
  * each append; its error and an append error go up. With `dryRun`, nothing is written and no lock is taken.
  * Returns `{ busy: true, reason }` when the lock is not free ('busy' or 'no-ps'), else
- * `{ added, unchanged, live, changing, deferred, missing, errors: [log paths] }`.
+ * `{ added, upgraded, unchanged, live, changing, deferred, missing, errors: [log paths] }`.
  */
 export async function syncLedger({
   projects, file = LEDGER, projectsDir = defaultProjectsDir(), limit = Infinity, maxBytes = Infinity,
@@ -359,7 +414,7 @@ export async function syncLedger({
     try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const ledger = parseLedger(text);
     let needNl = text.length > 0 && !text.endsWith('\n');
-    const out = { added: 0, unchanged: 0, live: 0, changing: 0, deferred: 0, missing: 0, errors: [] };
+    const out = { added: 0, upgraded: 0, unchanged: 0, live: 0, changing: 0, deferred: 0, missing: 0, errors: [] };
     const seenDirs = new Set();
     let made = 0, bytes = 0;
     for (const proj of projects || []) {
@@ -378,7 +433,9 @@ export async function syncLedger({
           // a log removed after readdir (a cleanup, a delete) is no run any more, not a read error
           try { src = statSrc(logPath, reportPath); } catch (e) { if (e.code === 'ENOENT') { out.changing++; continue; } throw e; }
           const prev = ledger.get(key) || null;
-          if ((prev && sameSrc(prev.src, src)) || sameSrc(failed.get(key)?.src, src)) { out.unchanged++; continue; }
+          // a line of an older format counts as changed; a line of a newer format (a newer checkout wrote it) is never replaced
+          const old = !!prev && !((prev.v ?? 0) >= LINE_V);
+          if ((prev && !old && (sameSrc(prev.src, src) || prev.v > LINE_V)) || sameSrc(failed.get(key)?.src, src)) { out.unchanged++; continue; }
           // the budget check runs before each log, so a first log larger than maxBytes is still read
           if (made >= limit || bytes >= maxBytes) { out.deferred++; continue; }
           let reportText = null;
@@ -407,7 +464,8 @@ export async function syncLedger({
           }
           ledger.set(key, line);
           failed.delete(key);
-          out.added++;
+          if (old && sameSrc(prev.src, src)) out.upgraded++;
+          else out.added++;
         } catch (e) {
           if (upErr && e === upErr) throw e;
           if (src) failed.set(key, { src, at: now, log: logPath });
@@ -466,6 +524,7 @@ const main = async (argv) => {
     await sleep(2000);
   }
   console.log(`${dryRun ? 'would add' : 'added'}: ${r.added}`);
+  console.log(`${dryRun ? 'would upgrade' : 'upgraded'}: ${r.upgraded}`);
   for (const k of ['unchanged', 'live', 'changing', 'deferred', 'missing']) console.log(`${k}: ${r[k]}`);
   console.log(`errors: ${r.errors.length}`);
   for (const p of r.errors) console.log(`error: cannot read ${p}`);

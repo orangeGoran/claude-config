@@ -4380,6 +4380,7 @@ const watchTick = async () => {
       });
       if (!r.busy) {   // busy: a --migrate holds the ledger lock; the next tick tries again
         if (r.added > 0) console.log(`watcher: insights: ${r.added} new runs`);
+        if (r.upgraded > 0) console.log(`watcher: insights: ${r.upgraded} runs upgraded to the new line format`);
         for (const f of r.errors) {
           if (ledgerLogged.has(f)) continue;
           ledgerLogged.add(f);
