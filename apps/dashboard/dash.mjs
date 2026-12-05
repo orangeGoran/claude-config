@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
 // note to a group's ledger.md, gives work to a lead chat, pushes a validated plan, starts a plan through the watcher, asks the owner, sets
-// the validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
+// the validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
@@ -16,6 +16,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -38,6 +39,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+  node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -272,6 +274,15 @@ const sprintNote = async (rest) => {
   console.log(d.cleared ? 'cleared' : 'noted');
 };
 
+/** Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline); prints `deadline: <from> → <to>`. */
+const sprintDeadline = async (rest) => {
+  const [group, name, ...words] = rest;
+  // the time has a space: "2026-12-05 20:00" in quotes, or two words
+  if (!group || !name || !words.length || words.length > 2) bad();
+  const d = refused(await call('/api/sprint/deadline', { method: 'POST', body: { group, name, deadline: words.join(' ') } }));
+  console.log('deadline: ' + d.from + ' → ' + d.to);
+};
+
 const board = async (rest) => {
   const [group, ...words] = rest;
   if (!group) bad();
@@ -295,7 +306,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

@@ -232,25 +232,22 @@ Sections:
 <at most 2 sentences: what changed for the user, in plain words>
 @@END@@
 
-## Screens
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
-<rounds; findings: <n> fixed, <n> open; "<k> of <n> tickets have pictures">
-Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
-
-### <k>. <the Done when line, word for word> (#<ticket>)
-Result: <Met / Partly / Not met>, <how it was checked, from the Step 4 table>. Evidence: <the comment link from Step 4>
-
-<one `### <k>.` block for each row of the plan's **Done when** table, in its order. The PR body shows no picture: the before/after pictures are on the ticket comment that the Evidence link opens, and on the report page. Never copy an image line into the PR body, and never upload a picture again. A plan without a **Tickets** line: only the rounds line and the report page line. The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
+Tickets: #<n>, #<m> · Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
 @@END@@
 @@IFNOT HAS_TICKETS@@
 Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
-<rounds; findings: <n> fixed, <n> open>
-<The plan's Browser test section is `None`: only the line `None: <the reason of the plan>`.>
 @@END@@
+
+<The links line: one line with no heading, the last paragraph of the Summary. It names each ticket of the plan's **Tickets** line (leave out `Tickets: … · ` when the plan has none) and the report page. The plan's Browser test section is `None`: `Report page: none (<the reason of the plan>)`. The PR body has no `## Screens` section and shows no picture: the before/after pictures are on the ticket comments (the Evidence links under "Done when" in the details block) and on the report page. Never copy an image line into the PR body, and never upload a picture again.>
 @@END@@
 @@IFNOT HAS_BROWSER_TEST@@
-None: this project has no browser test
+@@IF HAS_TICKETS@@
+Tickets: #<n>, #<m>
+
+<The links line: one line with no heading, the last paragraph of the Summary, with each ticket of the plan's **Tickets** line; leave it out when the plan has none.>
+@@END@@
 @@END@@
 
 @@IF MOD_DECISION_SHEET@@
@@ -259,7 +256,7 @@ None: this project has no browser test
 <the Status line and the items of the sheet's Needs you section, as the sheet writes them>
 <!-- decision-sheet:end -->
 
-<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its items with their indented question lines, and its "Tick a box" line. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: write the real `## After merge` steps in short (`Merge. After merge: restart the service; QA on staging, then close #<n>.`), or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
 ## Needs you
@@ -312,7 +309,7 @@ Checks: all passed
 @@IF HAS_TICKETS@@
 
 ### Done when
-<one line per row of the plan's **Done when** table: `<k>. <line> (#<ticket>): <Met / Partly / Not met>, <how it was checked>. Evidence: <comment link>`. Write this section only when `## Screens` has no `### <k>.` block (no browser test in the project, or the plan's Browser test section is `None`); leave it out when `## Screens` has the blocks.>
+<one line per row of the plan's **Done when** table, in its order: `<k>. <line> (#<ticket>): <Met / Partly / Not met>, <how it was checked, from the Step 4 table>. Evidence: <comment link from Step 4>`.>
 @@END@@
 @@IF MOD_DECISION_SHEET@@
 
@@ -344,17 +341,17 @@ Run it when the plan has a **Browser test** section that is not `None — <reaso
 | --- | --- |
 | a | The browser test ran on this branch: the pipeline report or the `/skill-3-test` output has its rounds and a report page link. |
 | b | Each ticket on the plan's **Tickets** line has an evidence comment (read back in Step 4) with at least one Before and one After picture, and each picture link loads. |
-| c | The PR body's `## Screens` section has a `### <k>.` block for each row of the plan's **Done when** table, with its result and its ticket's comment link, and the section has no image line (`![`). |
-| d | `## Screens` links the report page of the browser test, in its `Report page:` line under the rounds line. |
+| c | The `### Done when` section of the details block has a line for each row of the plan's **Done when** table, with its result and its ticket's comment link, and the PR body has no image line (`![`) and no `## Screens` section. |
+| d | The links line (the last line of `## Summary`) names each ticket and links the report page of the browser test, in its `Report page:` part. |
 
-A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and `## Screens` says so.
+A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and the links line has only its `Report page:` part.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 
 | # | Pass when |
 | --- | --- |
 | a | The browser test ran on this branch, with a report page: the pipeline report or the `/skill-3-test` output has its rounds and the report page link. |
-| b | The PR body's `## Screens` section links that report page. |
+| b | The links line (the last line of `## Summary`) links that report page, and the PR body has no `## Screens` section. |
 @@END@@
 
 "Skipped" is never a pass. A browser test that did not run fails the gate.

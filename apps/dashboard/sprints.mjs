@@ -212,21 +212,29 @@ export function sprintText(f) {
 }
 
 /**
- * Gives `text` with the value of its first `- **Status**:` header line replaced by `status`; the rest stays byte for byte.
- * Returns null when the header has no Status line.
+ * Gives `text` with the value of its first `- **<key>**:` header line (`Status`, `Priority`, `Deadline` or
+ * `Everything else`) replaced by `value`; the rest stays byte for byte. Returns null when the header has no such line.
+ * Example: `setSprintHeader(text, 'Deadline', '2026-12-05 20:00')` moves the deadline.
  */
-export function setSprintStatus(text, status) {
+export function setSprintHeader(text, key, value) {
   const lines = String(text).split('\n');
+  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('^(\\s*[-*]\\s*\\*\\*' + esc + '\\*\\*:\\s*)(.*?)(\\s*)$');
   let fence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*```/.test(line)) { fence = !fence; continue; }
     if (fence) continue;
     if (line.startsWith('## ')) break;
-    const m = line.match(/^(\s*[-*]\s*\*\*Status\*\*:\s*)(.*?)(\s*)$/);
-    if (m) { lines[i] = m[1] + status + m[3]; return lines.join('\n'); }
+    const m = line.match(re);
+    if (m) { lines[i] = m[1] + value + m[3]; return lines.join('\n'); }
   }
   return null;
+}
+
+/** Gives `text` with its Status line set to `status` (setSprintHeader()); null when it has no Status line. */
+export function setSprintStatus(text, status) {
+  return setSprintHeader(text, 'Status', status);
 }
 
 /**

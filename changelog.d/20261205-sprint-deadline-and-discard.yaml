@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The conductor can move the deadline of a sprint: when you ask for a new deadline, it runs dash sprint-deadline <group> <name> "YYYY-MM-DD HH:MM". A missed old deadline then no longer counts. A proposed sprint that you do not want now has Discard… beside Confirm (in the Next card and in Needs you now), and its ⋯ menu shows Discard proposal… instead of End sprint…. Discard removes the proposal file and its "Waits for" notes. After the pull, run pgrep -fl chat-relay.mjs, and run npm run restart only when it shows that the live chats run under the relay.
+internal: |
+  New routes in apps/dashboard/server.mjs: POST /api/sprint/deadline (sprintDeadline(): a proposed or active sprint, a future time, the file must parse with no errors after the change; event sprint-deadline { from, to } for an active sprint, only in the dashboard with the watcher lock) and POST /api/sprint/discard (sprintDiscard(): a proposed sprint only; removes the file and its sprint-notes.json entry; event sprint-discarded). sprints.mjs: setSprintHeader(text, key, value), and setSprintStatus() uses it. dash.mjs: the sprint-deadline command. conductor.mjs: the intro names sprint-deadline, and eventLine() has the two new events. app.js: the discard action in sprintNext(), the sprint card menu, the Confirm row of Needs you now and bindSprintBox().

@@ -2443,7 +2443,13 @@ test('a run gives the start of its last pipeline session, else its Launched line
 });
 
 test('a pipeline run gives its phase from the status chain, and a later "starts" line of a resumed run wins', async () => {
-  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping']);
+  const root = await pipeRepo('phase-pipe', null, ['fresh', 'tested', 'resumed', 'verify-mode', 'shipping', 'status-lines', 'finishing']);
+  // a resumed run with no "starts" line: the furthest "status <X>" line of the timeline counts
+  report(root, 'status-lines', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 12:20:16 — Step 0 preflight passed; status RUNNING', '- 12:49:59 — status IMPLEMENTED', '- 13:21:07 — status TESTED']);
+  // the finish step runs after the PR is open and sets the status back to RUNNING
+  report(root, 'finishing', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING', '', '## Timeline', '',
+    '- 12:49:59 — status IMPLEMENTED', '- 14:40:00 — draft PR https://example.test/pull/1; status PR OPEN', '- 14:44:00 — finish part 1: started']);
   report(root, 'fresh', ['- **Mode**: pr (to PR)', '', '## Status: RUNNING']);
   report(root, 'tested', ['- **Mode**: pr (to PR)', '', '## Status: TESTED']);
   // a resume sets the status back to RUNNING; the timeline still says where the run is
@@ -2458,6 +2464,8 @@ test('a pipeline run gives its phase from the status chain, and a later "starts"
   assert.deepEqual(ph('resumed'), { name: 'Test', n: 2, of: 5 });
   assert.deepEqual(ph('verify-mode'), { name: 'Verify', n: 3, of: 3 }, 'the last phase of the mode, not past it');
   assert.deepEqual(ph('shipping'), { name: 'Ship', n: 5, of: 5 });
+  assert.deepEqual(ph('status-lines'), { name: 'Verify', n: 3, of: 5 });
+  assert.deepEqual(ph('finishing'), { name: 'Finish', n: 5, of: 5 });
 });
 
 test('a plan the launcher skips shows as failed with the reason, though the launcher exits 0', async () => {
@@ -3277,6 +3285,9 @@ test('a project chat whose send fails leaves no chat file', async () => {
 test('a project chat: Archive waits for the agent (a turn or a background task), and every archived chat is listed', async () => {
   // bad requests
   assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'demo-plan', archived: true }), { error: 'bad request' });
+  // Copy image of a sprint table: a body that is not a PNG never reaches the clipboard
+  for (const png of [undefined, 42, '', Buffer.from('not a png at all').toString('base64')])
+    assert.deepEqual(await post('/api/clipboard-image', { png }), { error: 'bad png' });
   assert.deepEqual(await post('/api/project-chat/archive', { project: 'demo', slug: 'chat-20990101-000000', archived: 'yes' }), { error: 'bad request' });
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/project-chat/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project: 'demo', slug: 'chat-20990101-000000', archived: true }) })).status, 404);
@@ -5642,6 +5653,31 @@ test('the page: prSections keeps indented fences and survives broken <details> t
   assert.match(oh, /<h2[^>]*>Summary\s+x\s*</);
 });
 
+test('the page: a Needs you question keeps its indented "Why" fold in its section, and md draws it as a fold', () => {
+  const t = prPage();
+  const q = (n) => ['- [ ] ' + n + '. No rule: the run keeps D0 out. Keep it?', '', '  ✔ Tick = keep option A. Nothing else to do.', '',
+    '  <details><summary>Why, with an example</summary>', '', '  **The facts.** Ana <img src=x onerror=alert(1)> opens D8.', '', '  1. Ana opens D8.', '', '  </details>', ''];
+  const body = NEW_PR_BODY.replace('Needs you: none.', ['Status: 🔴 2 questions, then merge', '', 'Your path to merge:', '1. Answer the 2 questions below.', '',
+    ...q(1), ...q(2)].join('\n'));
+  const items = t.prSections(body);
+  const need = items.find((i) => i.kind === 'sec' && i.title === 'Needs you');
+  assert.ok(need && need.dec, 'Needs you is the decisions section');
+  assert.equal((need.src.match(/^- \[ \]/gm) || []).length, 2, 'both questions stay in Needs you');
+  assert.ok(!items.some((i) => i.kind === 'fold' && i.title === 'Why, with an example'), 'an indented fold is not a body fold');
+  assert.ok(items.some((i) => i.kind === 'fold' && i.title === 'Checks and details'), 'the top-level fold still splits');
+  const r = t.prTaskRender(true);
+  const html = t.prBodyHtml(items, r.render, () => true);
+  assert.equal(r.count(), 3, 'two questions and the policy box');
+  assert.equal((html.match(/<details class="mdfold"><summary>Why, with an example<\/summary>/g) || []).length, 2);
+  assert.equal((html.match(/<\/details>/g) || []).length, (html.match(/<details\b/g) || []).length, 'every fold is closed');
+  assert.ok(!html.includes('<img src=x'), 'the text in a fold is still escaped');
+  // md without breaks (chat text) keeps the tag as text; an unclosed fold is closed at the end
+  assert.ok(!t.md('<details><summary>x</summary>\nhi').includes('<details'));
+  assert.match(t.md('<details><summary>x</summary>\nhi', true), /<\/details>$/);
+  // a stray </details> with no open fold stays text
+  assert.ok(!t.md('</details>', true).includes('</details>'));
+});
+
 test('the page: checksTone colors the Checks: line', () => {
   const t = prPage();
   assert.equal(t.checksTone('Checks: all passed'), 'ok');
@@ -6173,6 +6209,23 @@ const sprintPage = () => {
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
 
+test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has sprintShareText');
+  const share = new Function(m[0] + '\nreturn sprintShareText;')();
+  const d = { title: 'Sprint lang-demo', sub: '1/2 done · 3 h left', head: ['#', 'Item', 'Ticket', 'Repo', 'Plan', 'State', 'Waits for'], rows: [
+    { cells: ['1', 'Picker', '#41', '@acme-web', 'picker', '✓ done', ''], bucket: 'done', next: false },
+    { cells: ['10', 'Login', '#42', '@acme-api', 'no plan: @acme-api', 'needs plan', 'a plan from the acme-api lead'], bucket: 'plan', next: true }] };
+  assert.equal(share(d), ['Sprint lang-demo — 1/2 done · 3 h left', '1. #41 Picker @acme-web — ✓ done', '   Plan: picker',
+    '👉 10. #42 Login @acme-api — needs plan', '   Plan: no plan: @acme-api', '   Waits for: a plan from the acme-api lead'].join('\n'));
+  assert.equal(share({ ...d, sub: '', rows: [] }), 'Sprint lang-demo');
+  // the buttons sit above the table of an active sprint
+  const h = sprintPage().sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 15, 0));
+  assert.ok(h.includes('<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img"') && h.includes('data-sprint-copy="text"'));
+  assert.ok(h.indexOf('data-sprint-copy') < h.indexOf('<table class="ck-tt">'));
+});
+
 test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
@@ -6184,6 +6237,11 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('data-sprint-act="open"'));
   assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
   assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  assert.ok(!h.includes('data-sprint-act="discard"'), 'no Discard on an active sprint');
+  // a proposed sprint: the ⋯ menu discards it instead of ending it
+  const ph = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now);
+  assert.ok(ph.includes('<div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="discard" data-sprint="lang-demo">Discard proposal…</button></div>'));
+  assert.ok(!ph.includes('data-sprint-act="ended"'), 'no End on a proposed sprint');
   // the pills: All and one per section that has tickets, with the done count on the right
   assert.ok(h.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="all" data-sprint="lang-demo">All (4)</button>'));
   assert.ok(h.includes('data-sprint-tab="you" data-sprint="lang-demo">Needs you (1)</button>') && h.includes('data-sprint-tab="plan" data-sprint="lang-demo">Needs plan (2)</button>') &&
@@ -6211,15 +6269,15 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   // #41 is done: its plans are done, so the Plan cell gives their count, State ✓ done, no Waits for
   assert.ok(h.includes('<tr class="ck-tr ck-tr-done"><td class="ck-tk-n">1</td><td class="ck-tk-l">Language support</td><td class="ck-tk-ref">#41</td>' +
     '<td class="ck-tk-repo"><span class="ppill">acme-api</span><span class="ppill">acme-web</span></td><td class="ck-tk-plan"><span class="dim">1 done plan</span></td>' +
-    '<td><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
+    '<td class="ck-tk-st"><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
   // #50 has no plan: needs plan, and Waits for says who writes it
-  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td><span class="chip warn">needs plan</span></td>' +
+  assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td class="ck-tk-st"><span class="chip warn">needs plan</span></td>' +
     '<td class="ck-tk-w"><span class="dim">a plan from its lead</span></td>'), 'a ticket with no @project names no repo');
   assert.ok(h.includes('data-sopen="acme-api/a42" title="a42">a42</a>'), 'a plan with no title shows its slug');
   const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: '20261204-115508-picker-ui-42', title: 'Picker <b>UI</b>', step: 'running', pr: { number: 7, url: 'https://example.test/pull/7' } }] }] })], now);
   assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
     'the plan shows its short name (no time stamp), the title as tooltip, and links its PR');
-  assert.ok(titled.includes('<td><span class="chip warn">running</span></td>'), 'in progress names the step');
+  assert.ok(titled.includes('<td class="ck-tk-st"><span class="chip warn">running</span></td>'), 'in progress names the step');
   // #41 of two repos with only the api plan done: needs a plan, and the Plan cell names the repo with no plan
   const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
   assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
@@ -6246,7 +6304,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
   assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
   // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
-  assert.ok(p.includes('Confirm</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
   assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
   assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
   const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
@@ -6306,15 +6364,20 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   const fresh = (over = {}) => sprintItem({ checkpoints: sprintItem().checkpoints.map((c) => ({ ...c, missed: false, missedAt: null })), ...over });
   const tk = (over) => ({ ref: '#41', label: 'L', projects: [], done: false, alsoIn: [], plans: [], ...over });
   const next = (s, cond = on) => t.sprintNextHtml(s, now, cond);
-  const mains = (h) => (h.match(/class="mini primary"/g) || []).length;
+  const mains = (h) => (h.match(/class="mini primary[ "]/g) || []).length;
   // proposed: confirm (the Confirm button is in the card), or fix the errors first
   assert.ok(next(fresh({ status: 'proposed' })).includes('Check the 4 tickets and the deadline (2026-12-01 18:00), then click Confirm.'));
+  // a proposal you do not want: Discard beside Confirm, not a second main button
+  const disc = '<button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button>';
+  assert.ok(next(fresh({ status: 'proposed' })).includes(disc));
+  assert.equal(mains(next(fresh({ status: 'proposed' }))), 1);
   // a proposed sprint whose deadline or checkpoint time has passed: the server would refuse Confirm, so the line says ✎ Edit first
   const lateDl = next(fresh({ status: 'proposed', deadline: now - 1 }));
   assert.ok(lateDl.includes('The deadline has passed, so Confirm is refused. Change the time in the file first.') && lateDl.includes('data-sprint-act="open"'));
   const lateCp = next(fresh({ status: 'proposed', checkpoints: [{ ...sprintItem().checkpoints[0], at: now - 1 }, sprintItem().checkpoints[1]] }));
   assert.ok(lateCp.includes('A checkpoint time has passed, so Confirm is refused.'));
   assert.ok(next(fresh({ status: 'proposed', errors: ['x'] })).includes('data-sprint-act="open"'));
+  assert.ok(lateDl.includes(disc) && next(fresh({ status: 'proposed', errors: ['x'] })).includes(disc), 'Discard also when Confirm is refused');
   assert.equal(next(fresh({ status: 'ended' })), '');
   // active with errors: ✎ Edit
   assert.ok(next(fresh({ errors: ['x'] })).includes('Fix the errors in the file') && next(fresh({ errors: ['x'] })).includes('data-sprint-act="open"'));
@@ -6335,11 +6398,13 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   // the first open ticket has no plan for a project: the card says what the leads and the conductor do now
   const needT = { tickets: [tk({ done: true }), tk({ ref: '#42', projects: ['acme-api', 'acme-web'], plans: [{ project: 'acme-api', slug: 'a2', step: 'running' }] })] };
   const lead = (st) => ({ on: true, live: true, busy: false, leads: [{ project: 'acme-web', live: st !== 'closed', busy: st === 'working', asks: st === 'asks' }] });
-  // nobody works on it: you act; the Open button of the lead is the main button
+  // nobody works on it: you act; Ask the conductor is the main button and carries the plan request, the lead button stays
   const need = next(fresh(needT), lead('idle'));
   assert.ok(need.includes('<span class="ck-tk-ref">#42</span>') && need.includes('<span class="ck-nx-who warn">you</span>') &&
-    need.includes('Nobody asked the acme-web lead for a plan yet, and the conductor is idle. Tell the conductor to plan #42, or open the lead and run /skill-1-plan for #42.'));
-  assert.ok(need.includes('<button class="mini primary ck-wide ck-lead-btn" data-lead="acme-web"><span class="ppill">acme-web</span>Open acme-web lead</button>') && !need.includes('data-lead="acme-api"'));
+    need.includes('Nobody asked the acme-web lead for a plan yet, and the conductor is idle. Click Ask the conductor: it sends the plan request to the lead and takes it from there.'));
+  const askMsg = 'Sprint ticket #42 (L) has no plan yet for acme-web. Ask the acme-web lead for the plan now and take it from there.';
+  assert.ok(need.includes('<button class="mini primary ck-wide" data-ck-cond-plan="' + askMsg + '" title="' + askMsg + '">Ask the conductor to plan #42</button>'));
+  assert.ok(need.includes('<button class="mini ck-wide ck-lead-btn" data-lead="acme-web"><span class="ppill">acme-web</span>Open acme-web lead</button>') && !need.includes('data-lead="acme-api"') && mains(need) === 1);
   assert.ok(next(fresh(needT), { ...lead('closed'), live: false }).includes('and the conductor chat is closed.'));
   // the lead writes the plan: nothing to do
   const w = next(fresh(needT), lead('working'));
@@ -6415,7 +6480,7 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
     ckSprintTab,
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
-  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo')];
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea')];
   const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
   const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
   const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
@@ -6436,17 +6501,27 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
   assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
   assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
   assert.equal(paints, 3);
+  // Discard asks first, then posts to /api/sprint/discard
+  answer = { ok: true };
+  yes = false;
+  await buttons[3].on();
+  assert.equal(asked.pop(), 'Discard the proposed sprint idea? Its file is removed; the conductor can propose it again.');
+  assert.equal(posts.length, 0, 'Discard without a yes posts nothing');
+  yes = true;
+  await buttons[3].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/discard', { group: 'acme', name: 'idea' }]);
+  assert.equal(paints, 4);
   // Turn on the conductor (the Next line of a sprint): the same post as the switch
   answer = { ok: true };
   await condBtn.on();
   assert.deepEqual(posts.pop(), ['/api/conductor', { group: 'acme', on: true }]);
-  assert.equal(paints, 4);
+  assert.equal(paints, 5);
   // a filter pill keeps its section for the sprint and paints again, with no post
   body._ck = 'x';
   pill.on();
   assert.equal(ckSprintTab.get('lang-demo'), 'plan');
   assert.equal(body._ck, null);
-  assert.equal(paints, 5);
+  assert.equal(paints, 6);
   assert.equal(posts.length, 0);
 });
 

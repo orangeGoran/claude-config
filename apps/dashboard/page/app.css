@@ -744,6 +744,10 @@
   details.prsec > summary, details.prfold > summary { cursor:pointer; }
   details.prsec > summary { font-size:calc(17px * var(--fs)); font-weight:600; line-height:1.3; }
   details.prfold > summary { color:var(--dim); }
+  /* the "Why, with an example" fold of a Needs you question, inside its section */
+  details.mdfold { margin:2px 0 8px 22px; }
+  details.mdfold > summary { cursor:pointer; color:var(--link); }
+  details.mdfold[open] { border-left:2px solid var(--line); padding-left:10px; }
   details.prsec.prdec { margin-bottom:0; }
   /* a label-led paragraph of a section (prLabelNotes): the label on its own line, the other customer-note locales folded */
   .prbody p { line-height:1.55; }
@@ -1311,6 +1315,8 @@
   h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
   .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
   .ckv { max-width:900px; }
+  /* a checklist with a sprint table takes the whole width, so the table fits on one line per ticket when the room allows */
+  .ckv:has(.ck-tt-wrap) { max-width:none; }
   #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
   .ck-key .dim { font-weight:400; }
   .ck-head h2 { margin:0 0 2px; }
@@ -1411,7 +1417,8 @@
   .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
   .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
   .ck-tr-done td { color:var(--dim); }
-  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); white-space:nowrap; }
+  .ck-tt-tools { display:flex; justify-content:flex-end; gap:6px; margin:10px 0 -4px; }
   .ck-tk-ref { font-weight:600; white-space:nowrap; }
   .ck-tk-l { min-width:12em; }
   .ck-tk-repo { white-space:nowrap; }
@@ -1420,6 +1427,28 @@
   .ck-tk-plan .ck-tk-p > a[data-sopen] { overflow:hidden; text-overflow:ellipsis; max-width:22em; }
   .ck-tk-w { min-width:10em; font-size:calc(12.5px * var(--fs)); }
   .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  /* a sprint table that does not fit its room (fitSprintTable() sets .stack): each ticket is a small card, so every column shows without a side scroll */
+  .ck-tt-wrap.stack .ck-tt, .ck-tt-wrap.stack tbody { display:block; }
+  .ck-tt-wrap.stack thead { display:none; }
+  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:minmax(2em,auto) minmax(0,1fr) auto auto; column-gap:8px;
+              grid-template-areas:"n l ref st" ". repo repo repo" ". plan plan plan" ". w w w";
+              padding:6px 0; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt-wrap.stack tr:last-child { border-bottom:0; }
+  .ck-tt-wrap.stack td { display:block; border:0; padding:2px 6px; min-width:0; }
+  .ck-tt-wrap.stack td:empty { display:none; }
+  .ck-tt-wrap.stack .ck-tk-n { grid-area:n; }
+  .ck-tt-wrap.stack .ck-tk-l { grid-area:l; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-ref { grid-area:ref; }
+  .ck-tt-wrap.stack .ck-tk-st { grid-area:st; }
+  .ck-tt-wrap.stack .ck-tk-repo { grid-area:repo; }
+  .ck-tt-wrap.stack .ck-tk-plan { grid-area:plan; }
+  .ck-tt-wrap.stack .ck-tk-w { grid-area:w; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-w::before { content:'waits for: '; color:var(--dim); }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p { flex-wrap:wrap; }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p > a[data-sopen] { max-width:100%; }
+  .ck-tt-wrap.stack .ck-tr-next { background:color-mix(in srgb, var(--warn) 8%, transparent); box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tt-wrap.stack .ck-tr-next td { background:none; }
+  .ck-tt-wrap.stack .ck-tr-next td:first-child { box-shadow:none; }
   .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
   .ck-other.ck-wait { border-left-color:var(--run); }
   .ck-other-h { margin:10px 0 2px; }

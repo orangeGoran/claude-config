@@ -42,7 +42,7 @@ import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } 
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, sprintView, checkpointChanges,
+  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
   slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
 } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
@@ -492,7 +492,12 @@ const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
  */
 const reportPhase = (content, status, mode) => {
   const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
-  let i = PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(status)) + 1;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
   const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
   if (said) i = Math.max(i, names.indexOf(said[1]));
   i = Math.min(i, names.length - 1);
@@ -1866,7 +1871,8 @@ const groupChatProj = (group) => {
 
 // ---------- sprints: an ordered list of tickets with a goal, a deadline and checkpoints, per group ----------
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: sprints.mjs. The conductor proposes (POST /api/sprint),
-// the owner confirms and ends in the checklist (POST /api/sprint/status); the watcher checks the checkpoints (sprintTick).
+// the owner confirms, discards and ends in the checklist (POST /api/sprint/status, /discard), the conductor moves the
+// deadline (POST /api/sprint/deadline); the watcher checks the checkpoints (sprintTick).
 
 /** The largest sprint file that the server reads. */
 const SPRINT_MAX = 64 * 1024;
@@ -2114,6 +2120,78 @@ const sprintStatus = (b) => {
     } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
   }
   return { code: 200, body: { ok: true, status: to } };
+};
+
+/**
+ * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
+ * `{ group, name, deadline }` with a future `YYYY-MM-DD HH:MM`. Only the Deadline line changes (writeIfUnchanged()); a
+ * deadline before a checkpoint time is refused with that error of the file. The new deadline is a new checkpoint, so a
+ * missed old deadline no longer counts. The event `sprint-deadline` goes to the group only in the dashboard that holds
+ * the watcher lock. Returns `{ code, body }`; a good answer is `{ ok, from, to }`.
+ * Example: `{ group: 'acme', name: 'demo', deadline: '2026-12-05 20:00' }` gives `{ ok: true, from: '2026-12-05 14:00', to: '2026-12-05 20:00' }`.
+ */
+const sprintDeadline = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const to = typeof b.deadline === 'string' ? b.deadline.trim() : '';
+  const at = parseTime(to);
+  if (at == null) return no(400, 'bad deadline: YYYY-MM-DD HH:MM');
+  if (!(at > Date.now())) return no(400, 'bad deadline: the time has passed');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+  const text = setSprintHeader(s.text, 'Deadline', to);
+  if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
+  const parsed = parseSprint(text);
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+  if (!writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  const from = s.sprint.deadlineText;
+  if (cur === 'active' && holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-deadline', sprint: name, from, to }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, from, to } };
+};
+
+/**
+ * Removes the file of a proposed sprint for the owner's Discard in the checklist (POST /api/sprint/discard), with its
+ * "Waits for" notes: the body is `{ group, name }`. An active or ended sprint is never removed (409: end it). A file that
+ * changed after the read gives 409. The event `sprint-discarded` goes to the group only in the dashboard that holds the
+ * watcher lock. Returns `{ code, body }`.
+ */
+const sprintDiscard = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
+  const now = CONDUCTOR_IO.stat(s.file);
+  if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
+  try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  const all = loadSprintNotes(group);
+  if (all[name]) {
+    const { [name]: _gone, ...next } = all;
+    const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+  }
+  if (holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true } };
 };
 
 /** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
@@ -7223,6 +7301,16 @@ const server = http.createServer(async (req, res) => {
         const r = projectChatArchive(proj, b.slug, b.archived);
         return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
       }
+      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+      if (url.pathname === '/api/clipboard-image') {
+        const png = pngBytes(b.png);
+        if (!png) return json(res, 400, { error: 'bad png' });
+        const file = path.join(COPY_DIR, 'shipyard-share.png');
+        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+      }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
         const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
@@ -7235,6 +7323,14 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sprint/status') {
         const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/deadline') {
+        const r = sprintDeadline(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/discard') {
+        const r = sprintDiscard(b);
         return json(res, r.code, r.body);
       }
       if (url.pathname === '/api/sprint/note') {
@@ -7598,6 +7694,19 @@ const pageDownload = (pathname, v) => {
 const COPY_DIR = path.join(os.tmpdir(), 'qa-copy-file');
 const CLIPBOARD_FILE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
   pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(argv[0])]))) throw new Error('clipboard refused'); }`;
+// Copy image: the PNG file as an image on the clipboard, so a paste in a chat (Telegram) attaches a picture
+const CLIPBOARD_IMAGE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  pb.clearContents; if (!img || !pb.writeObjects($([img]))) throw new Error('clipboard refused'); }`;
+/**
+ * Gives the bytes of the PNG in the base64 text `b64` (POST /api/clipboard-image), or null when it is not a string,
+ * is larger than about 7 MB or does not start with the PNG signature.
+ */
+const pngBytes = (b64) => {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 1e7) return null;
+  const buf = Buffer.from(b64, 'base64');
+  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? buf : null;
+};
 // a saved page, or with ?v=<n> one of its older versions, downloaded as <name>-v<n>.html
 const sendSaved = (req, res, file, name) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');
