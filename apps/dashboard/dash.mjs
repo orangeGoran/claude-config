@@ -2,8 +2,9 @@
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, asks the owner, sets the
-// validation rounds, proposes a sprint, reads one and sets the "Waits for" note of a sprint ticket. Guide:
-// docs/plans-dashboard.md, "The conductor" and "Sprints".
+// validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
+// a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
+// "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
@@ -21,11 +22,14 @@
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
+//   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
 // It uses only fetch and Node built-ins.
-import { eventLine, hhmm, validRounds, upgradeLine, contractsLine } from './conductor.mjs';
+import { eventLine, hhmm, validRounds, validBoard, upgradeLine, contractsLine } from './conductor.mjs';
+import { boardLine, BOARD_ITEMS_MAX } from './board.mjs';
 
 const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -43,7 +47,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
-  node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear`;
+  node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+  node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
+  node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
 const fail = (msg) => { console.error('dash: ' + msg); process.exit(1); };
@@ -103,6 +109,7 @@ const ledger = async (rest) => {
   if (c) {
     out.push('conductor: ' + (c.on ? 'on' : 'off') + ', ' + c.queued + ' queued' + (c.paused ? ', paused' : ''));
     out.push('validation rounds: ' + (c.maxRounds ?? 'ask'));
+    out.push('board: ' + (c.board || 'none'));
     if (c.ask) out.push('owner ask open since ' + hhmm(c.ask.at));
     for (const l of c.leads || []) out.push('lead ' + l.project + ': ' + (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 'working' : 'idle'));
     for (const g of c.go || []) out.push('go ' + g.project + ' ' + g.slug + ' (' + (g.decisions || []).length + ' decisions)' + (g.held ? ', held: ' + g.held : ''));
@@ -312,8 +319,39 @@ const sprintNote = async (rest) => {
   console.log(d.cleared ? 'cleared' : 'noted');
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote };
+/** Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline); prints `deadline: <from> → <to>`. */
+const sprintDeadline = async (rest) => {
+  const [group, name, ...words] = rest;
+  // the time has a space: "2026-12-05 20:00" in quotes, or two words
+  if (!group || !name || !words.length || words.length > 2) bad();
+  const d = refused(await call('/api/sprint/deadline', { method: 'POST', body: { group, name, deadline: words.join(' ') } }));
+  console.log('deadline: ' + d.from + ' → ' + d.to);
+};
 
+const board = async (rest) => {
+  const [group, ...words] = rest;
+  if (!group) bad();
+  if (words[0] === '--set') {
+    const v = words[1];
+    // the form comes from conductor.mjs (validBoard()), as the server checks it
+    if (words.length !== 2 || !(v === 'none' || validBoard(v))) bad();
+    const d = await call('/api/conductor', { method: 'POST', body: { group, board: v === 'none' ? null : v } });
+    return console.log('board: ' + (d.conductor?.board ?? 'none'));
+  }
+  if (!words.length) {
+    const d = await call('/api/board?group=' + encodeURIComponent(group));
+    return console.log('board ' + d.board + ' · columns: ' + (d.columns || []).map((c) => c.name).join(', '));
+  }
+  const column = words.join(' ');
+  const d = await call('/api/board?group=' + encodeURIComponent(group) + '&column=' + encodeURIComponent(column));
+  const items = d.items || [];
+  const out = ['board ' + d.board + ' · column ' + d.column + ' · ' + items.length + ' tickets', ...items.map(boardLine)];
+  if (d.skipped) out.push('skipped ' + d.skipped + ' items that are not open issues');
+  if (d.full) out.push('the column has more than ' + BOARD_ITEMS_MAX + ' open items: only the first ' + BOARD_ITEMS_MAX + ' are read');
+  console.log(out.join('\n'));
+};
+
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

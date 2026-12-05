@@ -1015,6 +1015,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.ok(hooks.includes('newSession: newHook'), 'window.dashboard.newSession');
   assert.match(page, /const newHook = \(\) => \{ if \(!keysOwned\(\)\) openNewSession\(\); \};/);
   assert.match(page, /const keysOwned = [^;]*byId\('newdlg'\)\.open/);
+  assert.match(page, /const keysOwned = [^;]*byId\('boarddlg'\)\.open/, 'the board form owns the keys');
   assert.match(page, /if \(newKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); return openNewSession\(\); \}/);
   assert.match(page, /const PALETTE_ACTIONS = \[\s*\{ id: 'new', /);
   assert.match(page, /const find = [^;]*pcs\.find\(/);
@@ -5767,10 +5768,14 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const leadBtns = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
+    const boardBtn = { dataset: { board: 'example/1' }, on: null, addEventListener(type, fn) { this.on = fn; } };
+    // the board form: each open keeps its group, its board and its save function
+    const forms = [];
+    const openBoardForm = (group, current, save) => forms.push({ group, current, save });
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
-      // the conductor bar under the chat tabs: its rounds picker
-      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : null), querySelectorAll: () => [] },
+      // the conductor bar under the chat tabs: its rounds picker and its board button
+      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
       ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
@@ -5798,13 +5803,16 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const matchMedia = window.matchMedia;
     const pageNow = 'dashboard';
     const posts = [];
-    const post = async (url, data) => { posts.push([url, data]); return {}; };
-    const alert = (m) => { throw new Error('alert: ' + m); };
+    // postAnswers: the next answers of post() (an Error is thrown); alerts throw unless catchAlerts is on
+    const postAnswers = [], alerts = [];
+    let catchAlerts = false;
+    const post = async (url, data) => { posts.push([url, data]); const a = postAnswers.shift(); if (a instanceof Error) throw a; return a || {}; };
+    const alert = (m) => { if (catchAlerts) return alerts.push(m); throw new Error('alert: ' + m); };
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: () => res({ ok: true, status: 200,
-      text: async () => JSON.stringify({ group: 'acme', conductor: { leads: [{ project: 'acme-api' }] } }) }) }));
+      text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: [{ project: 'acme-api' }] } }) }) }));
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, saved };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, rounds, els, saved, boardBtn, forms, postAnswers };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -5831,6 +5839,21 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  // the board button opens the board form with the group and the current board; opening it posts nothing
+  const before = t.posts.length;
+  t.boardBtn.on();
+  assert.deepEqual([t.forms.at(-1).group, t.forms.at(-1).current], ['acme', 'example/1']);
+  assert.equal(t.posts.length, before, 'opening the form changes nothing');
+  // a save posts the board (or null) and gives ''; a refused save and a failed post give the text the form shows
+  const save = t.forms.at(-1).save;
+  assert.equal(await save('example/2'), '');
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', board: 'example/2' }]);
+  assert.equal(await save(null), '');
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', board: null }]);
+  t.postAnswers.push({ error: 'bad board' });
+  assert.equal(await save('a/b/1'), 'bad board');
+  t.postAnswers.push(new Error('offline'));
+  assert.equal(await save('example/3'), 'Cannot save the board: offline');
   assert.equal(t.els.ckcond.innerHTML, 'B', 'the conductor bar shows under the chat tabs');
 });
 
@@ -5919,6 +5942,12 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(opts(t.ckCondBarHtml(on)), ['ask', '1', '2', '3', '4']);
   assert.deepEqual(opts(t.ckCondBarHtml({ ...on, rounds: { min: 2, max: 3 } })), ['ask', '2', '3'], 'the range comes from the server');
+
+  // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
+  assert.ok(t.ckCondBarHtml({ ...on, board: 'example/1' }).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard" data-board="example/1">Change</button></div>'));
+  assert.ok(t.ckCondBarHtml({ ...on, board: null }).includes('<span class="dim">No board</span> <button class="mini" id="ckBoard" data-board="">Set board</button>'));
+  const xb = t.ckCondBarHtml({ ...on, board: '<b>x</b>' });
+  assert.ok(xb.includes('Board: &lt;b&gt;x&lt;/b&gt;') && !xb.includes('<b>x</b>'), 'the board value is escaped');
 
   const g = t.ckCondBarHtml({ ...on, go: [{ project: 'acme-api', slug: '20261201-090000-language-support', at: 'x', decisions: ['D1 <i>one</i>', 'D2 two', '**D3** uses `x.md`'], held: null }] });
   assert.ok(g.includes('<strong>D3</strong> uses <code>x.md</code>') || g.includes('<b>D3</b> uses <code>x.md</code>'), 'a decision shows its Markdown: ' + g.slice(g.indexOf('D3') - 20, g.indexOf('D3') + 60));
@@ -6074,7 +6103,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     'no plan and no triage ticket: no box');
   // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
-  assert.match(css, /\.ckv \.bad, #grperr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
+  assert.match(css, /\.ckv \.bad, #grperr, #boarderr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
   assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
 });
 
@@ -6202,6 +6231,11 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('data-sprint-act="open"'));
   assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
   assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  assert.ok(!h.includes('data-sprint-act="discard"'), 'no Discard on an active sprint');
+  // a proposed sprint: the ⋯ menu discards it instead of ending it
+  const ph = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now);
+  assert.ok(ph.includes('<div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="discard" data-sprint="lang-demo">Discard proposal…</button></div>'));
+  assert.ok(!ph.includes('data-sprint-act="ended"'), 'no End on a proposed sprint');
   // the pills: All and one per section that has tickets, with the done count on the right
   assert.ok(h.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="all" data-sprint="lang-demo">All (4)</button>'));
   assert.ok(h.includes('data-sprint-tab="you" data-sprint="lang-demo">Needs you (1)</button>') && h.includes('data-sprint-tab="plan" data-sprint="lang-demo">Needs plan (2)</button>') &&
@@ -6264,7 +6298,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
   assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
   // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
-  assert.ok(p.includes('Confirm</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
   assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
   assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
   const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
@@ -6327,12 +6361,17 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   const mains = (h) => (h.match(/class="mini primary[ "]/g) || []).length;
   // proposed: confirm (the Confirm button is in the card), or fix the errors first
   assert.ok(next(fresh({ status: 'proposed' })).includes('Check the 4 tickets and the deadline (2026-12-01 18:00), then click Confirm.'));
+  // a proposal you do not want: Discard beside Confirm, not a second main button
+  const disc = '<button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button>';
+  assert.ok(next(fresh({ status: 'proposed' })).includes(disc));
+  assert.equal(mains(next(fresh({ status: 'proposed' }))), 1);
   // a proposed sprint whose deadline or checkpoint time has passed: the server would refuse Confirm, so the line says ✎ Edit first
   const lateDl = next(fresh({ status: 'proposed', deadline: now - 1 }));
   assert.ok(lateDl.includes('The deadline has passed, so Confirm is refused. Change the time in the file first.') && lateDl.includes('data-sprint-act="open"'));
   const lateCp = next(fresh({ status: 'proposed', checkpoints: [{ ...sprintItem().checkpoints[0], at: now - 1 }, sprintItem().checkpoints[1]] }));
   assert.ok(lateCp.includes('A checkpoint time has passed, so Confirm is refused.'));
   assert.ok(next(fresh({ status: 'proposed', errors: ['x'] })).includes('data-sprint-act="open"'));
+  assert.ok(lateDl.includes(disc) && next(fresh({ status: 'proposed', errors: ['x'] })).includes(disc), 'Discard also when Confirm is refused');
   assert.equal(next(fresh({ status: 'ended' })), '');
   // active with errors: ✎ Edit
   assert.ok(next(fresh({ errors: ['x'] })).includes('Fix the errors in the file') && next(fresh({ errors: ['x'] })).includes('data-sprint-act="open"'));
@@ -6435,7 +6474,7 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
     ckSprintTab,
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
-  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo')];
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea')];
   const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
   const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
   const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
@@ -6456,17 +6495,27 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
   assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
   assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
   assert.equal(paints, 3);
+  // Discard asks first, then posts to /api/sprint/discard
+  answer = { ok: true };
+  yes = false;
+  await buttons[3].on();
+  assert.equal(asked.pop(), 'Discard the proposed sprint idea? Its file is removed; the conductor can propose it again.');
+  assert.equal(posts.length, 0, 'Discard without a yes posts nothing');
+  yes = true;
+  await buttons[3].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/discard', { group: 'acme', name: 'idea' }]);
+  assert.equal(paints, 4);
   // Turn on the conductor (the Next line of a sprint): the same post as the switch
   answer = { ok: true };
   await condBtn.on();
   assert.deepEqual(posts.pop(), ['/api/conductor', { group: 'acme', on: true }]);
-  assert.equal(paints, 4);
+  assert.equal(paints, 5);
   // a filter pill keeps its section for the sprint and paints again, with no post
   body._ck = 'x';
   pill.on();
   assert.equal(ckSprintTab.get('lang-demo'), 'plan');
   assert.equal(body._ck, null);
-  assert.equal(paints, 5);
+  assert.equal(paints, 6);
   assert.equal(posts.length, 0);
 });
 
@@ -6641,6 +6690,53 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
   // a project folded by hand: the group is still open until all of its projects are folded
   assert.equal(t.groupFold('acme-product', names, new Set(['acme-api'])), 'open');
   assert.equal(t.groupFold('acme-product', [], new Set()), 'open');
+});
+
+test('the page: the board form shows the board, saves the trimmed text or null, and shows a refused save', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
+  assert.match(html, /<dialog id="boarddlg" aria-labelledby="boarddlgt"><\/dialog>/);
+  const m = src.match(/^function openBoardForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has openBoardForm');
+  const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
+  const make = () => {
+    const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    const els = { boarddlg: D, boardcancel: el(), boardform: el(), boardval: el(), boarderr: el() };
+    return { D, els };
+  };
+  const run = (w, group, current, save) => new Function('byId', 'esc', 'escA', 'group', 'current', 'save',
+    m[0] + '\nopenBoardForm(group, current, save);')((id) => w.els[id], (x) => String(x).replace(/</g, '&lt;'), (x) => String(x).replace(/"/g, '&quot;'), group, current, save);
+  const submit = (w) => w.els.boardform.on.submit({ preventDefault() {} });
+  // the form opens with the escaped group and board, and the field is selected
+  const saves = [];
+  let w = make();
+  run(w, 'acme<b>', 'example/1"x', async (b) => { saves.push(b); return ''; });
+  assert.equal(w.D.open, true);
+  assert.ok(w.D.innerHTML.includes('GitHub board of acme&lt;b>') && w.D.innerHTML.includes('value="example/1&quot;x"'), w.D.innerHTML);
+  assert.equal(w.els.boardval.selected, true);
+  // Save gives the trimmed text and closes; an empty field gives null
+  w.els.boardval.value = '  example/2 ';
+  await submit(w);
+  assert.deepEqual(saves, ['example/2']);
+  assert.equal(w.D.open, false);
+  w = make();
+  run(w, 'acme', 'example/2', async (b) => { saves.push(b); return ''; });
+  w.els.boardval.value = '   ';
+  await submit(w);
+  assert.deepEqual(saves, ['example/2', null]);
+  // a refused save keeps the form open and shows the error
+  w = make();
+  run(w, 'acme', '', async () => 'bad board');
+  w.els.boardval.value = 'a/b/1';
+  await submit(w);
+  assert.equal(w.D.open, true);
+  assert.deepEqual([w.els.boarderr.hidden, w.els.boarderr.textContent], [false, 'bad board']);
+  // Cancel closes and saves nothing
+  w = make();
+  run(w, 'acme', 'example/1', async (b) => { saves.push(b); return ''; });
+  w.els.boardcancel.on.click();
+  assert.equal(w.D.open, false);
+  assert.equal(saves.length, 2);
 });
 
 test('the page: the group form, the group bar and the ⋯ Checklist all show the checklist in the right area', () => {

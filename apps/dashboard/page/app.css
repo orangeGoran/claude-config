@@ -1288,9 +1288,9 @@
   .grpcnt { color:var(--dim); font-size:calc(12px * var(--fs)); white-space:nowrap; }
   .grpyou { margin-left:auto; white-space:nowrap; font-size:calc(11.5px * var(--fs)); font-weight:600; color:var(--warn);
             border:1px solid var(--warn); border-radius:99px; padding:1px 8px; }
-  #grpdlg { width:min(380px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
+  #grpdlg, #boarddlg { width:min(380px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
             border:1px solid var(--line); border-radius:12px; }
-  #grpdlg::backdrop { background:rgba(5,7,12,.5); }
+  #grpdlg::backdrop, #boarddlg::backdrop { background:rgba(5,7,12,.5); }
   .grpform h3 { margin:0 0 4px; }
   .grpform p { margin:4px 0 8px; }
   .grpf-name { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-top:10px; }
@@ -1331,7 +1331,7 @@
   .ck-key code { font-weight:400; }
   .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
   /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
-  .ckv .bad, #grperr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
+  .ckv .bad, #grperr, #boarderr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
   .ck-jump { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere; }

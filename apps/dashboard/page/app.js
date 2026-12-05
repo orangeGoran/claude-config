@@ -6243,7 +6243,7 @@ document.addEventListener('mousedown', (e) => {
 });
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
@@ -7532,13 +7532,15 @@ function sprintNext(s, now, cond) {
   const act = (a, label, cls = 'mini primary') => '<button class="' + cls + '" data-sprint-act="' + a + '" data-sprint="' + escA(name) + '">' + label + '</button>';
   const you = (text, btns = '', note = '') => ({ i: -1, who: 'you', cls: 'warn', text, btns, note });
   if (s.status === 'proposed') {
-    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit'));
+    // Discard removes the proposal (POST /api/sprint/discard): the owner never has to confirm a sprint they do not want
+    const discard = ' ' + act('discard', 'Discard…', 'mini');
+    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit') + discard);
     // the server refuses a Confirm after the deadline or a checkpoint time (POST /api/sprint/status)
     const late = !(s.deadline > now) ? 'The deadline' : (s.checkpoints || []).some((c) => c.at != null && c.at <= now && !String(c.id || '').startsWith('deadline ')) ? 'A checkpoint time' : '';
-    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit'));
+    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit') + discard);
     const n = (s.tickets || []).length;
     return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
-      '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>', sprintConfirmHtml(s));
+      '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
   }
   if (s.status !== 'active') return null;
   if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
@@ -7675,7 +7677,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
         : f.soon ? '<span class="ck-sp-meta ck-soon">' + esc(cpName(f.next)) + ' due in ' + esc(ckSpan(f.next.at - now)) + '</span>' : '') +
       '<span class="ck-sp"></span>' + btn('open', name, '✎ Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
-      '<div class="ck-menu-pop">' + btn('ended', name, 'End sprint…', 'mini ck-danger') + '</div></details></div>';
+      '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
+        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
     if (s.goal) h += '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>';
     // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
     const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
@@ -7865,8 +7868,11 @@ function bindSprintBox(body, group) {
   body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async () => {
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
     if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
+    if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
     try {
-      const r = act === 'open' ? await post('/api/sprint/open', { group, name }) : await post('/api/sprint/status', { group, name, status: act });
+      const r = act === 'open' ? await post('/api/sprint/open', { group, name })
+        : act === 'discard' ? await post('/api/sprint/discard', { group, name })
+        : await post('/api/sprint/status', { group, name, status: act });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot change the sprint: ' + String((e && e.message) || e)); }
     body._ck = null;
@@ -8053,7 +8059,8 @@ function checklistHtml(d, ckChat) {
             '<span class="dim">' + (s.deadlineText ? ' · deadline ' + esc(s.deadlineText) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
             (errs ? ' <span class="bad">· ' + errs + (errs > 1 ? ' errors' : ' error') + ': fix the file first</span>' : '') + '</span>' +
             '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(s.name) + '">Confirm</button>' : '') +
-            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button></span></div>';
+            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button>' +
+            '<button class="mini" data-sprint-act="discard" data-sprint="' + escA(s.name) + '">Discard…</button></span></div>';
         }).join(''));
       }
       if (merge.length && shows('merge')) {
@@ -8137,7 +8144,7 @@ function ckNowSprintHtml(active, now, cond) {
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
  * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
  * "paused" line, and a fold (ckFolds key `cond`) with the plans it started (each with its decisions) and the Settings
- * (the validation rounds; the range comes from the server, K.rounds). Gives '' with no conductor. All text is escaped.
+ * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change). Gives '' with no conductor. All text is escaped.
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
@@ -8165,7 +8172,10 @@ function ckCondBarHtml(K) {
     }).join('') + '</div>' : '') +
     '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
       ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
-      '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label></details>';
+      '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+    // the GitHub Projects board that dash board reads (plan 3c-2): plain text, as the owner can be a user or an organization
+    '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
+    ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>';
 }
 // the project whose lead chat shows beside the checklist (null: the conductor chat), and the group it was opened in
 let ckChat = null, ckChatGroup = null;
@@ -8339,7 +8349,42 @@ function bindCkCond(bar, pick, body) {
   const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
   if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  const boardBtn = bar.querySelector('#ckBoard');
+  // the board form: Cancel changes nothing, an empty answer removes the board; a refused save shows in the form
+  if (boardBtn) boardBtn.addEventListener('click', () => openBoardForm(pick, boardBtn.dataset.board || '', async (board) => {
+    try {
+      const r = await post('/api/conductor', { group: pick, board });
+      if (r && r.error) return r.error;
+    } catch (e) { return 'Cannot save the board: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
   bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
+}
+/**
+ * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.
+ * Save gives the trimmed text, or null for an empty field, to `save`, which gives '' when it saved or the error text to
+ * show in the form. Cancel and Esc close it and save nothing. The group and the board are escaped.
+ */
+function openBoardForm(group, current, save) {
+  const D = byId('boarddlg');
+  D.innerHTML = '<form id="boardform" class="grpform"><h3 id="boarddlgt">GitHub board of ' + esc(group) + '</h3>' +
+    '<label class="grpf-name">Board <input id="boardval" maxlength="60" placeholder="owner/number" autocomplete="off" spellcheck="false" value="' +
+      escA(current) + '" aria-describedby="boardhint"></label>' +
+    '<p class="hint" id="boardhint">The owner and the number of a GitHub Projects board, for example example/1. Empty: no board.</p>' +
+    '<p class="bad" id="boarderr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="boardcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  byId('boardcancel').addEventListener('click', () => D.close());
+  byId('boardform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(byId('boardval').value.trim() || null);
+    const errEl = byId('boarderr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  byId('boardval').select();
 }
 /**
  * Opens the "Group these repos" form for the projects of `client` that have no group: a name and one ticked box per project.
