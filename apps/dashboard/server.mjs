@@ -665,6 +665,9 @@ const listPlans = async (proj) => {
     if (!watchNow || !pr || pr.state !== 'OPEN') return null;
     return prUpdateView({ pr, held: prUpdateHeld(proj, slug), queued: watchNow.prUpdates[branch], stop: watchNow.prStops[branch] });
   };
+  // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
+  const goBy = new Map();
+  if (proj.group && proj.hasPipeline) try { for (const g of await goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
@@ -700,6 +703,7 @@ const listPlans = async (proj) => {
         chatWaits: chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
         prUpdate: prUpdateOf(slug, prOf(slug)),
+        go: live ? null : goBy.get(slug) || null,
       };
     }),
   );

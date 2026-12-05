@@ -535,8 +535,11 @@ const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
 // in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
 const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
 const lineWhy = (p) => (p.launch && p.launch.reason) || 'starts at the next check';
+// a dash launch of the conductor (a go record) that the watcher has not started yet
+const goWaits = (p) => !p.live && !p.launch && !p.run && !!p.go;
+const goWhy = (p) => (p.go && p.go.held) || 'starts at the next watcher check';
 const dotClass = (p) => p.live ? 'live'
-  : starting(p) || inLine(p) ? 'warn' : notStarted(p) ? 'bad'
+  : starting(p) || inLine(p) || goWaits(p) ? 'warn' : notStarted(p) ? 'bad'
   : !p.run ? '' : OUT_CLASS[outOf(p)];
 
 // chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
@@ -557,6 +560,7 @@ const autoChips = (p) => {
   if (p.live) c += '<span class="chip live">● running</span>';
   else if (starting(p)) c += '<span class="chip warn">⏳ starting…</span>';
   else if (inLine(p)) c += '<span class="chip warn" title="' + escA(lineWhy(p)) + '">🚦 in line #' + esc(String(p.launch.position || '?')) + '</span>';
+  else if (goWaits(p)) c += '<span class="chip warn" title="' + escA('Launched by the conductor: ' + goWhy(p)) + '">🚦 queued</span>';
   else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
   else if (p.run) c += '<span class="chip ' + OUT_CLASS[outOf(p)] +
     '">' + esc(String(p.run.status || outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
@@ -860,7 +864,7 @@ function renderList() {
   const ready = inPick.filter(isReady);
   // starting plans first, then the plans in the launch line by their place in it
   const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
-  const launching = inPick.filter((p) => starting(p) || inLine(p)).sort((a, b) => linePos(a) - linePos(b));
+  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort((a, b) => linePos(a) - linePos(b));
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -922,7 +926,8 @@ function renderList() {
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p) : 'setting up…', ''));
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
+    : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
   sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
