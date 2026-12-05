@@ -25,15 +25,48 @@ export function planParent(content) {
   return null;
 }
 
+const MASTER_RE = /^> \*\*Master plan\.\*\*/m;
+const ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+const TODO_RE = /\bnot (?:written|planned) yet\b/i;
+const PLAN_PATH_RE = /\.plans\/(?:done\/)?\d{8}-\d{6}-[\w-]+\.md/;
+
 /**
- * Sets `kids = { done, total }` on each row that is the parent of at least one other row of `rows`.
- * Each row is `{ slug, parent, archived }`. A child counts in `total`, and in `done` when it is archived
+ * Counts the child plans of a parent plan that do not exist as files yet.
+ * Only a parent plan counts (a line that starts with `> **Master plan.**`); any other plan gives 0.
+ * One list item (`-`, `*`, `+` or `1.`) that says "not written yet" or "not planned yet" and names no
+ * `.plans/<YYYYMMDD-HHMMSS>-<slug>.md` path is one unwritten child. Headings, plain paragraphs,
+ * items that start with `~~` (struck out) and lines inside ``` fences do not count.
+ */
+export function planTodo(content) {
+  const text = String(content || '');
+  if (!MASTER_RE.test(text)) return 0;
+  let fence = false, n = 0;
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    const m = line.match(ITEM_RE);
+    if (!m || m[1].startsWith('~~')) continue;
+    if (TODO_RE.test(line) && !PLAN_PATH_RE.test(line)) n++;
+  }
+  return n;
+}
+
+/**
+ * Sets `kids = { done, total }` on each row that is the parent of at least one other row of `rows`,
+ * or that has unwritten child plans (`todo` > 0, from planTodo()).
+ * Each row is `{ slug, parent, archived, todo }`. A child counts in `total`, and in `done` when it is archived
  * (its file is in .plans/done/). Only direct children count. A row that names itself, or a parent slug
- * with no row, is skipped. Returns `rows`.
+ * with no row, is skipped. The `todo` of a row adds to its own `total` (never to `done`) and is kept as
+ * `kids.todo`. Returns `rows`.
  */
 export function kidCounts(rows) {
   const bySlug = new Map(rows.map((r) => [r.slug, r]));
   for (const r of rows) {
+    if (r.todo > 0) {
+      r.kids ||= { done: 0, total: 0 };
+      r.kids.total += r.todo;
+      r.kids.todo = r.todo;
+    }
     if (!r.parent || r.parent === r.slug) continue;
     const p = bySlug.get(r.parent);
     if (!p) continue;

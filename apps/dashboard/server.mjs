@@ -48,7 +48,7 @@ import {
 } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
-import { planParent, kidCounts } from './plan-tree.mjs';
+import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
@@ -692,7 +692,7 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
-        tickets: parseTickets(content), parent: planParent(content), sprint: parseSprintLine(content),
+        tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
@@ -725,18 +725,20 @@ const listPlans = async (proj) => {
       let title = slug;
       let tickets = [];
       let parent = null;
+      let todo = 0;
       let sprint = null;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
         parent = planParent(content);
+        todo = planTodo(content);
         sprint = parseSprintLine(content);
         branches[slug] = planBranch(content);
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets, parent, sprint,
+        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,

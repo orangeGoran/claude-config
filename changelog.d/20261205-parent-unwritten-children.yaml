@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The N/M done chip of a parent plan now also counts the child plans that are not written yet. Before, it counted only child plan files, so a parent with open work showed as finished. Example: the fleet parent has 7 child plan files, all done, and 10 items that say "not planned yet"; its row showed "7/7 done" and now shows "7/17 done". The tooltip gives the number of unwritten ones. A child plan that is not written yet is one list item in the parent plan that says "not written yet" or "not planned yet" and names no plan file. /skill-1-plan writes new parent plans in this form. After the pull, run pgrep -fl chat-relay.mjs, and run npm run restart only when it shows that the live chats run under the relay.
+internal: |
+  plan-tree.mjs: new planTodo(content) counts the list items of a "> **Master plan.**" file that match /not (written|planned) yet/i and name no .plans/<ts>-<slug>.md path (headings, paragraphs, ~~ items and fenced lines skipped). kidCounts() adds a row's own todo to its kids.total and sets kids.todo; a row with todo > 0 and no child file also gets kids. server.mjs listPlans(): active and archived rows get todo. Page: the kidsc chip title names the unwritten count. skill-1-plan (template and local copy) and AGENTS.md (template and repo) state the list-item form; the open parent plans in .plans/ use it.

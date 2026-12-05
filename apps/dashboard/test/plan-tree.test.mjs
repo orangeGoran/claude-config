@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { planParent, kidCounts } from '../plan-tree.mjs';
+import { planParent, planTodo, kidCounts } from '../plan-tree.mjs';
 
 const P = '20260101-000000-demo-parent';
 const head = (line) => '# Plan: Demo\n\n- **Base**: main\n' + line + '\n\n## Goal\n\nText.\n';
@@ -52,4 +52,45 @@ test('kidCounts: counts direct children, done = archived', () => {
   assert.deepEqual(by.top.kids, { done: 1, total: 2 }, 'grandchildren do not count on the top row');
   assert.deepEqual(by.mid.kids, { done: 2, total: 3 });
   for (const s of ['a', 'b', 'c', 'd', 'self', 'orphan']) assert.equal(by[s].kids, undefined, s);
+});
+
+const master = (body) => '# Plan: Example — parent plan\n\n> **Master plan.** This file holds no implementation steps.\n\n## Plans\n\n' + body;
+
+test('planTodo: counts list items that are not written or not planned yet', () => {
+  assert.equal(planTodo(master([
+    '1. **Phase 1** — `.plans/done/20261201-100000-phase-one.md` (done).',
+    '2. **Phase 2** — plan not written yet.',
+    '   - 2b. **Sub part** — not written yet.',
+    '3. **Later** — Not planned yet.',
+    '- d. **A fix** — not planned yet.',
+    '* e. **Another fix** — not planned yet.',
+  ].join('\n'))), 5);
+});
+
+test('planTodo: skips paths, headings, paragraphs, struck items, fences and plain plans', () => {
+  assert.equal(planTodo(master([
+    '## Fixes (not planned yet)',
+    'Two child plans, not written yet:',
+    '- **Keys** — `.plans/20261201-100000-keys.md` (planned; the rest is not written yet).',
+    '- ~~Old item — not written yet.~~ Dropped.',
+    '```md',
+    '- **Example** — not written yet.',
+    '```',
+  ].join('\n'))), 0);
+  assert.equal(planTodo('# Plan: a child\n\n## Steps\n\n- The doc part is not written yet.\n'), 0, 'not a parent plan');
+  assert.equal(planTodo(null), 0);
+});
+
+test('kidCounts: unwritten children add to total, not to done', () => {
+  const rows = kidCounts([
+    { slug: 'top', todo: 3 },
+    { slug: 'a', parent: 'top', archived: true },
+    { slug: 'b', parent: 'top', archived: true },
+    { slug: 'alone', todo: 2 },
+    { slug: 'none', todo: 0 },
+  ]);
+  const by = Object.fromEntries(rows.map((r) => [r.slug, r]));
+  assert.deepEqual(by.top.kids, { done: 2, total: 5, todo: 3 }, '2 of 2 files done, 3 not written');
+  assert.deepEqual(by.alone.kids, { done: 0, total: 2, todo: 2 }, 'a parent with no child file yet');
+  assert.equal(by.none.kids, undefined);
 });

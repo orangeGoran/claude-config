@@ -725,7 +725,9 @@ function kidChips(p, row, open) {
   const { done, total } = p.kids, pct = Math.round(done / total * 100);
   let c = row.shown ? '<button class="kidfold" data-kidfold="' + escA(p.key) + '" aria-expanded="' + open +
     '" aria-label="' + (open ? 'Hide' : 'Show') + ' the child plans">' + (open ? '▾' : '▸') + '</button>' : '';
-  c += '<span class="chip kidsc" title="' + done + ' of ' + total + ' child plans are in .plans/done/"><span class="kbar"><i style="width:' +
+  const todo = p.kids.todo || 0;
+  c += '<span class="chip kidsc" title="' + done + ' of ' + total + ' child plans are in .plans/done/' +
+    (todo ? '; ' + todo + ' of them are not written yet' : '') + '"><span class="kbar"><i style="width:' +
     pct + '%"></i></span>' + done + '/' + total + ' done</span>';
   const h = row.hidden;
   if (h) {
