@@ -5082,6 +5082,7 @@ test('the page: the run strip shows starting plans first, then the plans in the 
   const body = [pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const launching = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
+  const goWaits = new Function(pick(/^const goWaits = .*$/m) + '\nreturn goWaits;')();
   const inPick = [
     { key: 'demo/one', launch: { state: 'queued', position: 1 } },
     { key: 'demo/three', launch: { state: 'queued', position: 3 } },
@@ -5089,7 +5090,7 @@ test('the page: the run strip shows starting plans first, then the plans in the 
     { key: 'demo/two', launch: { state: 'queued', position: 2 } },
     { key: 'demo/go', launch: { state: 'starting' } },
   ];
-  const launching = new Function('starting', 'inLine', 'inPick', body + '\nreturn launching;')(starting, inLine, inPick);
+  const launching = new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, inPick);
   assert.deepEqual(launching.map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
 });
 
@@ -5403,7 +5404,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const CK_DRAWER = '☑ checklist';
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
       logbody: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
       logpane: { classList: { contains: () => drawerOpen } }, logtitle: { get textContent() { return CK_DRAWER; } },
       ckEdit: { addEventListener() {} },
@@ -5851,7 +5852,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const forms = [];
     const openBoardForm = (group, current, save) => forms.push({ group, current, save });
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
@@ -6306,7 +6307,7 @@ const sprintPage = () => {
     pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
     'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick, tab), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
