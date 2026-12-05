@@ -147,21 +147,23 @@ test('introText: names the group, the projects and the commands', () => {
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
   // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters
-  assert.ok(big.length < 5200, String(big.length));
+  assert.ok(big.length < 5300, String(big.length));
 });
 
 test('introText: names the sprint commands and the sprint rules', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
-    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds'])
+    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"'])
     assert.ok(t.includes(s), s);
 });
 
-test('eventLine: the four sprint events', () => {
+test('eventLine: the sprint events', () => {
   const base = { at: at(14, 0), project: 'group:acme', sprint: 'lang-demo' };
   const cases = [
     [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner'],
     [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
+    [{ type: 'sprint-discarded' }, '14:00 group:acme sprint lang-demo discarded by the owner'],
+    [{ type: 'sprint-deadline', from: '2026-12-05 14:00', to: '2026-12-05 20:00' }, '14:00 group:acme sprint lang-demo: deadline moved from 2026-12-05 14:00 to 2026-12-05 20:00'],
     [{ type: 'sprint-checkpoint', checkpoint: 'by 2026-12-01 14:00: #41', id: '2026-12-01 14:00 #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 reached'],
     [{ type: 'sprint-checkpoint-missed', checkpoint: 'by 2026-12-01 14:00: #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 missed'],
   ];
@@ -1997,6 +1999,52 @@ test('e2e: sprints: a plan with no Sprint line counts for its ticket; dash sprin
   assert.equal(await post({ text: 'x'.repeat(301) }), 'bad text: one line of at most 300 characters');
   r = await dash('sprint-note', w.g, 'demo', '#41');
   assert.equal(r.code, 2, 'no text: the usage');
+});
+
+test('e2e: sprints: dash sprint-deadline moves a missed deadline, and Discard removes a proposal', async () => {
+  const w = await world('cd-sdl');
+  const past = ago(1), later = tomorrow(20);
+  // an active sprint whose deadline passed: the deadline is missed once
+  writeSprint(w.g, 'demo', sprintFileText({ deadline: past }));
+  const oldId = 'deadline ' + past;
+  const missed = await until(async () => (await ledgerSprint(port, w.g, 'demo'))?.checkpoints.find((c) => c.id === oldId), 'the sprint in the ledger');
+  assert.equal(missed.missed, true, 'the old deadline is missed');
+  const moved = await dash('sprint-deadline', w.g, 'demo', later);
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(moved.stdout, 'deadline: ' + past + ' → ' + later + '\n');
+  const s = await ledgerSprint(port, w.g, 'demo');
+  assert.equal(s.deadlineText, later);
+  assert.equal(s.status, 'active', 'the status stays');
+  const cp = s.checkpoints.find((c) => c.id.startsWith('deadline '));
+  assert.equal(cp.id, 'deadline ' + later);
+  assert.equal(cp.missed, false, 'the new deadline is not missed');
+  const ev = (await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-deadline');
+  assert.deepEqual(ev.map(({ sprint, from, to }) => ({ sprint, from, to })), [{ sprint: 'demo', from: past, to: later }]);
+  // the refusals: a bad or past time, a deadline before a checkpoint, an ended sprint, a missing one, cross-site
+  const post = (b, r = '/api/sprint/deadline') => call(port, r, { method: 'POST', body: { group: w.g, name: 'demo', ...b } });
+  assert.deepEqual(await post({ deadline: 'tomorrow' }), { status: 400, body: { error: 'bad deadline: YYYY-MM-DD HH:MM' } });
+  assert.deepEqual(await post({ deadline: ago(5) }), { status: 400, body: { error: 'bad deadline: the time has passed' } });
+  assert.equal((await post({ deadline: later, name: 'nope' })).status, 404);
+  writeSprint(w.g, 'cps', sprintFileText({ deadline: tomorrow(22), checkpoints: [tomorrow(19) + ' #41'] }));
+  assert.deepEqual(await post({ name: 'cps', deadline: tomorrow(18) }),
+    { status: 409, body: { error: 'the sprint has errors: checkpoint ' + tomorrow(19) + ' #41: the time is after the deadline' } });
+  writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
+  assert.equal((await post({ name: 'over', deadline: later })).status, 409);
+  assert.equal((await call(port, '/api/sprint/deadline', { method: 'POST', body: { group: w.g, name: 'demo', deadline: later }, headers: { Origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await dash('sprint-deadline', w.g, 'demo')).code, 2, 'no time: the usage');
+  // Discard: a proposed sprint goes with its notes; an active one stays
+  const prop = await dash('propose-sprint', w.g, 'idea', '--goal', 'G', '--deadline', later, '--ticket', '#41 x');
+  assert.equal(prop.code, 0, prop.stderr);
+  assert.equal((await dash('sprint-note', w.g, 'idea', '#41', 'after #40')).code, 0);
+  assert.equal((await dash('sprint-deadline', w.g, 'idea', tomorrow(21))).code, 0, 'a proposal gets a new deadline too');
+  assert.deepEqual(await post({ name: 'demo' }, '/api/sprint/discard'), { status: 409, body: { error: 'sprint demo is active: only a proposed sprint can be discarded' } });
+  assert.deepEqual(await post({ name: 'nope' }, '/api/sprint/discard'), { status: 404, body: { error: 'sprint not found' } });
+  assert.deepEqual(await post({ name: 'idea' }, '/api/sprint/discard'), { status: 200, body: { ok: true } });
+  assert.equal(existsSync(path.join(sprintsOf(w.g), 'idea.md')), false);
+  assert.equal(await ledgerSprint(port, w.g, 'idea'), undefined);
+  assert.equal((readJson(path.join(groupDir(w.g), 'sprint-notes.json')) || {}).idea, undefined, 'its notes go too');
+  assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-discarded' && e.sprint === 'idea').length, 1);
+  assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-deadline' && e.sprint === 'idea').length, 0, 'no deadline event for a proposal');
 });
 
 test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {

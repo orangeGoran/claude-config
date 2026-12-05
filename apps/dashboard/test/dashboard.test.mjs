@@ -6202,6 +6202,11 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('data-sprint-act="open"'));
   assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
   assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  assert.ok(!h.includes('data-sprint-act="discard"'), 'no Discard on an active sprint');
+  // a proposed sprint: the ⋯ menu discards it instead of ending it
+  const ph = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now);
+  assert.ok(ph.includes('<div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="discard" data-sprint="lang-demo">Discard proposal…</button></div>'));
+  assert.ok(!ph.includes('data-sprint-act="ended"'), 'no End on a proposed sprint');
   // the pills: All and one per section that has tickets, with the done count on the right
   assert.ok(h.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="all" data-sprint="lang-demo">All (4)</button>'));
   assert.ok(h.includes('data-sprint-tab="you" data-sprint="lang-demo">Needs you (1)</button>') && h.includes('data-sprint-tab="plan" data-sprint="lang-demo">Needs plan (2)</button>') &&
@@ -6264,7 +6269,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
   assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
   // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
-  assert.ok(p.includes('Confirm</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
   assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
   assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
   const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
@@ -6327,12 +6332,17 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   const mains = (h) => (h.match(/class="mini primary[ "]/g) || []).length;
   // proposed: confirm (the Confirm button is in the card), or fix the errors first
   assert.ok(next(fresh({ status: 'proposed' })).includes('Check the 4 tickets and the deadline (2026-12-01 18:00), then click Confirm.'));
+  // a proposal you do not want: Discard beside Confirm, not a second main button
+  const disc = '<button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button>';
+  assert.ok(next(fresh({ status: 'proposed' })).includes(disc));
+  assert.equal(mains(next(fresh({ status: 'proposed' }))), 1);
   // a proposed sprint whose deadline or checkpoint time has passed: the server would refuse Confirm, so the line says ✎ Edit first
   const lateDl = next(fresh({ status: 'proposed', deadline: now - 1 }));
   assert.ok(lateDl.includes('The deadline has passed, so Confirm is refused. Change the time in the file first.') && lateDl.includes('data-sprint-act="open"'));
   const lateCp = next(fresh({ status: 'proposed', checkpoints: [{ ...sprintItem().checkpoints[0], at: now - 1 }, sprintItem().checkpoints[1]] }));
   assert.ok(lateCp.includes('A checkpoint time has passed, so Confirm is refused.'));
   assert.ok(next(fresh({ status: 'proposed', errors: ['x'] })).includes('data-sprint-act="open"'));
+  assert.ok(lateDl.includes(disc) && next(fresh({ status: 'proposed', errors: ['x'] })).includes(disc), 'Discard also when Confirm is refused');
   assert.equal(next(fresh({ status: 'ended' })), '');
   // active with errors: ✎ Edit
   assert.ok(next(fresh({ errors: ['x'] })).includes('Fix the errors in the file') && next(fresh({ errors: ['x'] })).includes('data-sprint-act="open"'));
@@ -6435,7 +6445,7 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
     ckSprintTab,
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
-  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo')];
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea')];
   const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
   const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
   const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
@@ -6456,17 +6466,27 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
   assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
   assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
   assert.equal(paints, 3);
+  // Discard asks first, then posts to /api/sprint/discard
+  answer = { ok: true };
+  yes = false;
+  await buttons[3].on();
+  assert.equal(asked.pop(), 'Discard the proposed sprint idea? Its file is removed; the conductor can propose it again.');
+  assert.equal(posts.length, 0, 'Discard without a yes posts nothing');
+  yes = true;
+  await buttons[3].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/discard', { group: 'acme', name: 'idea' }]);
+  assert.equal(paints, 4);
   // Turn on the conductor (the Next line of a sprint): the same post as the switch
   answer = { ok: true };
   await condBtn.on();
   assert.deepEqual(posts.pop(), ['/api/conductor', { group: 'acme', on: true }]);
-  assert.equal(paints, 4);
+  assert.equal(paints, 5);
   // a filter pill keeps its section for the sprint and paints again, with no post
   body._ck = 'x';
   pill.on();
   assert.equal(ckSprintTab.get('lang-demo'), 'plan');
   assert.equal(body._ck, null);
-  assert.equal(paints, 5);
+  assert.equal(paints, 6);
   assert.equal(posts.length, 0);
 });
 

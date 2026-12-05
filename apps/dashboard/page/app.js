@@ -7532,13 +7532,15 @@ function sprintNext(s, now, cond) {
   const act = (a, label, cls = 'mini primary') => '<button class="' + cls + '" data-sprint-act="' + a + '" data-sprint="' + escA(name) + '">' + label + '</button>';
   const you = (text, btns = '', note = '') => ({ i: -1, who: 'you', cls: 'warn', text, btns, note });
   if (s.status === 'proposed') {
-    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit'));
+    // Discard removes the proposal (POST /api/sprint/discard): the owner never has to confirm a sprint they do not want
+    const discard = ' ' + act('discard', 'Discard…', 'mini');
+    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit') + discard);
     // the server refuses a Confirm after the deadline or a checkpoint time (POST /api/sprint/status)
     const late = !(s.deadline > now) ? 'The deadline' : (s.checkpoints || []).some((c) => c.at != null && c.at <= now && !String(c.id || '').startsWith('deadline ')) ? 'A checkpoint time' : '';
-    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit'));
+    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit') + discard);
     const n = (s.tickets || []).length;
     return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
-      '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>', sprintConfirmHtml(s));
+      '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
   }
   if (s.status !== 'active') return null;
   if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
@@ -7675,7 +7677,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
         : f.soon ? '<span class="ck-sp-meta ck-soon">' + esc(cpName(f.next)) + ' due in ' + esc(ckSpan(f.next.at - now)) + '</span>' : '') +
       '<span class="ck-sp"></span>' + btn('open', name, '✎ Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
-      '<div class="ck-menu-pop">' + btn('ended', name, 'End sprint…', 'mini ck-danger') + '</div></details></div>';
+      '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
+        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
     if (s.goal) h += '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>';
     // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
     const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
@@ -7865,8 +7868,11 @@ function bindSprintBox(body, group) {
   body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async () => {
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
     if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
+    if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
     try {
-      const r = act === 'open' ? await post('/api/sprint/open', { group, name }) : await post('/api/sprint/status', { group, name, status: act });
+      const r = act === 'open' ? await post('/api/sprint/open', { group, name })
+        : act === 'discard' ? await post('/api/sprint/discard', { group, name })
+        : await post('/api/sprint/status', { group, name, status: act });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot change the sprint: ' + String((e && e.message) || e)); }
     body._ck = null;
@@ -8053,7 +8059,8 @@ function checklistHtml(d, ckChat) {
             '<span class="dim">' + (s.deadlineText ? ' · deadline ' + esc(s.deadlineText) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
             (errs ? ' <span class="bad">· ' + errs + (errs > 1 ? ' errors' : ' error') + ': fix the file first</span>' : '') + '</span>' +
             '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(s.name) + '">Confirm</button>' : '') +
-            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button></span></div>';
+            '<button class="mini" data-sprint-act="open" data-sprint="' + escA(s.name) + '">✎ Edit</button>' +
+            '<button class="mini" data-sprint-act="discard" data-sprint="' + escA(s.name) + '">Discard…</button></span></div>';
         }).join(''));
       }
       if (merge.length && shows('merge')) {

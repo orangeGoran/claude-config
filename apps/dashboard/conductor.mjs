@@ -108,6 +108,8 @@ export function eventLine(e) {
       + val(x.prHash).slice(0, 8) + ' → ' + val(x.hash).slice(0, 8) + '), start the upgrade again'; break;
     case 'sprint-confirmed': t = p + ' sprint ' + val(x.sprint) + ' confirmed by the owner'; break;
     case 'sprint-ended': t = p + ' sprint ' + val(x.sprint) + ' ended by the owner'; break;
+    case 'sprint-discarded': t = p + ' sprint ' + val(x.sprint) + ' discarded by the owner'; break;
+    case 'sprint-deadline': t = p + ' sprint ' + val(x.sprint) + ': deadline moved from ' + val(x.from) + ' to ' + val(x.to); break;
     case 'sprint-checkpoint': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' reached'; break;
     case 'sprint-checkpoint-missed': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' missed'; break;
     default: t = p + ' ' + val(x.type);
@@ -172,6 +174,7 @@ export function introText({ group, projects, dashCmd }) {
     '- propose-sprint ' + group + ' <name> --goal "<text>" --deadline "YYYY-MM-DD HH:MM" --ticket "<#n label @project…>"… [--checkpoint "YYYY-MM-DD HH:MM #n, #m"] [--hold "<text>"] [--cut "<text>"] [--priority n] [--everything-else waits|runs] — turns a pasted priority request into a sprint (tickets in order). Then ask the owner with ask to confirm it in the checklist: you cannot confirm or end a sprint.',
     '- sprint ' + group + ' <name> — one sprint with its tickets and checkpoints.',
     '- sprint-note ' + group + ' <name> <ref> "<text>"|--clear — what a sprint ticket waits for now, shown to the owner (e.g. "merge after #729"). Update it when that changes.',
+    '- sprint-deadline ' + group + ' <name> "YYYY-MM-DD HH:MM" — moves a sprint deadline when the owner asks.',
     'Sprints: work the active sprints in priority order and their tickets in order. In each /skill-1-plan request, ask for the header lines - **Tickets**: and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message.',
     'You act only with these dash commands. You never merge or change a repo yourself, and you push only plans, with dash push. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
     'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',

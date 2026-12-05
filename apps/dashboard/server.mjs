@@ -42,7 +42,7 @@ import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } 
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, sprintView, checkpointChanges,
+  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
   slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX,
 } from './sprints.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
@@ -1870,7 +1870,8 @@ const groupChatProj = (group) => {
 
 // ---------- sprints: an ordered list of tickets with a goal, a deadline and checkpoints, per group ----------
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: sprints.mjs. The conductor proposes (POST /api/sprint),
-// the owner confirms and ends in the checklist (POST /api/sprint/status); the watcher checks the checkpoints (sprintTick).
+// the owner confirms, discards and ends in the checklist (POST /api/sprint/status, /discard), the conductor moves the
+// deadline (POST /api/sprint/deadline); the watcher checks the checkpoints (sprintTick).
 
 /** The largest sprint file that the server reads. */
 const SPRINT_MAX = 64 * 1024;
@@ -2118,6 +2119,78 @@ const sprintStatus = (b) => {
     } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
   }
   return { code: 200, body: { ok: true, status: to } };
+};
+
+/**
+ * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
+ * `{ group, name, deadline }` with a future `YYYY-MM-DD HH:MM`. Only the Deadline line changes (writeIfUnchanged()); a
+ * deadline before a checkpoint time is refused with that error of the file. The new deadline is a new checkpoint, so a
+ * missed old deadline no longer counts. The event `sprint-deadline` goes to the group only in the dashboard that holds
+ * the watcher lock. Returns `{ code, body }`; a good answer is `{ ok, from, to }`.
+ * Example: `{ group: 'acme', name: 'demo', deadline: '2026-12-05 20:00' }` gives `{ ok: true, from: '2026-12-05 14:00', to: '2026-12-05 20:00' }`.
+ */
+const sprintDeadline = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const to = typeof b.deadline === 'string' ? b.deadline.trim() : '';
+  const at = parseTime(to);
+  if (at == null) return no(400, 'bad deadline: YYYY-MM-DD HH:MM');
+  if (!(at > Date.now())) return no(400, 'bad deadline: the time has passed');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+  const text = setSprintHeader(s.text, 'Deadline', to);
+  if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
+  const parsed = parseSprint(text);
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+  if (!writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  const from = s.sprint.deadlineText;
+  if (cur === 'active' && holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-deadline', sprint: name, from, to }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, from, to } };
+};
+
+/**
+ * Removes the file of a proposed sprint for the owner's Discard in the checklist (POST /api/sprint/discard), with its
+ * "Waits for" notes: the body is `{ group, name }`. An active or ended sprint is never removed (409: end it). A file that
+ * changed after the read gives 409. The event `sprint-discarded` goes to the group only in the dashboard that holds the
+ * watcher lock. Returns `{ code, body }`.
+ */
+const sprintDiscard = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
+  const now = CONDUCTOR_IO.stat(s.file);
+  if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
+  try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  const all = loadSprintNotes(group);
+  if (all[name]) {
+    const { [name]: _gone, ...next } = all;
+    const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+  }
+  if (holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true } };
 };
 
 /** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
@@ -7158,6 +7231,14 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sprint/status') {
         const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/deadline') {
+        const r = sprintDeadline(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/discard') {
+        const r = sprintDiscard(b);
         return json(res, r.code, r.body);
       }
       if (url.pathname === '/api/sprint/note') {
