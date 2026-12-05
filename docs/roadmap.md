@@ -42,6 +42,8 @@ This is the roadmap: the goals and the architecture of the repo, and the list of
 
 - **Project picker** — done: [.plans/done/20261129-154259-project-picker-parent.md](../.plans/done/20261129-154259-project-picker-parent.md): one header control narrows the dashboard to one project or one group of repos (sidebar, run strip, counters, open-plan tabs, Board), a link or an alert of another project switches to it, and a mute per project silences its alerts (owner decisions 2026-11-29). Two plans: 1 the picker (`.plans/done/20261129-154300-project-picker.md`) is done, 2 the mute per project (`.plans/done/20261130-100002-mute-per-project.md`) is done.
 
+- **Split the dashboard monolith** — [.plans/20261205-210714-dashboard-split-parent.md](../.plans/20261205-210714-dashboard-split-parent.md): `server.mjs` and `page/app.js` move into small modules, one area at a time, with plain Node and browser modules and no framework (owner decisions 2026-12-05). Five plans; plan 1 (the route table, `.plans/20261205-210714-dashboard-route-table.md`) is planned; plans 2 to 5 are not written yet. A UI library is an open decision for after plan 5.
+
 ## Open decisions
 
 - None at the repo level. Each parent plan lists its own open decisions.
