@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus,
+  safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey,
 } from '../sprints.mjs';
 
@@ -120,6 +120,16 @@ test('setSprintStatus: changes only the Status line', () => {
   assert.equal(out, t.replace('- **Status**: proposed', '- **Status**: active'));
   assert.equal(parseSprint(out).status, 'active');
   assert.equal(setSprintStatus('# x\n\n## Goal\n', 'active'), null);
+});
+
+test('setSprintHeader: changes only the first header line of the key, never a line in a section or a fence', () => {
+  const t = exampleText();
+  const out = setSprintHeader(t, 'Deadline', '2030-01-02 20:00');
+  assert.equal(out.split('\n').filter((l, i) => l !== t.split('\n')[i]).length, 1, 'one line changed');
+  assert.equal(parseSprint(out).deadlineText, '2030-01-02 20:00');
+  assert.equal(setSprintHeader(out, 'Everything else', 'runs').includes('- **Everything else**: runs'), true);
+  // a Deadline line under a section or inside a fence is no header line
+  assert.equal(setSprintHeader('# x\n\n```\n- **Deadline**: 2030-01-01 10:00\n```\n## Goal\n- **Deadline**: 2030-01-01 10:00\n', 'Deadline', 'y'), null);
 });
 
 const row = (project, slug, keys, step, sprint, archived = false) => ({ project, slug, keys, step, sprint, archived, pr: null });

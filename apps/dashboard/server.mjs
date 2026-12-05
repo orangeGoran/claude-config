@@ -42,15 +42,16 @@ import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } 
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, sprintView, checkpointChanges,
-  slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX,
+  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
+  slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
 } from './sprints.mjs';
+import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, kidCounts } from './plan-tree.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, createdTickets,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -491,7 +492,12 @@ const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
  */
 const reportPhase = (content, status, mode) => {
   const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
-  let i = PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(status)) + 1;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
   const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
   if (said) i = Math.max(i, names.indexOf(said[1]));
   i = Math.min(i, names.length - 1);
@@ -1865,7 +1871,8 @@ const groupChatProj = (group) => {
 
 // ---------- sprints: an ordered list of tickets with a goal, a deadline and checkpoints, per group ----------
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: sprints.mjs. The conductor proposes (POST /api/sprint),
-// the owner confirms and ends in the checklist (POST /api/sprint/status); the watcher checks the checkpoints (sprintTick).
+// the owner confirms, discards and ends in the checklist (POST /api/sprint/status, /discard), the conductor moves the
+// deadline (POST /api/sprint/deadline); the watcher checks the checkpoints (sprintTick).
 
 /** The largest sprint file that the server reads. */
 const SPRINT_MAX = 64 * 1024;
@@ -2113,6 +2120,78 @@ const sprintStatus = (b) => {
     } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
   }
   return { code: 200, body: { ok: true, status: to } };
+};
+
+/**
+ * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
+ * `{ group, name, deadline }` with a future `YYYY-MM-DD HH:MM`. Only the Deadline line changes (writeIfUnchanged()); a
+ * deadline before a checkpoint time is refused with that error of the file. The new deadline is a new checkpoint, so a
+ * missed old deadline no longer counts. The event `sprint-deadline` goes to the group only in the dashboard that holds
+ * the watcher lock. Returns `{ code, body }`; a good answer is `{ ok, from, to }`.
+ * Example: `{ group: 'acme', name: 'demo', deadline: '2026-12-05 20:00' }` gives `{ ok: true, from: '2026-12-05 14:00', to: '2026-12-05 20:00' }`.
+ */
+const sprintDeadline = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const to = typeof b.deadline === 'string' ? b.deadline.trim() : '';
+  const at = parseTime(to);
+  if (at == null) return no(400, 'bad deadline: YYYY-MM-DD HH:MM');
+  if (!(at > Date.now())) return no(400, 'bad deadline: the time has passed');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+  const text = setSprintHeader(s.text, 'Deadline', to);
+  if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
+  const parsed = parseSprint(text);
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+  if (!writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  const from = s.sprint.deadlineText;
+  if (cur === 'active' && holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-deadline', sprint: name, from, to }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, from, to } };
+};
+
+/**
+ * Removes the file of a proposed sprint for the owner's Discard in the checklist (POST /api/sprint/discard), with its
+ * "Waits for" notes: the body is `{ group, name }`. An active or ended sprint is never removed (409: end it). A file that
+ * changed after the read gives 409. The event `sprint-discarded` goes to the group only in the dashboard that holds the
+ * watcher lock. Returns `{ code, body }`.
+ */
+const sprintDiscard = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
+  const now = CONDUCTOR_IO.stat(s.file);
+  if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
+  try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+  const all = loadSprintNotes(group);
+  if (all[name]) {
+    const { [name]: _gone, ...next } = all;
+    const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+  }
+  if (holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true } };
 };
 
 /** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
@@ -2713,6 +2792,92 @@ const triageReader = (proj, projects) => {
   if (!repo) return false;
   const first = projects.find((p) => p.group && (repoOf(p.issuesUrl) || '').toLowerCase() === repo.toLowerCase());
   return !!first && first.name === proj.name;
+};
+
+// ---------- board: a column of a group's GitHub Projects board (gh CLI) ----------
+// The conductor reads one column with dash board to propose a sprint from it. The board is read only when someone asks
+// (never on a timer); the checklist never reads it. Pure helpers: board.mjs. Guide: docs/plans-dashboard.md, "Sprints".
+
+/**
+ * The cache of the board reads: `<group>|<board>|<column lower case>` (or `<group>|<board>|` for the columns) ->
+ * `{ at, value, loading }`. It holds only the parsed gh result (the columns, or the gh items), for PR_TTL.
+ */
+const boardCache = {};
+/** The column of a board read: 1 to 60 characters, no `"`, no `\` and no line end (it goes into the gh query). */
+const BOARD_COLUMN_RE = /^[^"\\\r\n]{1,60}$/;
+/**
+ * Gives the error text of a failed board read: the update hint when gh does not know `--query` (an old gh), the scope
+ * hint when gh names the project scope, else ghProblem().
+ */
+const boardProblem = (out) => (/unknown flag: --query/i.test(out) ? 'gh is too old for board columns: update gh (it needs project item-list --query)'
+  : /read:project/i.test(out) || (/\bproject\b/i.test(out) && /scope/i.test(out))
+    ? 'gh needs the project scope: run gh auth refresh -s read:project' : ghProblem(out));
+/**
+ * Reads the board with `gh <args>` in the folder of `proj`, once at a time per cache `key` (two calls during a read
+ * share its promise), and gives `{ ok: true, value }` or `{ ok: false, error }`. `parse` turns the gh JSON into the
+ * value to keep, or `{ error }`. A good value is kept for PR_TTL; a failed read is not kept.
+ */
+const boardRead = (key, proj, args, parse) => {
+  const now = Date.now();
+  for (const k of Object.keys(boardCache)) if (!boardCache[k].loading && now - boardCache[k].at > PR_TTL) delete boardCache[k];
+  const c = boardCache[key];
+  if (c && c.loading) return c.loading;
+  if (c) return Promise.resolve({ ok: true, value: c.value });
+  const e = boardCache[key] = { at: 0, value: null, loading: null };
+  const drop = (error) => { if (boardCache[key] === e) delete boardCache[key]; return { ok: false, error }; };
+  return e.loading = gh(proj, args).catch((x) => ({ ok: false, output: String(x.message) })).then((r) => {
+    e.loading = null;
+    if (!r.ok) return drop(boardProblem(r.output));
+    let v = null;
+    try { v = parse(JSON.parse(r.out)); } catch {}
+    if (!v || v.error) return drop((v && v.error) || 'gh gave no board data');
+    e.at = Date.now();
+    e.value = v;
+    return { ok: true, value: v };
+  });
+};
+/**
+ * Reads the GitHub Projects board of `group` (GET /api/board, plan 3c-2). With no `column` (null): `{ board, columns }`.
+ * With a column: `{ board, column, items, skipped, full }` (boardItems()), where `project` and `alsoIn` come from the
+ * registry and the sprint files of now, also when the gh items come from the cache. The column is checked as sent
+ * (a line end anywhere gives 400 `bad column`), then used without its outer spaces. Returns `{ code, body }`.
+ */
+const readBoard = async (group, column) => {
+  const no = (code, error) => ({ code, body: { error } });
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  if (column != null && (!BOARD_COLUMN_RE.test(column) || !column.trim())) return no(400, 'bad column');
+  if (column != null) column = column.trim();
+  const board = loadConductor(group).board;
+  if (!board) return no(409, 'no board for ' + group + ': set it in the conductor bar or with dash board ' + group + ' --set <owner>/<number>');
+  // the registry members of the group, as conductorState() reads them; gh runs in the folder of the first GitHub repo
+  const members = allProjects().filter((p) => p.group === group && repoOf(p.issuesUrl));
+  if (!members.length) return no(409, 'no GitHub repo in ' + group);
+  const proj = members[0];
+  const cols = await boardRead(group + '|' + board + '|', proj, boardArgs(board), boardColumns);
+  if (!cols.ok) return no(502, cols.error);
+  if (column == null) return { code: 200, body: { board, columns: cols.value.map((name) => ({ name })) } };
+  // the board's own spelling of the column: it matches the checked column without case and without outer spaces (the
+  // route trims the asked column), so it has no `"` either
+  const name = cols.value.find((c) => c.trim().toLowerCase() === column.toLowerCase());
+  if (!name) return no(400, 'no column ' + column + ': the columns are ' + cols.value.join(', '));
+  // the cache keeps only the fields that boardItems() reads, not the issue bodies
+  const slim = (it) => (it && typeof it === 'object' ? {
+    title: it.title, priority: it.priority, size: it.size,
+    content: it.content && typeof it.content === 'object'
+      ? { type: it.content.type, repository: it.content.repository, number: it.content.number, title: it.content.title } : null,
+  } : null);
+  const read = await boardRead(group + '|' + board + '|' + name.toLowerCase(), proj, boardArgs(board, name),
+    (v) => (v && Array.isArray(v.items) ? { items: v.items.slice(0, BOARD_ITEMS_MAX + 1).map(slim) } : { error: 'gh gave no item list' }));
+  if (!read.ok) return no(502, read.error);
+  const projects = members.map((p) => ({ name: p.name, repo: repoOf(p.issuesUrl).toLowerCase() }));
+  const others = loadSprints(group).map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+  // the proposed and active sprints that hold the ticket; `maybe` when a sprint names only the bare #<n> (3c D18)
+  const overlapsOf = (ref) => {
+    const t = parseRef(ref);
+    if (!t) return [];
+    return ((sprintOverlaps('', [t], others)[0] || {}).sprints || []).map((s) => ({ name: s.name, status: s.status, maybe: !!s.may }));
+  };
+  return { code: 200, body: { board, column: name, ...boardItems(read.value, projects, overlapsOf) } };
 };
 
 // ---------- worktrees outside the plan pipeline ----------
@@ -6934,6 +7099,12 @@ const server = http.createServer(async (req, res) => {
       const size = CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
       return json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
     }
+    // the columns of the group's GitHub Projects board, or the open tickets of one column (dash board, plan 3c-2)
+    if (url.pathname === '/api/board' && req.method === 'GET') {
+      // readBoard() checks the column as sent, then reads it without its outer spaces
+      const r = await readBoard((url.searchParams.get('group') || '').toLowerCase(), url.searchParams.has('column') ? url.searchParams.get('column') : null);
+      return json(res, r.code, r.body);
+    }
     // the lead chat of a project: its state and its full last reply (dash lead)
     if (url.pathname === '/api/lead' && req.method === 'GET') {
       const r = leadState(pname || '');
@@ -7114,12 +7285,15 @@ const server = http.createServer(async (req, res) => {
         if (f !== undefined && conductorSettings({ freshAtTokens: f }).freshAtTokens !== f) return json(res, 400, { error: 'bad freshAtTokens' });
         // the validation rounds: an integer 1–4, or null (ask the owner); nothing is saved for a bad value (plan 3b D12)
         if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
+        // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
+        if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
         const s = loadConductor(group);
         if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
         if (f !== undefined) s.freshAtTokens = f;
         if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
+        if (b.board !== undefined) s.board = b.board;
         saveConductor(group, s);
-        return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds } });
+        return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
       }
       // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
       if (url.pathname === '/api/project-chat') {
@@ -7131,6 +7305,16 @@ const server = http.createServer(async (req, res) => {
         if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
         const r = projectChatArchive(proj, b.slug, b.archived);
         return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
+      }
+      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+      if (url.pathname === '/api/clipboard-image') {
+        const png = pngBytes(b.png);
+        if (!png) return json(res, 400, { error: 'bad png' });
+        const file = path.join(COPY_DIR, 'shipyard-share.png');
+        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
       }
       // dash note: one line under ## Notes of the group's ledger.md
       if (url.pathname === '/api/ledger/note') {
@@ -7144,6 +7328,14 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/sprint/status') {
         const r = sprintStatus(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/deadline') {
+        const r = sprintDeadline(b);
+        return json(res, r.code, r.body);
+      }
+      if (url.pathname === '/api/sprint/discard') {
+        const r = sprintDiscard(b);
         return json(res, r.code, r.body);
       }
       if (url.pathname === '/api/sprint/note') {
@@ -7507,6 +7699,19 @@ const pageDownload = (pathname, v) => {
 const COPY_DIR = path.join(os.tmpdir(), 'qa-copy-file');
 const CLIPBOARD_FILE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
   pb.clearContents; if (!pb.writeObjects($([$.NSURL.fileURLWithPath(argv[0])]))) throw new Error('clipboard refused'); }`;
+// Copy image: the PNG file as an image on the clipboard, so a paste in a chat (Telegram) attaches a picture
+const CLIPBOARD_IMAGE_JXA = `function run(argv) { ObjC.import('AppKit'); const pb = $.NSPasteboard.generalPasteboard;
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  pb.clearContents; if (!img || !pb.writeObjects($([img]))) throw new Error('clipboard refused'); }`;
+/**
+ * Gives the bytes of the PNG in the base64 text `b64` (POST /api/clipboard-image), or null when it is not a string,
+ * is larger than about 7 MB or does not start with the PNG signature.
+ */
+const pngBytes = (b64) => {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 1e7) return null;
+  const buf = Buffer.from(b64, 'base64');
+  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? buf : null;
+};
 // a saved page, or with ?v=<n> one of its older versions, downloaded as <name>-v<n>.html
 const sendSaved = (req, res, file, name) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');
