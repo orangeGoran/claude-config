@@ -71,6 +71,8 @@ The order is important. Commit the work **before** you merge the base, and run t
 
 ## Step 2 — Merge the base branch
 
+**Pinned base (handoff pilot).** When the report has a `- **Pilot base**: <sha>` line, skip item 1 and merge that commit in item 2: `git merge --no-edit <sha>`. Every comparison with the base before the merge uses `<sha>` in place of `origin/<base>` too (for example the two-dot range of Step 1.6, item 5), so every arm of the pilot sees the same base, also when another run fetches in the same repo.
+
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.
    - "Already up to date" → Step 3.
@@ -160,6 +162,10 @@ When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-
 - If the skill decides that no entry is necessary, remember it and its reason: Step 6 writes the line `Changelog: none — <reason>` into the PR body.
 @@END@@
 @@END@@
+
+## Step 3.6 — Pilot checkpoint
+
+Only when the report has a `- **Pilot**:` line or a `- **Pilot attempt**:` line (a handoff-pilot run). Write the Timeline line `ship: checks done`: it ends the measurement window of every pilot arm. When `/skill-auto-pipeline` runs with `--pilot-stop=ship-checked`, set status `BLOCKED: pilot ship checked` and end the session here: nothing is posted, pushed or opened. Without it, go on with Step 4; the evidence, the PR body, the gate, the push and the board keep their order.
 
 @@IF HAS_TICKETS@@
 ## Step 4 — Evidence on each ticket
