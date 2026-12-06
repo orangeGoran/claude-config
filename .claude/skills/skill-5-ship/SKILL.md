@@ -27,7 +27,7 @@ These rules apply to every summary, report section, PR body, comment and status 
 - **An odd value is a finding until you prove that it is harmless:** a count of 0, a skipped test, an empty file or section, a link that does not load, a status that does not match the plan. Write what you checked to clear it, or list it as open.
 - **Count the real state.** A summary gives the count of the whole, for example "41 passed, 2 skipped". Never write "all done", "everything works" or "complete" unless the count shows it.
 - **"Skipped" is not a result** for a check that the plan or this skill requires. A required check that did not run is open, with the reason.
-- **When the evidence changes after the PR opened** (a new test result, a fix, a new browser-test report), rebuild the decision sheet and update the PR body. Each line of the sheet (for example "Browser test") must match the PR body.
+- **When the evidence changes after the PR opened** (a new test result, a fix, a new browser-test report), rebuild the decision sheet and update the PR body and the run report. Each line of the sheet (for example "Browser test") must match the PR body. A rebuild keeps each box that a chat follow-up ticked (`fixed in <sha>` or `answered: …`), ticked, with its note; read those boxes from the live PR body (`gh pr view <number> --json body --jq .body`), not from the sheet file. A chat follow-up outside `/pr-feedback` ticks boxes as `AGENTS.md`, Git, "Follow-ups on an open PR" says; it does not rebuild the sheet.
 
 ## Step 1 — Preflight
 
@@ -66,6 +66,8 @@ The order is important. Commit the work **before** you merge the base, and run t
 5. `git log --oneline origin/<base>..HEAD`. Stop if there are no commits to ship.
 
 ## Step 2 — Merge the base branch
+
+**Pinned base (handoff pilot).** When the report has a `- **Pilot base**: <sha>` line, skip item 1 and merge that commit in item 2: `git merge --no-edit <sha>`. Every comparison with the base before the merge uses `<sha>` in place of `origin/<base>` too (for example the two-dot range of Step 1.6, item 5), so every arm of the pilot sees the same base, also when another run fetches in the same repo.
 
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.
@@ -115,16 +117,18 @@ Record each resolved file in one line (what each side changed and how you combin
 
 ### Rebuild the decision sheet after a merge with conflicts
 
-The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes a question ("choice nobody planned"). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
+The decision sheet was built before the merge. When this step resolved conflicts and a sheet exists (unattended: `<report dir>/<slug>-decision-sheet.md`), build it again on the merged tree, so each resolution that picked a side becomes an item of the sheet; the policy table gives it its kind (`choice nobody planned`, or `no rule` when the side does not match the plan). Read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments: `--base <base>`, `--plan .plans/done/<plan-file>` (when the branch has a plan), `--report <path>` (unattended), the same `--out` and `--no-codex`, without `--fix` (its fixes are in the plan's commit already). Without the plan and the report, the sheet cannot see what the plan answers. Copy the Codex line and the Codex questions from the old sheet into the new one. A clean merge or "Already up to date" keeps the sheet as it is.
 
 ## Step 3 — Checks
 
 Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop.
 
-**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. Read the whole output of each check, not only the last line:
+**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below). Read the whole output of each check, not only the last line:
 
 - Tests pass when the summary shows 0 failed and 0 errors. A "flaky" test is a failure that you report, not a pass.
 - Lint passes only on exit code 0 and no `: error ` line in the output. Some linters print no summary line, so a missing summary is not a pass. Warnings do not fail the check.
+
+**Reuse of a green suite.** Unattended with `--report`, after a merge that printed "Already up to date" (Step 2): before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`, and before "Test (end to end)" (when the plan's checks include it) `node .claude/scripts/suite-mark.mjs check e2e --report <report>`. Exit 0 → do not run that suite; the PR-body Verification line is `<row>: reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)`. The lint and the type check still run. Any other case (interactive, a merge that brought commits, exit 1 or 2) → run the suite as above.
 
 When a check changes a tracked file (for example a lint fix or a formatter):
 
@@ -139,47 +143,87 @@ When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-
 - Commit the new file: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
 - If the skill decides that no entry is necessary, remember it: Step 6 adds the `no-changelog` label.
 
+## Step 3.6 — Pilot checkpoint
+
+Only when the report has a `- **Pilot**:` line or a `- **Pilot attempt**:` line (a handoff-pilot run). Write the Timeline line `ship: checks done`: it ends the measurement window of every pilot arm. When `/skill-auto-pipeline` runs with `--pilot-stop=ship-checked`, set status `BLOCKED: pilot ship checked` and end the session here: nothing is posted, pushed or opened. Without it, go on with Step 4; the evidence, the PR body, the gate, the push and the board keep their order.
+
 ## Step 5 — PR body
 
 Write the body with the Write tool. Unattended: to `<report dir>/<slug>-pr-body.md`. Interactive: to a file in the scratchpad.
 
-When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the same `--out` and `--no-codex`, and copy the Codex line and the Codex questions from the old sheet into the new one.
+When the sheet's "Browser test" line does not match the browser-test evidence (the report page, the rounds, the open findings), build the sheet again first: read `.claude/skills/decision-sheet/SKILL.md` and follow it with the rebuild arguments of Step 2 (`--base`, `--plan`, `--report`, the same `--out` and `--no-codex`), and copy the Codex line and the Codex questions from the old sheet into the new one.
 
 Sections:
 
 ```markdown
 ## Summary
-<2–4 sentences: what changed and why, in plain words>
+<!-- changelog-entry: changelog.d/<file> -->
+<the `summary` text of the entry that the branch adds (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`), copied as it is>
 
-## Plan
+**Developer note:** <the `internal` text of the entry, copied as it is>
+
+**Customer note (<locale>):** <the `customer` text of that locale, copied as it is; once for each locale of the entry; leave it out when the entry has no `customer` key>
+
+<Never write a summary text of your own here. A branch that adds two entries: copy each, in file name order, and add an `open` line under Findings. With no entry (Step 3.5 decided that no entry is necessary): the line `No changelog entry: <the reason of Step 3.5>`, then at most 2 sentences in plain words, in place of the entry.>
+
+Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
+
+<The links line: one line with no heading, the last paragraph of the Summary. It names each ticket of the plan's **Tickets** line (leave out `Tickets: … · ` when the plan has none) and the report page. The plan's Browser test section is `None`: `Report page: none (<the reason of the plan>)`. The PR body has no `## Screens` section and shows no picture: the before/after pictures are on the ticket comments (the Evidence links under "Done when" in the details block) and on the report page. Never copy an image line into the PR body, and never upload a picture again.>
+
+<!-- decision-sheet:start v1 -->
+## Needs you
+<the Status line and the items of the sheet's Needs you section, as the sheet writes them>
+<!-- decision-sheet:end -->
+
+<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: write the real `## After merge` steps in short (`Merge. After merge: restart the service; QA on staging, then close #<n>.`), or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+
+## Findings
+<one line per finding of the review loop, the Codex review and the browser test: `- F<n> fixed in <short sha>: <gist> (<file:line>)` or `- F<n> open: <gist>. Why: <reason>`. A browser-test finding keeps the number of its report page, as `B<n>`, so a later rewrite can match it. Then one line per test-review gap that a person must know (a `POSSIBLE PRODUCTION BUG`, a behavior with no test): `- Test gap: <behavior>. <why it matters>`. Known limits, backend follow-ups and the report's `D<n>` defects of another repo that have no ticket yet are `open` lines. `None` when there is none.>
+
+## Architecture
+<a short tree from `git diff --name-status origin/<base>...HEAD`, grouped by folder, each file with `(new)`, `(changed)`, `(deleted)` or `(renamed from <old>)`. Leave out the plan file (also its move to `.plans/done/`) and the changelog entry. At most 30 lines: with more files, one line per folder with its counts (`src/invoices/ (3 new, 5 changed)`). Then one line each, only when there is one: new or changed endpoints, new or changed env values (the keys the diff adds to an env example or a config file), breaking changes (the plan's **Breaking changes** section).>
+
+## After merge
+<one line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add); never a checkbox. `None` when there is none.>
+
+Checks: all passed
+<The line above is one of `Checks: all passed`, `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A failure is never only inside the block below.>
+
+<details>
+<summary>Checks and details</summary>
+
+### Plan
 `.plans/done/<plan-file>` (or `.plans/<plan-file>` when it is not moved yet)
 
-## Changes
+### Changes
 <one line per commit: `<hash> <subject>`, from `git log --oneline origin/<base>..HEAD`>
 
-## Verification
+### Verification
 | Check | Result |
 | --- | --- |
 | <command> | <pass / fail / not available yet, with the counts> |
 
-## Code review
-<findings fixed and findings deferred, from the report; "none" if none>
+### Code review
+<the review rounds, the findings fixed and the findings deferred, from the report; "none" if none>
 
-## Test review
+### Test review
 <the `## Summary for the PR` section of the /test-review report, as it is; "not run" if it did not run>
 
-<the decision sheet: paste `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive) as it is, with its `<!-- decision-sheet:start v1 -->` and `<!-- decision-sheet:end -->` markers. Leave it out when no sheet was made.>
-
-## Browser test
-Report page: <the report page link from the browser test, `http://localhost:4898/<project>/<file>.html`> (a local page: it opens on the machine that ran the test)
-<rounds; findings: <n> fixed, <n> open. "None — <reason>" when the plan's Browser test section is `None`.>
-
-## Merge conflicts resolved
+### Merge conflicts resolved
 <the Step 2 list, one line per file; leave the section out when there were none>
 
-## Open points
-<questions, known limits, backend follow-ups and findings left open; "none" if none>
+<!-- decision-sheet:start v1 part=2 -->
+<the sheet's other sections, as the sheet writes them: `## Decided by policy` with its `Decided in the plan:` items and its "Untick a line" line, then `## Checked by machines`. Leave out part 2 and its markers when no sheet was made.>
+<!-- decision-sheet:end -->
+
+</details>
 ```
+
+Keep the blank line after `<summary>` and before `</details>`: GitHub renders Markdown inside the block only then.
+
+The entry is the one source. Each skill that writes this body again (`/pr-feedback`, the finish step) copies the entry again, so an edit of the entry shows here.
+
+The sheet file stays one block (`/decision-sheet` writes it). This step splits it: part 1 is its `## Needs you` section, part 2 is the rest (`## Decided by policy`, `## Checked by machines`). The numbers of the boxes stay as the sheet wrote them. Never move a box from one part to the other: the "Decision Sheet" check reads both parts. When the owner unticked a `## Decided by policy` box, part 1 says so under its `Status:` line, so the visible part shows why the check is red: one line `Unticked by you: <n>. <the text of the box before "Rule:"> (in Checks and details)` per unticked box. Never start that line with `- [`.
 
 ## Step 5.5 — Browser-test gate
 
@@ -188,7 +232,7 @@ Run it when the plan has a **Browser test** section that is not `None — <reaso
 | # | Pass when |
 | --- | --- |
 | a | The browser test ran on this branch, with a report page: the pipeline report or the `/skill-3-test` output has its rounds and the report page link. |
-| b | The PR body's **Browser test** section links that report page. |
+| b | The links line (the last line of `## Summary`) links that report page, and the PR body has no `## Screens` section. |
 
 "Skipped" is never a pass. A browser test that did not run fails the gate.
 
@@ -210,4 +254,4 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 
 ## After the ship
 
-The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. Never answer with `git add` or `git commit` commands for the owner to run.
+The PR is open. Each later change that the owner asks for in this chat follows `AGENTS.md`, **Git**, "Follow-ups on an open PR": commit it by path and push it to this branch without asking. End each such turn with the closing steps of that rule. Never answer with `git add` or `git commit` commands for the owner to run.
