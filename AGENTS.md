@@ -85,6 +85,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Install | not available yet |
 | Test (full) | `npm test` |
 | Test (one file) | `node --test <file>` |
+| Test cost per file (one at a time) | `node scripts/test-cost.mjs [--json] [--busy <n>] [<test file> ...]` |
 | Test (end to end) | not available yet |
 | Lint | not available yet |
 | Format | not available yet |
