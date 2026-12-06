@@ -1,0 +1,16 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The watcher tests of the dashboard no longer wait for a timer: each test asks the test
+  server for a tick and checks the result right after it, so a busy machine does not make
+  them fail. A new script shows the wall time and the CPU time of each test file, to find
+  the slowest files. The real dashboard does not change.
+internal: |
+  New test hook `DASH_TEST_TICK=1` in `apps/dashboard/server.mjs`: no watcher or queue
+  timer; `POST /api/test/tick` runs one watcher tick and one launch-queue check after the
+  ones that run, and answers `{ "tick": n, "ran": true|false }` (404 without the hook or with
+  `DASH_WATCH_MS=0`). `DASH_TEST_QUEUE_DELAY_MS` adds a delay to each queue check (hook only).
+  `apps/dashboard/test/watcher.test.mjs` uses `tick()`, `ticks()`, `settle()` and `quiet()`.
+  New `scripts/test-cost.mjs [--json] [--busy <n>] [<test file> ...]` runs each file alone under
+  `/usr/bin/time -p` and prints wall s, CPU s, cores, pass and fail, sorted by CPU.

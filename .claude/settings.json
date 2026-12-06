@@ -44,7 +44,8 @@
       "Bash(node .claude/scripts/changelog-validate.mjs*)",
       "Bash(node apps/dashboard/state-load.mjs *)",
       "Bash(node apps/dashboard/dash.mjs *)",
-      "Bash(npm run build-app*)"
+      "Bash(npm run build-app*)",
+      "Bash(node scripts/test-cost.mjs*)"
     ],
     "deny": [
       "Bash(git reset --hard*)",
