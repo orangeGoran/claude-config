@@ -44,6 +44,13 @@ command -v jq >/dev/null     || { echo "jq not found on PATH" >&2; exit 1; }
 [ -n "$PLAN" ] || { echo "usage: run-skill.sh <skill> <plan file> [--dry-run]" >&2; exit 2; }
 [ -f "$PLAN" ] || { echo "plan file not found: $PLAN" >&2; exit 1; }
 
+# an untrusted workspace ignores .claude/settings.json; the rules below still arrive
+# through --allowedTools, so this is a warning, not a stop
+if [ "$DRY_RUN" = false ] && [ "$(jq -r --arg p "$REPO" '.projects[$p].hasTrustDialogAccepted // false' "$HOME/.claude.json" 2>/dev/null)" != "true" ]; then
+  echo "WARNING: $REPO is not trusted in ~/.claude.json — the run uses --allowedTools; .claude/settings.json may be ignored." >&2
+  echo "         To trust it: run 'claude' once in $REPO and accept the trust dialog." >&2
+fi
+
 # --- EDIT 2: rules this run needs beyond the repo's own settings -------------
 # Keep it to what the run writes; put everything reusable in .claude/settings.json
 # so interactive sessions get it too. Never add push or PR rules here.
@@ -66,6 +73,15 @@ done < <(jq -r -s '[.[].permissions.allow // []] | add | unique | .[]' "${SETTIN
 
 [ ${#ALLOW_RULES[@]} -gt 0 ] || { echo "no allow rules — is .claude/settings.json valid JSON?" >&2; exit 1; }
 
+# the deny rules too, as --disallowedTools: an untrusted folder ignores the deny rules of a
+# settings file, and the allow rules above (git diff*) would then also allow their write and
+# program options (--output, --ext-diff)
+DENY_ARGS=()
+while IFS= read -r rule; do
+  [ -n "$rule" ] && DENY_ARGS+=("$rule")
+done < <(jq -r -s '[.[].permissions.deny // []] | add | unique | .[]' "${SETTINGS_FILES[@]}" 2>/dev/null)
+[ ${#DENY_ARGS[@]} -eq 0 ] || DENY_ARGS=(--disallowedTools "${DENY_ARGS[@]}")
+
 PROMPT="/$SKILL $PLAN"
 
 if [ "$DRY_RUN" = true ]; then
@@ -79,6 +95,7 @@ fi
 # the session ids it carries tie a run's transcripts to this plan.
 exec claude -p "$PROMPT" \
   --permission-mode acceptEdits \
+  ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
   --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
   --verbose \
   --output-format stream-json
