@@ -2144,6 +2144,84 @@ test('refuses requests from other websites and from unknown host names', async (
     JSON.stringify({ project: 'demo', slug: 'demo-plan', status: 'todo', tags: [] })), 200);
 });
 
+// ---- the route table (server.mjs ROUTES, router.mjs findRoute()): one row per method and exact path ----
+const rtSend = (method, p, bodyText) => fetch(`http://127.0.0.1:${port}${p}`, {
+  method, headers: { 'Content-Type': 'application/json' }, body: bodyText,
+});
+const rtAnswer = async (r) => ({ status: r.status, body: await r.json() });
+
+test('route table: a GET-only row takes no POST, and an unknown path is 404 for each method', async () => {
+  assert.equal((await get('/api/scout')).status, 200);
+  // changed: a POST to a GET-only path was a 400 `bad request` (the body had no project and slug)
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/scout', '{}')), { status: 404, body: { error: 'not found' } });
+  // changed: an unknown POST path was a 400 `bad request`; this case fails on the old if-chain
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/nope', '{}')), { status: 404, body: { error: 'not found' } });
+  // changed: a JSON null body was a 500 (b.project of null); the body of an unknown path is not read now
+  assert.equal((await rtSend('POST', '/api/nope', 'null')).status, 404);
+  assert.deepEqual(await rtAnswer(await get('/api/nope')),{ status: 404, body: { error: 'not found' } });
+  // changed: a GET chat path with no row was a 400 `bad request` (the startsWith('/api/chat') block)
+  assert.equal((await get('/api/chat/nope')).status, 404);
+});
+
+test('route table: a * row takes any method and does not read the body', async () => {
+  const r = await rtSend('POST', '/api/state', '{}');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(await r.json()), 'POST /api/state gives the plan list');
+  assert.equal((await rtSend('POST', '/api/state', 'null')).status, 200);
+  assert.equal(await raw('HEAD', '/api/state', { Host: `127.0.0.1:${port}` }), 200);
+});
+
+test('route table: one path with a GET row and a POST row', async () => {
+  assert.equal((await get('/api/launch-gate')).status, 200);
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/launch-gate', JSON.stringify({ maxRuns: 0 }))),
+    { status: 400, body: { error: 'maxRuns must be 1 to 50' } });
+});
+
+test('route table: planPost() and chatPost() check the body before the handler', async () => {
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', JSON.stringify({ project: 'nope', slug: 'x' }))),
+    { status: 400, body: { error: 'bad request' } });
+  // a body that is not JSON: body() gives {}, so the planPost() check answers
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', 'not json')), { status: 400, body: { error: 'bad request' } });
+  // a JSON null body on a POST row: as before the table, b.project of null is a 500 (plan step 7 keeps it)
+  assert.equal((await rtSend('POST', '/api/archive', 'null')).status, 500);
+  // the chatKind() branch of chatPost(): an unknown group
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/chat/send', JSON.stringify({ group: 'nope', slug: 'conductor', text: 'hi' }))),
+    { status: 400, body: { error: 'bad request' } });
+});
+
+test('route table: the cross-site check stays before the route lookup', async () => {
+  const h = { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'text/plain' };
+  assert.equal(await raw('POST', '/api/nope', h, '{}'), 403);
+  assert.equal(await raw('POST', '/api/launchers', h, '{}'), 403);
+});
+
+// the rows that no other test calls over HTTP (the route inventory of the run report): a read gets a status code,
+// a row that writes gets a bad request that writes nothing
+test('route table: the rows with no other HTTP test answer through the table', async () => {
+  assert.equal((await get('/api/onboarding')).status, 200);
+  assert.equal((await get('/api/discover?project=nope')).status, 400);
+  assert.deepEqual(await rtAnswer(await get('/api/report?project=demo&slug=a%20b')), { status: 400, body: { error: 'bad request' } });
+  assert.equal((await get('/api/pr?project=demo&number=x')).status, 400);
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/vscode-project', JSON.stringify({ project: 'nope' }))),
+    { status: 400, body: { error: 'bad project' } });
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/vscode', JSON.stringify({ project: 'nope', slug: 'x' }))),
+    { status: 400, body: { error: 'bad request' } });
+});
+
+test('route table: no handler reads the path (the if-chain is gone)', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(src, /url\.pathname ===/);
+  assert.match(src, /const ROUTES = \[/);
+  assert.match(src, /const routeErrs = routeProblems\(ROUTES\);\nif \(routeErrs\.length\) \{ console\.error\('Bad route table:\\n' \+ routeErrs\.join\('\\n'\)\); process\.exit\(1\); \}/,
+    'the server checks its own table at startup and exits 1 on a problem');
+  // the old chain picked push or discard in one line; each row now calls its own function (a swap would push on Discard)
+  const row = (p) => pageBlock(src, "path: '" + p + "'", '}) },');
+  assert.match(row('/api/local-push'), /await localPush\(proj, b\.slug, b\)/);
+  assert.doesNotMatch(row('/api/local-push'), /localDiscard/);
+  assert.match(row('/api/local-discard'), /await localDiscard\(proj, b\.slug, b\)/);
+  assert.doesNotMatch(row('/api/local-discard'), /localPush/);
+});
+
 // ---- Shipyard: GET /api/app and POST /api/app/build (the fake build program, FAKE_BUILD) ----
 const PLANS_MAC = path.join(path.dirname(SCRIPT), '..', 'plans-mac');
 const appBuildFile = (ext) => path.join(home, '.claude', 'pipeline-dashboard', 'app-build.' + ext);
@@ -3012,6 +3090,13 @@ test('Files of a run with no PR yet: the worktree against the base of auto-pipel
     const push = await post('/api/local-push', { project: 'noprdemo', slug, head: r.head, sig: r.sig });
     assert.equal(push.ok, false);
     assert.match(push.output, /no worktree with an open PR/);
+    // a head or a sig that is not 40 hex characters: 400 before any git command, on both rows
+    for (const p of ['/api/local-push', '/api/local-discard']) {
+      assert.deepEqual(await rtAnswer(await rtSend('POST', p, JSON.stringify({ project: 'noprdemo', slug, head: 'x', sig: r.sig }))),
+        { status: 400, body: { error: 'bad request' } }, p + ' bad head');
+      assert.deepEqual(await rtAnswer(await rtSend('POST', p, JSON.stringify({ project: 'noprdemo', slug, head: r.head, sig: 'y' }))),
+        { status: 400, body: { error: 'bad request' } }, p + ' bad sig');
+    }
   } finally { writeFileSync(reg, was); }
 });
 
@@ -4133,7 +4218,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const readUrl = fn('readUrl');
   assert.match(readUrl, /try \{ stored = localStorage\.getItem\('dash-page'\); \} catch \{\}/);
   assert.match(readUrl, /dashSearch = location\.search;\n  const q/, 'a Dashboard path sets dashSearch');
-  const api = pageBlock(server, "url.pathname === '/api/insights'", 'return res.end(body)');
+  const api = pageBlock(server, "path: '/api/insights'", 'return res.end(body)');
   assert.ok(api.indexOf('insightsBody()') >= 0 && api.indexOf('insightsBody()') < api.indexOf('res.writeHead'), 'the body is built before the headers');
   // the read error: the end-to-end test cannot force a throw (readLedger and planCounts catch their own), so the branch is checked here
   assert.match(api, /try \{ body = insightsBody\(\); \} catch \(e\) \{\n\s+console\.log\('insights: ' \+ redact\(String\(e\.message \|\| e\)\)\);\n\s+return json\(res, 500, \{ error: 'Cannot read the run log or the plan files\. See the server log\.' \}\);/,
