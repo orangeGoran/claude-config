@@ -2211,7 +2211,8 @@ test('ship: after a merge that brought commits, the checks run in order from the
   try {
     const after = (r) => between(between(skillOf(r, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5'), '**After a merge that brought commits**', 'When a check changes a tracked file');
     const a = after(withRefresh.repo);
-    for (const want of ['`git rev-list --merges origin/<base>..HEAD`', 'newest first', '`<sha>..HEAD`', '`git merge-base --is-ancestor <m>^2 origin/<base>`',
+    assert.ok(!a.includes('<sha>'), 'no pinned base of a pilot run');
+    for (const want of ['`git rev-list --merges origin/<base>..HEAD`', 'newest first', '`git merge-base --is-ancestor <m>^2 origin/<base>`',
       'The first one that exits 0 merged the base: note its hash as `<merge>`', 'A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`',
       'Step 2 printed "Already up to date" and `<merge>` exists', 'the "Test (full)" reuse of the paragraph above does not apply',
       'gets its follow-up commit only after the last check passed']) {
@@ -4066,252 +4067,321 @@ test('a resume with a PR line does the board step of the ship again when the pro
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- handoff pilot (plan 20261204-001650-handoff-pilot) ----
-const PILOT_SLUG = '20261210-090000-login-version';
+// ---- fresh sessions (plan 20261206-151536-handoff-default) ----
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const pilotReport = (extra = '', status = 'BLOCKED: pilot pause before verify — do not resume') => [`# Auto-pipeline run: ${PILOT_SLUG}`, '',
-  `- **Plan**: .plans/${PILOT_SLUG}.md`, '- **Mode**: pr (to PR)', ...(extra ? [extra] : []), '- **Outcome**: failed', '- **Pilot**: pause before verify', '',
-  `## Status: ${status}`, '', '## Timeline', '', '- 10:40:00 — tests passed', ''].join('\n');
+const CHAIN_SLUG = '20261210-090000-order-notes';
+const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto-pipeline run: ${CHAIN_SLUG}`, '',
+  `- **Plan**: .plans/${CHAIN_SLUG}.md`, `- **Mode**: ${mode} (made-up label)`, '- **Outcome**: running', '',
+  `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
+const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
+  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'next_fresh_phase', 'context_tokens', 'compact_skip',
+  'compact_session', 'start_session'];
+const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
-test('pilot launch: --pilot needs --to-pr, the usage names it, and the launch and resume prompts carry --pilot-stop=before-verify', () => {
+// A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
+// and for each kind of prompt does what FAKE_FIRST, FAKE_VERIFY or FAKE_DOCUMENT say:
+// "<status>;<1 = write the handoff file>;<Verify|Document = add the cut line>", with no wait.
+// A /compact prompt records only the --resume id. With FAKE_TRANSCRIPT_DIR it writes a transcript.
+const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
+if [ "\${2#/compact}" != "$2" ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --resume ]; then
+      echo "COMPACT $2" >> "${rec}"
+      [ -z "\${FAKE_TRANSCRIPT_DIR:-}" ] || echo '{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":1000}}' >> "$FAKE_TRANSCRIPT_DIR/$2.jsonl"
+    fi
+    shift
+  done
+  exit 0
+fi
+printf 'PROMPT %s\\n' "$2" >> "${rec}"
+n="$(grep -c '^PROMPT ' "${rec}")"
+id="sess-$n"
+echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
+  mkdir -p "$FAKE_TRANSCRIPT_DIR"
+  printf '%s\\n' "{\\"type\\":\\"user\\",\\"entrypoint\\":\\"sdk-cli\\",\\"message\\":{\\"content\\":\\"$2\\"}}" \\
+    '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5000,"cache_creation_input_tokens":0}}}' > "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
+fi
+case "$2" in
+  *--start-at=verify*) act="\${FAKE_VERIFY:-}" ;;
+  *--start-at=document*) act="\${FAKE_DOCUMENT:-}" ;;
+  *) act="\${FAKE_FIRST:-}" ;;
+esac
+[ -n "$act" ] || exit 0
+IFS=';' read -r st file cut <<< "$act"
+if [ -n "$st" ]; then sed -i.bak "s|^## Status: .*|## Status: $st|" "${report}"; rm -f "${report}.bak"; fi
+if [ "$file" = 1 ]; then echo "# Handoff of session $n" > "${handoff}"; fi
+if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut starts in a new session" >> "${report}"; fi
+exit 0
+`;
+
+// a rendered repo, a worktree, a run folder and the fake claude; run() calls start_session and
+// waits for the background block (its compaction line)
+function chainSetup() {
+  const c = bootstrapRepo();
+  const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin'), wt = path.join(c.dir, 'wt'), runs = path.join(c.dir, 'runs');
+  for (const d of [home, bin, wt, runs]) mkdirSync(d);
+  const report = path.join(runs, `${CHAIN_SLUG}.md`), log = path.join(runs, `${CHAIN_SLUG}.log`);
+  const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec');
+  const tdir = path.join(home, '.claude/projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
+  writeFileSync(path.join(bin, 'claude'), fakeClaude(rec, report, handoff), { mode: 0o755 });
+  const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0 } = {}) => {
+    writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
+    writeFileSync(log, '');
+    rmSync(rec, { force: true });
+    rmSync(handoff, { force: true });
+    const chainArg = chain === null ? '' : ` "${chain}"`;
+    const r = pipelineBash(c.repo, CHAIN_FNS,
+      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); start_session "${wt}" "${prompt}" "${report}" "${log}" /dev/null${chainArg}`,
+      { HOME: home, PATH: `${bin}:${process.env.PATH}`, ...env });
+    assert.equal(r.status, 0, r.stderr);
+    for (let i = 0; i < 150 && !COMPACTION_LINE.test(readFileSync(report, 'utf8')); i++) sleepMs(100);
+    const out = readFileSync(report, 'utf8');
+    assert.match(out, COMPACTION_LINE, `the background block ended\n${readFileSync(log, 'utf8')}`);
+    const lines = existsSync(rec) ? readFileSync(rec, 'utf8').split('\n') : [];
+    return {
+      out,
+      prompts: lines.filter((l) => l.startsWith('PROMPT ')).map((l) => l.slice(7)),
+      compacts: lines.filter((l) => l.startsWith('COMPACT ')).map((l) => l.slice(8)),
+      log: readFileSync(log, 'utf8'),
+    };
+  };
+  return { ...c, run, base, handoff, report, tdir };
+}
+const PR_FAKE = { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' };
+const freshLines = (out) => out.split('\n').filter((l) => / — fresh session for (verify|document) started$/.test(l));
+
+test('fresh sessions, mode pr: three sessions in order (verify, then document), and the run ends at PR OPEN, not ENDED', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const r = s.run({ env: PR_FAKE });
+  assert.deepEqual(r.prompts, [s.base, `${s.base} --start-at=verify --handoff=${s.handoff}`, `${s.base} --start-at=document --handoff=${s.handoff}`]);
+  assert.equal(freshLines(r.out).length, 2, r.out);
+  assert.ok(r.out.indexOf('fresh session for verify started') < r.out.indexOf('fresh session for document started'));
+  assert.match(r.out, /^## Status: PR OPEN — https:\/\/github\.com\/acme\/acme-api\/pull\/812$/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+  // the fake writes its cut line in the same second as the session start: the cut does not depend on a file time
+});
+
+test('fresh sessions, mode verify: two sessions, no document session', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const r = s.run({ mode: 'verify', env: { ...PR_FAKE, FAKE_VERIFY: 'VERIFIED — AWAITING REVIEW;1;Document' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.prompts[1].endsWith(`--start-at=verify --handoff=${s.handoff}`));
+  assert.ok(!r.prompts.some((p) => p.includes('--start-at=document')));
+  assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+});
+
+test('fresh sessions: an early exit (a cut line but status RUNNING) starts no third session and ends ENDED', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const r = s.run({ env: { ...PR_FAKE, FAKE_VERIFY: 'RUNNING;1;Document' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED — session exited before finishing; Resume$/m);
+});
+
+test('fresh sessions: the first session with no earlier cut line still starts the verify session', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const r = s.run({ env: { FAKE_FIRST: 'TESTED;1;Verify' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.prompts[1].includes('--start-at=verify'));
+});
+
+test('fresh sessions: no new cut line, no handoff file, or no chain prompt → one session only', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  // an old cut line of an earlier session stays in the report; this session adds none
+  let r = s.run({ timeline: ['- 08:00:00 — handoff: written; Verify starts in a new session'], env: { FAKE_FIRST: 'TESTED;1;' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED — session exited before finishing; Resume$/m);
+  // a cut line but no handoff file
+  r = s.run({ env: { FAKE_FIRST: 'TESTED;0;Verify' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  // five arguments (AUTO_PIPELINE_FRESH_SESSIONS=0): set -u does not stop the block
+  r = s.run({ chain: null, env: { FAKE_FIRST: 'TESTED;1;Verify' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.equal(freshLines(r.out).length, 0);
+});
+
+test('fresh sessions go only forward: verify once, and document never twice', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  let r = s.run({ env: { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'TESTED;1;Verify' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED/m);
+  // a resume after Verify: the first session ends at VERIFIED, the document session ends at VERIFIED again
+  r = s.run({ prompt: `${s.base} --resume — RESUME MODE`, env: { FAKE_FIRST: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'VERIFIED;1;Document' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.prompts[1].endsWith(`--start-at=document --handoff=${s.handoff}`));
+  assert.match(r.out, /^## Status: ENDED/m);
+});
+
+test('fresh sessions: only the last session of the chain is compacted', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const r = s.run({ compact: 1, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  assert.deepEqual(r.compacts, ['sess-3']);
+  assert.match(r.out, /session compacted 5k -> 1k \(session sess-3\)/);
+});
+
+test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  const cut = (p) => `- 09:30:00 — handoff: written; ${p} starts in a new session`;
+  const phase = (mode, status, timeline, { before = 0, started = '', file = true } = {}) => {
+    writeFileSync(s.report, chainReport(mode, status, timeline));
+    if (file) writeFileSync(s.handoff, '# Handoff\n'); else rmSync(s.handoff, { force: true });
+    const r = pipelineBash(s.repo, ['report_status', 'report_mode', 'handoff_cuts', 'next_fresh_phase'],
+      `next_fresh_phase "${s.report}" "${s.handoff}" ${before} "${started}"; echo "|rc=$?"`);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')]), 'verify\n|rc=0');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { started: 'verify' }), '|rc=0');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { started: 'document' }), '|rc=0');
+  assert.equal(phase('commit', 'VERIFIED', [cut('Document')]), 'document\n|rc=0');
+  assert.equal(phase('pr', 'VERIFIED', [cut('Document')], { started: 'verify' }), 'document\n|rc=0');
+  assert.equal(phase('pr', 'VERIFIED', [cut('Document')], { started: 'verify document' }), '|rc=0');
+  assert.equal(phase('verify', 'VERIFIED', [cut('Document')]), '|rc=0');
+  assert.equal(phase('pr', 'VERIFIED — AWAITING REVIEW', [cut('Document')]), '|rc=0');
+  assert.equal(phase('pr', 'BLOCKED: x', [cut('Verify')]), '|rc=0');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: 1 }), '|rc=0', 'count not up');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { file: false }), '|rc=0', 'no handoff file');
+
+  // an empty value counts as unset (${...:-1}), so the caller's environment cannot change the default
+  const fresh = (args, env = {}) => {
+    const r = pipelineBash(s.repo, ['fresh_args'], `printf '[%s]' "$(fresh_args ${args})"`, { AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  writeFileSync(s.handoff, '# Handoff\n');
+  const gone = path.join(s.dir, 'none-handoff.md');
+  const unset = { ...process.env };
+  delete unset.AUTO_PIPELINE_FRESH_SESSIONS;
+  assert.equal(fresh(`"${s.handoff}"`), '[ --fresh-sessions]');
+  assert.equal(fresh(`"${s.handoff}" resume`), `[ --fresh-sessions --handoff=${s.handoff}]`);
+  assert.equal(fresh(`"${gone}" resume`), '[ --fresh-sessions]');
+  assert.equal(fresh(`"${s.handoff}" resume`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' }), '[]');
+  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' }), '[]');
+  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: 'yes' }), '[ --fresh-sessions]', 'any other value keeps the default');
+  // the variable unset and one argument only: no unbound variable under set -u
+  const r = spawnSync('bash', ['-c', `set -euo pipefail\n${readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8').match(/^fresh_args\(\) \{[\s\S]*?^\}/m)[0]}\nprintf '[%s]' "$(fresh_args "${s.handoff}")"`],
+    { encoding: 'utf8', env: unset });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '[ --fresh-sessions]');
+
+  const cuts = (timeline) => {
+    writeFileSync(s.report, chainReport('pr', 'TESTED', timeline));
+    const c = pipelineBash(s.repo, ['handoff_cuts'], `n="$(handoff_cuts "${s.report}")"; echo "[$n]"`);
+    assert.equal(c.status, 0, c.stderr);
+    return c.stdout.trim();
+  };
+  assert.equal(cuts([]), '[0]');
+  assert.equal(cuts([cut('Verify'), cut('Document')]), '[2]');
+  // a Timeline line with other text before the cut text counts too
+  assert.equal(cuts(['- 09:30:00 — status TESTED; handoff: written; Verify starts in a new session']), '[1]');
+  const missing = pipelineBash(s.repo, ['handoff_cuts'], `n="$(handoff_cuts "${path.join(s.dir, 'no-report.md')}")"; echo "[$n]"`);
+  assert.equal(missing.stdout.trim(), '[0]', missing.stderr);
+});
+
+test('the launch and resume lines pass --fresh-sessions, the launch drops an old handoff file, and the script parses', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
-    const src = readFileSync(script, 'utf8');
-    const r = spawnSync('bash', [script, '--full', '--pilot', 'x.md'], { cwd: repo, encoding: 'utf8' });
-    assert.equal(r.status, 1);
-    assert.match(r.stdout, /--pilot works only with --to-pr\./);
-    const usage = spawnSync('bash', [script, '--help'], { cwd: repo, encoding: 'utf8' });
-    assert.match(usage.stdout, /--to-pr \[--pilot\]/);
-    assert.match(usage.stdout, /--pilot           \(with --to-pr only\) handoff pilot/);
-    assert.match(usage.stdout, /--pilot-arm <slug> <attempt dir> <worktree> <prompt> \[--resume <id> \[--fork\]\] \[--offline\]/);
-    assert.match(usage.stdout, /A failure stops the launch/, 'the sed range still covers the whole header');
+    const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(f, 'utf8');
     const starts = src.split('\n').filter((l) => l.includes('start_session "$wt" "/skill-auto-pipeline $plan_base'));
     assert.equal(starts.length, 2, 'the two start_session prompt lines stay two');
-    for (const l of starts) assert.ok(l.includes('--base=$BASE_BRANCH$related_arg$pilot_arg'), l);
-    assert.ok(src.includes('[ -z "$PILOT" ] || pilot_arg=" --pilot-stop=before-verify"'));
-    assert.ok(src.includes('[ -z "$PILOT" ] || set_report_line "$report" Pilot "pause before verify"'));
+    for (const l of starts) assert.ok(l.includes('$related_arg$fresh_arg'), l);
     const resume = src.slice(src.indexOf('# --- subcommand: resume'), src.indexOf('# --- launch'));
-    // the pause is added again only before the snapshot (no Pilot base line yet)
-    assert.match(resume, /STOP_AFTER="pr"\n.*\n    grep -q '\^- \\\*\\\*Pilot base\\\*\\\*:' "\$report" \|\| pilot_arg=" --pilot-stop=before-verify"/);
+    const launch = src.slice(src.indexOf('# --- launch'));
+    assert.ok(resume.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"'));
+    assert.ok(launch.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"'));
+    assert.ok(launch.includes('  drop_suite_marks "$slug"\n  # a run never reads the handoff file of an earlier run\n  rm -f "$RUNS_DIR/$slug-handoff.md"\n'));
+    for (const part of [resume, launch]) assert.match(part, /"\$report" "\$log" "\$run_settings" "\$chain"/);
+    // the launch chain prompt is the launch prompt itself, set only when fresh sessions are on
+    assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"\n'));
+    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg --fresh-sessions"'), 'the resume chain prompt has no --resume and no --handoff');
+    const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pilot resume: at a pilot stop the resume refuses and changes nothing; cleanup removes the handoff file; --status does not list it', { skip: NO_JQ }, () => {
+test('the pilot parts are gone: no pilot text in the rendered files, no pilot script, and the usage names AUTO_PIPELINE_FRESH_SESSIONS', () => {
+  const on = bootstrapRepo(webUi), noLog = bootstrapRepo((p) => { p.modules.changelog = false; return p; });
+  try {
+    const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+    const bad = [/\bpilot\b/i, /PILOT_GH_READONLY_TOKEN/, /before-verify/, /before-ship/, /ship-checked/, /ship: checks done/];
+    for (const r of [on.repo, noLog.repo]) {
+      const files = walk(path.join(r, '.claude'));
+      assert.ok(files.length > 20, 'positive control: the rendered files are read');
+      for (const file of files) {
+        const text = readFileSync(file, 'utf8');
+        for (const re of bad) assert.doesNotMatch(text, re, `${file}: ${re}`);
+      }
+    }
+    const root = path.resolve(SKILL, '../..');
+    assert.doesNotMatch(readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /handoff-pilot/);
+    assert.ok(!existsSync(path.join(root, 'scripts/handoff-pilot.mjs')));
+    const usage = spawnSync('bash', [path.join(on.repo, '.claude/scripts/auto-pipeline.sh'), '--help'], { cwd: on.repo, encoding: 'utf8' });
+    assert.match(usage.stdout, /AUTO_PIPELINE_FRESH_SESSIONS: 1 \(default\)/);
+    const last = usage.stdout.trimEnd().split('\n').pop();
+    assert.equal(last, 'A failure stops the launch with the reason, before the headless session starts.', 'the sed range ends at the last header line');
+  } finally { for (const d of [on.dir, noLog.dir]) rmSync(d, { recursive: true, force: true }); }
+});
+
+test('the rendered skill-auto-pipeline has the Fresh sessions section, its options and both cut lines', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const sap = skillOf(repo, 'skill-auto-pipeline');
+    const hint = sap.match(/^argument-hint: .*$/m)[0];
+    for (const o of ['[--fresh-sessions]', '[--start-at=verify|document]', '[--handoff=<abs-path>]']) assert.ok(hint.includes(o), o);
+    const step0 = between(sap, '## Step 0', '**Resume:**');
+    for (const o of ['see **Fresh sessions** below', '`--fresh-sessions`', '`--start-at=verify|document`', '`--handoff=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
+    assert.ok(sap.includes('nobody is there to say "continue". Only exception: the two cuts of **Fresh sessions**.'));
+    assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report.'));
+    const fresh = between(sap, '## Fresh sessions', '## Report protocol');
+    for (const s of ['`handoff: written; Verify starts in a new session`', '`handoff: written; Document starts in a new session`',
+      'In `--stop-after=commit` or `pr`, after the Verify phase', 'In `--stop-after=verify`, after the Verify phase: rewrite the handoff file',
+      'the report wins', 'AUTO_PIPELINE_FRESH_SESSIONS=0', 'A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut',
+      'An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement`', 'it sets `NEEDS DECISION`, not cut (b)', '<report dir>/<slug>-handoff.md', 'the browser-retest scope', 'each rewrite replaces the whole file']) assert.ok(fresh.includes(s), s);
+    assert.ok(sap.includes('After the last session of the run, the launcher compacts it'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cleanup removes the handoff file', { skip: NO_JQ }, () => {
   const { dir, repo } = bootstrapRepo();
   try {
     const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
     const runs = path.join(repo, '.plans/auto-runs');
     mkdirSync(runs, { recursive: true });
-    mkdirSync(path.join(dir, 'worktrees', 'acme-api', PILOT_SLUG), { recursive: true });
-    const report = path.join(runs, `${PILOT_SLUG}.md`);
-    const text = pilotReport('', 'BLOCKED: pilot cut before ship');
-    writeFileSync(report, text);
-    let r = spawnSync('bash', [script, '--resume', PILOT_SLUG, '--to-pr'], { cwd: repo, encoding: 'utf8' });
-    assert.equal(r.status, 1);
-    assert.match(r.stdout, /Refused: .* is at a pilot stop \(BLOCKED: pilot cut before ship\)/);
-    assert.equal(readFileSync(report, 'utf8'), text, 'the report is unchanged');
-    writeFileSync(report, pilotReport('', 'TESTED'));
-    r = spawnSync('bash', [script, '--resume', PILOT_SLUG, '--full'], { cwd: repo, encoding: 'utf8' });
-    assert.equal(r.status, 1);
-    assert.match(r.stdout, /a pilot run resumes only in --to-pr mode/);
-    rmSync(path.join(dir, 'worktrees'), { recursive: true });
-    writeFileSync(path.join(runs, `${PILOT_SLUG}-handoff.md`), '# Handoff\n');
-    r = spawnSync('bash', [script, '--cleanup', PILOT_SLUG], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir } });
+    writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'TESTED'));
+    writeFileSync(path.join(runs, `${CHAIN_SLUG}-handoff.md`), '# Handoff\n');
+    const r = spawnSync('bash', [script, '--cleanup', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.ok(!existsSync(path.join(runs, `${PILOT_SLUG}-handoff.md`)));
-    assert.match(readFileSync(script, 'utf8'), /\*-ticket-D\[0-9\]\*\.md\|\*-handoff\.md\) continue ;;/);
+    assert.ok(!existsSync(path.join(runs, `${CHAIN_SLUG}-handoff.md`)));
+    assert.ok(existsSync(path.join(runs, `${CHAIN_SLUG}.md`)), 'positive control: the report stays');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pilot session: a session that ends at the pilot pause is not compacted, not ENDED, and the report gets its Session line', { skip: NO_JQ }, () => {
-  const { dir, repo } = bootstrapRepo();
-  try {
-    const home = path.join(dir, 'home'), bin = path.join(dir, 'bin'), wt = path.join(dir, 'wt');
-    for (const d of [home, bin, wt]) mkdirSync(d);
-    const report = path.join(dir, 'r.md'), log = path.join(dir, 'r.log'), marker = path.join(dir, 'compacted');
-    writeFileSync(report, pilotReport('', 'RUNNING'));
-    writeFileSync(log, '');
-    writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash
-case "$2" in /compact*) touch "${marker}"; exit 0 ;; esac
-echo '{"type":"system","subtype":"init","session_id":"sess-pilot-1"}'
-sed -i.bak 's|^## Status: .*|## Status: BLOCKED: pilot pause before verify — do not resume|' "${report}"; rm -f "${report}.bak"
-`, { mode: 0o755 });
-    const fns = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
-      'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'context_tokens', 'compact_skip', 'compact_session', 'start_session'];
-    const r = pipelineBash(repo, fns, `REPO="${repo}"; COMPACT_MIN_TOKENS=1; ALLOW_RULES=(); DENY_RULES=(); start_session "${wt}" "/skill-auto-pipeline x.md --pilot-stop=before-verify" "${report}" "${log}" /dev/null`,
-      { HOME: home, PATH: `${bin}:${process.env.PATH}` });
-    assert.equal(r.status, 0, r.stderr);
-    for (let i = 0; i < 100 && !readFileSync(report, 'utf8').includes('compaction skipped'); i++) sleepMs(100);
-    const out = readFileSync(report, 'utf8');
-    assert.match(out, /^## Status: BLOCKED: pilot pause before verify — do not resume$/m);
-    assert.match(out, /^- \*\*Session\*\*: sess-pilot-1$/m);
-    assert.match(out, /compaction skipped: pilot stop/);
-    assert.ok(!existsSync(marker), 'no /compact ran');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// a rendered repo, an original run, an attempt folder and a fake claude that records what it gets
-function pilotArmSetup(t, { attempt = 'A-1', base = true } = {}) {
-  const c = bootstrapRepo();
-  t.after(() => rmSync(c.dir, { recursive: true, force: true }));
-  const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin'), wt = path.join(c.dir, 'wt-a'), orig = path.join(c.dir, 'orig-wt');
-  for (const d of [home, bin, wt, orig]) mkdirSync(d);
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: wt });
-  execFileSync('git', ['remote', 'add', 'origin', 'https://example.test/acme/acme-api.git'], { cwd: wt });
-  const runs = path.join(c.repo, '.plans/auto-runs');
-  const adir = attempt ? path.join(runs, 'pilot', PILOT_SLUG, attempt) : runs;
-  mkdirSync(adir, { recursive: true });
-  writeFileSync(path.join(runs, `${PILOT_SLUG}.md`), pilotReport(`- **Worktree**: \`${orig}\``));
-  writeFileSync(path.join(runs, `${PILOT_SLUG}-suite-full.json`), '{}');
-  const sha = 'b0b0'.repeat(10);
-  const report = path.join(adir, `${PILOT_SLUG}.md`);
-  writeFileSync(report, pilotReport([base ? `- **Pilot base**: ${sha}` : '', attempt && attempt !== '0' ? `- **Pilot attempt**: ${attempt}` : ''].filter(Boolean).join('\n')));
-  const rec = path.join(c.dir, 'rec');
-  writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash
-{ echo "ARGS $*"; echo "GH_CONFIG_DIR=\${GH_CONFIG_DIR:-}"; echo "GH_TOKEN=\${GH_TOKEN:-}"; echo "PUSHURL=$(git config --get remote.origin.pushurl || true)"; } > "${rec}"
-echo '{"type":"system","subtype":"init","session_id":"sess-arm-1"}'
-[ -z "\${FAKE_STATUS:-}" ] || { sed -i.bak "s|^## Status: .*|## Status: $FAKE_STATUS|" "${report}"; rm -f "${report}.bak"; }
-`, { mode: 0o755 });
-  const run = (args, env = {}) => spawnSync('bash', [path.join(c.repo, '.claude/scripts/auto-pipeline.sh'), '--pilot-arm', PILOT_SLUG, adir, wt, ...args],
-    { cwd: c.repo, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, PILOT_GH_READONLY_TOKEN: '', ...env } });
-  const settings = () => JSON.parse(readFileSync(path.join(adir, `${PILOT_SLUG}-settings.json`), 'utf8')).permissions;
-  const recText = () => readFileSync(rec, 'utf8');
-  return { ...c, home, wt, orig, runs, adir, report, sha, run, settings, recText, rec };
-}
-
-test('--pilot-arm: arms A and B need the read-only token, deny GitHub writes and the original run files, and cannot push', { skip: NO_JQ }, (t) => {
-  const s = pilotArmSetup(t);
-  let r = s.run(['/skill-auto-pipeline x.md']);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /refused: PILOT_GH_READONLY_TOKEN is not set/);
-  assert.ok(!existsSync(s.rec), 'no session started');
-  r = s.run(['/skill-auto-pipeline x.md --start-at=verify', '--resume', 'sess-paused', '--fork'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000', FAKE_STATUS: 'BLOCKED: pilot cut before ship' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout.trim(), 'sess-arm-1', 'prints the session id');
-  const rec = s.recText();
-  assert.match(rec, /^ARGS -p \/skill-auto-pipeline x\.md --start-at=verify --resume sess-paused --fork-session --permission-mode acceptEdits/m);
-  assert.match(rec, new RegExp(`^GH_CONFIG_DIR=${s.adir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/gh$`, 'm'));
-  assert.match(rec, /^GH_TOKEN=ghp-test-0000$/m);
-  assert.match(rec, /^PUSHURL=no-push:\/\/pilot$/m);
-  const p = s.settings();
-  for (const d of ['Bash(git push*)', 'Bash(gh pr create*)', 'Bash(gh pr edit*)', 'Bash(gh pr comment*)', 'Bash(gh pr merge*)', 'Bash(gh issue comment*)',
-    'Bash(gh issue edit*)', 'Bash(gh issue create*)', 'Bash(gh api*)', 'Bash(gh project*)', `Edit(/${s.orig}/**)`, `Write(/${s.orig}/**)`,
-    `Edit(/${path.join(s.runs, PILOT_SLUG + '.md')})`, `Write(/${path.join(s.runs, PILOT_SLUG + '-handoff.md')})`, `Edit(/${path.join(s.runs, PILOT_SLUG + '-suite-full.json')})`,
-    `Edit(/${path.join(s.runs, PILOT_SLUG + '-pr-body.md')})`]) assert.ok(p.deny.includes(d), d);
-  assert.ok(!p.deny.some((d) => d.includes('.plans/auto-runs/**') || d.includes('gh issue view') || d.includes('gh pr view')), p.deny.join('\n'));
-  assert.ok(p.allow.includes(`Bash(git merge --no-edit ${s.sha})`), 'the pinned-base merge rule');
-  assert.match(rec, /--disallowedTools .*Bash\(git push\*\)/);
-  assert.match(readFileSync(s.report, 'utf8'), /^## Status: BLOCKED: pilot cut before ship$/m, 'the pilot stop stays: final in mode pr');
-  // a /compact-only session leaves the earlier pilot status
-  r = s.run(['/compact keep the list', '--resume', 'sess-arm-1'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(readFileSync(s.report, 'utf8'), /^## Status: BLOCKED: pilot cut before ship$/m);
-  assert.doesNotMatch(readFileSync(s.report, 'utf8'), /ENDED/);
-  r = s.run(['x', '--fork']);
-  assert.match(r.stdout, /--fork needs --resume/);
-});
-
-test('--pilot-arm: arm 0 gets no isolation; arm 0 with --offline gets the token, the write denies and a push URL removed after, no original denies', { skip: NO_JQ }, (t) => {
-  const s = pilotArmSetup(t, { attempt: null, base: false });
-  let r = s.run(['/skill-auto-pipeline x.md --start-at=verify', '--resume', 'sess-paused']);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  let rec = s.recText();
-  assert.match(rec, /^GH_TOKEN=$/m);
-  assert.match(rec, /^PUSHURL=$/m);
-  assert.ok(!s.settings().deny.includes('Bash(git push*)'));
-  assert.ok(!s.settings().allow.some((a) => a.startsWith('Bash(git merge --no-edit b0b0')), 'no pinned base without the report line');
-  r = s.run(['/skill-auto-pipeline x.md --start-at=verify', '--resume', 'sess-paused', '--offline'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  rec = s.recText();
-  assert.match(rec, /^GH_TOKEN=ghp-test-0000$/m);
-  assert.match(rec, /^PUSHURL=no-push:\/\/pilot$/m);
-  assert.match(rec, new RegExp(`^GH_CONFIG_DIR=.*/${PILOT_SLUG}-gh$`, 'm'));
-  const deny = s.settings().deny;
-  assert.ok(deny.includes('Bash(git push*)') && deny.includes('Bash(gh api*)'));
-  assert.ok(!deny.some((d) => d.startsWith('Edit(') || d.startsWith('Write(')), deny.join('\n'));
-  assert.equal(spawnSync('git', ['config', '--get', 'remote.origin.pushurl'], { cwd: s.wt }).status, 1, 'the push URL is removed after the session');
-  assert.equal(spawnSync('git', ['config', '--get', 'extensions.worktreeConfig'], { cwd: s.wt }).status, 1, 'the repo setting that the call turned on is removed');
-  // a push URL that the worktree had before gets its old value back, and a setting that was on stays on
-  execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: s.wt });
-  execFileSync('git', ['config', '--worktree', 'remote.origin.pushurl', 'https://example.test/acme/push.git'], { cwd: s.wt });
-  r = s.run(['/skill-auto-pipeline x.md --start-at=verify', '--resume', 'sess-paused', '--offline'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(s.recText(), /^PUSHURL=no-push:\/\/pilot$/m);
-  assert.equal(execFileSync('git', ['config', '--worktree', '--get', 'remote.origin.pushurl'], { cwd: s.wt, encoding: 'utf8' }).trim(), 'https://example.test/acme/push.git');
-  assert.equal(execFileSync('git', ['config', '--get', 'extensions.worktreeConfig'], { cwd: s.wt, encoding: 'utf8' }).trim(), 'true');
-});
-
-test('the rendered skills: pilot options in skill-auto-pipeline, the checkpoint and pinned base in skill-5-ship (also without changelog), the attempt page name in skill-3-test', () => {
-  const on = bootstrapRepo(webUi), noLog = bootstrapRepo((p) => { p.modules.changelog = false; return p; });
-  try {
-    const sap = skillOf(on.repo, 'skill-auto-pipeline');
-    const hint = sap.match(/^argument-hint: .*$/m)[0];
-    for (const o of ['--pilot-stop=before-verify|before-ship|ship-checked', '--start-at=verify|document', '--handoff=<abs-path>']) assert.ok(hint.includes(o), o);
-    const step0 = between(sap, '## Step 0', '**Resume:**');
-    for (const o of ['`--pilot-stop=before-verify|before-ship|ship-checked`', '`--start-at=verify|document`', '`--handoff=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
-    const pilot = between(sap, '## Handoff pilot', '## Report protocol');
-    assert.match(pilot, /the `pr` rules of this skill stay: under `--pilot-stop`, an owner question of the Test or Verify phase is recorded and the run goes on/);
-    for (const s of ['BLOCKED: pilot pause before verify — do not resume', 'BLOCKED: pilot cut before ship', 'BLOCKED: pilot ship checked', '<report dir>/<slug>-handoff.md']) assert.ok(pilot.includes(s), s);
-    for (const r of [on.repo, noLog.repo]) {
-      const ship = skillOf(r, 'skill-5-ship');
-      const cp = between(ship, '## Step 3.6 — Pilot checkpoint', '## Step 5');
-      assert.ok(cp.includes('`ship: checks done`') && cp.includes('BLOCKED: pilot ship checked'));
-      assert.ok(between(ship, '## Step 2', '### Check the auto-merged files').includes('`git merge --no-edit <sha>`'));
-      assert.ok(ship.indexOf('## Step 3.6') > ship.indexOf('## Step 3 — Checks'));
-      assert.doesNotMatch(ship, /@@/);
-    }
-    assert.match(skillOf(on.repo, 'skill-3-test'), /`QA_RUN_SLUG=<plan slug>-pilot-<arm>-<n>`/);
-  } finally { for (const d of [on.dir, noLog.dir]) rmSync(d, { recursive: true, force: true }); }
-});
-
-test('--pilot-arm: the attempt folder decides the arm, not the report line; another folder and a resume value that is no session id are refused', { skip: NO_JQ }, (t) => {
-  const s = pilotArmSetup(t);
-  // the session removed the Pilot attempt line from its report: the A-1 folder still makes it arm A
-  writeFileSync(s.report, readFileSync(s.report, 'utf8').replace(/^- \*\*Pilot attempt\*\*:.*\n/m, ''));
-  let r = s.run(['/skill-auto-pipeline x.md']);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /refused: PILOT_GH_READONLY_TOKEN is not set/);
-  r = s.run(['/skill-auto-pipeline x.md'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(s.recText(), /^GH_TOKEN=ghp-test-0000$/m);
-  const deny = s.settings().deny;
-  for (const d of ['Bash(gh pr create*)', 'Bash(gh issue comment*)', `Edit(/${s.orig}/**)`]) assert.ok(deny.includes(d), d);
-  // a folder that is neither an attempt folder nor the run folder
-  const other = path.join(s.runs, 'pilot', PILOT_SLUG, 'X-1');
-  mkdirSync(other, { recursive: true });
-  writeFileSync(path.join(other, `${PILOT_SLUG}.md`), pilotReport());
-  const o = spawnSync('bash', [path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), '--pilot-arm', PILOT_SLUG, other, s.wt, 'x'], { cwd: s.repo, encoding: 'utf8', env: { ...process.env, HOME: s.home } });
-  assert.equal(o.status, 1);
-  assert.match(o.stdout, /refused: .*X-1 is not an attempt folder/);
-  // a C-1 folder (arm C: arm 0 on a copy) is an attempt folder: isolated like A and B, so it needs the token
-  const armC = path.join(s.runs, 'pilot', PILOT_SLUG, 'C-1');
-  mkdirSync(armC, { recursive: true });
-  writeFileSync(path.join(armC, `${PILOT_SLUG}.md`), pilotReport());
-  const noToken = { ...process.env, HOME: s.home };
-  delete noToken.PILOT_GH_READONLY_TOKEN;
-  const c = spawnSync('bash', [path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), '--pilot-arm', PILOT_SLUG, armC, s.wt, 'x'], { cwd: s.repo, encoding: 'utf8', env: noToken });
-  assert.equal(c.status, 1);
-  assert.doesNotMatch(c.stdout, /is not an attempt folder/);
-  assert.match(c.stdout, /refused: PILOT_GH_READONLY_TOKEN is not set \(arms A, B and C/);
-  r = s.run(['x', '--resume', '--allowedTools=Bash'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /--resume needs a session id/);
-});
-
-test('pilot: --status without plan-lanes and plan-lanes itself do not list <slug>-handoff.md as a run', { skip: NO_JQ }, () => {
+test('the handoff file is not a run: --status without plan-lanes and plan-lanes skip <slug>-handoff.md', { skip: NO_JQ }, () => {
   const c = bootstrapRepo();
   try {
     const runs = path.join(c.repo, '.plans/auto-runs');
     mkdirSync(runs, { recursive: true });
-    writeFileSync(path.join(runs, 'ana-run.md'), '# Auto-pipeline run: ana-run\n\n## Status: BLOCKED: pilot cut before ship\n');
+    writeFileSync(path.join(runs, 'ana-run.md'), '# Auto-pipeline run: ana-run\n\n## Status: TESTED\n');
     writeFileSync(path.join(runs, 'ana-run-handoff.md'), '# Handoff\n\n## Status: none\n');
     const lanes = JSON.stringify(runLanes(c));
     assert.match(lanes, /"ana-run"/, 'positive control: the run report is read');
     assert.doesNotMatch(lanes, /ana-run-handoff/);
     rmSync(path.join(c.repo, '.claude/scripts/plan-lanes.mjs'));
     const st = spawnSync('bash', ['.claude/scripts/auto-pipeline.sh', '--status'], { cwd: c.repo, encoding: 'utf8', env: { ...process.env, HOME: c.dir } });
-    assert.match(st.stdout, /ana-run +BLOCKED: pilot cut before ship/);
+    assert.match(st.stdout, /ana-run +TESTED/);
     assert.doesNotMatch(st.stdout, /ana-run-handoff/);
+    assert.match(readFileSync(path.join(c.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8'), /\*-ticket-D\[0-9\]\*\.md\|\*-handoff\.md\) continue ;;/);
   } finally { rmSync(c.dir, { recursive: true, force: true }); }
 });

@@ -71,8 +71,6 @@ The order is important. Commit the work **before** you merge the base, and run t
 
 ## Step 2 — Merge the base branch
 
-**Pinned base (handoff pilot).** When the report has a `- **Pilot base**: <sha>` line, skip item 1 and merge that commit in item 2: `git merge --no-edit <sha>`. Every comparison with the base before the merge uses `<sha>` in place of `origin/<base>` too (for example the two-dot range of Step 1.6, item 5), so every arm of the pilot sees the same base, also when another run fetches in the same repo.
-
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.
    - "Already up to date" → Step 3.
@@ -138,7 +136,7 @@ Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, ty
 
 **Reuse of a green suite.** Unattended with `--report`, after a merge that printed "Already up to date" (Step 2) and with no `<merge>` (find it first as the next paragraph says; a retry never reuses "Test (full)"): before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → do not run that suite; the PR-body Verification line is `<row>: reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)`. The lint and the type check still run. The end-to-end flow, unattended with `--report`, after both merge outcomes, when the plan's checks include "Test (end to end)": run `node .claude/scripts/suite-mark.mjs check e2e --report <report>`. Exit 0 → do not run it (the same `reused` Verification line). Exit 1 → run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`. Its exit 0 → do not run it; the PR-body Verification row is `Test (end to end): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line. Any other exit → run it. Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" always runs.
 
-**After a merge that brought commits** (both modes). First find the merge of the base: `git rev-list --merges origin/<base>..HEAD` lists the merge commits of the branch, newest first (a pilot run: `<sha>..HEAD`, with the pinned base of Step 2). For each, in that order, run `git merge-base --is-ancestor <m>^2 origin/<base>` (a pilot run: `<sha>` in place of `origin/<base>`). The first one that exits 0 merged the base: note its hash as `<merge>`. A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`. No such merge → there is no `<merge>`. This paragraph applies when Step 2 merged commits, and also when Step 2 printed "Already up to date" and `<merge>` exists: a retry after an earlier attempt merged. A stopped attempt left no proof that its checks passed, so the retry runs them again; in that retry case, the "Test (full)" reuse of the paragraph above does not apply, and a check that changes a tracked file is handled as after a merge that brought new commits (below). Run these checks in this order, each as a bare command. Each failure is a stop, as above. A check that changes a tracked file gets its follow-up commit only after the last check passed.
+**After a merge that brought commits** (both modes). First find the merge of the base: `git rev-list --merges origin/<base>..HEAD` lists the merge commits of the branch, newest first. For each, in that order, run `git merge-base --is-ancestor <m>^2 origin/<base>`. The first one that exits 0 merged the base: note its hash as `<merge>`. A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`. No such merge → there is no `<merge>`. This paragraph applies when Step 2 merged commits, and also when Step 2 printed "Already up to date" and `<merge>` exists: a retry after an earlier attempt merged. A stopped attempt left no proof that its checks passed, so the retry runs them again; in that retry case, the "Test (full)" reuse of the paragraph above does not apply, and a check that changes a tracked file is handled as after a merge that brought new commits (below). Run these checks in this order, each as a bare command. Each failure is a stop, as above. A check that changes a tracked file gets its follow-up commit only after the last check passed.
 
 @@IF HAS_REFRESH@@
 - The "Refresh (after a merge)" command (AGENTS.md, **Commands**). It brings generated or built inputs (a build output, submodules) to the merged tree before the checks.
@@ -172,10 +170,6 @@ When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-
 - If the skill decides that no entry is necessary, remember it and its reason: Step 6 writes the line `Changelog: none — <reason>` into the PR body.
 @@END@@
 @@END@@
-
-## Step 3.6 — Pilot checkpoint
-
-Only when the report has a `- **Pilot**:` line or a `- **Pilot attempt**:` line (a handoff-pilot run). Write the Timeline line `ship: checks done`: it ends the measurement window of every pilot arm. When `/skill-auto-pipeline` runs with `--pilot-stop=ship-checked`, set status `BLOCKED: pilot ship checked` and end the session here: nothing is posted, pushed or opened. Without it, go on with Step 4; the evidence, the PR body, the gate, the push and the board keep their order.
 
 @@IF HAS_TICKETS@@
 ## Step 4 — Evidence on each ticket

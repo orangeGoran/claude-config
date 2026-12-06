@@ -113,7 +113,6 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Restart the dashboard service | `npm run restart` (check pgrep -fl chat-relay.mjs first) |
 | Read a group's checklist from the CLI | `node apps/dashboard/dash.mjs ledger <group>` |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
-| Handoff pilot (snapshot, arms, guard, measure, compare, cleanup, night) | `node scripts/handoff-pilot.mjs <command>` (usage: the file header) |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, test files; default: the npm test files) |
 

@@ -7,7 +7,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--pilot-stop=before-verify|before-ship|ship-checked] [--start-at=verify|document --handoff=<abs-path>]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions] [--start-at=verify|document] [--handoff=<abs-path>]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
@@ -34,7 +34,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 @@END@@
 - **Never** switch branches, touch `<base>` or `@@PROD_BRANCH@@`, or change other worktrees.
 - **Never** use AskUserQuestion. Nobody can answer it.
-- **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue".
+- **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue". Only exception: the two cuts of **Fresh sessions**.
 - **Never** delete or reset anything on failure. Leave the worktree as it is.
 - **Never** edit files under `.claude/`, `.vscode/` or `~/.claude/`. A headless run cannot write there (Claude Code protects these folders). If the plan needs such a file, do the other steps and list the file under Open items for the owner.
 
@@ -54,7 +54,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional handoff-pilot options `--pilot-stop=before-verify|before-ship|ship-checked`, `--start-at=verify|document` and `--handoff=<path>` (see **Handoff pilot** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions`, `--start-at=verify|document` and `--handoff=<path>` (see **Fresh sessions** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
@@ -69,7 +69,7 @@ Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 - **Submodules.** A new worktree does not initialize its submodules, and a command that writes into an empty submodule folder leaves stray files. When the worktree has a `.gitmodules` file, read the `path = …` lines and run `ls <path>` for each one (headless runs deny `git submodule status`). A folder that is empty or missing → run `git submodule update --init`, then check it again. When stray files block the update, list them under `## Diagnosis` and set status `BLOCKED: submodule <path> is not initialized`. Never delete the stray files yourself.
 - Set the report status to `RUNNING` and add a Timeline entry.
 
-**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped.
+**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report.
 @@IF MOD_DECISION_SHEET@@
 Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
 A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
@@ -78,20 +78,22 @@ The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So befo
 @@END@@
 @@END@@
 
-## Handoff pilot
+## Fresh sessions
 
-The handoff pilot measures verify and ship from a compacted session and from a fresh session, against one long session (claude-config `scripts/handoff-pilot.mjs`). Its options are set only by the launcher (`auto-pipeline.sh --to-pr --pilot`) and by the pilot driver. They are used only with `--stop-after=pr`, and the `pr` rules of this skill stay: under `--pilot-stop`, an owner question of the Test or Verify phase is recorded and the run goes on, as in `pr` mode.
+Verify and ship start in a fresh session that reads the handoff file, not in the long session of Implement and Test. The launcher passes `--fresh-sessions` (the owner turns it off with `AUTO_PIPELINE_FRESH_SESSIONS=0`) and starts the next session itself. With `--fresh-sessions`:
 
-- `--pilot-stop=<point>` is a stop point next to `--stop-after`:
-  - `before-verify`: after the Test phase (status `TESTED`), write the handoff file (below), then set status `BLOCKED: pilot pause before verify — do not resume` and end the session.
-  - `before-ship`: after the Verify phase (status `VERIFIED`), update the handoff file, then set status `BLOCKED: pilot cut before ship` and end the session.
-  - `ship-checked`: in the Ship item, `skill-5-ship` stops at its pilot checkpoint with `BLOCKED: pilot ship checked`. Items 7.5 and 7.6 do not run.
+- (a) After the Test phase (status `TESTED`), when the run goes on to Verify: write the handoff file (below), write the Timeline line `handoff: written; Verify starts in a new session`, and end the session.
+- (b) In `--stop-after=commit` or `pr`, after the Verify phase (status `VERIFIED`): rewrite the handoff file, write the Timeline line `handoff: written; Document starts in a new session`, and end the session.
+- (c) In `--stop-after=verify`, after the Verify phase: rewrite the handoff file before the "Take over" text (no cut), so a later resume in "to PR" mode reads the Verify findings.
+- A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the two Timeline lines exactly as above: the launcher and the dashboard read `Verify starts` and `Document starts`.
+- When the handoff file and the report differ, the report wins.
+- An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement` (**Needs decision**): the Verify session applies that section after the Verify phase, so it sets `NEEDS DECISION`, not cut (b), when a question is left.
 - `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify. Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report.
-- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; the `before-ship` update rewrites the whole file.
+- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; each rewrite replaces the whole file.
 
 ## Report protocol
 
-The report is the owner's window into this run. The plans dashboard reads it. After the run, the launcher compacts this session, and the owner's follow-ups start from a summary. The report must hold everything a follow-up needs: every finding with its number, every open question exactly as written, the checks with their results, and the paths of the evidence files.
+The report is the owner's window into this run. The plans dashboard reads it. After the last session of the run, the launcher compacts it, and the owner's follow-ups start from a summary. The report must hold everything a follow-up needs: every finding with its number, every open question exactly as written, the checks with their results, and the paths of the evidence files.
 
 - After each phase: update the `## Status:` line and add one Timeline entry (`- HH:MM:SS — <one line>`).
 - Statuses: `RUNNING` → `IMPLEMENTED` → `TESTED` → `VERIFIED` (→ `VERIFIED — AWAITING REVIEW` in verify mode) → `DOCUMENTED` → `COMMITTED — READY TO PUSH` (commit mode) or `PR OPEN — <url>` (pr mode). Stop states: `FAILED: <phase>`, `BLOCKED: <reason>`, `NEEDS DECISION — <n> questions`.

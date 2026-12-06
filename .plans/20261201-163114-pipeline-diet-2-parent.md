@@ -45,7 +45,7 @@ An unattended pipeline run runs a full test suite again only when a file that co
 
 3. **Handoff pilot** — `.plans/done/20261204-001650-handoff-pilot.md` (done 2026-12-06: the dry run and 6 pilot runs; result under "Findings of the handoff pilot": arm B). Measures on 6 real runs (3 in an API repo, 3 in a web repo) whether verify and ship cost less from a compacted session or from a fresh session with a handoff file, against today's single session, with the same review findings. It changes no default; the result decides a later template plan.
 
-4. **Handoff default** — `.plans/20261206-151536-handoff-default.md` (ticket #55; waits for plan 2's merge). Verify and ship start in a fresh session with `--start-at` and `--handoff` (arm B of the pilot); the test step writes the handoff file, verify updates it. The same plan removes the pilot-only parts (see Decisions 2026-12-06). It runs after plan 2: both change the `skill-4-verify` and `skill-5-ship` templates.
+4. **Handoff default** — `.plans/done/20261206-151536-handoff-default.md` (ticket #55; built). Verify and ship start in a fresh session with `--start-at` and `--handoff` (arm B of the pilot); the test step writes the handoff file, verify updates it. The same plan removes the pilot-only parts (see Decisions 2026-12-06). It runs after plan 2: both change the `skill-4-verify` and `skill-5-ship` templates.
 
 ## Open decisions
 

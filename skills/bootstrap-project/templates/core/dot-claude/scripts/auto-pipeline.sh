@@ -10,7 +10,7 @@
 # CONFIG block below; the rest is the same in every repo.
 #
 # Usage:
-#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr [--pilot]] [--trust-worktree] <plan-file>...
+#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--trust-worktree] <plan-file>...
 #   bash .claude/scripts/auto-pipeline.sh --resume <slug> [--stop-at-verify | --full | --to-pr]
 #   bash .claude/scripts/auto-pipeline.sh --status
 #   bash .claude/scripts/auto-pipeline.sh --cleanup <slug>
@@ -20,17 +20,14 @@
 #   --stop-at-verify  stop after checks + code review; nothing is committed or pushed
 #   --full            also move the plan to .plans/done/ and make one commit; nothing is pushed
 #   --to-pr           also merge the base branch, push auto/<slug> and open a DRAFT PR
-#   --pilot           (with --to-pr only) handoff pilot: pause before verify, keep the session
-#                     uncompacted and write its id; scripts/handoff-pilot.mjs drives the arms
 #   (no mode flag)    asks in a terminal [default: stop at verify]
 #   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
-#   --pilot-arm <slug> <attempt dir> <worktree> <prompt> [--resume <id> [--fork]] [--offline]
-#                     internal (handoff-pilot.mjs): one headless pilot session in the foreground,
-#                     no compaction; prints its session id
 #   --describe        print the modes as JSON (read by the plans dashboard)
 #   --chat-rules <slug>  print the allow rules of a run's overlay (read by the plans dashboard chat)
+# AUTO_PIPELINE_FRESH_SESSIONS: 1 (default) = verify and ship start in a fresh session that reads the handoff file;
+# 0 = one session for the whole run.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -110,7 +107,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -290,16 +287,11 @@ browser_port_rules() {
 }
 
 # per-run permission overlay: local commit rights + report writing in the MAIN repo
-write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = the run worktree, $4 = the slug (both optional), $5 = the report (default: the slug's report)
+write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = the run worktree, $4 = the slug (both optional)
   # push + PR rights only in pr mode. The push names the run's own branch exactly: a prefix
   # rule on auto/* also matches a refspec (auto/x:main), a second branch or --force.
-  local pr_rules='[]' pilot_base=''
-  # a handoff pilot pins the base: ship merges that commit, not origin/<base>
-  local report="${5:-${RUNS_DIR:-}/${4:-}.md}"
-  if [ -n "${4:-}" ] && [ -f "$report" ]; then
-    pilot_base="$(sed -n 's|^- \*\*Pilot base\*\*: *\([0-9a-f]\{40\}\) *$|\1|p' "$report" | head -n 1)"
-  fi
-  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" --arg s "${4:-}" --arg pb "$pilot_base" '[
+  local pr_rules='[]'
+  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" --arg s "${4:-}" '[
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
@@ -307,8 +299,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     "Bash(gh issue create*)", "Bash(gh label create*)",
     "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]
     + (if $s == "" then [] else ["Bash(git push -u origin auto/" + $s + ")", "Bash(git push origin auto/" + $s + ")",
-      "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)
-    + (if $pb == "" then [] else ["Bash(git merge --no-edit " + $pb + ")"] end)')"
+      "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)')"
   # gh issue edit is only for --add-assignee (skill-6-finish): in pr mode the run refuses its
   # other options, so text that the run reads (a ticket comment) cannot retitle or rewrite an issue
   local pr_deny='[]'
@@ -559,6 +550,52 @@ run_session_id() { # $1 = log, $2 = log offset, $3 = session dir, $4 = start mar
   printf '%s' "$id"
 }
 
+# --- fresh sessions -------------------------------------------------------------
+# A run is a chain of up to three headless sessions: implement + test, then verify, then
+# document + ship. The skill (with --fresh-sessions) ends its session at a cut: it writes the
+# handoff file and the Timeline line "handoff: written; <Phase> starts in a new session".
+# AUTO_PIPELINE_FRESH_SESSIONS=0 gives one session for the whole run.
+
+# Prints the count of the report's lines that mark a cut ("handoff: written; " anywhere in the
+# line, so a Timeline line with other text before it counts too). Prints 0 when there is none
+# or the report is missing; returns 0.
+handoff_cuts() { # $1 = report
+  local n
+  n="$(grep -c -F -- 'handoff: written; ' "$1" 2>/dev/null || true)"
+  printf '%s\n' "${n:-0}"
+}
+
+# Prints the phase of the next fresh session (verify or document), or nothing.
+# A cut needs a new "handoff: written; " line in this session and the handoff file. The chain
+# goes only forward: verify once and never after document, document once (modes commit and pr).
+# Returns 0.
+next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the count of "handoff: written; " Timeline lines before the session, $4 = the phases this chain started (space-separated)
+  local status count
+  status="$(report_status "$1")"
+  count="$(handoff_cuts "$1")"
+  if [ "$count" -gt "${3:-0}" ] && [ -f "$2" ]; then
+    case "$status" in
+      TESTED)
+        case " ${4:-} " in *" verify "*|*" document "*) ;; *) echo verify ;; esac ;;
+      VERIFIED)
+        case "$(report_mode "$1")" in
+          commit|pr) case " ${4:-} " in *" document "*) ;; *) echo document ;; esac ;;
+        esac ;;
+    esac
+  fi
+  return 0
+}
+
+# Prints the skill options of a fresh-sessions run: " --fresh-sessions", and on a resume with
+# an existing handoff file also " --handoff=<file>". Prints nothing when
+# AUTO_PIPELINE_FRESH_SESSIONS is 0. Returns 0.
+fresh_args() { # $1 = handoff file, $2 = "resume" on a resume
+  [ "${AUTO_PIPELINE_FRESH_SESSIONS:-1}" != 0 ] || return 0
+  printf ' --fresh-sessions'
+  if [ "${2:-}" = resume ] && [ -f "${1:-}" ]; then printf ' --handoff=%s' "$1"; fi
+  return 0
+}
+
 # the context size of a transcript, in tokens: what the last main-thread answer reported,
 # or the size after the last compaction when no answer came after it
 context_tokens() { # $1 = transcript
@@ -609,16 +646,18 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
 }
 
 # runs the headless session in the background; $1 = worktree, $2 = prompt, $3 = report,
-# $4 = log, $5 = run settings
+# $4 = log, $5 = run settings, $6 = the chain prompt (optional; empty = no chain).
+# With a chain prompt, a session that ends at a cut (next_fresh_phase) is followed at once by
+# a fresh session with "<chain prompt> --start-at=<phase> --handoff=<handoff file>"; at most
+# three sessions. Only the last session is compacted.
 start_session() {
   (
     cd "$1"
     { trap '' HUP
-      rc=0
-      # where this session starts in the shared log, for compact_session
-      local log_offset start_mark
-      log_offset="$(wc -c < "$4" | tr -d ' ')"
-      start_mark="$(mktemp)"
+      local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
+      local started="" phase="" pass=0 rc=0
+      # where the last session starts in the shared log, for compact_session
+      local log_offset="" start_mark="" cuts_before
       # keep the Mac awake during the run (macOS only)
       local awake=()
       command -v caffeinate >/dev/null && awake=(caffeinate -i)
@@ -627,26 +666,31 @@ start_session() {
       export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
       add_dir_args
       deny_args
-      nohup ${awake[@]+"${awake[@]}"} claude -p "$2" \
-        --permission-mode acceptEdits \
-        --settings "$5" \
-        ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
-        ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
-        --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
-        --verbose \
-        --output-format stream-json || rc=$?
+      while :; do
+        pass=$(( pass + 1 ))
+        rc=0
+        log_offset="$(wc -c < "$4" | tr -d ' ')"
+        [ -z "$start_mark" ] || rm -f "$start_mark"
+        start_mark="$(mktemp)"
+        cuts_before="$(handoff_cuts "$3")"
+        nohup ${awake[@]+"${awake[@]}"} claude -p "$prompt" \
+          --permission-mode acceptEdits \
+          --settings "$5" \
+          ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
+          ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
+          --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
+          --verbose \
+          --output-format stream-json || rc=$?
+        { [ -n "$chain" ] && [ "$pass" -lt 3 ]; } || break
+        phase="$(next_fresh_phase "$3" "$handoff" "$cuts_before" "$started")"
+        [ -n "$phase" ] || break
+        started="${started:+$started }$phase"
+        echo "- $(now) — fresh session for $phase started" >> "$3"
+        prompt="$chain --start-at=$phase --handoff=$handoff"
+      done
       mark_ended_if_unfinished "$3" "$rc"
-      # a handoff pilot run: the arms need the session id, and the paused session uncompacted
-      if grep -q '^- \*\*Pilot\*\*:' "$3"; then
-        local pilot_id
-        pilot_id="$(run_session_id "$4" "$log_offset" "$(session_dir "$1")" "$start_mark")"
-        [ -z "$pilot_id" ] || { set_report_line "$3" Session "$pilot_id"; }
-      fi
-      case "$(report_status "$3")" in
-        "BLOCKED: pilot"*) echo "- $(now) — compaction skipped: pilot stop (the arms resume this session)" >> "$3" ;;
-        # now, while the prompt cache is warm; the copy below must start from the summary
-        *) compact_session "$1" "$3" "$4" "$5" "$log_offset" "$start_mark" || true ;;
-      esac
+      # now, while the prompt cache is warm; the copy below must start from the summary
+      compact_session "$1" "$3" "$4" "$5" "$log_offset" "$start_mark" || true
       rm -f "$start_mark"
       # the VS Code extension hides headless sessions; fork this one into a copy it lists
       node "$REPO/.claude/scripts/vscode-session-copy.mjs" "$1" || true
@@ -759,7 +803,7 @@ if [ "${1:-}" = "--cleanup" ]; then
   drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
   rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
-  # the handoff file of a pilot run (its copies in pilot/<slug>/ stay for the measurement)
+  # the handoff file of the run
   rm -f "$RUNS_DIR/$slug-handoff.md"
   rm -rf "$RUNS_DIR/$slug-gh"
   if [ -f "$RUNS_DIR/$slug.md" ]; then
@@ -771,131 +815,6 @@ if [ "${1:-}" = "--cleanup" ]; then
   # drop remote-tracking refs of merged and deleted branches (origin/auto/<slug>)
   git -C "$REPO" fetch --prune --quiet origin 2>/dev/null || true
   echo "Kept report + log in .plans/auto-runs/ for history (status stamped CLEANED)."
-  exit 0
-fi
-
-# --- subcommand: pilot-arm (internal) -----------------------------------------
-# One headless session of a handoff-pilot arm (claude-config scripts/handoff-pilot.mjs), in the
-# foreground: the settings of a "to PR" run, no compaction after it; prints the session id.
-# Arms A and B (the report has a "Pilot attempt: A-<n>" or "B-<n>" line) and --offline get a
-# read-only GitHub: an empty gh config folder, the read-only token, write deny rules and a push
-# URL that cannot push. Arms A and B also may not edit the files of the original run.
-if [ "${1:-}" = "--pilot-arm" ]; then
-  slug="${2:-}"; adir="${3:-}"; wt="${4:-}"; prompt="${5:-}"
-  if ! [[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || [ ! -d "$adir" ] || [ ! -d "$wt" ] || [ -z "$prompt" ]; then
-    echo "usage: --pilot-arm <slug> <attempt dir> <worktree> <prompt> [--resume <id> [--fork]] [--offline]"; exit 1
-  fi
-  shift 5
-  resume_args=(); fork=""; offline=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      # a session id only: a value that starts with "-" would be read as another claude option
-      --resume) [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { echo "--resume needs a session id (letters, digits and -)"; exit 1; }; resume_args=(--resume "$2"); shift 2 ;;
-      --fork) fork=1; shift ;;
-      --offline) offline=1; shift ;;
-      *) echo "unknown option: $1"; exit 1 ;;
-    esac
-  done
-  if [ -n "$fork" ]; then
-    [ "${#resume_args[@]}" -gt 0 ] || { echo "--fork needs --resume"; exit 1; }
-    resume_args+=(--fork-session)
-  fi
-  adir="$(cd "$adir" && pwd)"
-  report="$adir/$slug.md"; log="$adir/$slug.log"; run_settings="$adir/$slug-settings.json"
-  [ -f "$report" ] || { echo "No report $report"; exit 1; }
-  need_tools
-  # the arm comes from the attempt folder, never from the report: a session can edit its report
-  # (.plans/auto-runs/** is writable for runs). <runs>/pilot/<slug>/A-<n>, B-<n> or C-<n> is arm A, B or C;
-  # the run folder itself is arm 0; any other folder is refused.
-  arm=""
-  adir_real="$(cd "$adir" && pwd -P)"
-  runs_real="$(cd "$RUNS_DIR" 2>/dev/null && pwd -P || echo "$RUNS_DIR")"
-  attempt_rel="${adir_real#"$runs_real/pilot/$slug/"}"
-  if [ "$attempt_rel" != "$adir_real" ] && [[ "$attempt_rel" =~ ^[ABC]-[0-9]+$ ]]; then
-    arm="${attempt_rel%%-*}"
-  elif [ "$adir_real" != "$runs_real" ]; then
-    echo "refused: $adir is not an attempt folder ($RUNS_DIR/pilot/$slug/<A|B|C>-<n>) or the run folder ($RUNS_DIR)"; exit 1
-  fi
-  isolate=""
-  if [ -n "$arm" ] || [ -n "$offline" ]; then isolate=1; fi
-  if [ -n "$isolate" ] && [ -z "${PILOT_GH_READONLY_TOKEN:-}" ]; then
-    echo "refused: PILOT_GH_READONLY_TOKEN is not set (arms A, B and C, and --offline, run with a read-only GitHub token)"; exit 1
-  fi
-  write_run_settings "$run_settings" pr "$wt" "$slug" "$report"
-  pushurl_set=(); pushurl_old=(); wtconfig_set=""
-  # arm 0 with --offline works in the original worktree: give its push URLs back (a push URL that
-  # the worktree had before gets its old value), also on an early exit or a kill, so the later
-  # real ship of the run can push
-  restore_arm0() {
-    local i
-    for i in ${pushurl_set[@]+"${!pushurl_set[@]}"}; do
-      if [ -n "${pushurl_old[$i]}" ]; then
-        git -C "$wt" config --worktree "remote.${pushurl_set[$i]}.pushurl" "${pushurl_old[$i]}" || true
-      else
-        git -C "$wt" config --worktree --unset "remote.${pushurl_set[$i]}.pushurl" || true
-      fi
-    done
-    # and the repo setting, when this call turned it on
-    [ -z "$wtconfig_set" ] || git -C "$wt" config --unset extensions.worktreeConfig || true
-    pushurl_set=(); pushurl_old=(); wtconfig_set=""
-  }
-  [ -n "$arm" ] || trap restore_arm0 EXIT
-  if [ -n "$isolate" ]; then
-    # gh issue view and gh pr view stay allowed: the decision sheet reads them
-    denies='["Bash(git push*)", "Bash(gh pr create*)", "Bash(gh pr edit*)", "Bash(gh pr comment*)", "Bash(gh pr merge*)",
-      "Bash(gh issue comment*)", "Bash(gh issue edit*)", "Bash(gh issue create*)", "Bash(gh api*)", "Bash(gh project*)"]'
-    if [ -n "$arm" ]; then
-      # the original run: its worktree, and its report files by exact path (never the auto-runs folder:
-      # the attempt folders are inside it)
-      orig_wt="$(worktree_of_branch "$slug")"
-      [ -n "$orig_wt" ] || orig_wt="$(sed -n 's|^- \*\*Worktree\*\*: *`\([^`]*\)`.*|\1|p' "$RUNS_DIR/$slug.md" 2>/dev/null | head -n 1)"
-      orig_files=("$RUNS_DIR/$slug.md" "$RUNS_DIR/$slug-handoff.md" "$RUNS_DIR/$slug-pr-body.md")
-      for f in "$RUNS_DIR/$slug"-suite-*.json; do [ -e "$f" ] && orig_files+=("$f"); done
-      denies="$(jq -n --argjson d "$denies" --arg wt "$orig_wt" '$d
-        + (if $wt == "" then [] else ["Edit(/" + $wt + "/**)", "Write(/" + $wt + "/**)"] end)
-        + ($ARGS.positional | map("Edit(/" + . + ")", "Write(/" + . + ")"))' --args "${orig_files[@]}")"
-    fi
-    jq --argjson d "$denies" '.permissions.deny = ((.permissions.deny // []) + $d)' "$run_settings" > "$run_settings.tmp.$$" \
-      && mv "$run_settings.tmp.$$" "$run_settings"
-    # no push from this worktree: every remote gets a push URL that git cannot reach
-    if [ "$(git -C "$wt" config --get extensions.worktreeConfig || true)" != true ]; then
-      git -C "$wt" config extensions.worktreeConfig true
-      wtconfig_set=1
-    fi
-    for r in $(git -C "$wt" remote); do
-      old_url="$(git -C "$wt" config --worktree --get "remote.$r.pushurl" || true)"
-      if [ "$old_url" != "no-push://pilot" ]; then
-        git -C "$wt" config --worktree "remote.$r.pushurl" no-push://pilot
-        pushurl_set+=("$r"); pushurl_old+=("$old_url")
-      fi
-    done
-    # an empty gh config folder: gh reads only the read-only token
-    gh_dir="$adir/gh"
-    [ -n "$arm" ] || gh_dir="$RUNS_DIR/$slug-gh"
-    mkdir -p "$gh_dir"
-    export GH_CONFIG_DIR="$gh_dir" GH_TOKEN="$PILOT_GH_READONLY_TOKEN"
-  fi
-  build_allow_rules "$run_settings"
-  deny_args
-  add_dir_args
-  touch "$log"
-  log_offset="$(wc -c < "$log" | tr -d ' ')"
-  start_mark="$(mktemp)"
-  rc=0
-  ( cd "$wt" && CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "$prompt" ${resume_args[@]+"${resume_args[@]}"} \
-      --permission-mode acceptEdits \
-      --settings "$run_settings" \
-      ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
-      ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
-      --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
-      --verbose \
-      --output-format stream-json ) >> "$log" 2>&1 || rc=$?
-  # every pilot stop is a BLOCKED status, final in mode pr; a /compact-only session keeps the last one
-  mark_ended_if_unfinished "$report" "$rc" >> "$log" 2>&1
-  [ -n "$arm" ] || restore_arm0
-  run_session_id "$log" "$log_offset" "$(session_dir "$wt")" "$start_mark"
-  echo
-  rm -f "$start_mark"
   exit 0
 fi
 
@@ -918,18 +837,6 @@ if [ "${1:-}" = "--resume" ]; then
   plan_base="$slug.md"
   [ -d "$wt" ] || { echo "No worktree at $wt — nothing to resume."; exit 1; }
   [ -f "$report" ] || { echo "No report for $slug — nothing to resume."; exit 1; }
-  # a handoff pilot run: at a pilot stop the arms drive it (--pilot-arm); before the pause it
-  # stays in mode pr and pauses before verify again
-  pilot_arg=""
-  if grep -q '^- \*\*Pilot\*\*:' "$report"; then
-    case "$(report_status "$report")" in
-      "BLOCKED: pilot"*) echo "Refused: $slug is at a pilot stop ($(report_status "$report")). The pilot arms drive it: node scripts/handoff-pilot.mjs status $slug"; exit 1 ;;
-    esac
-    [ -z "$STOP_AFTER" ] || [ "$STOP_AFTER" = pr ] || { echo "Refused: a pilot run resumes only in --to-pr mode."; exit 1; }
-    STOP_AFTER="pr"
-    # a Pilot base line: the snapshot was taken, the pause is behind; arm 0 goes on with no new pause
-    grep -q '^- \*\*Pilot base\*\*:' "$report" || pilot_arg=" --pilot-stop=before-verify"
-  fi
   need_tools
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
@@ -961,8 +868,12 @@ if [ "${1:-}" = "--resume" ]; then
   echo "- $(now) — resume requested (mode: $STOP_AFTER)" >> "$report"
   set_report_line "$report" Mode "$STOP_AFTER ($(mode_label "$STOP_AFTER"))"
   set_report_line "$report" Outcome running
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$pilot_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
-    "$report" "$log" "$run_settings"
+  # fresh sessions: the resume reads the handoff file when there is one; the chain adds its own --handoff
+  fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"
+  chain=""
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg --fresh-sessions"
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
+    "$report" "$log" "$run_settings" "$chain"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"
@@ -972,26 +883,18 @@ fi
 # --- launch -------------------------------------------------------------------
 STOP_AFTER=""
 TRUST_WT="ask"
-PILOT=""
 PLANS=()
 for arg in "$@"; do
   case "$arg" in
     --stop-at-verify) STOP_AFTER="verify" ;;
     --full) STOP_AFTER="commit" ;;
     --to-pr) STOP_AFTER="pr" ;;
-    --pilot) PILOT=1 ;;
     --trust-worktree) TRUST_WT="yes" ;;
     -h|--help) usage ;;
     *) PLANS+=("$arg") ;;
   esac
 done
 [ "${#PLANS[@]}" -gt 0 ] || usage
-# the handoff pilot measures verify + ship of a "to PR" run; its Mode and run settings stay pr
-if [ -n "$PILOT" ] && [ "$STOP_AFTER" != pr ]; then
-  echo "--pilot works only with --to-pr."; exit 1
-fi
-pilot_arg=""
-[ -z "$PILOT" ] || pilot_arg=" --pilot-stop=before-verify"
 check_install_tool
 
 if [ -z "$STOP_AFTER" ]; then
@@ -1063,6 +966,9 @@ for plan in "${PLANS[@]}"; do
 
   echo "== $slug =="
   drop_suite_marks "$slug"
+  # a run never reads the handoff file of an earlier run
+  rm -f "$RUNS_DIR/$slug-handoff.md"
+  fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
   env_missing=()
@@ -1111,7 +1017,6 @@ for plan in "${PLANS[@]}"; do
 - $(now) — worktree created
 EOF
   [ "${#env_missing[@]}" -eq 0 ] || echo "- $(now) — env files not in the main checkout, not copied: ${env_missing[*]}" >> "$report"
-  [ -z "$PILOT" ] || set_report_line "$report" Pilot "pause before verify"
   # each plan of the loop starts with no list
   related_arg=""
   write_related "$RUNS_DIR/$slug-related.json" "$report"
@@ -1156,8 +1061,10 @@ EOF
   echo "- $(now) — preflight passed" >> "$report"
 
   echo "-> launching headless pipeline (log: .plans/auto-runs/$slug.log)"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$pilot_arg" \
-    "$report" "$log" "$run_settings"
+  chain=""
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg" \
+    "$report" "$log" "$run_settings" "$chain"
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"
 done
