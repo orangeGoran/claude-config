@@ -3,14 +3,14 @@
 // session with a handoff file (arm B) against today's single long session (arm 0).
 //
 //   node scripts/handoff-pilot.mjs snapshot --repo <path> <slug> [--base <branch>] [--allow-large]
-//   node scripts/handoff-pilot.mjs run-arm <0|A|B> --repo <path> <slug> [--offline]
-//   node scripts/handoff-pilot.mjs drive <0|A|B> --repo <path> <slug> --attempt <arm>-<n> [--offline]   (run-arm starts it)
+//   node scripts/handoff-pilot.mjs run-arm <0|A|B|C> --repo <path> <slug> [--offline]   (C: arm 0 on a copy, for the noise check)
+//   node scripts/handoff-pilot.mjs drive <0|A|B|C> --repo <path> <slug> --attempt <arm>-<n> [--offline]   (run-arm starts it)
 //   node scripts/handoff-pilot.mjs status --repo <path> <slug>
 //   node scripts/handoff-pilot.mjs check-original --repo <path> <slug>
 //   node scripts/handoff-pilot.mjs preflight-codex <worktree>
 //   node scripts/handoff-pilot.mjs measure --repo <path> <slug>
 //   node scripts/handoff-pilot.mjs compare --repo <path> [--repo <path> ...]
-//   node scripts/handoff-pilot.mjs cleanup --repo <path> <slug> [--arm A|B | --all]
+//   node scripts/handoff-pilot.mjs cleanup --repo <path> <slug> [--arm A|B|C | --all]
 //   node scripts/handoff-pilot.mjs night --repo <path> <plan-file> [--offline]   (launch → pause → snapshot → A → B → 0 → measure)
 //
 // <path> is the main checkout of the repo (default: the current folder). Every file goes to
@@ -611,6 +611,8 @@ export function armCalls(p, state, att, opts) {
     { kind: 'ship', prompt: pr.ship, resume: 'last' },
   ];
   if (att.arm === 'B') return [{ kind: 'verify', prompt: pr.verify, resume: null }, { kind: 'ship', prompt: pr.ship, resume: null }];
+  // arm C: arm 0 on a copy (a fork of the paused session, no compaction), so arm 0 can be repeated to measure the noise
+  if (att.arm === 'C') return [{ kind: 'verify', prompt: pr.verify, resume: 'paused', fork: true }, { kind: 'ship', prompt: pr.ship, resume: 'last' }];
   return [{ kind: 'verify', prompt: pr.verify, resume: 'paused' }, { kind: 'ship', prompt: pr.ship, resume: 'last' }];
 }
 
@@ -656,6 +658,21 @@ export function stateProblem(p, state, att, arm, home) {
   return null;
 }
 
+/** Reads the paused ids of the snapshot (snapshot/paused-ids.json), or an empty set. */
+const readPausedIds = (p) => new Set(JSON.parse(readText(path.join(p.snapshot, 'paused-ids.json')) || '[]'));
+
+/**
+ * Returns the paused part of a transcript: the lines up to the last line whose uuid the snapshot
+ * recorded (u:<uuid>). With no recorded line it returns the whole text (the transcript of an
+ * older snapshot, which has no ids).
+ */
+export function pausedPart(text, pausedIds) {
+  const lines = String(text || '').split('\n');
+  let last = -1;
+  lines.forEach((l, i) => { try { if (pausedIds.has('u:' + JSON.parse(l).uuid)) last = i; } catch { /* not JSON */ } });
+  return last < 0 ? text : lines.slice(0, last + 1).join('\n') + '\n';
+}
+
 /** Runs the calls of one attempt through the launcher, one after the other. Returns the attempt. */
 export function drive(p, arm, attemptName, { offline, home }) {
   const state = readState(p);
@@ -668,11 +685,12 @@ export function drive(p, arm, attemptName, { offline, home }) {
   save();
   const launcher = path.join(p.repo, '.claude/scripts/auto-pipeline.sh');
   const log = path.join(att.reportDir, `${p.slug}.log`);
-  if (arm === 'A' && state.session.transcript) {
+  if ((arm === 'A' || arm === 'C') && state.session.transcript) {
     // the forked session must find the paused transcript in the folder of the arm worktree
     const dst = path.join(sessionDir(home, att.worktree), `${state.session.id}.jsonl`);
     mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
-    if (!existsSync(dst)) writePrivate(dst, readFileSync(state.session.transcript));
+    // only the paused part: arm 0 appends its own verify and ship to the original transcript later
+    writePrivate(dst, pausedPart(readFileSync(state.session.transcript, 'utf8'), readPausedIds(p)));
   }
   let last = null;
   const finish = (status, reason) => { att.status = status; att.reason = reason || null; att.endedAt = nowIso(); save(); return att; };
@@ -693,6 +711,8 @@ export function drive(p, arm, attemptName, { offline, home }) {
         const s = readState(p); s.stopped = 'the copied transcript could not be resumed: the pilot stops for this run'; saveState(p, s);
         return finish('incomplete', s.stopped);
       }
+      // arm C is only the noise check: its failure does not stop the pilot of the run
+      if (arm === 'C' && c.fork) return finish('incomplete', `the copied transcript could not be resumed (exit ${r.status})`);
       return finish('incomplete', `${c.kind}: the launcher printed no session id (exit ${r.status})`);
     }
     last = call.sessionId;
@@ -709,7 +729,7 @@ export function runArm(p, arm, { offline }) {
   if (!state || state.failed) return refuse(`no snapshot for ${p.slug}`);
   if (state.stopped) return refuse(state.stopped);
   if (state.attempts.some((a) => a.status === 'running' && pidAlive(a.pid))) return refuse('an attempt is running');
-  if ((arm === 'A' || arm === 'B' || offline) && !process.env.PILOT_GH_READONLY_TOKEN) return refuse('PILOT_GH_READONLY_TOKEN is not set (arms A and B, and --offline, need the read-only token)');
+  if ((arm !== '0' || offline) && !process.env.PILOT_GH_READONLY_TOKEN) return refuse('PILOT_GH_READONLY_TOKEN is not set (arms A, B and C, and --offline, need the read-only token)');
   let att;
   if (arm === '0') {
     if (state.attempts.some((a) => a.status === 'invalid')) return refuse('an attempt is invalid: the owner looks first');
@@ -1056,6 +1076,61 @@ export function mergeFindingRows(old, groups) {
   return rows;
 }
 
+/**
+ * Returns the keys of the findings of each complete attempt, as [key, row]: the first complete
+ * attempt of an arm keeps the arm name (0, A, B, C), so the ids of a judged findings.md stay valid;
+ * a later complete attempt of the same arm is <arm>-<n> (for example B-2, a repeat for the noise check).
+ */
+export function findingKeys(rows) {
+  const out = [], seen = new Set();
+  for (const arm of ['A', 'B', 'C', '0']) {
+    for (const r of rows.filter((x) => x.arm === arm && x.status === 'complete')) {
+      out.push([seen.has(arm) ? r.attempt : arm, r]);
+      seen.add(arm);
+    }
+  }
+  return out;
+}
+
+/**
+ * Counts the findings of two keys: rows of both, of x only, of y only. A row judged not real
+ * is left out; a row with "same as row" counts as that row.
+ */
+export function pairCounts(rows, x, y) {
+  const byRow = new Map(rows.map((r) => [Number(r.row), r]));
+  const notReal = (r) => String(r?.real || '').trim().toLowerCase() === 'no';
+  const sets = new Map();
+  for (const r of rows) {
+    const t = byRow.has(Number(r.same)) ? Number(r.same) : Number(r.row);
+    if (notReal(r) || notReal(byRow.get(t))) continue;
+    const s = sets.get(t) || new Set();
+    for (const k of String(r.arms || '').split(/\s+/).filter(Boolean)) s.add(k);
+    sets.set(t, s);
+  }
+  let both = 0, onlyX = 0, onlyY = 0;
+  for (const s of sets.values()) { if (s.has(x) && s.has(y)) both++; else if (s.has(x)) onlyX++; else if (s.has(y)) onlyY++; }
+  return { both, onlyX, onlyY };
+}
+
+/** Returns the lines of the repeat comparison: arm 0 against each other key, and each arm against its repeats. */
+export function repeatLines(rows) {
+  const keys = [...new Set(rows.flatMap((r) => String(r.arms || '').split(/\s+/).filter(Boolean)))].sort();
+  const pairs = keys.filter((k) => k !== '0').map((k) => ['0', k]);
+  for (const k of keys) { const m = k.match(/^([ABC0])-\d+$/); if (m && keys.includes(m[1])) pairs.push([m[1], k]); }
+  if (!keys.includes('0') || !pairs.length) return ['Not measured (arm 0 has no findings yet).'];
+  // Codex starts a fresh session in every arm: the handoff cannot change what it sees, so its differences are noise
+  const codex = (r) => /\(codex\)/i.test(String(r.title || ''));
+  const line = (part, x, y) => {
+    const c = pairCounts(part, x, y), all = c.both + c.onlyX + c.onlyY;
+    return `both ${c.both}, only ${x} ${c.onlyX}, only ${y} ${c.onlyY} (agreement ${all ? Math.round((c.both / all) * 100) : 0}%)`;
+  };
+  return pairs.flatMap(([x, y]) => [
+    `- ${x} vs ${y}: ${line(rows, x, y)}`,
+    `  - Claude review: ${line(rows.filter((r) => !codex(r)), x, y)}`,
+    `  - Codex review: ${line(rows.filter(codex), x, y)}`,
+  ]).concat(['', 'Rows judged not real are left out, and a row with "same as row" counts as that row. Arm C is arm 0 on a copy: 0 vs C and B vs B-<n> show the noise of a repeated review. Codex starts a fresh session in every arm, so its differences are noise too; only the Claude review can feel the handoff.']);
+}
+
 /** Returns the handoff misses of an attempt report against the snapshot. */
 export function handoffMisses(snapReport, attReport, suites, decisions, sheet) {
   const misses = [];
@@ -1092,21 +1167,20 @@ export function measure(p, { home }) {
   const head = state.original.repos['.'].head;
   const zero0 = state.attempts.find((a) => a.arm === '0' && pick('0')?.attempt === `0-${a.n}`);
   const endResult = {};
-  for (const arm of ['A', 'B']) {
+  for (const arm of ['A', 'B', 'C']) {
     const r = pick(arm);
+    if (!r && arm === 'C') continue;
     const a = r && state.attempts.find((x) => `${x.arm}-${x.n}` === r.attempt);
     endResult[arm] = a && zero0 ? endResultDiff(p.repo, head, a.branch, zero0.branch) : null;
   }
   const snapReport = readText(path.join(p.snapshot, 'files', 'report.md')) || '';
   const decisions = decisionsOf(readText(path.join(p.snapshot, 'files', 'handoff.md')));
   const misses = {}, byArm = {};
-  for (const arm of ['A', 'B', '0']) {
-    const r = pick(arm);
-    if (!r) continue;
+  for (const [key, r] of findingKeys(rows)) {
     const a = state.attempts.find((x) => `${x.arm}-${x.n}` === r.attempt);
     const text = readText(a.report);
-    byArm[arm] = findingsOf(text);
-    misses[arm] = handoffMisses(snapReport, text, state.original.suites, decisions, readText(path.join(a.reportDir, `${p.slug}-decision-sheet.md`)));
+    byArm[key] = findingsOf(text);
+    misses[key] = handoffMisses(snapReport, text, state.original.suites, decisions, readText(path.join(a.reportDir, `${p.slug}-decision-sheet.md`)));
   }
   const out = { slug: p.slug, repo: p.repo, pausedAt: state.pausedAt, measuredAt: nowIso(), arms: rows, endResult, handoffMisses: misses,
     limits: ['skip-list folders are compared by file count and total size only', 'arm 0 ran after a pause; see its adjusted total'] };
@@ -1118,6 +1192,7 @@ export function measure(p, { home }) {
     const md = [`# Findings: ${p.slug}`, '', 'Fill in `real` (yes/no), `same as row` and `note`. Proposed groups: same file, lines within 10. A later measure keeps these three columns and adds new rows at the end.', '',
       '| row | finding | where | arms | ids | real | same as row | note |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
       ...rowsOut.map((g) => `| ${g.row} | ${cell(g.title)} | ${cell(g.where)} | ${g.arms} | ${g.ids} | ${cell(g.real)} | ${cell(g.same)} | ${cell(g.note)} |`), '',
+      '## Repeat comparison', '', ...repeatLines(rowsOut), '',
       '## Handoff misses', '', ...Object.entries(misses).flatMap(([a, l]) => l.map((x) => `- arm ${a}: ${x}`)), ...(Object.values(misses).flat().length ? [] : ['None detected.']), '',
       '## End-result differences', '', ...Object.entries(endResult).map(([a, l]) => `- arm ${a}: ${l === null ? 'not measured (no plan commit)' : l.length ? l.join(', ') : 'none'}`), ''];
     writePrivate(fFile, md.join('\n'));
@@ -1273,7 +1348,7 @@ export function cleanup(p, { arm, all }) {
   if (!state) return refuse(`no pilot state for ${p.slug}`);
   for (const a of state.attempts) {
     if (a.arm === '0' || (arm && a.arm !== arm) || a.removed) continue;
-    if (!/-pilot-[ab]$/.test(a.worktree) || !/^auto\/.+-pilot-[ab]$/.test(a.branch)) continue;
+    if (!/-pilot-[abc]$/.test(a.worktree) || !/^auto\/.+-pilot-[abc]$/.test(a.branch)) continue;
     if (a.status === 'running' && pidAlive(a.pid)) return refuse(`attempt ${a.arm}-${a.n} is running (pid ${a.pid})`);
     removeWorktree(p.repo, a.worktree);
     tryGit(['branch', '-D', a.branch], p.repo);
@@ -1286,7 +1361,7 @@ export function cleanup(p, { arm, all }) {
     rmSync(p.snapshot, { recursive: true, force: true });
     // the no-push URL of a pilot worktree that stays (another arm, another pilot) needs the setting
     const pilotWts = (tryGit(['worktree', 'list', '--porcelain'], p.repo) || '').split('\n')
-      .filter((l) => l.startsWith('worktree ') && /-pilot-[ab]$/.test(l));
+      .filter((l) => l.startsWith('worktree ') && /-pilot-[abc]$/.test(l));
     const unset = !pilotWts.length && state.created.some((c) => c.type === 'config' && c.value === 'extensions.worktreeConfig');
     if (unset) tryGit(['config', '--unset', 'extensions.worktreeConfig'], p.repo);
     state.created = state.created.filter((c) => (c.type === 'path' ? c.value !== p.snapshot && existsSync(c.value) : c.type === 'config' ? !unset : true));
@@ -1341,12 +1416,12 @@ export function main(argv) {
       }
       case 'run-arm': {
         const [arm, slug] = a.pos;
-        if (!['0', 'A', 'B'].includes(arm) || !SLUG_RE.test(slug || '')) break;
+        if (!['0', 'A', 'B', 'C'].includes(arm) || !SLUG_RE.test(slug || '')) break;
         return runArm(pathsOf(repo, slug), arm, { offline: a.opts.offline });
       }
       case 'drive': {
         const [arm, slug] = a.pos;
-        if (!['0', 'A', 'B'].includes(arm) || !SLUG_RE.test(slug || '') || !a.opts.attempt) break;
+        if (!['0', 'A', 'B', 'C'].includes(arm) || !SLUG_RE.test(slug || '') || !a.opts.attempt) break;
         const p = pathsOf(repo, slug);
         if ((arm !== '0' || a.opts.offline) && !process.env.PILOT_GH_READONLY_TOKEN) return refuse('PILOT_GH_READONLY_TOKEN is not set');
         const att = drive(p, arm, a.opts.attempt, { offline: a.opts.offline, home });
@@ -1389,7 +1464,7 @@ export function main(argv) {
       }
       case 'compare': return compare(a.opts.repo);
       case 'cleanup': {
-        if (!SLUG_RE.test(a.pos[0] || '') || (a.opts.arm && !['A', 'B'].includes(a.opts.arm))) break;
+        if (!SLUG_RE.test(a.pos[0] || '') || (a.opts.arm && !['A', 'B', 'C'].includes(a.opts.arm))) break;
         return cleanup(pathsOf(repo, a.pos[0]), { arm: a.opts.arm, all: a.opts.all });
       }
       case 'night': {

@@ -805,21 +805,21 @@ if [ "${1:-}" = "--pilot-arm" ]; then
   [ -f "$report" ] || { echo "No report $report"; exit 1; }
   need_tools
   # the arm comes from the attempt folder, never from the report: a session can edit its report
-  # (.plans/auto-runs/** is writable for runs). <runs>/pilot/<slug>/A-<n> or B-<n> is arm A or B;
+  # (.plans/auto-runs/** is writable for runs). <runs>/pilot/<slug>/A-<n>, B-<n> or C-<n> is arm A, B or C;
   # the run folder itself is arm 0; any other folder is refused.
   arm=""
   adir_real="$(cd "$adir" && pwd -P)"
   runs_real="$(cd "$RUNS_DIR" 2>/dev/null && pwd -P || echo "$RUNS_DIR")"
   attempt_rel="${adir_real#"$runs_real/pilot/$slug/"}"
-  if [ "$attempt_rel" != "$adir_real" ] && [[ "$attempt_rel" =~ ^[AB]-[0-9]+$ ]]; then
+  if [ "$attempt_rel" != "$adir_real" ] && [[ "$attempt_rel" =~ ^[ABC]-[0-9]+$ ]]; then
     arm="${attempt_rel%%-*}"
   elif [ "$adir_real" != "$runs_real" ]; then
-    echo "refused: $adir is not an attempt folder ($RUNS_DIR/pilot/$slug/<A|B>-<n>) or the run folder ($RUNS_DIR)"; exit 1
+    echo "refused: $adir is not an attempt folder ($RUNS_DIR/pilot/$slug/<A|B|C>-<n>) or the run folder ($RUNS_DIR)"; exit 1
   fi
   isolate=""
   if [ -n "$arm" ] || [ -n "$offline" ]; then isolate=1; fi
   if [ -n "$isolate" ] && [ -z "${PILOT_GH_READONLY_TOKEN:-}" ]; then
-    echo "refused: PILOT_GH_READONLY_TOKEN is not set (arms A and B, and --offline, run with a read-only GitHub token)"; exit 1
+    echo "refused: PILOT_GH_READONLY_TOKEN is not set (arms A, B and C, and --offline, run with a read-only GitHub token)"; exit 1
   fi
   write_run_settings "$run_settings" pr "$wt" "$slug" "$report"
   pushurl_set=(); pushurl_old=(); wtconfig_set=""
