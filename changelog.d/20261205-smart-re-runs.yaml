@@ -1,0 +1,24 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Unattended pipeline runs in bootstrapped projects run the full end-to-end suite again only
+  when a changed file matches a path that the suite covers. The project lists these paths in a
+  new answer; without it, the suite always runs, as before. After a merge that brought
+  commits, ship runs a refresh command first (when the project has one), then the type
+  check, the lint, the tests of the files that both sides changed and the unit suite.
+  Projects get this with their bootstrap upgrade.
+internal: |
+  Two new answers in `.claude/bootstrap.json`: `pipeline.e2ePaths` (a list of regular
+  expressions, checked by `checkParams()`) and `stack.commands.refresh` (one bare command, a
+  new Commands row "Refresh (after a merge)", `HAS_REFRESH`). New `suite-mark.mjs` command
+  `covers e2e --report <report>`: it reads `pipeline.e2ePaths` when it runs and matches the
+  files changed since the e2e mark; exit 0 not covered, 1 covered (also a submodule with
+  unknown content), 2 no list, bad answers file or pattern, no mark or error. It never writes
+  or deletes a mark. New exports `e2ePathsOf(root)` and `coveredPaths(changed, patterns)`,
+  and a fifth `suite-mark` Commands row. skill-auto-pipeline Phase 3 runs `covers e2e` after
+  `check e2e` exits 1. skill-5-ship Step 3: one end-to-end flow (check, then covers) for
+  both merge outcomes, and a new "After a merge that brought commits" paragraph that finds
+  the merge commit with `git rev-list --merges` (also on a retry after "Already up to date").
+  A skipped end-to-end run shows as `skipped — <covers output> (suite-mark covers)` and counts
+  as skipped in the `Checks:` line.

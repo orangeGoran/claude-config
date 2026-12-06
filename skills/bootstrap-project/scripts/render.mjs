@@ -219,6 +219,15 @@ export function checkParams(p) {
       }
     }
   }
+  // suite-mark.mjs covers e2e reads this list when it runs
+  const e2ePaths = p.pipeline?.e2ePaths;
+  if (e2ePaths !== undefined) {
+    if (!strList(e2ePaths)) errs.push('pipeline.e2ePaths must be a list of texts');
+    else for (const x of e2ePaths) {
+      if (x === '') { errs.push('pipeline.e2ePaths: an empty pattern matches every path'); continue; }
+      try { new RegExp(x); } catch { errs.push(`pipeline.e2ePaths: "${x}" is not a valid regular expression`); }
+    }
+  }
   const rut = p.pipeline?.reposUnderTest;
   if (rut !== undefined && !Array.isArray(rut)) errs.push('pipeline.reposUnderTest must be a list');
   arr(rut).forEach((x, i) => {
@@ -571,7 +580,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   const changelogValidate = clValidateCmd || `node .claude/scripts/changelog-validate.mjs --base origin/${base}`;
 
   const commandRows = [
-    ['Install', st.installCmd], ['Test (full)', cmd.test], ['Test (one file)', cmd.testScoped],
+    ['Install', st.installCmd], ['Refresh (after a merge)', cmd.refresh], ['Test (full)', cmd.test], ['Test (one file)', cmd.testScoped],
     ['Test (end to end)', cmd.testE2e], ['Lint', cmd.lint],
     // a check-only lint row only when the stack has one (for example a lint:check script)
     ...(str(cmd.lintCheck) ? [['Lint (check only)', cmd.lintCheck]] : []),
@@ -585,6 +594,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
     '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
     '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+    '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |'];
   const commandsMd = '| What | Command |\n| --- | --- |\n' +
     [...commandRows.map(([k, v]) => `| ${k} | ${str(v) ? code(str(v)) : NA} |`), ...usageRows, ...extraRows].join('\n');
@@ -928,6 +938,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     HAS_STAGING: Boolean(staging),
     STAGING_BRANCH: staging,
     HAS_INSTALL: Boolean(str(st.installCmd)),
+    // the "Refresh (after a merge)" step of skill-5-ship (stack.commands.refresh)
+    HAS_REFRESH: Boolean(str(cmd.refresh)),
     HAS_CONTRACTS: Boolean(contractSource),
     CONTRACT_IN_RULES: contractInRules,
     MOD_CODEX: moduleOn(p, 'codex'),
