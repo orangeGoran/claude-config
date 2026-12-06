@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Post-edit lint — runs the lint fixer, then the formatter, on the one file that
-# Claude just edited. Called as a PostToolUse hook on Edit|Write|NotebookEdit
-# (.claude/settings.json); receives the tool input as JSON on stdin.
+# Claude just edited, then the project type check (when one is set). Called as a
+# PostToolUse hook on Edit|Write|NotebookEdit (.claude/settings.json); receives the
+# tool input as JSON on stdin.
 #
 # Exit 2 shows stderr to Claude, so it fixes the file before it continues.
 # Exit 0 in every other case: a file type that is not linted, a file outside the
@@ -27,9 +28,12 @@ is_lint_file() {
     *) return 1 ;;
   esac
 }
+# EDIT 4: the project type check after each edit of a linted file (it checks the whole
+# project, no file path is added). Empty = skip the type check step.
+TYPECHECK_CMD=""
 # ============================================================================
 
-[ -n "$LINT_FIX_FILE_CMD$FORMAT_FILE_CMD" ] || exit 0
+[ -n "$LINT_FIX_FILE_CMD$FORMAT_FILE_CMD$TYPECHECK_CMD" ] || exit 0
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo ".")"
 INPUT=$(cat)
@@ -93,7 +97,7 @@ warn_missing_tool() { # $1 = the CONFIG name, $2 = the command
   local flag="${TMPDIR:-/tmp}/post-edit-lint-warned-$(printf '%s' "$REPO_ROOT$2" | cksum | cut -d' ' -f1)"
   [ -f "$flag" ] && return 0
   : > "$flag"
-  echo "post-edit-lint: the tool of $1 (\"$2\") is not installed here, so this hook does not lint." >&2
+  echo "post-edit-lint: the tool of $1 (\"$2\") is not installed here, so this hook does not run it." >&2
   echo "Fix stack.postEditLint in .claude/bootstrap.json and run /bootstrap-project --upgrade, or edit the CONFIG block of .claude/scripts/post-edit-lint.sh." >&2
   STATUS=2
 }
@@ -126,6 +130,22 @@ if [ -n "$FORMAT_FILE_CMD" ]; then
     fi
   else
     warn_missing_tool FORMAT_FILE_CMD "$FORMAT_FILE_CMD"
+  fi
+fi
+
+# the project type check: the whole project, with its own config (a per-file check
+# ignores the project config, so it checks with the wrong settings)
+if [ -n "$TYPECHECK_CMD" ]; then
+  read -r -a TC_CMD <<< "$TYPECHECK_CMD"
+  if tool_ready "${TC_CMD[@]}"; then
+    TC_OUT=$("${TC_CMD[@]}" 2>&1)
+    if [ $? -ne 0 ]; then
+      echo "The type check found errors — fix them before you continue:" >&2
+      echo "$TC_OUT" >&2
+      STATUS=2
+    fi
+  else
+    warn_missing_tool TYPECHECK_CMD "$TYPECHECK_CMD"
   fi
 fi
 

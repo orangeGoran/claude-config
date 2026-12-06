@@ -33,7 +33,7 @@ In your final reply, list each command that touched a service or the database (o
    - **Reference implementation:** open the files of the plan's **Reference implementation** section. Confirm that the plan mirrors them, and that each deviation has a reason. Flag a silent deviation.
    - **Breaking changes:** search for the consumers of each symbol the plan changes (`grep` for the name, in every module and app). Flag a consumer that the plan's **Breaking changes** section does not list.
    - **Wiring:** for each new provider, model, route or module, check the plan's **Wiring & registration** section against the code: the module that declares it, the export, the import in the consumer's module, and every registration list.
-4. **Run the plan's "How to verify" commands in your head against the current files.** Confirm each one exists (AGENTS.md, **Commands**, or the manifest), can pass after the steps, and can fail when the work is wrong.
+4. **Run the plan's "How to verify" commands in your head against the current files.** Confirm each one exists (AGENTS.md, **Commands**, or the manifest), can pass after the steps, and can fail when the work is wrong. Also check that each command in "How to verify" and in the Browser test section has an allow rule for a headless run: a rule in `.claude/settings.json` `permissions.allow`, in `RUN_EXTRA_ALLOW` of `.claude/scripts/auto-pipeline.sh`, or in the fixed run rules of its `write_run_settings()` (for example `Bash(mkdir*)`, `Bash(git commit*)`) (`*` is any text), and that no rule in `.claude/settings.json` `permissions.deny` matches it (a deny rule wins). A command with no allow rule, or with a matching deny rule, is a blocking finding: the run stops as BLOCKED when it reaches it. You cannot read `.claude/settings.local.json` or the owner's user settings: when a command depends on them, say so.
 
 ## What to hunt for
 
@@ -87,7 +87,7 @@ In your final reply, list each command that touched a service or the database (o
 - [ ] Tests for logic changes respected
 - [ ] Docs: current state only respected
 - [ ] Contracts respected
-- [ ] "How to verify" commands are real and can fail
+- [ ] "How to verify" commands are real and can fail, and each has an allow rule for a headless run
 ```
 
 Then a copy-paste block for the plan author, in one fenced code block:

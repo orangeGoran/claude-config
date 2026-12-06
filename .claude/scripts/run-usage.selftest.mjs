@@ -13,6 +13,8 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
 import { parseLog, phaseRows, loadSubagents, applyCosts, allocateCost, formatTables } from './run-usage.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-usage.mjs');
