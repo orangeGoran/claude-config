@@ -15,20 +15,38 @@ An unattended pipeline run runs a full test suite again only when a file that co
 - The ship merge was "Already up to date" in 48 of 98 api merges, 29 of 88 web merges and 10 of 32 claude-config merges.
 - In api, 58 full verify runs had no file change since the full run before them.
 
+## Findings of the handoff pilot (2026-12-06)
+
+- 6 pilot runs (3 API, 3 web; the first was the dry run), each paused before verify; three arms ran verify + ship from the same snapshot: 0 (today's single session), A (compacted session), B (fresh session with the handoff file).
+- Tokens of verify + ship (cache read + write), saving against arm 0: A −45.6%, B −49.7% (repo-weighted −44.9% and −48.6%). B passed the 30% target in every run (−32% to −59%); the saving grows with the size of the run.
+- Time of verify + ship: B 161 minutes against 208 for arm 0 (−23%), never slower; A 209 minutes.
+- Quality (56 real findings, each judged by hand against the code): arm 0 found 63%, A 57%, B 48%. Each arm also found real findings that the others missed; 1 serious miss per arm. A repeat of arm 0 on a copy agreed with arm 0 on 60–71% of the findings; a repeat of B agreed with B on 0–29%. Codex findings were the same in every arm.
+- A review focus list in B's handoff file (plan headings, AGENTS.md files, sibling sweep) gave no consistent gain.
+- The pilot's quality rule ("misses no real finding of arm 0") cannot be met by any arm, also not by a repeat of arm 0. The fair rule: no more misses than the noise of a repeated review, and no serious miss that stays in the end code.
+- Report: `~/.claude/browser-usability-test/projects/plans-dashboard/artifacts/2026-12-06-handoff-pilot-results-2026-12-06.html`; data: `.plans/auto-runs/pilot/` of the API and web repos.
+
 ## Decisions taken by the owner (2026-12-01, in chat)
 
 - Run a full suite again only when a counted file changed since its last green run. Edits under `.plans/`, under `changelog.d/` and the version field of the version file do not count.
 - Q1 A — the run knows "nothing changed" from a small script that hashes file contents (`suite-mark.mjs`), not from the tree mark that the model writes. Only a content hash survives the commit, so ship can use it.
 - A run in a fresh context for ship is out of scope; it needs a measurement first.
 
+## Decisions taken by the owner (2026-12-06, in chat)
+
+- Handoff pilot result: arm B. Verify and ship start in a fresh session that reads the handoff file (plan 4). No review focus list.
+- The pilot-only parts (`--pilot`, `--pilot-arm`, the pilot stops, the pinned base, the `ship: checks done` checkpoint, `scripts/handoff-pilot.mjs`) are removed in plan 4, not in a separate plan: one bootstrap upgrade round. Plan 4 keeps the handoff file and `--start-at` / `--handoff`.
+- Plan 2 Q1 A: a new answer `pipeline.e2ePaths`, a list of regular expressions; no answer or an empty list = today's behaviour (the suite always runs).
+- Plan 2 Q2 A: a new answer `stack.commands.refresh`, one bare command; empty = no refresh step.
+
 ## Plans
 
 1. **Suite marks** — `.plans/done/20261201-163115-suite-marks.md`. A new core script `.claude/scripts/suite-mark.mjs` records the content of the changed files after a green full run and checks them before the next one. The test step wraps each full command in `start` and `record`; the verify regression gate, the plan's verification commands, the decision-sheet test gate and ship (after an "Already up to date" merge) skip a suite whose files did not change. No new project answer.
-2. **Smart re-runs** — plan not written yet. A new project answer lists the paths that the end-to-end suite covers (for an API: controller, DTO, guard, repository, entity, migration); verify runs the full end-to-end suite only when a review fix changed one of them. After a merge that brought commits, ship runs a refresh command when the project has one (a build output such as `dist/`, submodules), then the type check, the lint, the scoped tests of the files that both sides changed and the unit suite; the full end-to-end suite only when the merge touched a listed path.
+2. **Smart re-runs** — `.plans/20261205-220702-smart-re-runs.md` (validated; owner answers Q1 A and Q2 A, 2026-12-06). A new project answer lists the paths that the end-to-end suite covers (for an API: controller, DTO, guard, repository, entity, migration); verify runs the full end-to-end suite only when a review fix changed one of them. After a merge that brought commits, ship runs a refresh command when the project has one (a build output such as `dist/`, submodules), then the type check, the lint, the scoped tests of the files that both sides changed and the unit suite; the full end-to-end suite only when the merge touched a listed path.
 
-3. **Handoff pilot** — `.plans/done/20261204-001650-handoff-pilot.md` (built: `scripts/handoff-pilot.mjs`; the dry run and the 6 pilot runs are next). Measures on 6 real runs (3 in an API repo, 3 in a web repo) whether verify and ship cost less from a compacted session or from a fresh session with a handoff file, against today's single session, with the same review findings. It changes no default; the result decides a later template plan.
+3. **Handoff pilot** — `.plans/done/20261204-001650-handoff-pilot.md` (done 2026-12-06: the dry run and 6 pilot runs; result under "Findings of the handoff pilot": arm B). Measures on 6 real runs (3 in an API repo, 3 in a web repo) whether verify and ship cost less from a compacted session or from a fresh session with a handoff file, against today's single session, with the same review findings. It changes no default; the result decides a later template plan.
+
+4. **Handoff default** — plan not written yet. Verify and ship start in a fresh session with `--start-at` and `--handoff` (arm B of the pilot); the test step writes the handoff file, verify updates it. The same plan removes the pilot-only parts (see Decisions 2026-12-06). It runs after plan 2: both change the `skill-4-verify` and `skill-5-ship` templates.
 
 ## Open decisions
 
-- Plan 2: the name and the shape of the new answer (a list of globs, or the existing lane patterns), and its default for a project that has no answer (today's behaviour: always run).
-- Plan 2: the refresh command after a merge (a new answer, or the install command).
+- Plan 4, optional later test: Codex gets the decisions of the handoff file, so it stops raising items that the plan decided.
