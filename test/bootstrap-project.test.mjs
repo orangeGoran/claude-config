@@ -4346,7 +4346,7 @@ test('the pilot parts are gone: no pilot text in the rendered files, no pilot sc
   const on = bootstrapRepo(webUi), noLog = bootstrapRepo((p) => { p.modules.changelog = false; return p; });
   try {
     const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
-    const bad = [/\bpilot\b/i, /PILOT_GH_READONLY_TOKEN/, /before-verify/, /before-ship/, /ship-checked/, /ship: checks done/];
+    const bad = [/\bpilot\b/i, /PILOT_GH_READONLY_TOKEN/, /before-verify/, /before-ship/, /ship-checked/, /ship: checks done/, /<sha>\.\.HEAD/, /pinned base/i];
     for (const r of [on.repo, noLog.repo]) {
       const files = walk(path.join(r, '.claude'));
       assert.ok(files.length > 20, 'positive control: the rendered files are read');
@@ -4354,6 +4354,9 @@ test('the pilot parts are gone: no pilot text in the rendered files, no pilot sc
         const text = readFileSync(file, 'utf8');
         for (const re of bad) assert.doesNotMatch(text, re, `${file}: ${re}`);
       }
+      // the base-merge search of the ship step stays
+      const merged = between(skillOf(r, 'skill-5-ship'), '**After a merge that brought commits**', 'When a check changes a tracked file');
+      for (const s of ['`git rev-list --merges origin/<base>..HEAD`', '`git merge-base --is-ancestor <m>^2 origin/<base>`']) assert.ok(merged.includes(s), s);
     }
     const root = path.resolve(SKILL, '../..');
     assert.doesNotMatch(readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /handoff-pilot/);
@@ -4374,7 +4377,8 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
     const step0 = between(sap, '## Step 0', '**Resume:**');
     for (const o of ['see **Fresh sessions** below', '`--fresh-sessions`', '`--start-at=verify|document`', '`--handoff=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
     assert.ok(sap.includes('nobody is there to say "continue". Only exception: the two cuts of **Fresh sessions**.'));
-    assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report.'));
+    assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file'));
+    assert.ok(sap.includes('a cut comes only after a phase that ran in this session'));
     const fresh = between(sap, '## Fresh sessions', '## Report protocol');
     for (const s of ['`handoff: written; Verify starts in a new session`', '`handoff: written; Document starts in a new session`',
       'In `--stop-after=commit` or `pr`, after the Verify phase', 'In `--stop-after=verify`, after the Verify phase: rewrite the handoff file',

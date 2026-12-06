@@ -69,7 +69,7 @@ Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 - **Submodules.** A new worktree does not initialize its submodules, and a command that writes into an empty submodule folder leaves stray files. When the worktree has a `.gitmodules` file, read the `path = …` lines and run `ls <path>` for each one (headless runs deny `git submodule status`). A folder that is empty or missing → run `git submodule update --init`, then check it again. When stray files block the update, list them under `## Diagnosis` and set status `BLOCKED: submodule <path> is not initialized`. Never delete the stray files yourself.
 - Set the report status to `RUNNING` and add a Timeline entry.
 
-**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report.
+**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file: a session can change code and stop before it rewrites the file.
 @@IF MOD_DECISION_SHEET@@
 Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
 A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
@@ -80,7 +80,7 @@ The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So befo
 
 ## Fresh sessions
 
-Verify and ship start in a fresh session that reads the handoff file, not in the long session of Implement and Test. The launcher passes `--fresh-sessions` (the owner turns it off with `AUTO_PIPELINE_FRESH_SESSIONS=0`) and starts the next session itself. With `--fresh-sessions`:
+Verify and ship start in a fresh session that reads the handoff file, not in the long session of Implement and Test. The launcher passes `--fresh-sessions` (the owner turns it off with `AUTO_PIPELINE_FRESH_SESSIONS=0`) and starts the next session itself. With `--fresh-sessions`, a cut comes only after a phase that ran in this session (a session that starts at `TESTED` or `VERIFIED`, for example a resume after the launcher died between two sessions, first runs the next phase and does not cut before it):
 
 - (a) After the Test phase (status `TESTED`), when the run goes on to Verify: write the handoff file (below), write the Timeline line `handoff: written; Verify starts in a new session`, and end the session.
 - (b) In `--stop-after=commit` or `pr`, after the Verify phase (status `VERIFIED`): rewrite the handoff file, write the Timeline line `handoff: written; Document starts in a new session`, and end the session.
