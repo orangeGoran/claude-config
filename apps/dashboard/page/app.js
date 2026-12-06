@@ -887,7 +887,7 @@ function renderList() {
   const ticketChips = (p) => (p.tickets || []).map((t) => {
     const label = (t.repo ? t.repo.split('/')[1] : '') + '#' + t.number, url = ticketUrl(t, p.issuesUrl);
     return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + ' title="' + escA('Ticket ' + (t.repo || '') + '#' + t.number) +
-      '">🎫 ' + esc(label) + '</span>';
+      '">' + esc(label) + '</span>';
   }).join('');
   const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + ticketChips(p) + chatChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
@@ -920,7 +920,7 @@ function renderList() {
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
   // the time the run took (run.minutes: its sessions, without the pauses between them) closes the button line
   const tookChip = (p) => p.run.minutes != null ? '<span class="rtime" title="The run took ' + escA(minutesText(p.run.minutes)) +
-    ' (the time of its sessions, without the pauses between them)">⏱ ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
+    ' (the time of its sessions, without the pauses between them)">took ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
   const doneRow = (dot) => (p) => stripRow(p, dot, p.run.status || '',
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p) + tookChip(p));
