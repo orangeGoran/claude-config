@@ -1,7 +1,7 @@
 ---
 name: skill-3-test
 description: Test step of the workflow (step 3). Writes the tests the plan asks for that are still missing (end-to-end tests are mandatory for each new or changed endpoint), then runs separate scoped run → diagnose → fix loops for unit tests, end-to-end tests and lint until they pass, and ends with one full-suite run as evidence. Use after /skill-2-implement; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | pattern | all] [--unattended]"
+argument-hint: "[plan file | pattern | all] [--unattended] [--report <report .md> --base <base>]"
 ---
 
 Test: $ARGUMENTS
@@ -14,7 +14,7 @@ You run the **Test** step: `/skill-1-plan` → `/skill-2-implement` → `/skill-
 - **Run commands bare:** one command per call, no pipes, `&&`, `tee`, redirection or heredocs. Headless runs auto-deny compound commands. Read the failures from the command output itself. When the output is too long to read, search it with the Grep tool, not with a pipe. Never run a suite again only to find its failures.
 - **Command rows.** This skill names rows of the `AGENTS.md` **Commands** table: "Test (one file)", "Test (full)", "Test (end to end)", "Lint", "Lint (check only)" (only some repos have it) and "Format". A row that says "not available yet", or that the table does not have, has no command: write "not available yet" for that check and do not invent one.
 - **Test data.** Use made-up test data only. Never put real customer data, real names, real addresses or real secrets in a test or a fixture. Example: `"Ana Example"`, `ana@example.test`, a fake key `sk-test-0000`.
-- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead.
+- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead. `/skill-auto-pipeline` also passes `--report <report> --base <base>`: Step 3 then records each green full run with `suite-mark.mjs`. Without `--report`, run no `suite-mark` command.
 - Do not run `git add`, `git commit` or `git push` here. The pipeline commits.
 
 ## Reporting rules
@@ -52,11 +52,25 @@ Run only the tests in scope. Never the full suite inside a loop. Each loop below
 
 **Check that a scoped run ran only the scoped files.** Read the file list or the file count in the output. A wrong pattern can silently run every file, or none: 0 tests ran is a failure of the command, not a pass.
 
+### Sort each failure by layer
+
+Every failure in this skill (a scoped loop or the evidence gate) gets one layer before you fix anything. Write the layer next to the failure in the summary.
+
+| Layer | Sign | Action |
+| --- | --- | --- |
+| Test | A wrong assertion, selector, mock or wait in the test code; the expectation differs from the plan or the contract | Fix the test code, then run that test again. Never change an expected value that the plan, a contract or a hard rule gives |
+| Test data | A missing or wrong fixture, seed, factory or account; data that another test made; a leftover from a failed run | Fix the fixture or the setup, then run again |
+| Frontend | The screen or client code is wrong while the data it gets is right | In the plan's scope: fix the code. Outside it: keep the test failing and record a defect with the expected result, its source and the file:line |
+| Backend | The server, API or data code gives a wrong answer (status, field, scope) | In the plan's scope: fix the code. Outside it: keep the test failing and record a defect with the expected result, its source and the file:line |
+| Environment | A service that is down, a port in use, a missing env value, a rate limit, a crash with a signal | Fix the cause (start the service, set the value), then run again. Never add a pause or a retry to the test code |
+
+- **A failure in a file this change did not touch is a regression from this change until you show otherwise.** First check the shared code, fixtures and helpers that the change touched. Call it "not from this change" only with evidence, for example the same failure on `main` without the change.
+
 ### 2a — Unit tests
 
 1. Run the scoped command (AGENTS.md, **Commands**, "Test (one file)") with the test files in scope. If that row is "not available yet", run "Test (full)" once and treat it as the scoped run; say so in the summary.
 2. All pass → 2b.
-3. A failure → read every failure from the output of that run (do not run it again to find them). Read the test and the code it tests. Decide where the defect is. Fix the code, unless the test expectation is wrong. Run the same command again.
+3. A failure → read every failure from the output of that run (do not run it again to find them). Read the test and the code it tests. Sort it by layer (the table above) and do the action of that layer. Run the same command again.
 
 ### 2b — End-to-end tests
 
@@ -89,7 +103,7 @@ Run it when the plan has a **Browser test** section that is not `None`. Unit tes
 
 Call the skill's scripts with the home folder written out, for example `node /Users/ana/.claude/skills/browser-usability-test/scripts/<file>.mjs` (not `~` and not `$HOME`; `QA_*=` variables in front when needed), as bare commands: the run's allow rules match that form. Click flows (a script you write in the scratchpad) run through the skill's runner, `node /Users/ana/.claude/skills/browser-usability-test/scripts/run.mjs <absolute path>/flow.mjs`, never as `node flow.mjs`. A headless run can click: "cannot click" is not a reason for `BLOCKED`. A refused command is, with the exact command quoted. Run scripts write only into `QA_DIR`, never into this tree.
 
-1. Read `~/.claude/browser-usability-test/projects/plans-dashboard/notes.md` (the profile is `plans-dashboard`). It says how to start the new code next to the app on http://127.0.0.1:4899 (the old code), which accounts to use, and which test data writes are allowed.
+1. Read `~/.claude/browser-usability-test/projects/plans-dashboard/notes.md` (the profile is `plans-dashboard`). It says how to start the new code next to the app on http://127.0.0.1:4899 (the old code), which accounts to use, and which test data writes are allowed. Also read the flow library (`~/.claude/browser-usability-test/projects/plans-dashboard/flows/`, reusable sign-in, test-data and compare scripts): the `flows` list that `profile.mjs resolve` prints, and its `INDEX.md`.
 2. Start the new code from this tree as the notes say, in the background. Name the helper before you wait for it. A temporary config file the notes add is deleted in step 6 and is never committed.
 3. Run the `browser-usability-test` skill on the routes and siblings of the plan's **Browser test** section: the old code on http://127.0.0.1:4899 and the new code, with the same account, width and data. Answer its questions from here, so it never stops:
 
@@ -100,7 +114,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    | Which siblings to compare | The plan's **Siblings** line |
    | Should I fix a finding | Item 4 below decides |
    | Post pictures on a ticket | No. This project posts no ticket evidence; the report page is the evidence |
-   | Where the report page goes | Set `QA_RUN_SLUG=<plan slug>` when you run `compare.mjs`: one page per run, so parallel runs on the same route do not overwrite each other |
+   | Where the report page goes | Set `QA_RUN_SLUG=<plan slug>` when you run `compare.mjs`: one page per run, so parallel runs on the same route do not overwrite each other. When the report has a `- **Pilot attempt**: <arm>-<n>` line (a handoff-pilot attempt), set `QA_RUN_SLUG=<plan slug>-pilot-<arm>-<n>`, so the attempts of one plan never share a page |
    | A design choice (siblings disagree) | Do not pick. Write it as an open question |
 
    Rules for every run:
@@ -108,12 +122,15 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    - **Two widths.** Each changed screen at 1440 px and at 390 px with touch (phone). A text, a box or a button cut off or wider than the screen at 390 px is a finding.
    - **Same in every place.** When the plan's **Browser test** section has a "Same in every place" table, make a new item in every place and in every way the table names, and fill each cell with what the screen and the API show. A cell that differs from the others is a finding.
 
+   **Run the test in a Sonnet subagent.** You do items 1, 2, 4 and 6. Item 3 runs in a new subagent (Agent tool, `model: "sonnet"`, in the foreground), one per round. Its brief has: the path of the skill to follow (`/Users/ana/.claude/skills/browser-usability-test/SKILL.md`, with the home folder written out as in the command rules above), the `notes.md` and `flows/` paths of item 1, the URL of the old code (http://127.0.0.1:4899) and of the new code from item 2, the plan's Browser test section, the command rules above (full home path, `run.mjs`, files only in `QA_DIR`), the answer table, the Rules for every run, and from round 2 on the report, `items.json` and `QA_DIR` of the round before. It tests and reports; it changes no file of this tree. It saves a script that another run can use into `flows/` and updates `flows/INDEX.md`, as the skill says (`auto-pipeline.sh` gives a pipeline run that folder with `--add-dir`). For the answer-table row "Should I fix a finding", it fixes nothing and reports each finding with its item-4 class (inside the plan, sibling place, another repo, outside the plan). You fix the findings (item 4), then start the next round (item 5) with a new subagent. You count the rounds. When the subagent reports a refused command, run that round yourself and say so in the summary.
+
 4. For each finding:
-   - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and retest that screen.
-   - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise list it with `file:line`.
-   - **A backend defect** (wrong data, a missing field, a wrong error): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it.
-   - **Outside the plan:** do not fix it. List it as a known limit.
-5. Repeat the browser test on the changed screens until no finding inside the plan is open, at most 3 rounds. Findings still open after round 3 go to the summary as open points.
+   - **Inside the plan:** fix it now, without asking. Add a unit test when one can catch it, run the scoped tests again, and the next round's subagent retests that screen.
+   - **The same defect in a sibling place:** fix it when the plan covers that place; otherwise follow the bullet "Outside the plan, with one clear small fix" below.
+   - **A defect of another repo** (wrong data, a missing field, a wrong error from an API or a shared part this repo does not own): never work around it in this repo. Follow the hard rules in `AGENTS.md`, and list it with its evidence (the request and the answer) as `other repo (<owner/repo or unclear>)`. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.
+   - **Outside the plan, with one clear small fix** in a file or on a screen that this branch changes (also an older defect, and a finding at 390 px): fix it now, as a finding inside the plan. A fix that makes another test fail is undone, and the finding stays open with the reason `no clear fix`. Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix.
+   - **Any other finding outside the plan** stays open with one reason: `needs a PO decision`, `too large for this PR` or `no clear fix`.
+5. Repeat the browser test on the changed screens until no finding inside the plan is open, at most 3 rounds. Findings still open after round 3 go to the summary as open points, each with its reason from item 4 (or "still failing after 3 rounds").
 6. Stop the server and delete the temporary files of step 2 with the skill's `scripts/cleanup.mjs` (full path, as above; it removes the `vite.qa.config.*` files and `node_modules/.vite-qa-*` caches of this tree, and lists other untracked files a script may have left). Keep the report page link.
 
 ## Step 3 — Evidence gate
@@ -121,7 +138,12 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 **No claim without a fresh run.**
 
 1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **Tests** section lists end-to-end tests, the plan's **How to verify** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such. Start each full command in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: a foreground call stops at its 10-minute limit, and a full suite can take longer.
-2. Read every failure from that output; do not run the suite again to find them. Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
+   **Suite marks** (only when `--report` is given):
+   - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base>` (`full` for "Test (full)", `e2e` for "Test (end to end)").
+   - Do not edit a file while a full command runs.
+   - Right after the command passed (its whole output read, 0 failed), run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`. Exit 0 → summary line `suite mark: <suite> recorded (<n> files)`. Exit 2 → summary line `suite mark: <suite> not recorded (<its output>)`; the run goes on (a later gate then runs the suite, because `check` exits 2).
+   - A failed run, and a pass only through the item 2a retry of infra failures, record nothing: never run `record` after them; write `suite mark: <suite> not recorded (failed run)` or `suite mark: <suite> not recorded (passed through a retry)`. Their pending mark stays until the next `start` replaces it; no mark of the suite exists (the `start` deleted it), so a later `check` exits 2. A fix after a pass changes the tree; item 2a then runs the full commands again, each with its own `start` and `record`.
+2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
    2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
 3. Read the result counts per command: passed, failed, skipped. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0.
 4. Only then report. A skipped test is not a pass. Results from an earlier run do not count.
@@ -142,10 +164,12 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 
 - **Loop rounds:** how many fix rounds per loop (unit, end to end, lint; 0 = passed the first time).
 - **Tests:** per command: passed, failed, skipped. Unit and end-to-end tests on separate lines.
+- **Suite marks:** the `suite mark: …` lines of Step 3, one per full command (only with `--report`).
 - **Lint:** the exit code, errors and warnings per command, or "not available yet".
 - **Tests written:** one line each, with what it proves.
 - **Fixes made:** file and what changed.
-- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, backend, outside the plan), and test data made (accounts, tenants, records). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
+- **Failures by layer:** each failure with its layer (test, test data, frontend, backend, environment) and the action taken, or "None".
+- **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, other repo, outside the plan), and test data made (accounts, tenants, records). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
 - **AI output:** the table of Step 2b.1 (field, old value, limit, run 1, run 2, run 3), or "None" when the plan has no AI output lines.
 - **Open questions:** "none", or each one in ASD-STE100 (the facts, one example step by step, Option A (recommended) and Option B, why A).
 

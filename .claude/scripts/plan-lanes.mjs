@@ -14,7 +14,7 @@
 //                  but does not force serialization: fix the merge conflict by hand.
 // Soft conflict  = shared append-only files (registrations, translations,
 //                  generated types, the version bump). Reported only.
-// Waiting       = the plan header has a "- **Waits for**:" line that the plans dashboard's watcher has not seen met. A waiting plan stays in its lane but is never in the batch: the watcher can start it by itself when it is met.
+// Waiting       = the plan header has a "- **Waits for**:" line that the plans dashboard's watcher has not seen met, or the lines changed after its last check. A waiting plan stays in its lane but is never in the batch: the watcher can start it by itself when it is met.
 //
 // Repo-specific settings are in the CONFIG block; the rest is the same in every
 // repo that has this script (template: claude-config skills/bootstrap-project).
@@ -24,6 +24,9 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
+import console from 'node:console';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -36,7 +39,7 @@ const BASE = process.env.PLAN_LANES_BASE || 'main';
 
 // A full path under one of these roots is a repo file even when it does not exist
 // yet (the plan creates it). Anything else must resolve to a tracked file.
-const FOOTPRINT_ROOTS = ['apps/dashboard/', 'apps/dashboard/page/', 'apps/scout/', 'test/', 'scripts/', 'skills/', 'docs/', '.github/'];
+const FOOTPRINT_ROOTS = ['apps/dashboard/', 'apps/dashboard/page/', 'apps/scout/', 'apps/plans-mac/', 'test/', 'scripts/', 'skills/', 'docs/', '.github/'];
 const ROOT_FILES = new Set(['package.json', 'CLAUDE.md', 'README.md', 'AGENTS.md', '.gitignore']);
 // Docs that plans rewrite like code (the parent plan). Two plans that both edit one
 // are a minor overlap (one shared file), not a lane.
@@ -49,11 +52,12 @@ const SOFT_FILES = new Set(['README.md', 'docs/plans-dashboard.md', '.gitignore'
 const SOFT_PATTERNS = [
   /^changelog\.d\//,          // one new entry per plan
 ];
-// Never repo footprint (build output, run state).
+// Never repo footprint (build output, run state). layout.lanes.ignorePatterns in bootstrap.json.
 const IGNORE_PATTERNS = [/(^|\/)(dist|build|coverage|node_modules|\.build)\//];
 
 // Without a `## Affected files` section, read the files from these sections
 // (heading starts with the text). Without those either, the whole plan minus SKIP.
+// layout.lanes.scopeSections and layout.lanes.skipSections in bootstrap.json.
 const SCOPE_SECTIONS = ['implementation steps', 'steps'];
 // 'reference implementation': files a plan only reads, never changes
 const SKIP_SECTIONS = ['context', 'reference implementation', 'out of scope', 'follow-ups', 'how to verify', 'open questions'];
@@ -62,12 +66,16 @@ const SKIP_SECTIONS = ['context', 'reference implementation', 'out of scope', 'f
 // in the plan text mark it as a plan that adds a migration too.
 const MIGRATION_HINTS = ['migration:generate'];
 
-// readable lane label for one file: <container>/<name> for app and package folders,
-// else the top folder. EDIT 2: add a deeper rule for big source folders.
+// readable lane label for one file: the first capture group of the first pattern that
+// matches (layout.lanes.labelPatterns in bootstrap.json). The default: <container>/<name>
+// for app and package folders, else the top folder. EDIT 2: add a deeper rule for big source folders.
+const LABEL_PATTERNS = [/^((?:apps|packages|services|libs|native|src\/domains|src\/modules)\/[^/]+)/, /^([^/]+)\//];
 const areaOf = (f) => {
-  const m = f.match(/^((?:apps|packages|services|libs|native|src\/domains|src\/modules)\/[^/]+)/)
-    || f.match(/^([^/]+)\//);
-  return m ? m[1] : f;
+  for (const re of LABEL_PATTERNS) {
+    const m = f.match(re);
+    if (m) return m[1] ?? m[0];
+  }
+  return f;
 };
 // ============================================================================
 
@@ -109,7 +117,7 @@ const pick = (...files) => files.find((f) => existsSync(f)) ?? files[0];
 const META_FILE = path.join(CENTRAL_STATE, 'plan-meta.json');
 const SUMMARY_CACHE = pick(path.join(RUNS_DIR, 'plan-summaries.json'), path.join(CENTRAL_STATE, 'plan-summaries.json'));
 const GENERIC_RUNS = path.join(CENTRAL_STATE, 'runs.json');
-// the dashboard watcher's result: met[slug] and checkedAt (server.mjs saveWatch)
+// the dashboard watcher's result: met[slug], waits[slug] ([{ text, met, error }] of its last check) and checkedAt (server.mjs saveWatch)
 const WATCH_FILE = path.join(CENTRAL_STATE, 'watch.json');
 
 const MINOR_MAX_SHARED = 2;
@@ -161,7 +169,9 @@ function waitsForLines(text) {
 }
 
 // --- file classification ----------------------------------------------------------
-const isSoft = (f) => SOFT_FILES.has(f) || SOFT_PATTERNS.some((r) => r.test(f));
+// A SOFT_FILES entry that ends in / is a folder: every file under it is soft.
+const SOFT_DIRS = [...SOFT_FILES].filter((s) => s.endsWith('/'));
+const isSoft = (f) => SOFT_FILES.has(f) || SOFT_DIRS.some((d) => f.startsWith(d)) || SOFT_PATTERNS.some((r) => r.test(f));
 const isDoc = (f) => f.endsWith('.md') && !HARD_DOCS.has(f);
 const isIgnored = (f) => IGNORE_PATTERNS.some((r) => r.test(f));
 const isFootprint = (f) => !isIgnored(f)
@@ -250,11 +260,18 @@ const watch = readJson(WATCH_FILE);
 /**
  * The one place that decides if a plan's conditions are met. It reads the dashboard watcher's result and never checks a condition itself.
  * A stored met[slug] === true counts at any age: the conditions do not go back. Without it the plan waits (the safe side).
- * Returns null when the plan has no condition, else { conditions, met, checkedAt, stale, note }.
+ * When the watcher saved other condition texts (waits[slug]) than the plan has now, the owner changed the lines: the plan is not met.
+ * Returns null when the plan has no condition, else { conditions, met, checkedAt, stale, note, results }.
+ * `results` is the watcher's [{ text, met, error }] when its texts are the same as the plan's, else null.
  */
 function waitStateOf(slug, conditions) {
   if (!conditions.length) return null;
-  const met = watch.met?.[slug] === true;
+  const saved = Array.isArray(watch.waits?.[slug]) ? watch.waits[slug] : null;
+  const same = !!saved && saved.length === conditions.length && saved.every((w, i) => w && w.text === conditions[i]);
+  const changed = !!saved && !same;
+  const met = watch.met?.[slug] === true && !changed;
+  const results = same ? saved.map(({ text, met: ok, error }) => ({ text, met: ok === true, error: error ?? null })) : null;
+  const errors = (results || []).filter((r) => r.error);
   const checkedAt = typeof watch.checkedAt === 'string' ? watch.checkedAt : null;
   const age = checkedAt ? Date.now() - Date.parse(checkedAt) : NaN;
   const stale = !(age >= 0 && age < WAIT_STALE_MS);   // no time, a bad time and a future time are stale
@@ -265,10 +282,14 @@ function waitStateOf(slug, conditions) {
     // the watcher skips a plan with a run report (server.mjs watchProject: `p.run`), so it never checks or starts it
     : slug in runStatus ? `run report .plans/auto-runs/${slug}.md exists: the watcher does not check or start it; launch it by hand when the condition is met`
     : !Object.keys(watch).length ? 'no watcher state: start the plans dashboard to check the conditions'
+    // the watcher skips a plan it started before (server.mjs watchProject: `next.launched`), also after a failed start
+    : changed && watch.launched?.[slug] ? 'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met'
+    : changed ? "the Waits for lines changed after the watcher's last check: it checks them again on its next tick"
     // checkedAt moves only when the watcher's PR read works (server.mjs watchProject step 1)
     : stale ? `watcher last checked ${checkedAt ? when : 'never'}: start the plans dashboard, or check that its gh can read the PRs`
+    : errors.length ? errors.map((r) => `cannot check: ${r.text} (${r.error})`).join('; ')
     : null;
-  return { conditions, met, checkedAt, stale, note };
+  return { conditions, met, checkedAt, stale, note, results };
 }
 
 // --- collect plans -----------------------------------------------------------------
@@ -298,11 +319,13 @@ const autoSlug = (b) => (b.match(/^auto\/(.+)$/) || [])[1];
 const branchSlug = (b) => slugOfBranch.get(b) ?? autoSlug(b);
 
 // --- auto-pipeline reports -----------------------------------------------------------
-const RUN_SIDE_REPORTS = ['-pr-body.md', '-codex.md', '-decision-sheet.md', '-test-review.md'];
+const RUN_SIDE_REPORTS = ['-pr-body.md', '-pr-body-live.md', '-codex.md', '-decision-sheet.md', '-test-review.md', '-handoff.md'];
+// the ticket bodies of skill-auto-pipeline item 7.5: <slug>-ticket-D<n>.md
+const TICKET_BODY_RE = /-ticket-D\d+\.md$/;
 const runStatus = Object.create(null);   // no prototype: a plan named `constructor` has no report
 if (existsSync(RUNS_DIR)) {
   for (const f of readdirSync(RUNS_DIR)) {
-    if (!f.endsWith('.md') || RUN_SIDE_REPORTS.some((x) => f.endsWith(x))) continue;
+    if (!f.endsWith('.md') || RUN_SIDE_REPORTS.some((x) => f.endsWith(x)) || TICKET_BODY_RE.test(f)) continue;
     const m = readFileSync(path.join(RUNS_DIR, f), 'utf8').match(/^## Status:\s*(.*)$/m);
     runStatus[f.slice(0, -3)] = m ? m[1].trim() : 'unknown';
   }
@@ -383,7 +406,7 @@ for (const line of gitLines(['status', '--porcelain', '--', '.plans'])) {
 }
 
 // --- validation evidence ---------------------------------------------------------------
-// Report forms: new `validation-claude`, `validation-codex`; old `validation`, `codex-raw`.
+// Report forms: new `validation-claude`, `validation-codex`; old `validation`, `codex-raw`, `codex`.
 // A name belongs to one plan only, so no list of plans is needed. Counts are distinct rounds.
 // Objects with no prototype: a file name such as `constructor-validation-1.md` must not hit Object.prototype.
 // An empty report (only blank lines, for example a Codex run that stopped early) does not count.
@@ -392,7 +415,7 @@ if (existsSync(VALID_DIR)) {
   const seen = Object.create(null);
   const hasText = (file) => { try { return readFileSync(file, 'utf8').trim() !== ''; } catch { return false; } };
   for (const f of readdirSync(VALID_DIR)) {
-    const m = f.match(/^(.*?)-(validation-claude|validation-codex|validation|codex-raw)-(\d+)\.md$/);
+    const m = f.match(/^(.*?)-(validation-claude|validation-codex|validation|codex-raw|codex)-(\d+)\.md$/);
     if (!m || !hasText(path.join(VALID_DIR, f))) continue;
     const who = m[2] === 'validation-claude' || m[2] === 'validation' ? 'claude' : 'codex';
     seen[m[1]] ??= { claude: new Set(), codex: new Set(), rounds: new Set() };
@@ -598,7 +621,7 @@ const result = {
   laneCount: lanes.length,
   inFlight,
   waitingCount: waitingPlans.length,
-  waiting: waitingPlans.map((p) => ({ slug: p.slug, file: p.file, conditions: p.waits.conditions, checkedAt: p.waits.checkedAt, stale: p.waits.stale, note: p.waits.note })),
+  waiting: waitingPlans.map((p) => ({ slug: p.slug, file: p.file, conditions: p.waits.conditions, checkedAt: p.waits.checkedAt, stale: p.waits.stale, note: p.waits.note, results: p.waits.results })),
   awaitingReview,
   needsCleanup,
   staleReports,

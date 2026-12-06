@@ -1,23 +1,26 @@
 ---
 name: skill-auto-pipeline
-description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
+description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR and /skill-6-finish, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--resume]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--pilot-stop=before-verify|before-ship|ship-checked] [--start-at=verify|document --handoff=<abs-path>]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
 
 ## Operating context — read first
 
-You run **unattended** (headless `claude -p`, nobody watching) inside a dedicated **git worktree** on a branch `auto/<slug>`, created from `origin/<base>` by `.claude/scripts/auto-pipeline.sh`. `<base>` is `--base` (default `main`). Other runs may work in sibling worktrees. Never touch anything outside this worktree, except the report files in the main repo's `.plans/auto-runs/`.
+You run **unattended** (headless `claude -p`, nobody watching) inside a dedicated **git worktree** on a branch `auto/<slug>`, created from `origin/<base>` by `.claude/scripts/auto-pipeline.sh`. `<base>` is `--base` (default `main`). Other runs may work in sibling worktrees. Never touch anything outside this worktree, except the report files in the main repo's `.plans/auto-runs/` and the GitHub issues of item 7.5.
 
 **Authorization (owner-granted, this skill only):** you may `git add` and `git commit` on the current `auto/*` branch, in the **Commit** phase only. This is an exception to the global "never commit" rule.
+In `--stop-after=pr` mode you may also `git add` and `git commit` in item 7.6 (the fix commit, the merge commit and the checks commit of `/skill-6-finish`).
 
 **One commit per plan.** Phases 1–3 commit nothing: their work stays uncommitted in the worktree, and a resumed run finds it there. The Commit phase makes the one commit for the whole plan. `/skill-5-ship` adds no commit of its own, except the merge commit when `<base>` moved.
+After the PR opened, item 7.6 can add one fix commit, one merge commit and one checks commit; the squash merge keeps one commit on the base.
 
 **Hard rules:**
 
-- **Never** `git push`, `gh pr create` or another network write — except in `--stop-after=pr`, where `/skill-5-ship` pushes the current `auto/*` branch (never `--force`) and opens a **draft** PR. The owner granted this by choosing the "to PR" mode.
+- **Never** `git push`, `gh pr create` or another network write — except in `--stop-after=pr`, where `/skill-5-ship` pushes the current `auto/*` branch (never `--force`) and opens a **draft** PR, and, after the PR exists, the writes of item 7.5 (`gh label create`, `gh issue create`, and `gh pr edit` of the defects section), to `self` and the `--related` repos only. The owner granted this by choosing the "to PR" mode.
+  In `--stop-after=pr` mode, item 7.5 and item 7.6 may also run `gh issue comment`, `gh issue edit --add-assignee`, `gh project item-add`, `gh project item-edit`, `gh pr edit` and `git push origin auto/<slug>`.
 - **Never** switch branches, touch `<base>` or `main`, or change other worktrees.
 - **Never** use AskUserQuestion. Nobody can answer it.
 - **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue".
@@ -34,20 +37,34 @@ You run **unattended** (headless `claude -p`, nobody watching) inside a dedicate
 
 **Owner decisions.** (1) Do what the plan says. (2) If the plan is silent and the choice is minor and conventional, follow the codebase and record the choice in the Timeline. (3) If the choice is significant (behavior, schema, an open decision in `docs/roadmap.md`, anything an external spec should define), do not guess: `/skill-2-implement` writes the question down and skips the dependent steps. See "Needs decision" below.
 
+**Decision policy.** `.claude/decision-policy.md` holds the owner's standing answers per kind of decision. A question of a "Decided by policy" kind does not stop the run: "Needs decision" below applies the policy first. Only a question of a "Needs you" kind stops it (in `--stop-after=pr` mode, only one from the Implement phase: see "Needs decision", item 1). Rule (3) above still holds through the policy: a behavior or product question is decided only by a policy row; an open decision of `docs/roadmap.md` or a value that an external spec must define, when the plan does not answer it, is the Needs you kind `open decision`.
+
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>` and the optional `--resume`.
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional handoff-pilot options `--pilot-stop=before-verify|before-ship|ship-checked`, `--start-at=verify|document` and `--handoff=<path>` (see **Handoff pilot** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
 - `git branch --show-current` starts with `auto/`.
-- `git status --porcelain` is empty — fresh runs only, skipped with `--resume`.
+- `git status --porcelain` is empty — fresh runs only, skipped with `--resume` and with `--start-at` (the tree holds the run's uncommitted work).
 - The plan file exists in `.plans/`, and the report file exists.
 - **Submodules.** A new worktree does not initialize its submodules, and a command that writes into an empty submodule folder leaves stray files. When the worktree has a `.gitmodules` file, read the `path = …` lines and run `ls <path>` for each one (headless runs deny `git submodule status`). A folder that is empty or missing → run `git submodule update --init`, then check it again. When stray files block the update, list them under `## Diagnosis` and set status `BLOCKED: submodule <path> is not initialized`. Never delete the stray files yourself.
 - Set the report status to `RUNNING` and add a Timeline entry.
 
 **Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped.
-In "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
+Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
+A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
+
+## Handoff pilot
+
+The handoff pilot measures verify and ship from a compacted session and from a fresh session, against one long session (claude-config `scripts/handoff-pilot.mjs`). Its options are set only by the launcher (`auto-pipeline.sh --to-pr --pilot`) and by the pilot driver. They are used only with `--stop-after=pr`, and the `pr` rules of this skill stay: under `--pilot-stop`, an owner question of the Test or Verify phase is recorded and the run goes on, as in `pr` mode.
+
+- `--pilot-stop=<point>` is a stop point next to `--stop-after`:
+  - `before-verify`: after the Test phase (status `TESTED`), write the handoff file (below), then set status `BLOCKED: pilot pause before verify — do not resume` and end the session.
+  - `before-ship`: after the Verify phase (status `VERIFIED`), update the handoff file, then set status `BLOCKED: pilot cut before ship` and end the session.
+  - `ship-checked`: in the Ship item, `skill-5-ship` stops at its pilot checkpoint with `BLOCKED: pilot ship checked`. Items 7.5 and 7.6 do not run.
+- `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify. Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report.
+- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; the `before-ship` update rewrites the whole file.
 
 ## Report protocol
 
@@ -55,6 +72,7 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 
 - After each phase: update the `## Status:` line and add one Timeline entry (`- HH:MM:SS — <one line>`).
 - Statuses: `RUNNING` → `IMPLEMENTED` → `TESTED` → `VERIFIED` (→ `VERIFIED — AWAITING REVIEW` in verify mode) → `DOCUMENTED` → `COMMITTED — READY TO PUSH` (commit mode) or `PR OPEN — <url>` (pr mode). Stop states: `FAILED: <phase>`, `BLOCKED: <reason>`, `NEEDS DECISION — <n> questions`.
+- In pr mode the status goes `PR OPEN` → `RUNNING` (items 7.5 and 7.6) → `PR OPEN` again.
 - Use no other status words. The dashboard reads `REVIEWED`, `VERIFIED`, `COMMITTED` and `PR OPEN` as "needs you". A status such as "TESTS REVIEWED" shows a running run as finished.
 - Never edit the `- **Mode**:`, `- **Outcome**:` or `- **Link**:` lines. The launcher owns them.
 - On `FAILED` or `BLOCKED`: add `## Diagnosis` — what failed, evidence (output excerpt, file:line), what you tried, a suggested next step.
@@ -62,26 +80,53 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 ## Phases
 
 1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
-   - If it reports open questions, go to **Needs decision**.
-2. **Test** — invoke `/skill-3-test <plan-file> --unattended`. It writes the missing tests, runs the scoped fix loop and one full run as evidence. Copy its summary under `## Tests`. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision**.
-   - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR as open points.
+   - If it reports open questions, apply the policy now (**Needs decision**, item 1), before the Test phase, so test and verify check the steps of option A. Go to **Needs decision** only for the questions that are left.
+2. **Test** — invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`. It writes the missing tests, runs the scoped fix loop and one full run as evidence, and records each green full run (`suite-mark.mjs`). Copy its summary under `## Tests`, and its `suite mark` lines into the Timeline. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (it applies the policy first, item 1).
+   - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR body's `## Findings` as `open` lines.
    - When the plan has a **Browser test** section that is not `None — <reason>`, "skipped" is not a valid result. The browser test did not run, or has no report page link → status `BLOCKED — browser test (<reason>)`, the reason under `## Diagnosis`, and end the session. Do not commit or ship without it.
 3. **Verify** — invoke `/skill-4-verify <plan-file> --unattended`. It runs the `/code-review` loop (max 2 rounds) and the rule audit (hard rules, contracts, doc comments, tests, secrets, security, plan scope).
    - Each round of the loop is one Claude review, then one Codex review of the code that Claude's fixes left (max 2 rounds: Claude, Codex, Claude, Codex). It fixes the valid findings of both. Codex OFF (missing, not logged in, quota) never fails the phase: write one Timeline line with the reason.
    - It also runs `/test-review --fix`. Copy its `## Summary for the PR` under `## Test review`.
    - A `POSSIBLE PRODUCTION BUG` from the test review does not stop the run. A revert check that did not put a file back byte for byte (its `git hash-object` before and after differ) does: set `FAILED: test-review`, name the file under `## Diagnosis`, and end the session.
-   - If its review loop (with the lint run after it) or its test review changed a file, run the full test command once (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") as a regression gate. Start it in the background with a 2-hour limit, as `/skill-3-test` Step 3 says. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "How to verify" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: run it again after that round.
-   - Run every command in the plan's "How to verify" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree).
+   - If its review loop (with the lint run after it) or its test review changed a file, the full test command (AGENTS.md, **Commands**, "Test (full)"; skip it when that row is "not available yet") is the regression gate. First run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → do not run it; Timeline `regression gate: skipped — <its output>`. Exit 1 or 2 → run it once: start it in the background with a 2-hour limit, as `/skill-3-test` Step 3 says. The skill runs only the scoped tests. A failure counts toward the failure budget. When the plan's "How to verify" also lists the "Test (full)" command, this run counts for it: do not run it twice on the same tree. A fix round of this phase changes the tree: check and run it again after that round. Each full run here is wrapped in suite marks:
+     - Right before the full command, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base>`. Do not edit a file while it runs.
+     - Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record full --report <report>`. Timeline `suite mark: full recorded (<n> files)` or `suite mark: full not recorded (<reason>)`. A failed run records nothing.
+   - Run every command in the plan's "How to verify" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree). A "Test (full)" or "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check full --report <report>` (for "Test (full)") or `node .claude/scripts/suite-mark.mjs check e2e --report <report>` (for "Test (end to end)") does not exit 0; exit 0 → Timeline `<row>: skipped — <its output>`. When it runs, it is wrapped in `start` and `record` as in the regression gate (suite `full` or `e2e`).
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
-   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision**. Otherwise status `VERIFIED`.
+   - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see that section). It is not an open item and not a "deferred" item.
+   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (it applies the policy first, item 1). Otherwise status `VERIFIED`.
 
 **Failure budget:** each phase gets at most 2 fix-and-retry rounds beyond the skills' own loops. Then set `FAILED: <phase>` with a diagnosis and end the session.
 
 ## Needs decision
 
+1. **Apply the policy first.** Read `.claude/decision-policy.md`. When it is missing, write the Timeline line `policy: file missing (.claude/decision-policy.md)` and keep every question for item 2. For each open question, find its kind: the first row of its table that matches. The Owner decisions rule (3) stays: an open decision of `docs/roadmap.md`, or a value that an external spec must define, when the plan does not answer it, is the Needs you kind `open decision`.
+   - `decided in the plan` from the Implement phase: do what the plan says (also when that is not option A), and do the steps that `/skill-2-implement` skipped for it, with its rules (a scoped test after each step). Write the Timeline line `policy: decided in the plan: <question title>`.
+   - Another "Decided by policy" kind from the Implement phase: take option A (recommended) of the question, and do the skipped steps in the same way. Add one line under `## Decisions taken for the owner` in the plan (make the section after the `## Context` section when it is missing; add the line only when it is not there yet, so a resume does not add it twice): `- <question title>: option A (<choice in plain words>). Decided by policy: <kind>.`. Write the Timeline line `policy: <kind>: A (<question title>)`.
+   - A "Decided by policy" kind from the Test or Verify phase: change no code. Write the Timeline line `policy: <kind>: <question title>`. The decision sheet lists it.
+   - A "Needs you" kind from the Test or Verify phase in `--stop-after=pr` mode: do not stop for it. Write the Timeline line `needs you: <kind>: <question title>`, keep the question text under `## Questions` in the report, and continue: the decision sheet shows it unticked and the status 🔴.
+   - Any other "Needs you" kind (from the Implement phase, or in another mode): keep the question for item 2.
+   When no question is left for item 2, continue with the next phase in the same turn.
+2. **The questions that are left:**
+
 When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`. Add a `## Questions` section with each question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
 
+A defect of another repo (next section) is never a question of this section.
+
+## Defects in other repos
+
+A finding of any phase (verify, the browser test, the decision sheet's Codex review) whose cause is in another repo is not fixed or worked around here. "Another repo" means: the wrong behavior comes from code, data or an API answer that this repo does not own, and a change here would only hide it. Write it as one line under `## Defects in other repos` in the report, and continue the run:
+
+    - D<n>. <owner/repo | unclear (<owner/repo>, <owner/repo>) | no list> — <one line> — source: <verify F<n> | browser test | decision sheet (Codex)> — evidence: <file:line, request and answer> — ticket: open
+
+- **The target.** The one `related[].repo` of the `--related` file that owns the cause (by its project name, its short name or its repo name, and the evidence). Two or more candidates, or none of the list → `unclear (<candidates>)`. No `--related` file → `no list`.
+- Such a defect is never a `NEEDS DECISION` question and never a verify "deferred" item. The owner decided already: it becomes a ticket.
+- **Redaction.** A `D<n>` line, a ticket title, a ticket body and a `failed (<reason>)` text hold no header value except `Content-Type`, no cookie, token, key or password value, no URL query string, and no real person's name or address. Write such a value as `<redacted>`. Cut an error text to 160 characters.
+- Only "to PR" mode opens tickets (item 7.5). The other modes write what they would open (below).
+
 ## If `--stop-after=verify`
+
+Before the "Take over" text: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target.
 
 Set status `VERIFIED — AWAITING REVIEW`, then append and end the session:
 
@@ -101,9 +146,10 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 
 4. **Document** — run `bash .claude/scripts/workflow-complete-step.sh <slug> document`. After the fourth step mark, the script moves the plan to `.plans/done/` itself. Do not run `git mv`, and do not commit yet. If the plan is still in `.plans/`, a step mark is missing: run the missing marks (`implement`, `test`, `verify`) only when that phase passed, else `FAILED: document`. Status `DOCUMENTED`.
    - Record the new conventions now: read `.claude/skills/skill-5-ship/SKILL.md` and do its **Docs** step (Step 1.5) without its commit item, so the doc edits are part of the one commit. Write the files you changed, or "nothing to record", in the Timeline.
-   - When the work adds no file under `changelog.d/`, read `.claude/skills/changelog-entry/SKILL.md` and follow it now, so the entry is part of the one commit. If it decides that no entry is necessary, write that in the Timeline.
+   - When the work adds no file under `changelog.d/`, read `.claude/skills/changelog-entry/SKILL.md` and follow it now, so the entry is part of the one commit. If it decides that no entry is necessary, write that and its reason in the Timeline.
 5. **Decision sheet** — `--stop-after=pr` only.
    The sub-items are 5.1 to 5.7; "item 6" and "item 7" alone are the Commit and Ship items.
+   The **sheet check**: the `--out` file exists and holds both markers and the `## Needs you` and `## Decided by policy` headings. So that an old file cannot pass it, write the `--out` file empty with the Write tool each time before you follow the sheet (items 5.3 and 5.6); the sheet reads the owner's old ticks from the PR body, and before a PR exists, the file has no tick of the owner. On every path that can write `decision sheet: done`, run the sheet check first. A failed check writes `decision sheet: failed (<reason>; tree: <mark>)`, sets status `BLOCKED: decision sheet (<reason>)`, puts the reason under `## Diagnosis`, and ends the session: the sheet carries the Needs you items to the PR. A resume finds no `decision sheet: done` entry and builds the sheet again.
    1. **Tree mark.** The tree mark follows the contents of every changed file. Run `git status --porcelain --untracked-files=all` (without it, a new folder shows as one `?? <folder>/` line, and `git hash-object` cannot hash a folder), then `git hash-object -- <path> <path> …` for each listed path that exists (a deleted path has no hash; for a rename line `R  <old> -> <new>`, use `<new>`). Write the status lines and the hashes with the Write tool to `<report dir>/<slug>-tree.txt`, then run `git hash-object <report dir>/<slug>-tree.txt`: its output is the mark. An edit inside a tracked or an untracked file changes the mark. Each `decision sheet: done` entry ends with `tree: <mark>`, the mark of the tree when you write the entry.
    2. **Which case.** Decide from facts that survive a resume (the preflight sets the Status to `RUNNING`, so a Status such as `DOCUMENTED`, `COMMITTED — READY TO PUSH` or `FAILED: decision sheet` does not tell). In this order:
       - `git log --format=%s <base>..HEAD` lists the plan's commit, and a Timeline entry, after its `- HH:MM:SS — ` prefix, starts with `decision sheet: done` → done; go to the Ship item (the sheet ran before the commit, or after it in an earlier resume).
@@ -115,9 +161,13 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
       Add `--fix`, so its fixes are part of the one commit.
       When the Verify phase ran Codex (row 1 says `Codex ON`), add `--codex-report <path>` with the Codex report that row 1 names (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`, which holds the last round), so Codex does not review the same code twice.
       Then take the tree mark again.
-   4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → write `decision sheet: done (<status>, <n> questions, <path>; tree: <mark>)`, or `decision sheet: done (failed: <reason>; tree: <mark>)`. A sheet failure without a changed file never blocks the run. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
-   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it) and write `decision sheet: done (<status>, <n> questions, <n> fixed, <path>; tree: <mark>)`.
-   6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), and write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
+   4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → run the sheet check (above), then write `decision sheet: done (<status>, <n> questions (the Needs you items), <path>; tree: <mark>)`. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
+   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the "Test (full)" command once (a row that is "not available yet" is skipped with that reason). Before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`: exit 0 → do not run it, Timeline `test gate: Test (full) skipped — <its output>`. Exit 1 or 2 → run it, wrapped in suite marks:
+      - Right before it, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base>`. Do not edit a file while it runs.
+      - Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record full --report <report>`. Timeline `suite mark: full recorded (<n> files)` or `suite mark: full not recorded (<reason>)`. A failed run records nothing.
+
+      A failure → fix it, at most the failure budget. Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it), run the sheet check, then write `decision sheet: done (<status>, <n> questions (the Needs you items), <n> fixed, <path>; tree: <mark>)`.
+   6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), run the sheet check, then write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
    7. **After a failed gate.** Do not run the sheet again (its sheet file and its fixes are there). Run item 5.5 (Test gate) again on the files that `decision sheet: gate failed` names.
 6. **Commit** — one commit for the whole plan:
    In `--stop-after=pr` mode, before the commit, do item 5.2 (Which case); it goes on to the commit only when a `decision sheet: done` entry has the tree mark of now.
@@ -127,8 +177,14 @@ To ship: resume this run in "to PR" mode. It makes the one commit, then opens th
 
 **commit mode:**
 
-1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool: a summary of the change, the plan file, the verification table and the test results. No AI attribution.
-2. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
+1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool, in the order of `skill-5-ship` Step 5. No AI attribution.
+   - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `No changelog entry: <the reason the Document phase wrote in the Timeline>`, then at most 2 sentences in plain words.
+   - The links line (the last line of `## Summary`, no heading): the report page link from `## Browser test` of this report, or `Report page: none (<the reason of the plan>)`.
+   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), merge, and the `## After merge` steps in short, or `Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
+   - `## Findings`, `## Architecture` and `## After merge`, as Step 5 says.
+   - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
+2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5).
+3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
 
 ```markdown
 ## Hand-off
@@ -146,14 +202,33 @@ After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/
 
 7. **Ship** — `/skill-5-ship` cannot be invoked as a skill from here (`disable-model-invocation`). Read `.claude/skills/skill-5-ship/SKILL.md` and follow it end to end with `--unattended --report <report> --base <base>`. It sets the final status: `PR OPEN — <url>` (with a `PR: <url>` line) or `BLOCKED: …`.
    - Its browser-test gate can stop the ship with `BLOCKED — browser test (<reason>)` and no PR. Copy the reason under `## Diagnosis`: the test did not run, it has no report page, or the PR body does not link it.
-8. On `PR OPEN`, append and end the session:
+7.5. **Tickets** — after item 7 reached `PR OPEN`, before item 8, when the report has `D<n>` lines. This is the one path for every issue a run opens. When `/skill-5-ship` stopped with `BLOCKED` and no PR, skip this item: the `D<n>` lines keep their state for a later resume, and no PR body block is written.
+   Set the status `RUNNING` and write the Timeline line `finish: started` (the ship set the `PR OPEN` status line, which is final in pr mode; item 7.6 sets it again at its end). Do this for every run that reached the PR (fresh and resumed), also when the report has no `D<n>` line yet: then go on to item 7.6.
+   A `D<n>` line can have a kind after its number: `D<n> [backend|follow-up] <repo> ...` (written by `/skill-6-finish` Part 2 from the decision policy). A line without a kind is a defect of another repo, as below.
+   1. **Recovery first.** For each `D<n>` with a Timeline line `ticket creating: D<n> <recorded repo>` and no `ticket opened: D<n>` after it, before any list check, run `gh api repos/<recorded repo>/issues -X GET -f labels=from-pipeline -f state=all -f sort=created -f direction=desc -f per_page=100 --jq '.[] | {url: .html_url, body}'`. An issue whose body has the exact line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->` → take its URL and go to item 7.5.5 for that line (it exists, so it is linked also when the recorded repo left the group or the list is gone). No hit and fewer than 100 rows → the issue was not created: set the line to `ticket: open` (also a line that an earlier resume left at `failed (recovery: …)`) and handle it in item 7.5.2. 100 rows without a hit, or the call fails → `ticket: failed (recovery: <reason>)`, and create nothing for that line.
+   2. **Which lines.** Each `D<n>` whose ticket is `open`, `would open in <repo>` or `failed (…)` (a resume tries again; not a `failed (recovery: …)` line), and that has no Timeline line `ticket opened: D<n>`. Check the target against the `--related` file of now, only for a new create: no file → `ticket: none (no list)`; a repo that is not `self` and not in `related[]` → `unclear (<that repo>)`. The repo of the ticket is the target, or `self` for `unclear`.
+      A line of kind `backend` takes its target from the `Backend issues:` line of `.claude/decision-policy.md` (`policy.backend.repo`: `self` = this repo; `owner/repo` = that repo). A line of kind `follow-up` targets `self`. For these two kinds the `--related` check (and its `none (no list)`) does not apply.
+   3. **Labels.** `gh label create from-pipeline --repo <repo> --color 5319E7 --description "Opened by a pipeline run"`, and for `unclear` also `gh label create needs-triage --repo <repo> --color D93F0B --description "A pipeline run could not tell which repo has the defect"`. Never `--force`. An "already exists" error is fine. Any other error → `ticket: failed (label: <reason>)` and no issue; go to the next line.
+      For kind `backend`: the labels of the policy (`gh label create <label> --repo <repo>`, with the same "already exists" rule) in place of `needs-triage`; `from-pipeline` stays.
+   3b. **Duplicate check** (kinds `backend` and `follow-up` only; a defect of another repo gets no check). Run `gh issue list --repo <repo> --state open --search "<endpoint or field> in:title,body" --json number,title,url --limit 100`. Write the search text without `"`, `'`, backticks, `$` or `\` (the shell reads them inside the quotes, and the text comes from a finding, a ticket or an API answer). A match on the same endpoint or field → write the comment with the Write tool to `<report dir>/<slug>-dup-D<n>.md` (the evidence, `Source PR: <PR url>` and `<!-- skill-6-finish id=<slug>-dup-D<n> -->`), apply the comment rule of `.claude/skills/skill-6-finish/SKILL.md` (Rules), run `gh issue comment <n> --repo <repo> --body-file <abs path>`, and write `ticket: <url> (existing)` on the `D<n>` line; no new issue, go to the next line. 100 rows with no match → search once more with a more exact text (the full endpoint path, or the field with its model name). A failed list, or 100 rows (the list can be cut) again with no match → no new issue: `ticket: failed (duplicate check: <reason>)`, and a resume tries again.
+   4. **Create.** Write the body with the Write tool to `<report dir>/<slug>-ticket-D<n>.md`, after the redaction rule: what is wrong, the evidence, how the run found it, for `unclear` the candidate repos, then `Source PR: <PR url>` and the line `<!-- from-pipeline source-pr=<PR url> defect=D<n> -->`. Add the Timeline line `ticket creating: D<n> <repo>`. Run `gh issue create --repo <repo> --title '<one line>' --label from-pipeline [--label needs-triage] --body-file <abs path>`; its output is the issue URL. Put the title in single quotes, and write it without `'`, backticks or `$` (the shell reads them in a title, and a headless run refuses the command). A failure → `ticket: failed (<redacted first line of the error>)`; the run goes on.
+      For kind `backend`: add `--assignee <login>` when the policy names a backend assignee, and one `--label <label>` for each policy label.
+   5. **Record.** Write `ticket: <url>` on the `D<n>` line and the Timeline line `ticket opened: D<n> <url>`.
+   5b. **Board** (kind `backend` only, when the policy names a board, else the project board).
+      This project has no board rules: write the Timeline line `board skipped: no board rules`.
+   6. **PR body.** `gh pr view <number> --json body --jq .body` gives the live body. Write it with the Write tool to `<report dir>/<slug>-pr-body-live.md`, with the block `<!-- defects-other-repos:start -->`, `## Defects in other repos` (one line per `D<n>`: the target, the one line, and the ticket link or the reason it has none), `<!-- defects-other-repos:end -->` in place of the old block, or added once at the end. Then `gh pr edit <number> --body-file <abs path>`. A failure of either command → the Timeline line `pr body: defects section not written (<reason>)` and an Open items line; the tickets keep their URLs, and a resume does item 7.5.6 again. Success → the Timeline line `pr body: defects section written`.
+   7. Only `self` and the repos of the `--related` file get a new ticket. A cross-repo defect is not an owner question.
+7.6. **Finish** — after item 7.5, before item 8 (`RUNNING` was set in item 7.5). Read `.claude/skills/skill-6-finish/SKILL.md` and follow it end to end with `<PR#> --unattended --report <report> --base <base> --plan .plans/done/<plan-file>`. It ends with the `PR OPEN` status line again or a stop state. A stop state ends the session (item 8 does not run).
+8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again.
 
 ```markdown
 ## Next — your part
 
-1. Open the PR and review it ("Files changed" shows the whole change, in one commit).
+1. Open the PR and review it ("Files changed" shows the whole change: the plan's commit, and the fix and merge commits of the finish step).
 2. Mark it "Ready for review" and merge it (squash: a squash merge keeps main to one commit per PR).
 3. After the merge: `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup <slug>`.
+
+Needs you: <n> items (the sheet in the PR body). 0 means: look at the screens and merge.
 
 Disagree with something? Comment on the PR, then run `/pr-feedback <PR#>`.
 ```

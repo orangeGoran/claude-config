@@ -20,6 +20,11 @@ Run shell commands bare: one command per call, no pipes, `&&`, redirection or he
 
 - Explore the real repo: files, `git log`, existing patterns, the scripts in `package.json`. Never describe the repo from memory.
 - **Scope.** One plan is one change that one PR can carry. If `$ARGUMENTS` is bigger, split it into ordered plans without asking: list them, put first the part the owner can try soonest and that the others build on, and write only that plan now. Before that plan, write the split into a new parent plan `.plans/<YYYYMMDD-HHMMSS>-<slug>-parent.md` (local time now): it starts with `> **Master plan.** This file holds no implementation steps.`, then one list item per plan, in order, with its scope, the owner's decisions for it and its open decisions. An item whose plan file does not exist yet says `not written yet` on its own list line and names no plan path (the plans dashboard counts it as an open child plan). Add one line that links it to `docs/roadmap.md`. So the later plans start from the parent plan and not from the chat. The first plan does not fill the parent plan in a later step. Ask only when the order itself is a real tradeoff.
+- **Open pipeline tickets.** `gh issue list --label from-pipeline --state open --json number,title,url,labels --limit 100`. A pipeline run of another repo opened these. Skip the ones that also have the label `needs-triage` (they wait for triage) and list them in one line. When the list has 100 items, write "100 or more open pipeline tickets: only the newest 100 were read" in the overview. For each one that this work touches or that has the same cause (the same endpoint, field or screen), read it in full (`gh issue view <n> --comments`), merge it into this plan, and name it on the plan's `Tickets:` line. Do not make a second plan for a ticket that this plan covers. A failed command (no GitHub remote, gh not logged in) → write "no pipeline tickets read: <reason>" in the overview and continue.
+  Also skip the ones that have a backend label of the `Backend issues:` line of `.claude/decision-policy.md` (`policy.backend.labels`, when the file names labels): the backend team works them.
+- **Reuse a sibling.** Find the features that do the same thing on another screen or in another module. When one already has the component, hook or service, the plan's first step makes it shared, and no step copies it.
+- **Live data.** When a screen shows data that has events (the contracts, an event source or an existing listener name them), the plan has a step for the listener, and the Browser test section checks the update in a second tab.
+- **Old data.** Plan a fix-up for old data (a backfill, a migration of old rows, a fallback for an old shape) when there is proof that production has such data: a read-only query that finds it, or a released version that wrote that shape. Proof that it cannot exist (a constraint since the table was made, a feature that was never released): plan no fix-up and say why in the plan's **Context** section. Anything else is unknown (a schema history or a commit shows only that it could exist): ask the owner in the Question queue, with option A a safe fallback that reads the old shape and rewrites no data. Never guess. A query against production data is read-only, or the owner runs it.
 - If the requirement is unclear, ask. Do not guess. Use the **Question queue** below.
 
 ## Question queue — one question at a time
@@ -119,7 +124,7 @@ Each repeated finding of a plan validation comes from a claim written from memor
 - **Never state a count or size you did not measure.** Put the command next to the number.
 - **Read the test harness rules first.** Before you write the **Tests** section, read the nested `AGENTS.md` of the end-to-end test folder, when the repo has one (see the **Layout** table of the root `AGENTS.md`). It lists what the harness can and cannot do.
 - **Owner-only files.** A headless run cannot write `.claude/` or `.vscode/` (Claude Code protects them). A step that changes them is marked "(owner, by hand)" and is not part of the run.
-- **Commands must exist.** A "How to verify" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check.
+- **Commands must exist.** A "How to verify" command must be in AGENTS.md **Commands** or the manifest when it runs, or be a plain tool (`grep`, `git`). If the plan adds the script, the step that adds it comes first. A command that is "not available yet" cannot be a check. Each such command, and each command the Browser test section starts (a dev server, a test server), needs an allow rule for a headless run: in `.claude/settings.json`, in `RUN_EXTRA_ALLOW` of `.claude/scripts/auto-pipeline.sh` or in the fixed run rules of its `write_run_settings()`, and no matching rule in `.claude/settings.json` `permissions.deny`. A repo's own Commands row gets that rule with `"run": true` in `.claude/bootstrap.json` (owner, by hand, then `/bootstrap-project --upgrade`).
 
 ## Step 4 — Write the plan
 
@@ -130,6 +135,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 - **Base**: main
 - **Parent**: <`.plans/<file>-parent.md` when the plan belongs to one; else leave this line out>
+- **Tickets**: <the from-pipeline issues this plan works on; leave this line out when there are none>
 
 ## Goal
 
@@ -250,6 +256,9 @@ Before you show the plan, check it. Fix the plan if any item fails.
 - [ ] No test would still pass with the feature not built
 - [ ] The AI output subsection is filled (real AI, 3 runs, what is measured), or says "None"
 - [ ] Every symbol, path and section was opened in this session, and every signature the plan calls was checked against the source (it would compile)
+- [ ] A sibling that already solves this is made shared, not copied
+- [ ] Data with events on a changed screen has a listener step
+- [ ] Each fix-up for old data has evidence that production has such data, and an unknown is an owner question
 - [ ] No `:line` citation is left that you did not open again after the last edit to the plan
 - [ ] Every number has the command that measured it
 - [ ] No step that edits `.claude/` or `.vscode/` lacks the "(owner, by hand)" mark

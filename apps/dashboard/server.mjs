@@ -115,6 +115,14 @@ Environment
                       the least time between two starts, in ms (default 30000)
   DASH_LOAD_FILE=<f>  test hook: a JSON file { load, cores, memFree } that the
                       launch gate reads instead of the real CPU load and memory
+  DASH_TEST_TICK=1    test hook: the watcher tick and the queue check run no timer
+                      (▶ Launch, a check during a check and the gap retry still check
+                      the line); POST /api/test/tick runs one watcher tick and one
+                      queue check
+  DASH_TEST_QUEUE_DELAY_MS=<n>
+                      test hook (only with DASH_TEST_TICK=1): each queue check, after
+                      it started the plans of the line, logs launch queue: test delay
+                      and waits n ms (only when n > 0)
   DASH_CHAT_CHECK_MS=<n>
                       how often an open chat checks its transcript for changes made
                       outside this dashboard, in ms (default 2000; 0 turns it off)
@@ -3394,6 +3402,8 @@ const runPrAction = async (proj, b) => {
 // on GitHub, and sends a macOS notification when something needs the owner. One server per
 // HOME runs it (watcher.lock). Guide: docs/plans-dashboard.md, "Waits for and the event watcher".
 const WATCH_MS = process.env.DASH_WATCH_MS == null ? 60000 : +process.env.DASH_WATCH_MS;   // 0: off
+// test hook: no watcher or queue timer; POST /api/test/tick runs one tick
+const TEST_TICK = process.env.DASH_TEST_TICK === '1';
 // how long all clients share one /api/state build, from its start (0: no sharing); empty or not a number: 1000
 const STATE_CACHE_MS = (() => {
   const raw = String(process.env.DASH_STATE_CACHE_MS ?? '').trim();
@@ -4581,15 +4591,19 @@ const watchTick = async () => {
     console.log(e === LOST_LOCK ? 'watcher: lost the lock, tick stopped' : `watcher: ${redact(e.message || e)}`);
   } finally { watching = false; }
 };
-/** Starts the watcher: a first tick after 2 s, then one every WATCH_MS. DASH_WATCH_MS=0 turns it off. */
+/**
+ * Starts the watcher: a first tick after 2 s, then one every WATCH_MS. DASH_WATCH_MS=0 turns it off.
+ * DASH_TEST_TICK=1 keeps it on with no timer: POST /api/test/tick runs each tick.
+ */
 const startWatcher = () => {
   for (const p of allProjects()) {
     const w = loadJson(watchFile(p), null);
     for (const [slug, rec] of Object.entries((w && w.launched) || {})) launchedNow.set(p.name + '/' + slug, rec);
   }
   if (!(WATCH_MS > 0)) return;
-  if (QUEUE_MS > 0) setInterval(queueTick, QUEUE_MS).unref();
   process.on('exit', () => { if (holdsLock()) try { unlinkSync(WATCH_LOCK); } catch {} });
+  if (TEST_TICK) return;
+  if (QUEUE_MS > 0) setInterval(queueTick, QUEUE_MS).unref();
   setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_MS).unref(); }, 2000).unref();
 };
 
@@ -5101,7 +5115,8 @@ const startFromLine = async (projects) => {
   }
   return null;
 };
-let queueing = false, queueAgain = false;
+// queueNext: the follow-up checks that are scheduled and not started yet (only their own callback lowers it)
+let queueing = false, queueAgain = false, queueNext = 0;
 /**
  * One check of the launch line. Only the server that holds watcher.lock starts plans (D2).
  * A call during a check runs one more check after it, so a ▶ Launch during a check is not lost until the next interval.
@@ -5113,12 +5128,27 @@ const queueTick = async () => {
   try {
     if (!holdsLock() && !takeLock()) return;
     await withStartLock(() => startFromLine(allProjects()));
+    const delay = TEST_TICK ? +process.env.DASH_TEST_QUEUE_DELAY_MS : 0;
+    if (delay > 0) { console.log('launch queue: test delay'); await new Promise((r) => setTimeout(r, delay)); }
   } catch (e) {
     console.log(e === LOST_LOCK ? 'launch queue: lost the lock, check stopped' : `launch queue: ${redact(e.message || e)}`);
   } finally {
     queueing = false;
-    if (queueAgain) { queueAgain = false; setTimeout(queueTick, 0).unref(); }
+    if (queueAgain) { queueAgain = false; queueNext += 1; setTimeout(() => { queueNext -= 1; queueTick(); }, 0).unref(); }
   }
+};
+let testTicks = 0, testTickChain = Promise.resolve();
+const tickBusy = async (watch) => {
+  while ((watch && watching) || queueing || queueAgain || queueNext > 0) await new Promise((r) => setTimeout(r, 20));
+};
+/** One test tick (DASH_TEST_TICK): the whole watcher tick and queue check, after the ones that run or wait. */
+const runTestTick = async () => {
+  await tickBusy(true);
+  await watchTick();
+  if (queueOn()) await queueTick();
+  await tickBusy(false);
+  testTicks += 1;
+  return { tick: testTicks, ran: holdsLock() };
 };
 // the `launch` of a plan in line, for /api/state: its place across all projects and the reason it waits:
 // its own busy chat first (the check skips the plan then, also with an open gate), else the reason of the last check
@@ -7884,6 +7914,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       const b = await body(req);
       const proj = safeName(b.project) ? projByName(b.project) : null;
+      // test hook (DASH_TEST_TICK): one whole watcher tick and queue check per request, one request after another;
+      // without the hook, or with the watcher off, the route does not exist
+      if (url.pathname === '/api/test/tick') {
+        if (!TEST_TICK || !(WATCH_MS > 0)) return json(res, 404, { error: 'not found' });
+        const done = testTickChain.then(runTestTick);
+        testTickChain = done.catch(() => {});
+        try { return json(res, 200, await done); } catch (e) {
+          console.log(`test tick: ${redact(e.message || e)}`);
+          return json(res, 500, { error: 'test tick failed' });
+        }
+      }
       if (url.pathname === '/api/launch') {
         if (!proj || !proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
         if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => safeName(i.slug)))

@@ -17,6 +17,9 @@ import { readFileSync, readdirSync, existsSync, statSync, realpathSync } from 'n
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
+import console from 'node:console';
 
 // token weights relative to one uncached input token (the same for every model)
 export const WEIGHTS = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
