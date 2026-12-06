@@ -774,15 +774,15 @@
   #chat[hidden], .csplit[hidden] { display:none; }
   .csplit { width:9px; margin:0 -4px; cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
-  .chead { display:flex; align-items:center; gap:8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
+  .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }
   /* the conductor's pill: the shape of a project pill, in the accent color (a group has no project color) */
   .ppgroup { --pc:var(--accent); }
   .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
   .chead .cicon { padding:4px 6px; line-height:0; }
   .chead .cicon svg { display:block; }
-  /* the session text wraps to a second line: no part of it is cut off */
-  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+  /* the session text wraps at its spaces; in a narrow panel it moves to its own line (never one letter per line) */
+  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:break-word; flex:1 1 16ch; min-width:16ch; }
   .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
   .cbase[hidden] { display:none; }
   /* the status line under the header: is the branch up to date with its base? */
