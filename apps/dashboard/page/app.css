@@ -1493,6 +1493,9 @@
   .ck-ask-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
   .ck-ask-top .ppill { margin:0; }
   .ck-ask-top .mini { margin-left:auto; }
+  .ck-lead-wait { margin:6px 0 2px; }
+  .ck-lead-wait code { display:block; white-space:pre-wrap; max-height:8em; overflow:auto; }
+  .ck-lead-btns { display:flex; gap:6px; margin-top:6px; }
   .ck-badge { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line); }
   .ck-badge.warn { color:var(--warn); border-color:var(--warn); }
   .ck-ask-at { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }

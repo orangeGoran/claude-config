@@ -8197,7 +8197,12 @@ function checklistHtml(d, ckChat) {
         // breaks: the owner message keeps its lines (a git add line must not run into the text)
         h += (ask ? ckAskHtml(String(ask.text || ''), hm(ask.at)) : '') +
           leadAsks.map((l) => '<div class="ck-ask ck-lead-ask"><div class="ck-ask-top"><span class="ck-badge warn">Answer</span>' + projPill(l.project) +
-            '<b>' + esc(l.project) + ' ' + esc(ckLeadSlot(l)) + ' asks you</b><button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(ckLeadSlot(l)) + '">Open</button></div></div>').join('');
+            '<b>' + esc(l.project) + ' ' + esc(ckLeadSlot(l)) + ' asks you</b><button class="mini ck-wide" data-lead="' + escA(l.project) + '" data-slot="' + escA(ckLeadSlot(l)) + '">Open</button></div>' +
+            // the first permission card of the slot: its command; Allow / Deny only when the server says the whole input shows
+            ((l.waits || []).slice(0, 1).map((w) => '<div class="ck-lead-wait">' + (w.description ? '<div class="dim">' + esc(w.description) + '</div>' : '') +
+              '<code>' + esc(w.tool) + (w.what ? ' ' + esc(w.what) : '') + '</code>' + (w.buttons ? '<div class="ck-lead-btns">' +
+              ['Allow', 'Deny'].map((x) => '<button class="mini" data-ck-perm="' + (x === 'Allow' ? '1' : '0') + '" data-p="' + escA(l.project) + '" data-s="' + escA(ckLeadSlot(l)) +
+                '" data-id="' + escA(w.id) + '">' + x + '</button>').join('') + '</div>' : '') + '</div>').join('')) + '</div>').join('');
       }
       if (proposed.length && shows('confirm')) {
         h += sec('confirm', 'Confirm', proposed.length, 'starts the sprint', proposed.map((s) => {
@@ -8346,7 +8351,9 @@ function ckCondBarHtml(K) {
         (ds.length ? '<details><summary>' + ds.length + ' decision' + (ds.length > 1 ? 's' : '') + ' taken for you</summary><ul>' + ds.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul></details>'
           : '<div class="ck-go-none">no decisions taken for you</div>') + '</div>';
     }).join('') + '</div>' : '') +
-    '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
+    '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
+    '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +
+        '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
       ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
       '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
     // the token limit of a fresh session, in thousands of tokens; the range comes from the server (K.fresh)
@@ -8455,6 +8462,17 @@ async function renderChecklist(byUser) {
     body._ck = null;
     renderChecklist(true);
   }));
+  // Allow / Deny of a lead chat's permission card, from its "asks you" card (the same answer as in the lead chat)
+  body.querySelectorAll('[data-ck-perm]').forEach((btn) => btn.addEventListener('click', async () => {
+    const d = btn.dataset;
+    btn.disabled = true;
+    try {
+      const r = await post('/api/chat/answer', { lead: d.p, slug: d.s, id: d.id, allow: d.ckPerm === '1' });
+      if (r && r.ok === false && r.output) alert('⚠️ ' + r.output);
+    } catch (e) { alert('⚠️ Cannot send the answer: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  }));
   // a pill of "Needs you now" shows one kind of item (or all of them)
   body.querySelectorAll('[data-ck-you-tab]').forEach((btn) => btn.addEventListener('click', () => {
     ckYouTab = btn.dataset.ckYouTab;
@@ -8550,6 +8568,8 @@ function bindCkCond(bar, pick, body) {
   const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
   if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  const leadAuto = bar.querySelector('#ckLeadAuto');
+  if (leadAuto) leadAuto.addEventListener('change', () => save({ leadAuto: leadAuto.checked }, 'lead chat mode'));
   // the token limit: thousands in the field, tokens in the post; the server refuses a value out of its range
   const fresh = bar.querySelector('#ckFresh');
   if (fresh) fresh.addEventListener('change', () => {

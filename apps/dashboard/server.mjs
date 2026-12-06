@@ -1859,7 +1859,13 @@ const conductorState = async (group) => {
       const lc = chats.get('lead:' + p.name + '/' + slug);
       let has = slug === LEAD_SLUG || !!lc;
       if (!has && lp) try { has = existsSync(chatFile(lp, slug)); } catch {}
-      return has ? [{ project: p.name, lead: slug, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0) }] : [];
+      // the permission cards of the slot for its "asks you" card. `buttons`: Allow / Deny show there only for an
+      // ASK_BUTTONS tool (Bash) whose whole command shows unchanged; a file tool, a question or a plan gets Open only
+      const waits = lc ? [...lc.waits].map(([id, r]) => {
+        const w = waitView(id, r);
+        return { id, tool: w.tool, what: w.what, description: w.description, buttons: ASK_BUTTONS.has(r.tool_name) && !!w.what && w.what === waitWhat(r) };
+      }) : [];
+      return has ? [{ project: p.name, lead: slug, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0), waits }] : [];
     });
   });
   const go = [];
@@ -6136,7 +6142,7 @@ const chatOnLine = (ch, j) => {
         if (j.request_id && a.lastAskId !== j.request_id) {
           // the key and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastAskId: j.request_id,
-            pending: leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || '') }) });
+            pending: leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || ''), what: waitWhat(j.request).slice(0, 200) }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -6585,12 +6591,14 @@ const chatSetMode = (proj, slug, b) => {
   chatEmitState(proj, slug);
   return { ok: true };
 };
+/** Gives the main value of the permission request `r`: its command, file, URL, pattern or skill, else ''. */
+const waitWhat = (r) => { const i = (r && r.input) || {}; return String(i.command || i.file_path || i.url || i.pattern || i.skill || ''); };
 // what the panel shows around the history: who it talks to, what it waits for
 const waitView = (id, r) => {
   const i = r.input || {};
   return {
     id, tool: r.display_name || r.tool_name, description: r.description || i.description || '',
-    what: clip(i.command || i.file_path || i.url || i.pattern || i.skill || '', 2000),
+    what: clip(waitWhat(r), 2000),
     detail: r.tool_name === 'ExitPlanMode' ? clip(i.plan, 20000) : r.tool_name === 'Bash' || r.tool_name === 'Read' ? '' : toolInput(r.tool_name, i),
     plan: r.tool_name === 'ExitPlanMode',
     // AskUserQuestion: the page shows the questions with their options instead of Allow / Deny
@@ -6906,6 +6914,21 @@ const leadArgs = (proj) => {
     allow: groupRepos(proj.group).map((r) => 'Bash(gh issue create --repo ' + r.repo + ' *)'),
   };
 };
+/**
+ * Sets the permission mode `mode` (a value of CHAT_MODES) in each open lead chat of the projects of `group`, with the
+ * same model. The chat record keeps it, so a closed chat starts again in it.
+ */
+const leadChatsSetMode = (group, mode) => {
+  for (const p of allProjects().filter((x) => x.group === group))
+    for (const slug of LEAD_SLUGS) {
+      const ch = chats.get('lead:' + p.name + '/' + slug);
+      if (ch) { applyModeModel(ch, { mode, model: ch.model }, false); chatEmitState(ch.proj, slug); }
+      else {
+        const lp = leadChatProj(p.name);
+        if (lp && existsSync(chatFile(lp, slug))) saveChat(lp, slug, { ...loadChat(lp, slug), mode });
+      }
+    }
+};
 /** Gives the path of the open owner message of `group` (D11). */
 const askFile = (group) => path.join(LEDGER_DIR, group, 'owner-ask.json');
 
@@ -7027,7 +7050,9 @@ const leadSend = async (b) => {
       if (!r.ok) return { code: 200, body: r };
       ch = null;
     }
-    const r = await chatMessage(lp, slug, { text, ...savedModeModel(ch, loadChat(lp, slug)) });
+    // the group's "Auto for lead chats" switch gives the mode Auto; else the mode that was picked last
+    const mm = savedModeModel(ch, loadChat(lp, slug));
+    const r = await chatMessage(lp, slug, { text, ...mm, ...(loadConductor(lp.group).leadAuto ? { mode: 'auto' } : {}) });
     return { code: 200, body: { ...r, lead: slug } };
   } finally { leadSlotBusy.delete(key); }
 };
@@ -8088,13 +8113,18 @@ const ROUTES = [
     if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
     // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
     if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
+    if (b.leadAuto !== undefined && typeof b.leadAuto !== 'boolean') return json(res, 400, { error: 'bad leadAuto' });
     const s = loadConductor(group);
     if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
     if (f !== undefined) s.freshAtTokens = f;
     if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
     if (b.board !== undefined) s.board = b.board;
+    const autoChanged = b.leadAuto !== undefined && b.leadAuto !== s.leadAuto;
+    if (b.leadAuto !== undefined) s.leadAuto = b.leadAuto;
     saveConductor(group, s);
-    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
+    // the open lead chats of the group switch now: Auto when on, Ask before edits when off
+    if (autoChanged) leadChatsSetMode(group, s.leadAuto ? 'auto' : 'default');
+    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board, leadAuto: s.leadAuto } });
   } },
   // the trusted PO logins of a group: writes only questions.json (docs/plans-dashboard.md, "Groups and the checklist")
   { method: 'POST', path: '/api/questions/trusted', handler: async ({ res, b }) => {
