@@ -58,7 +58,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes } from './insights.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -533,7 +533,8 @@ const pipelineRunInfo = (proj, slug) => {
   // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
-    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status) };
+    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
+    minutes: runMinutes(proj.name + '/' + slug) };
 };
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
