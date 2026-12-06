@@ -35,7 +35,7 @@ Review by reading. A live test belongs to the plan's own run, not to this review
    - **Integration shape:** when the plan says "mirror", "same as" or "follow X", compare the control flow of the reference file and the target file. Flag each place where a literal copy would duplicate a side effect, skip a central normalization, bypass a guard, or break an ownership comment.
    - **Affected files:** search for the consumers of each changed symbol (`rg <symbol>`). Flag breaking changes the plan does not list.
    - **Contracts:** The project has no shared contract source yet. When one exists, add it here and take types and enum values only from it. Flag a plan that writes a type or enum value by hand.
-4. **Check the "How to verify" commands.** Each command must exist when it runs (AGENTS.md, Commands, or the manifest) and must be able to fail.
+4. **Check the "How to verify" commands.** Each command must exist when it runs (AGENTS.md, Commands, or the manifest) and must be able to fail. Also check that each command in "How to verify" and in the Browser test section has an allow rule for a headless run: a rule in `.claude/settings.json` `permissions.allow`, in `RUN_EXTRA_ALLOW` of `.claude/scripts/auto-pipeline.sh`, or in the fixed run rules of its `write_run_settings()` (for example `Bash(mkdir*)`, `Bash(git commit*)`) (`*` is any text), and that no rule in `.claude/settings.json` `permissions.deny` matches it (a deny rule wins). A command with no allow rule, or with a matching deny rule, is a blocking finding: the run stops as BLOCKED when it reaches it. You cannot read `.claude/settings.local.json` or the owner's user settings: when a command depends on them, say so.
 
 ## What to hunt for
 
@@ -93,7 +93,7 @@ Run these checks whenever the plan touches sign-in, sessions, tokens, secrets, a
 - [ ] Tests for logic changes respected
 - [ ] Docs: current state only respected
 - [ ] Contracts respected
-- [ ] "How to verify" commands are real and can fail
+- [ ] "How to verify" commands are real and can fail, and each has an allow rule for a headless run
 - [ ] Release note step present (or `no-changelog` justified)
 ```
 
