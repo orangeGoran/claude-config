@@ -5389,6 +5389,16 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.match(src, /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
   assert.match(src, /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
   assert.ok(!/const stripName = .*prChip\(/.test(src), 'run strip: no second PR chip');
+  // the run strip names the tickets of a plan and the time a finished run took
+  const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
+    '\nreturn { minutesText, ticketUrl };')();
+  assert.equal(helpers.minutesText(155.9), '2h 35m');
+  assert.equal(helpers.minutesText(46.2), '46m');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, 'https://github.com/demo/app/issues/'), 'https://github.com/demo/app/issues/57');
+  assert.equal(helpers.ticketUrl({ repo: 'demo/api', number: 9 }, ''), 'https://github.com/demo/api/issues/9');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, ''), '', 'no issues address: no link');
+  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\);/, 'run strip: tickets after the name');
+  assert.match(src, /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
   assert.match(src, /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
   assert.match(src, /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');
   assert.match(src, /\(p\.pr \? prNumChip\(p\.pr\) : ''\) \+\n\s*projPill\(p\.project\)/, 'palette row');
@@ -6646,6 +6656,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
@@ -6806,7 +6817,14 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
   assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which is not active</span>'));
   const endedOther = t.sprintBoxHtml([sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
-  assert.ok(endedOther.includes('data-sopen="acme-api/p2">p2</a>') && !endedOther.includes('ck-bar'), 'an ended sprint with a live plan: only the warning');
+  // an ended sprint with a live plan: the warning, then a closed fold with its table and the copy buttons, but no Next card and no End or Edit
+  const [endedHead, endedFold = ''] = endedOther.split('<details class="ck-sp-more"');
+  assert.ok(endedHead.includes('data-sopen="acme-api/p2">p2</a>') && !endedHead.includes('ck-bar') && !endedHead.includes('ck-tt'), 'the warning comes first, the table only in the fold');
+  assert.ok(endedFold.startsWith(' data-ckfold="sprint:lang-demo"><summary>Show the sprint (4 tickets)</summary>'), 'the fold is closed by default and counts the tickets');
+  assert.ok(endedFold.includes('class="ck-bar"') && endedFold.includes('<table class="ck-tt">') && endedFold.includes('data-sprint-copy="img"') && endedFold.includes('data-sprint-copy="text"'));
+  assert.ok(!endedOther.includes('ck-tr-next') && !endedOther.includes('ck-nx') && !endedOther.includes('data-sprint-act'), 'no Next card, no End and no Edit on an ended sprint');
+  const endedEmpty = t.sprintBoxHtml([sprintItem({ status: 'ended', tickets: [], others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
+  assert.ok(endedEmpty.includes('data-sopen="acme-api/p2"') && !endedEmpty.includes('ck-sp-more'), 'no tickets: no fold');
   const also = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })], now);
   assert.ok(also.includes('<span class="chip warn">also in a</span>'));
   // no checkpoint with a time, or only the deadline (the header names it): no time line

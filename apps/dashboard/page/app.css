@@ -258,6 +258,8 @@
   .runstrip .rp .rst { margin-top:3px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .runstrip .rp .acts .rtime { align-self:center; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
+  .runstrip .rp .n .tkt { margin-left:6px; cursor:pointer; }
   /* a live row's second line: phase steps, phase name, running time (right), log */
   .runstrip .rp .rline { display:flex; align-items:center; gap:8px; margin-top:5px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
   .runstrip .rp .rsteps { display:inline-flex; gap:2px; flex:none; }
@@ -1371,8 +1373,8 @@
   .ck-sp-foot > details > summary { cursor:pointer; }
   .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
   .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
-  .ck-sp-held { margin:12px 0 0; }
-  .ck-sp-held > summary { cursor:pointer; color:var(--dim); }
+  .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
+  .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
   .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }
   /* the Next card: the ticket that comes next (or the whole sprint), who acts, what happens and at most one main button */
   .ck-nx { border-left:3px solid var(--accent); border-radius:8px; padding:8px 10px; margin:12px 0 6px; background:color-mix(in srgb, var(--accent) 8%, transparent); }

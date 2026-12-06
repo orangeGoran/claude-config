@@ -883,7 +883,13 @@ function renderList() {
   rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
-  const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + chatChip(p);
+  // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
+  const ticketChips = (p) => (p.tickets || []).map((t) => {
+    const label = (t.repo ? t.repo.split('/')[1] : '') + '#' + t.number, url = ticketUrl(t, p.issuesUrl);
+    return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + ' title="' + escA('Ticket ' + (t.repo || '') + '#' + t.number) +
+      '">🎫 ' + esc(label) + '</span>';
+  }).join('');
+  const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + ticketChips(p) + chatChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
   const stripRow = (p, dot, sub, acts) => '<div class="rp" data-go="' + p.key + '"><span class="dot ' + dot + '"></span>' +
     '<div class="t"><div class="n">' + stripName(p) + '</div>' +
@@ -912,9 +918,12 @@ function renderList() {
   const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
+  // the time the run took (run.minutes: its sessions, without the pauses between them) closes the button line
+  const tookChip = (p) => p.run.minutes != null ? '<span class="rtime" title="The run took ' + escA(minutesText(p.run.minutes)) +
+    ' (the time of its sessions, without the pauses between them)">⏱ ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
   const doneRow = (dot) => (p) => stripRow(p, dot, p.run.status || '',
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
-      esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p));
+      esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p) + tookChip(p));
   // a live row: the name, then one line with the phase steps, the phase name, the running time of the last
   // session (runningFor; runTicker keeps it current) and the log button
   const liveRow = (p) => {
@@ -2056,8 +2065,18 @@ const took = (ms) => ms < 60000 ? Math.floor(ms / 1000) + 's' : ms < 3600000 ? M
 function runningFor(since) {
   const t = Date.parse(since);
   if (!t) return '';
-  const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  return minutesText((Date.now() - t) / 60000);
+}
+/** Gives `m` minutes as "2h 05m" or "46m" (whole minutes, rounded down). */
+function minutesText(m) {
+  m = Math.max(0, Math.floor(m));
   return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+/** Gives the GitHub address of the ticket `t` ({ repo, number }) of a plan of the project with the issues address
+ *  `issuesUrl` (".../issues/"), or '' when it is not known. */
+function ticketUrl(t, issuesUrl) {
+  if (t.repo) return 'https://github.com/' + t.repo + '/issues/' + t.number;
+  return issuesUrl ? issuesUrl + t.number : '';
 }
 // the strip draws again only when the state changes, so the running times of its live rows count on here
 setInterval(() => document.querySelectorAll('#runstrip .rtime[data-since]').forEach((el) => {
@@ -7745,14 +7764,46 @@ function ckPillsHtml(items, cur, attr, extra, right) {
     (right ? '<span class="ck-pills-r">' + right + '</span>' : '') + '</div>';
 }
 /**
+ * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, the filter pills of its sections
+ * (ckSprintTab) with the done count and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
+ * card, or ''), the Copy image and Copy text buttons, and the table of its tickets in the sprint's order (the row `nxI`
+ * is marked as next; -1 marks none). An active sprint and the fold of an ended sprint both use it. All text is escaped.
+ */
+function sprintDetailHtml(s, now, nxI, next) {
+  const name = String(s.name || ''), tickets = s.tickets || [], f = sprintFacts(s, now);
+  let h = s.goal ? '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>' : '';
+  // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
+  const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
+  tickets.forEach((t, i) => by.get(sprintBucket(t)).push(i));
+  const secs = CK_TK_BUCKETS.filter(([k]) => by.get(k).length);
+  const want = ckSprintTab.get(name);
+  const tab = secs.some(([k]) => k === want) ? want : 'all';
+  if (f.total) {
+    const pc = (k) => ((k / f.total) * 100).toFixed(1);
+    h += ckPillsHtml([['all', 'All', f.total], ...secs.map(([k, label]) => [k, label, by.get(k).length])], tab, 'data-sprint-tab', ' data-sprint="' + escA(name) + '"',
+      f.done + '/' + f.total + ' done' + (f.going ? ' · ' + f.going + ' in progress' : '')) +
+      '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
+      '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
+  }
+  h += sprintLineHtml(s, now) + next;
+  const rows = tickets.map((t, i) => [t, i]).filter(([t]) => tab === 'all' || sprintBucket(t) === tab);
+  // copy the table as a picture or as text, to share it in a chat (Telegram)
+  if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
+    '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
+    '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
+    rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI)).join('') + '</tbody></table></div>';
+  return h;
+}
+/**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. Each active or
  * proposed sprint is one card: its name, status, priority, time left and ✎ Edit and ⋯ (End) on top; its goal; the
  * filter pills of its sections (ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(). All text is
- * escaped. It has no side effects.
+ * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(); an ended sprint
+ * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
+ * table (sprintDetailHtml(), with no Next card). All text is escaped. It has no side effects.
  */
 function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
@@ -7775,13 +7826,16 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
     if (s.status === 'missing' || (s.status !== 'active' && s.status !== 'proposed')) {
       if (s.status === 'missing' || (s.others || []).length) {
         h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
-          '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) + '</div>';
+          '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) +
+          // an ended sprint keeps its tickets: the fold shows its table, with Copy image and Copy text
+          ((s.tickets || []).length ? '<details class="ck-sp-more" data-ckfold="' + escA('sprint:' + name) + '"' + ckOpenAttr('sprint:' + name, false) + '><summary>Show the sprint (' +
+            s.tickets.length + ' ticket' + (s.tickets.length > 1 ? 's' : '') + ')</summary>' + sprintDetailHtml(s, now, -1, '') + '</details>' : '') + '</div>';
       }
       continue;
     }
     const f = sprintFacts(s, now);
-    const errs = s.errors || [], tickets = s.tickets || [];
-    const left = !Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
+    const errs = s.errors || [];
+    const left =!Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
     h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i>' + esc(name) + '</span>' +
       '<span class="' + (s.status === 'active' ? 'chip ok' : 'chip warn') + '">' + esc(s.status) + '</span>' +
       '<span class="ck-sp-meta">priority ' + esc(String(s.priority ?? '?')) + (left ? ' · ' + esc(left) : '') + '</span>' +
@@ -7791,31 +7845,9 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
         : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
-    if (s.goal) h += '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>';
-    // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
-    const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
-    tickets.forEach((t, i) => by.get(sprintBucket(t)).push(i));
-    const secs = CK_TK_BUCKETS.filter(([k]) => by.get(k).length);
-    const want = ckSprintTab.get(name);
-    const tab = secs.some(([k]) => k === want) ? want : 'all';
-    if (f.total) {
-      const pc = (k) => ((k / f.total) * 100).toFixed(1);
-      h += ckPillsHtml([['all', 'All', f.total], ...secs.map(([k, label]) => [k, label, by.get(k).length])], tab, 'data-sprint-tab', ' data-sprint="' + escA(name) + '"',
-        f.done + '/' + f.total + ' done' + (f.going ? ' · ' + f.going + ' in progress' : '')) +
-        '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
-        '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
-    }
-    h += sprintLineHtml(s, now);
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
     const nx = s.status === 'active' ? sprintNext(s, now, cond) : null;
-    const nxI = nx && nx.i >= 0 ? nx.i : -1;
-    h += sprintNextHtml(s, now, cond);
-    const rows = tickets.map((t, i) => [t, i]).filter(([t]) => tab === 'all' || sprintBucket(t) === tab);
-    // copy the table as a picture or as text, to share it in a chat (Telegram)
-    if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
-      '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>';
-    if (rows.length) h += '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
-      rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI)).join('') + '</tbody></table></div>';
+    h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond));
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
     if (held.length) {
