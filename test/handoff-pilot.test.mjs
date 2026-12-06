@@ -816,3 +816,91 @@ test('night: a pause status without the Session line is no pause yet', () => {
   assert.equal(hp.pauseState('## Status: RUNNING\n'), null);
   assert.equal(hp.pauseState('## Status: ENDED — session exited\n'), 'ENDED — session exited');
 });
+
+test('arm C (arm 0 on a copy): run-arm builds the pilot-c worktree, forks the paused session for verify, resumes it for ship with the ship-checked stop; cleanup --arm C removes it', (t) => {
+  const f = fixture(t, { changes: 'clean' });
+  assert.equal(snap(f).status, 0);
+  const calls = fakeLauncher(f);
+  writeFileSync(path.join(f.bin, 'codex'), '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\necho OK > "$2"\n', { mode: 0o755 });
+  const env = { CALLS: calls, PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' };
+  let r = f.run(['run-arm', 'C', '--repo', f.repo, SLUG]);
+  assert.equal(r.status, 1); assert.match(r.stderr, /PILOT_GH_READONLY_TOKEN is not set/);
+  r = f.run(['run-arm', 'C', '--repo', f.repo, SLUG], env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const deadline = Date.now() + 20000;
+  while (hp.readState(f.p).attempts.find((a) => a.arm === 'C').status !== 'complete' && Date.now() < deadline) execFileSync('sleep', ['0.1']);
+  const c = hp.readState(f.p).attempts.find((a) => a.arm === 'C');
+  assert.equal(c.status, 'complete', JSON.stringify(c));
+  assert.match(c.worktree, /-pilot-c$/);
+  const lines = readFileSync(calls, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], new RegExp(`--start-at=verify --pilot-stop=before-ship .* --resume ${SESSION} --fork$`));
+  assert.match(lines[1], /--start-at=document --pilot-stop=ship-checked --handoff=.* --resume session-1$/);
+  assert.ok(lines.every((l) => !l.includes('/compact')), 'no compaction');
+  assert.ok(existsSync(path.join(hp.sessionDir(f.home, c.worktree), `${SESSION}.jsonl`)), 'the paused transcript is copied for the fork');
+  r = f.run(['cleanup', '--repo', f.repo, SLUG, '--arm', 'C']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!existsSync(c.worktree));
+  assert.ok(!g(f.repo, 'branch', '--format=%(refname:short)').split('\n').includes(`auto/${SLUG}-pilot-c`));
+});
+
+test('findings keys: the first complete attempt of an arm keeps the arm name, a later one is <arm>-<n>; incomplete attempts have no key', () => {
+  const rows = [
+    { arm: 'A', attempt: 'A-1', status: 'complete' }, { arm: 'B', attempt: 'B-1', status: 'complete' },
+    { arm: '0', attempt: '0-1', status: 'complete' }, { arm: 'B', attempt: 'B-2', status: 'complete' },
+    { arm: 'C', attempt: 'C-1', status: 'incomplete' }, { arm: 'C', attempt: 'C-2', status: 'complete' },
+  ];
+  assert.deepEqual(hp.findingKeys(rows).map(([k, r]) => `${k}=${r.attempt}`), ['A=A-1', 'B=B-1', 'B-2=B-2', 'C=C-2', '0=0-1']);
+});
+
+test('repeat comparison: rows judged not real are left out, "same as row" joins two rows, and each pair gets its agreement', () => {
+  const rows = [
+    { row: 1, arms: '0 C', real: 'yes', same: '' },
+    { row: 2, arms: '0', real: 'yes', same: '' },
+    { row: 3, arms: 'B', real: 'yes', same: '' },
+    { row: 4, arms: 'C', real: '', same: '2' },
+    { row: 5, arms: '0 B B-2', real: 'no', same: '' },
+    { row: 6, arms: 'B-2', real: 'yes', same: '3' },
+    { row: 7, arms: 'C', real: 'yes', same: '', title: 'docs/RUNBOOK.md:10 (codex) — apply and undo in one block' },
+  ];
+  assert.deepEqual(hp.pairCounts(rows, '0', 'C'), { both: 2, onlyX: 0, onlyY: 1 });
+  assert.deepEqual(hp.pairCounts(rows, 'B', 'B-2'), { both: 1, onlyX: 0, onlyY: 0 });
+  assert.deepEqual(hp.pairCounts(rows, '0', 'B'), { both: 0, onlyX: 2, onlyY: 1 });
+  const lines = hp.repeatLines(rows);
+  assert.ok(lines.includes('- 0 vs C: both 2, only 0 0, only C 1 (agreement 67%)'), lines.join('\n'));
+  // the Codex row is noise: it shows apart from the Claude review
+  assert.ok(lines.includes('  - Claude review: both 2, only 0 0, only C 0 (agreement 100%)'), lines.join('\n'));
+  assert.ok(lines.includes('  - Codex review: both 0, only 0 0, only C 1 (agreement 0%)'), lines.join('\n'));
+  assert.ok(lines.includes('- B vs B-2: both 1, only B 0, only B-2 0 (agreement 100%)'), lines.join('\n'));
+  assert.ok(lines.includes('- 0 vs B: both 0, only 0 2, only B 1 (agreement 0%)'), lines.join('\n'));
+  assert.deepEqual(hp.repeatLines([{ row: 1, arms: 'B', real: '', same: '' }]), ['Not measured (arm 0 has no findings yet).']);
+});
+
+test('arm C after arm 0: the copied transcript holds only the paused part; a failed C fork does not stop the pilot of the run', (t) => {
+  const f = fixture(t, { changes: 'clean' });
+  assert.equal(snap(f).status, 0);
+  const calls = fakeLauncher(f);
+  writeFileSync(path.join(f.bin, 'codex'), '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\necho OK > "$2"\n', { mode: 0o755 });
+  // arm 0 ran: the original transcript has a later line
+  const orig = path.join(hp.sessionDir(f.home, f.wt), `${SESSION}.jsonl`);
+  writeFileSync(orig, readFileSync(orig, 'utf8') + JSON.stringify({ type: 'assistant', uuid: 'u-arm0', message: { id: 'msg-arm0' } }) + '\n');
+  const env = { CALLS: calls, PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' };
+  // a failed fork (no session id): C is incomplete, the run is not stopped
+  let r = f.run(['run-arm', 'C', '--repo', f.repo, SLUG], { ...env, NO_ID: '1' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const deadline = Date.now() + 20000;
+  const cOf = () => hp.readState(f.p).attempts.find((a) => a.arm === 'C');
+  while (cOf().status === 'running' && Date.now() < deadline) execFileSync('sleep', ['0.1']);
+  assert.equal(cOf().status, 'incomplete');
+  assert.match(cOf().reason, /the copied transcript could not be resumed/);
+  assert.equal(hp.readState(f.p).stopped, undefined, 'the pilot of the run goes on');
+  const copy = readFileSync(path.join(hp.sessionDir(f.home, cOf().worktree), `${SESSION}.jsonl`), 'utf8');
+  assert.ok(copy.includes('"u-2"'), 'the paused lines are copied');
+  assert.ok(!copy.includes('u-arm0'), 'the line that arm 0 added later is not copied');
+});
+
+test('pausedPart keeps the lines up to the last recorded uuid; with no recorded uuid it keeps the whole text', () => {
+  const text = ['{"uuid":"a"}', '{"uuid":"b"}', '{"uuid":"c"}', ''].join('\n');
+  assert.equal(hp.pausedPart(text, new Set(['u:a', 'u:b'])), '{"uuid":"a"}\n{"uuid":"b"}\n');
+  assert.equal(hp.pausedPart(text, new Set()), text);
+});

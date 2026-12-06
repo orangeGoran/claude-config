@@ -4167,6 +4167,16 @@ test('--pilot-arm: the attempt folder decides the arm, not the report line; anot
   const o = spawnSync('bash', [path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), '--pilot-arm', PILOT_SLUG, other, s.wt, 'x'], { cwd: s.repo, encoding: 'utf8', env: { ...process.env, HOME: s.home } });
   assert.equal(o.status, 1);
   assert.match(o.stdout, /refused: .*X-1 is not an attempt folder/);
+  // a C-1 folder (arm C: arm 0 on a copy) is an attempt folder: isolated like A and B, so it needs the token
+  const armC = path.join(s.runs, 'pilot', PILOT_SLUG, 'C-1');
+  mkdirSync(armC, { recursive: true });
+  writeFileSync(path.join(armC, `${PILOT_SLUG}.md`), pilotReport());
+  const noToken = { ...process.env, HOME: s.home };
+  delete noToken.PILOT_GH_READONLY_TOKEN;
+  const c = spawnSync('bash', [path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), '--pilot-arm', PILOT_SLUG, armC, s.wt, 'x'], { cwd: s.repo, encoding: 'utf8', env: noToken });
+  assert.equal(c.status, 1);
+  assert.doesNotMatch(c.stdout, /is not an attempt folder/);
+  assert.match(c.stdout, /refused: PILOT_GH_READONLY_TOKEN is not set \(arms A, B and C/);
   r = s.run(['x', '--resume', '--allowedTools=Bash'], { PILOT_GH_READONLY_TOKEN: 'ghp-test-0000' });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /--resume needs a session id/);
