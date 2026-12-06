@@ -362,9 +362,7 @@ After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/
 @@IF MOD_DECISION_SHEET@@
 
 Needs you: <n> items (the sheet in the PR body). 0 means: look at the screens and merge.
-@@END@@
-@@IF MOD_PR_FEEDBACK@@
 
-Disagree with something? Comment on the PR, then run `/pr-feedback <PR#>`.
+Disagree with something? Answer in the plan chat (💬): the follow-up ships the change to this PR.
 @@END@@
 ```

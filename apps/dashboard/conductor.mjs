@@ -43,11 +43,12 @@ const BULLET_MAX = 300;
 const BULLETS_MAX = 50;
 
 /**
- * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board }`.
+ * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto }`.
  * `on` is true only for `true`. `freshAtTokens` is `raw.freshAtTokens` when it is an integer from FRESH_AT_MIN to
  * FRESH_AT_MAX, else FRESH_AT_DEFAULT. `gen` is `raw.gen` when it is a whole number of 0 or more, else 0.
  * `maxRounds` is `raw.maxRounds` when it is an integer from ROUNDS_MIN to ROUNDS_MAX, else null (ask the owner).
  * `board` is `raw.board` when validBoard() accepts it, else null (no GitHub Projects board).
+ * `leadAuto` is true only for `true`: the lead chats of the group then run in the permission mode Auto.
  */
 export function conductorSettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
@@ -58,6 +59,7 @@ export function conductorSettings(raw) {
     gen: Number.isInteger(r.gen) && r.gen >= 0 ? r.gen : 0,
     maxRounds: validRounds(r.maxRounds) ? r.maxRounds : null,
     board: validBoard(r.board) ? r.board : null,
+    leadAuto: r.leadAuto === true,
   };
 }
 
@@ -127,7 +129,7 @@ export function eventLine(e) {
         + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '') + ': ' + val(x.text);
       break;
     }
-    case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool); break;
+    case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool) + (x.what ? ' ' + val(x.what) : ''); break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + ': ' + val(x.reason); break;

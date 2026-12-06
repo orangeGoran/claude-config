@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
-  isParentPlan, planCounts, planStamps, insightsRuns,
+  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes,
 } from '../insights.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'insights.mjs');
@@ -1030,4 +1030,19 @@ test('syncLedger: a v 1 line whose log is gone stays, with no quality data', asy
       for (const k of ['rounds', 'findings', 'revert']) assert.equal(run[k], null, k);
     } finally { rmSync(w.dir, { recursive: true, force: true }); }
   }
+});
+
+test('runMinutes: gives the minutes of the last line of a plan, reads the log again after a change', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'run-minutes-'));
+  try {
+    const file = path.join(dir, 'insights.jsonl');
+    assert.equal(runMinutes('demo/a', file), null, 'no log');
+    const line = (slug, minutes) => JSON.stringify({ v: 2, project: 'demo', slug, src: {}, minutes }) + '\n';
+    writeFileSync(file, line('a', 12.5) + line('b', null) + 'not json\n');
+    assert.equal(runMinutes('demo/a', file), 12.5);
+    assert.equal(runMinutes('demo/b', file), null, 'a run with no minutes');
+    assert.equal(runMinutes('demo/c', file), null, 'a plan with no run');
+    appendFileSync(file, line('a', 155.9));
+    assert.equal(runMinutes('demo/a', file), 155.9, 'the last line of the plan wins, the changed log is read again');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -30,7 +30,6 @@ After the bootstrap, the repo has these files. "Module" files exist only when th
 | `.claude/scripts/workflow-guard.sh`, `workflow-complete-step.sh` | step-gate | PreToolUse hook in settings.json |
 | `.claude/scripts/post-edit-lint.sh` | post-edit-lint | PostToolUse hook in settings.json |
 | `.claude/skills/plans-parallel` | plans-parallel | |
-| `.claude/skills/pr-feedback` | pr-feedback | |
 | `.claude/scripts/run-skill.sh` | run-skill | Manual launcher; the dashboard uses auto-pipeline.sh |
 | `.claude/skills/contracts-jump` | contracts-jump | Off by default. The rules of a jump plan that the plans dashboard writes for a watched submodule |
 
@@ -196,7 +195,7 @@ One `####` heading per file: `#### <icon> \`<full path>\``, grouped in the order
 - ➖ something the repo file has that will be lost (write `➖ nothing lost` when that is the case)
 - 🟰 project content that stays
 
-A settings file lists its differing CONFIG lines (➖ yours, ➕ from the answers). A kept file gives the evidence that the template adds nothing. A removed file names the module that is off; ask, never delete.
+A settings file lists its differing CONFIG lines (➖ yours, ➕ from the answers). A kept file gives the evidence that the template adds nothing. A removed file names the module that is off; ask, never delete. A file of a retired module (removed from the templates) is deleted with no question, except a path that is a symlink or lies under one: tell the owner to delete it by hand.
 
 ## Hand-off
 
