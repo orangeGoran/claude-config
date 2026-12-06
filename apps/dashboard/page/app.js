@@ -8349,6 +8349,10 @@ function ckCondBarHtml(K) {
     '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
       ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
       '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+    // the token limit of a fresh session, in thousands of tokens; the range comes from the server (K.fresh)
+    (K.fresh && K.fresh.max >= K.fresh.min ? '<label class="ck-rounds">Fresh session at <input type="number" id="ckFresh" min="' + escA(String(K.fresh.min / 1000)) +
+      '" max="' + escA(String(K.fresh.max / 1000)) + '" step="10" value="' + escA(String(Math.round((K.freshAtTokens || 0) / 1000))) +
+      '" aria-label="Fresh session at, in thousands of tokens">k tokens</label>' : '') +
     // the GitHub Projects board that dash board reads (plan 3c-2): plain text, as the owner can be a user or an organization
     '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
     ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>';
@@ -8546,6 +8550,13 @@ function bindCkCond(bar, pick, body) {
   const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
   if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  // the token limit: thousands in the field, tokens in the post; the server refuses a value out of its range
+  const fresh = bar.querySelector('#ckFresh');
+  if (fresh) fresh.addEventListener('change', () => {
+    const k = Number(fresh.value);
+    if (fresh.value === '' || !Number.isFinite(k)) return;
+    return save({ freshAtTokens: Math.round(k * 1000) }, 'token limit');
+  });
   const boardBtn = bar.querySelector('#ckBoard');
   // the board form: Cancel changes nothing, an empty answer removes the board; a refused save shows in the form
   if (boardBtn) boardBtn.addEventListener('click', () => openBoardForm(pick, boardBtn.dataset.board || '', async (board) => {

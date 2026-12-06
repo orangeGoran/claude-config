@@ -51,7 +51,7 @@ import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflic
 import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
 import { findRoute, routeProblems } from './router.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
+  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
   leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
@@ -1875,6 +1875,8 @@ const conductorState = async (group) => {
     ask, leads, go,
     // the range of the validation rounds picker: the page takes it from here, not from a copy of its own
     rounds: { min: ROUNDS_MIN, max: ROUNDS_MAX },
+    // the range of the token limit field (freshAtTokens), for the same reason
+    fresh: { min: FRESH_AT_MIN, max: FRESH_AT_MAX },
   };
 };
 

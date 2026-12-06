@@ -6093,6 +6093,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const leadBtns = [], bodyBtns = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
+    const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
     const boardBtn = { dataset: { board: 'example/1' }, on: null, addEventListener(type, fn) { this.on = fn; } };
     // the board form: each open keeps its group, its board and its save function
     const forms = [];
@@ -6100,7 +6101,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
       // the conductor bar under the chat tabs: its rounds picker and its board button
-      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
+      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
       ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
@@ -6143,7 +6144,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, els, saved, boardBtn, forms, postAnswers, setLeads };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -6186,6 +6187,14 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  // the token limit field saves thousands as tokens; an empty field posts nothing
+  t.fresh.value = '300';
+  await t.fresh.on();
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', freshAtTokens: 300000 }]);
+  const n = t.posts.length;
+  t.fresh.value = '';
+  await t.fresh.on();
+  assert.equal(t.posts.length, n, 'an empty field saves nothing');
   // the board button opens the board form with the group and the current board; opening it posts nothing
   const before = t.posts.length;
   t.boardBtn.on();
@@ -6340,7 +6349,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, conductor });
   const on = { on: true, freshAtTokens: 200000, queued: 0, sending: 0, paused: false, live: false, busy: false, asks: false, context: null,
-    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 } };
+    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 }, fresh: { min: 50000, max: 1000000 } };
 
   const a = t.checklistHtml(base({ ...on, ask: { at: new Date(2026, 11, 1, 9, 40).toISOString(), text: 'Push the plan <b>now</b>' } }));
   const you = a.indexOf('Needs you now'), asked = a.indexOf('The conductor asks you');
@@ -6384,6 +6393,9 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(opts(t.ckCondBarHtml(on)), ['ask', '1', '2', '3', '4']);
   assert.deepEqual(opts(t.ckCondBarHtml({ ...on, rounds: { min: 2, max: 3 } })), ['ask', '2', '3'], 'the range comes from the server');
+  // the token limit field: thousands of tokens, its range from the server; no range, no field
+  assert.ok(t.ckCondBarHtml({ ...on, freshAtTokens: 300000 }).includes('<input type="number" id="ckFresh" min="50" max="1000" step="10" value="300"'));
+  assert.ok(!t.ckCondBarHtml({ ...on, fresh: undefined }).includes('ckFresh'));
 
   // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
   assert.ok(t.ckCondBarHtml({ ...on, board: 'example/1' }).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard" data-board="example/1">Change</button></div>'));
