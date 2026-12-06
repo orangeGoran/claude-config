@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the Scout drawer and of the fleet waves moved out of `server.mjs` into its own files in `apps/dashboard/routes/`.
+  Nothing changes for the user: the page, `dash` and Shipyard get the same answers.
+  After the pull, run `pgrep -fl chat-relay.mjs`, and restart the dashboard with `npm run restart` only when the live chats run under the relay.
+internal: |
+  `server.mjs` builds one shared server context `CTX` (the server functions, state and paths that a route module
+  reads) and gives it to `scoutRoutes(CTX)` in `routes/scout.mjs` and `fleetRoutes(CTX)` in `routes/fleet.mjs`.
+  Each route module exports `<AREA>_NEEDS`, the list of `CTX` keys it reads; `contextProblems()` in `router.mjs`
+  checks them at startup, and the server exits with "Bad server context" when a key is missing. The module rows are
+  spread into `ROUTES`, and the watcher calls `fleet.tick(projects)`. A new area module follows
+  `apps/dashboard/AGENTS.md` ("An area's endpoints live in a route module of `routes/`").

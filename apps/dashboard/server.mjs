@@ -36,7 +36,6 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
-import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
@@ -49,7 +48,9 @@ import {
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
-import { findRoute, routeProblems } from './router.mjs';
+import { findRoute, routeProblems, contextProblems } from './router.mjs';
+import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
+import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
@@ -62,8 +63,6 @@ import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns } 
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
-import { templatesHash, baseBranch } from '../../skills/bootstrap-project/scripts/render.mjs';
-import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from './fleet.mjs';
 
 const VERSION = '1.0.0';
 const HOME = os.homedir();
@@ -2518,42 +2517,6 @@ const archivePlan = async (proj, slug) => {
   renameSync(src, path.join(proj.doneDir, slug + '.md'));
   return { ok: true, output: `Moved to ${path.join(proj.doneDir, slug + '.md')} — commit the move if the folder is tracked.` };
 };
-// --- scout proposals (apps/scout/scout.mjs writes them with status "proposed") ---
-// Confirm: a new chat in the repo root runs /skill-1-plan, which writes the plan over the proposal,
-// so the plan keeps its card. Dismiss: archived with status "dismissed"; the scout reads that and
-// proposes the finding again only when it gets worse.
-const scoutConfirmPrompt = (rel) => `/skill-1-plan Turn the scout proposal in ${rel} into a plan.
-
-Read that file first: it says what the scout found, with the evidence. Save the finished plan to that same file and replace the proposal, so the plan keeps its place on the dashboard. Keep the evidence in the plan's Context section.`;
-const scoutProposal = (proj, slug) => {
-  if (loadMeta(proj)[slug]?.status !== 'proposed') return 'This plan is not a scout proposal that waits for you.';
-  if (!existsSync(path.join(proj.plansDir, slug + '.md'))) return 'Plan file not found.';
-  return '';
-};
-const scoutConfirm = async (proj, slug) => {
-  const why = scoutProposal(proj, slug);
-  if (why) return { ok: false, output: why };
-  const before = loadChat(proj, slug);
-  // the scout's own session (its summary of the finding) goes on; otherwise a new one
-  saveChat(proj, slug, { ...before, root: true, current: before.root ? before.current || null : null, fork: false });
-  const rel = path.relative(proj.root, path.join(proj.plansDir, slug + '.md'));
-  const r = await chatMessage(proj, slug, { text: scoutConfirmPrompt(rel), mode: 'default', model: 'default' });
-  if (!r.ok) { saveChat(proj, slug, before); return r; }
-  const m = loadMeta(proj);
-  m[slug] = { ...m[slug], status: null };
-  saveMeta(proj, m);
-  return { ok: true };
-};
-const scoutDismiss = async (proj, slug) => {
-  const why = scoutProposal(proj, slug);
-  if (why) return { ok: false, output: why };
-  const r = await archivePlan(proj, slug);
-  if (!r.ok) return r;
-  const m = loadMeta(proj);
-  m[slug] = { ...m[slug], status: 'dismissed' };
-  saveMeta(proj, m);
-  return { ok: true };
-};
 // --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
 /** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
 const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
@@ -2628,95 +2591,6 @@ const projectChatArchive = (proj, slug, archived) => {
   const ch = chats.get(proj.name + '/' + slug);
   if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
   saveChat(proj, slug, { ...a, archived });
-  return { ok: true };
-};
-// --- the 🔭 Scout drawer: what is set up on this Mac, each project's last run, the log, Run now ---
-const SCOUT_CFG = path.join(HOME, '.claude', 'scout.json');
-const SCOUT_LOG = path.join(CENTRAL, 'logs', 'scout.log');
-const SCOUT_SCRIPT = path.join(DASH_REPO, 'apps', 'scout', 'scout.mjs');
-const SCOUT_PLIST = path.join(HOME, 'Library', 'LaunchAgents', 'com.plans-dashboard.scout.plist');
-const SCOUT_LOCK = path.join(CENTRAL, 'scout.lock');
-let scoutChild = null;
-// a run in progress, started here or by launchd: the scout writes its pid to scout.lock
-const scoutRunning = () => {
-  const l = loadJson(SCOUT_LOCK, null);
-  if (!l || !l.pid) return scoutChild ? { startedAt: null } : null;
-  try { process.kill(l.pid, 0); return { startedAt: l.startedAt || null }; } catch { return scoutChild ? { startedAt: null } : null; }
-};
-// the profile names in ~/.aws/config and ~/.aws/credentials, without reading any key
-const awsProfiles = () => {
-  const names = new Set();
-  for (const f of ['config', 'credentials']) {
-    let t = '';
-    try { t = readFileSync(path.join(HOME, '.aws', f), 'utf8'); } catch {}
-    for (const m of t.matchAll(/^\[(?:profile\s+)?([^\]\s]+)\s*\]/gm)) names.add(m[1]);
-  }
-  return names;
-};
-// the daily job counts as installed only while the script its plist starts exists: a plist from
-// before the scout moved to apps/scout/ fails every day, so the drawer shows the --install step again
-const scoutInstalled = () => {
-  let xml;
-  try { xml = readFileSync(SCOUT_PLIST, 'utf8'); } catch { return false; }
-  const script = plistScript(xml);
-  return !script || existsSync(script);
-};
-const logTail = (f, lines) => {
-  try {
-    const st = statSync(f), n = Math.min(st.size, 64 * 1024), buf = Buffer.alloc(n), fd = openSync(f, 'r');
-    try { readSync(fd, buf, 0, n, st.size - n); } finally { closeSync(fd); }
-    return buf.toString('utf8').split('\n').slice(-lines).join('\n').trim();
-  } catch { return ''; }
-};
-const scoutStatus = () => {
-  const cfg = loadJson(SCOUT_CFG, null), profiles = awsProfiles();
-  const projects = Object.entries((cfg && cfg.projects) || {}).map(([name, c]) => ({
-    name, registered: !!projByName(name), checks: c.checks || null,
-    aws: c.aws && c.aws.profile ? { profile: c.aws.profile, ok: profiles.has(c.aws.profile) } : null,
-    ...(({ lastRun, learn, checkRuns }) => ({ lastRun: lastRun || null, learn: learn || null, checkRuns: checkRuns || {} }))(loadJson(path.join(CENTRAL, 'state', name, 'scout.json'))),
-    checksOn: c.checks || null,
-    runs: loadJson(path.join(CENTRAL, 'state', name, 'scout-runs.json'), []),
-  }));
-  const running = scoutRunning();
-  return {
-    config: !!cfg, configPath: tilde(SCOUT_CFG), example: tilde(path.join(DASH_REPO, 'scripts', 'scout.example.json')),
-    script: tilde(SCOUT_SCRIPT), docs: tilde(path.join(DASH_REPO, 'docs', 'scout.md')),
-    installed: scoutInstalled(), mac: process.platform === 'darwin',
-    notifier: NOTIFIERS.some((f) => existsSync(f)),
-    running: !!running, startedAt: (running || {}).startedAt || null,
-    current: running ? loadJson(path.join(CENTRAL, 'scout-current.json'), null) : null,
-    projects, logPath: tilde(SCOUT_LOG), log: logTail(SCOUT_LOG, 200),
-  };
-};
-// Unmute a check or one finding: the scout counts only what happens after this moment
-const scoutUnmute = (b) => {
-  if (!safeName(b.project) || !projByName(b.project)) return { ok: false, output: 'Unknown project.' };
-  const what = b.check ? 'check:' + String(b.check) : b.key ? 'key:' + String(b.key) : '';
-  if (!what || what.length > 300) return { ok: false, output: 'Say which check or finding to unmute.' };
-  const f = path.join(CENTRAL, 'state', b.project, 'scout.json'), st = loadJson(f, null);
-  if (!st) return { ok: false, output: 'The scout has not run for this project yet.' };
-  st.unmuted = { ...(st.unmuted || {}), [what]: new Date().toISOString() };
-  if (st.learn) {
-    if (b.check) delete (st.learn.mutedChecks || {})[b.check];
-    if (b.key) delete (st.learn.mutedKeys || {})[b.key];
-  }
-  writeFileSync(f, JSON.stringify(st, null, 2) + '\n');
-  return { ok: true };
-};
-// ▶ Run now: the same run as the 07:00 job, into the same log
-const scoutRun = () => {
-  if (scoutRunning()) return { ok: false, output: 'The scout is already running.' };
-  if (!existsSync(SCOUT_CFG)) return { ok: false, output: 'Set up ' + tilde(SCOUT_CFG) + ' first.' };
-  mkdirSync(path.dirname(SCOUT_LOG), { recursive: true });
-  const fd = openSync(SCOUT_LOG, 'a');
-  // its own process group: a dashboard restart does not stop the run, and scout.lock shows it again
-  const child = spawn(process.execPath, [SCOUT_SCRIPT], { env: ENV, stdio: ['ignore', fd, fd], detached: true });
-  child.unref();
-  closeSync(fd);
-  scoutChild = child;
-  const done = () => { if (scoutChild === child) scoutChild = null; };
-  child.on('exit', done);
-  child.on('error', done);
   return { ok: true };
 };
 const unarchivePlan = (proj, slug) => {
@@ -4553,7 +4427,7 @@ const watchTick = async () => {
     const qLive = new Set([...questionReadsOf.values()].flatMap((l) => l.map((t) => t.key)));
     for (const k of Object.keys(questionLists)) if (!qLive.has(k) && !questionLists[k].loading) delete questionLists[k];
     // the fleet waves: a new templates hash upgrades the projects, canary first (docs/plans-dashboard.md, "Fleet waves")
-    try { fleetTick(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: fleet: ' + redact(e.message || e)); }
+    try { fleet.tick(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: fleet: ' + redact(e.message || e)); }
     // the insights run log: one line per finished run (docs/plans-dashboard.md, "Insights run log")
     try {
       const r = await syncLedger({
@@ -4608,30 +4482,6 @@ const startWatcher = () => {
   setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_MS).unref(); }, 2000).unref();
 };
 
-// ---------- fleet waves ----------
-// A new templates hash in this checkout upgrades every outdated GitHub project: one canary first, the others after
-// its PR merged, then the template updates collector. Guide: docs/plans-dashboard.md, "Fleet waves". Pure helpers:
-// fleet.mjs. The state is one file, written by the dashboard that holds the watcher lock.
-const FLEET_FILE = path.join(CENTRAL, 'bootstrap-fleet.json');
-// the "project" of a notice about the whole wave: the parentheses cannot occur in a registry name, so it is never muted
-const FLEET_PROJ = { name: '(fleet)' };
-const FLEET_BAD = 'bootstrap-fleet.json cannot be read: fix it or delete it';
-const FLEET_OTHER = 'The fleet runs in the dashboard that runs the watcher.';
-const FLEET_ACTIONS = ['start', 'pause', 'resume', 'retry', 'next'];
-let lastTemplates = null;   // the templatesState() of the last tick, for GET /api/fleet
-const selfMemo = new Map(); // root -> { self, at }: ownRepo() runs git, and the fleet asks on every tick
-/** Tells if `proj` is this dashboard's own repo (ownRepo()), with the answer kept for 10 minutes per root. */
-const fleetSelf = (proj) => {
-  const m = selfMemo.get(proj.root);
-  if (m && Date.now() - m.at < 10 * 60 * 1000) return m.self;
-  const self = ownRepo(proj);
-  selfMemo.set(proj.root, { self, at: Date.now() });
-  return self;
-};
-let fleetBadLogged = false;
-const isoNow = (now) => new Date(now).toISOString();
-const blankFleet = (hash) => ({ v: 1, baseline: hash, paused: false, seen: null, force: null, waves: [] });
-
 /**
  * Tells if this dashboard owns the watcher's work: it holds the watcher lock, or no live process holds it (a test
  * dashboard alone with DASH_WATCH_MS=0). The fleet actions and the conductors act only there.
@@ -4640,235 +4490,6 @@ const ownsWatcher = () => {
   if (holdsLock()) return true;
   const s = lockState();
   return !!(s.gone || s.stale);
-};
-/** Reads the fleet file: null when there is none, `{ bad: true }` when it cannot be read or is not a fleet object. */
-const loadFleet = () => {
-  let raw;
-  try { raw = readFileSync(FLEET_FILE, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? null : { bad: true }; }
-  try {
-    const f = JSON.parse(raw);
-    if (f && typeof f === 'object' && !Array.isArray(f) && Array.isArray(f.waves)) return f;
-  } catch {}
-  return { bad: true };
-};
-/** Writes the fleet file (the newest WAVES_KEPT waves) through a temporary file named after this process. No lock check. */
-const writeFleet = (f) => {
-  f.waves = f.waves.slice(-WAVES_KEPT);
-  mkdirSync(CENTRAL, { recursive: true });
-  const tmp = FLEET_FILE + '.tmp.' + process.pid;
-  writeFileSync(tmp, JSON.stringify(f, null, 2) + '\n');
-  renameSync(tmp, FLEET_FILE);
-};
-/** Writes the fleet file only while this server holds the watcher lock (fence). */
-const saveFleet = (f) => { fence(); writeFleet(f); };
-
-/**
- * Gives `{ hash, ready, why }` of the wave templates (WAVE_TEMPLATES): the hash on each call (no cache), and ready
- * only when the checkout is on its base branch, the folder has no uncommitted, untracked or ignored file, and HEAD is
- * on origin/<base> (the local ref, no fetch). Keeps the result for GET /api/fleet.
- */
-const templatesState = () => {
-  let hash = null, why = null;
-  try { hash = templatesHash(WAVE_TEMPLATES); } catch (e) { why = 'cannot hash the templates: ' + redact(String(e.message || e)); }
-  // --no-optional-locks: `git status` of a background check takes no index.lock, so it never makes a git command of
-  // the owner in the same checkout fail with "index.lock: File exists"
-  const git = (...args) => execFileSync('git', ['--no-optional-locks', '-C', WAVE_TEMPLATES, ...args],
-    { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  if (!why) {
-    try {
-      const top = git('rev-parse', '--show-toplevel');
-      let params = {};
-      try { params = JSON.parse(readFileSync(path.join(top, '.claude', 'bootstrap.json'), 'utf8')); } catch {}
-      const base = baseBranch(params && typeof params === 'object' ? params : {});
-      if (git('rev-parse', '--abbrev-ref', 'HEAD') !== base) why = `the checkout is not on ${base}`;
-      else if (git('status', '--porcelain', '--ignored', '--', '.')) why = 'the templates have uncommitted, untracked or ignored files';
-      else {
-        try { git('merge-base', '--is-ancestor', 'HEAD', 'origin/' + base); }
-        catch (e) { if (e.status === 1) why = `the templates are not pushed to origin/${base}`; else throw e; }
-      }
-    } catch (e) { why = 'the git check failed: ' + redact(String(e.stderr || e.message || e).trim().split('\n')[0]); }
-  }
-  lastTemplates = { hash, ready: !why, why, at: Date.now() };
-  return lastTemplates;
-};
-
-/**
- * One fleet step of a watcher tick (synchronous: no request handler of this process writes the fleet file in
- * between). It records the baseline on the first tick, makes a new wave when a new ready hash appears (after every
- * candidate's bootstrap status was checked again), moves the newest wave (fleet.mjs), starts its upgrade runs and its
- * collector, and sends its notices. A start is saved before it runs, so a crash can lose a start, never repeat one.
- */
-const fleetTick = (projects) => {
-  const t = templatesState();
-  const self = new Set(projects.filter((p) => fleetSelf(p)).map((p) => p.name));
-  const f = loadFleet();
-  if (f && f.bad) {
-    if (!fleetBadLogged) console.log('watcher: fleet: bootstrap-fleet.json cannot be read');
-    fleetBadLogged = true;
-    return;
-  }
-  fleetBadLogged = false;
-  const now = Date.now();
-  // the baseline is a real hash: a tick whose hash failed records nothing, so a later tick cannot take it as a change
-  if (!f) { if (t.hash) saveFleet(blankFleet(t.hash)); return; }
-  if (f.baseline == null && !f.waves.length && !f.force) { if (t.hash) { f.baseline = t.hash; saveFleet(f); } return; }
-  const byName = (name) => projects.find((p) => p.name === name) || null;
-  const newest = f.waves.at(-1);
-  const last = newest ? newest.hash : f.baseline;
-  if (t.ready && (t.hash !== last || f.force === t.hash)) {
-    if (f.seen?.hash !== t.hash) { f.seen = { hash: t.hash, at: isoNow(now) }; saveFleet(f); }
-    const since = Date.parse(f.seen.at);
-    const checked = projects.filter((p) => p.issuesUrl && !self.has(p.name))
-      .map((p) => [p, bootstrapStatusFresh(p.root, since)]);
-    if (checked.some(([, s]) => s === undefined)) return;   // a check runs: the next tick tries again
-    const members = checked.filter(([, s]) => s?.state === 'outdated')
-      .map(([p, s]) => ({ name: p.name, root: p.root, differ: s.differ, renderHash: s.hash }));
-    for (const w of f.waves) if (w.stage !== 'done' && w.stage !== 'superseded') { w.stage = 'superseded'; w.endedAt ||= isoNow(now); }
-    f.waves.push(newWave(t.hash, members, now));
-    f.seen = null;
-    f.force = null;
-    saveFleet(f);
-  }
-  const wave = f.waves.at(-1);
-  if (!wave || !['canary', 'followers', 'collect'].includes(wave.stage)) return;
-  const failedNow = [];
-  for (const [name, m] of Object.entries(wave.members)) {
-    const run = bootstrapRunOf(m.root);
-    // a failed PR list read keeps the last good list, whose PR state can be old: the member waits for a good read
-    if (run?.state === 'pr' && prLists[m.root]?.error) continue;
-    const next = memberState(m, run, wave, now, name);
-    next.error = next.error && redact(String(next.error));
-    if (m.state === 'starting' && next.state === 'failed') failedNow.push(name);
-    wave.members[name] = next;
-  }
-  const live = Object.values(wave.members).filter((m) => m.state === 'starting' || m.state === 'running').length;
-  // an upgrade run renders the live templates: while they are not ready, or are not the wave's templates (an edit in
-  // progress), nothing new starts, as with Pause; the next tick goes on when they are back, or a new wave replaces this one
-  const held = !t.ready || t.hash !== wave.hash;
-  const r = stepWave(wave, { paused: !!f.paused || held, live, now });
-  const w = r.wave;
-  f.waves[f.waves.length - 1] = w;
-  saveFleet(f);
-  for (const name of failedNow) {
-    const proj = byName(name);
-    if (proj) addEvents(proj, [{ type: 'wave-launch-failed', hash: w.hash, output: w.members[name].error }]);
-  }
-  if (r.start.length) {
-    for (const s of r.start) {
-      const m = w.members[s.name], proj = byName(s.name);
-      if (!proj) { Object.assign(m, { state: 'skipped', error: 'not registered any more', endedAt: isoNow(now) }); continue; }
-      const res = bootstrapUpgrade(proj);
-      const output = String(res.output || '');
-      if (res.ok) addEvents(proj, [{ type: 'wave-launch', hash: w.hash, role: s.role }]);
-      else if (/^upgrade PR #\S* is open$/.test(output)) {}   // the next tick adopts the open PR (memberState rule a)
-      else if (/already live/.test(output)) {
-        // a run of the wave's templates (or a spawn with no status yet) is adopted or timed out later;
-        // a run of older templates puts the member back in line until it ends
-        const run = bootstrapRunOf(m.root);
-        if (run && run.templatesHash !== w.hash) {
-          Object.assign(m, { state: 'waiting', launchedAt: null, tried: false });
-          if (w.canary === s.name) w.canary = null;
-        } else if (run && run.state === 'running' && Date.parse(run.startedAt) < Date.parse(m.launchedAt)) {
-          // a live run of the wave's templates that started before this start (a chip run before the wave): it counts
-          m.launchedAt = run.startedAt;
-        }
-      } else if (output === 'nothing to upgrade') {
-        // a status that is not known yet (no first check, or a refresh that runs) is no answer: back in line
-        // a status error is no "nothing to change": the member fails with the error, so the wave does not hide it
-        const c = bootstrapCache.get(m.root);
-        if (c && !c.busy && c.result?.state === 'error') {
-          Object.assign(m, { state: 'failed', error: redact('bootstrap status: ' + String(c.result.error || 'unknown error')), endedAt: isoNow(now) });
-          addEvents(proj, [{ type: 'wave-launch-failed', hash: w.hash, output: m.error }]);
-        } else if (bootstrapStatus(m.root)?.state === 'missing' || (c && !c.busy && c.result)) Object.assign(m, { state: 'skipped', endedAt: isoNow(now) });
-        else {
-          Object.assign(m, { state: 'waiting', launchedAt: null, tried: false });
-          if (w.canary === s.name) w.canary = null;
-        }
-      } else {
-        Object.assign(m, { state: 'failed', error: redact(output), endedAt: isoNow(now) });
-        addEvents(proj, [{ type: 'wave-launch-failed', hash: w.hash, output: m.error }]);
-      }
-    }
-    saveFleet(f);
-  }
-  if (r.collect) {
-    const res = startBootstrapCollect(w.hash);
-    w.collect = { ...w.collect, ok: res.ok === true, output: redact(String(res.output || 'started')) };
-    saveFleet(f);
-  }
-  for (const n of r.notices) {
-    const proj = n.project ? byName(n.project) || FLEET_PROJ : FLEET_PROJ;
-    notifyMac(proj, { title: 'Fleet · ' + n.key.split(':')[0], subtitle: w.hash, message: n.text },
-      '?fleet=1&n=' + encodeURIComponent(n.key));
-  }
-};
-
-/**
- * Runs one fleet action of the drawer: `pause`, `resume`, `start` (a wave for the current hash at the next tick),
- * `retry` (the failed canary again) or `next` (the next canary). Gives `{ ok, output }`. Only the dashboard that owns
- * the watcher acts. A missing fleet file gets its baseline first, in the same write.
- */
-const fleetAction = (action) => {
-  if (!ownsWatcher()) return { ok: false, output: FLEET_OTHER };
-  let f = loadFleet();
-  if (f && f.bad) return { ok: false, output: FLEET_BAD };
-  const fresh = !f;
-  if (!f) f = blankFleet(templatesState().hash);
-  // with the watcher off no process holds the lock, and fence() would refuse every write
-  const write = () => (holdsLock() ? saveFleet(f) : writeFleet(f));
-  const refuse = (output) => { if (fresh) write(); return { ok: false, output }; };
-  const now = Date.now(), wave = f.waves.at(-1) || null;
-  if (action === 'pause' || action === 'resume') {
-    f.paused = action === 'pause';
-    write();
-    return { ok: true };
-  }
-  if (action === 'start') {
-    const t = templatesState();
-    if (!t.ready) return refuse(t.why);
-    if (wave && wave.hash === t.hash && wave.stage !== 'superseded') return refuse('a wave for this hash exists');
-    f.force = t.hash;
-    write();   // the wave starts at the next watcher tick
-    return { ok: true };
-  }
-  if (action === 'retry') {
-    const c = wave && wave.stage === 'blocked' && wave.canary ? wave.members[wave.canary] : null;
-    if (!c || c.state !== 'failed') return refuse('Retry canary works only when a failed canary blocks the wave');
-    const run = bootstrapRunOf(c.root);
-    Object.assign(c, { state: 'waiting', tried: false, launchedAt: isoNow(now), endedAt: null, error: null,
-      skipRun: run && run.runId != null ? run.runId : null });
-    // retry: stepWave() starts this member next, not the member with the fewest changed files
-    Object.assign(wave, { stage: 'canary', retry: wave.canary, canary: null, why: null });
-    write();
-    return { ok: true };
-  }
-  if (action === 'next') {
-    if (!wave || wave.stage !== 'blocked') return refuse('Next canary works only when the wave is blocked');
-    Object.assign(wave, { stage: 'canary', canary: null, why: null });
-    write();
-    return { ok: true };
-  }
-  return refuse('bad action');
-};
-
-/** Gives the body of GET /api/fleet: the templates state, the pause switch, the newest wave and one row per project. */
-const fleetView = () => {
-  const f = loadFleet(), projects = allProjects();
-  // a result older than 30 s is checked again: a dashboard with no fleet tick (watcher off, or another dashboard has it)
-  // would show the first result for ever
-  const t = lastTemplates && Date.now() - lastTemplates.at < 30000 ? lastTemplates : templatesState();
-  // fleetSelf() keeps each answer: the drawer reloads every 5 s, and ownRepo() runs git per project
-  const self = new Set(projects.filter((p) => fleetSelf(p)).map((p) => p.name));
-  const bad = !!(f && f.bad);
-  const wave = bad ? null : f?.waves?.at(-1) || null;
-  // the error of render.mjs --status is command output: redacted before it leaves the server
-  const statusOf = (name) => {
-    const p = projects.find((x) => x.name === name), s = p ? bootstrapStatus(p.root) : null;
-    return s && s.error ? { ...s, error: redact(String(s.error)) } : s;
-  };
-  return { templatesHash: t.hash, ready: bad ? false : t.ready, why: bad ? FLEET_BAD : t.why,
-    paused: !bad && !!f?.paused, baseline: bad ? null : f?.baseline ?? null, wave,
-    projects: fleetRows(projects, wave, statusOf, (n) => self.has(n)) };
 };
 
 // ---------- launch queue ----------
@@ -7732,6 +7353,16 @@ const chatGet = (fn) => async (c) => {
   return fn(c, proj);
 };
 
+/**
+ * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
+ * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
+ */
+const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac });
+const ctxErrs = [...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet')];
+if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
+const scout = scoutRoutes(CTX);
+const fleet = fleetRoutes(CTX);
+
 // the page: one handler for its three paths (it does not read the path)
 const pageRoute = async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -7742,8 +7373,6 @@ const ROUTES = [
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
-  { method: 'GET', path: '/api/scout', handler: async ({ res }) => json(res, 200, scoutStatus()) },
-  { method: 'GET', path: '/api/fleet', handler: async ({ res }) => json(res, 200, fleetView()) },
   { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
   { method: 'GET', path: '/api/app', handler: async ({ res }) => json(res, 200, appState()) },
   { method: '*', path: '/api/state', handler: async ({ res }) => {
@@ -8008,10 +7637,6 @@ const ROUTES = [
     }
     return json(res, 200, { ok: true, removed });
   } },
-  { method: 'POST', path: '/api/fleet', handler: async ({ res, b }) => {
-    if (!FLEET_ACTIONS.includes(b.action)) return json(res, 400, { error: 'bad action' });
-    return json(res, 200, fleetAction(b.action));
-  } },
   { method: 'POST', path: '/api/bootstrap-upgrade', handler: async ({ res, proj }) => {
     if (!proj) return json(res, 400, { error: 'unknown project' });
     return json(res, 200, bootstrapUpgrade(proj));
@@ -8061,8 +7686,6 @@ const ROUTES = [
     if (!proj) return json(res, 400, { error: 'bad project' });
     return json(res, 200, { ok: true, target: openInVsCode(proj) });
   } },
-  { method: 'POST', path: '/api/scout/run', handler: async ({ res }) => json(res, 200, scoutRun()) },
-  { method: 'POST', path: '/api/scout/unmute', handler: async ({ res, b }) => json(res, 200, scoutUnmute(b)) },
   // ✎ Edit ledger: makes the group's ledger.md once (never overwrites), then opens it in VS Code
   { method: 'POST', path: '/api/ledger/open', handler: async ({ res, b }) => {
     const r = ledgerOpen(String(b.group || '').toLowerCase());
@@ -8209,8 +7832,6 @@ const ROUTES = [
   }) },
   { method: 'POST', path: '/api/archive', handler: planPost(async ({ res, b, proj }) => json(res, 200, await archivePlan(proj, b.slug))) },
   { method: 'POST', path: '/api/unarchive', handler: planPost(async ({ res, b, proj }) => json(res, 200, unarchivePlan(proj, b.slug))) },
-  { method: 'POST', path: '/api/scout/confirm', handler: planPost(async ({ res, b, proj }) => json(res, 200, await scoutConfirm(proj, b.slug))) },
-  { method: 'POST', path: '/api/scout/dismiss', handler: planPost(async ({ res, b, proj }) => json(res, 200, await scoutDismiss(proj, b.slug))) },
   { method: 'POST', path: '/api/vscode', handler: planPost(async ({ res, b, proj }) => json(res, 200, { ok: true, target: openInVsCode(proj, b.slug) })) },
   // ⟳ in the PR bar: read the PR list now, not at the next minute (a push changes the head)
   { method: 'POST', path: '/api/pr-refresh', handler: planPost(async ({ res, proj }) => { await refreshPrList(proj); return json(res, 200, { ok: true }); }) },
@@ -8226,6 +7847,8 @@ const ROUTES = [
     const r = await prAction(proj, b);
     return json(res, 200, r.ok ? { ok: true, notes: r.notes } : r);
   }) },
+  ...scout.routes,
+  ...fleet.routes,
 ];
 // the server does not start with a bad route table: a duplicate row would make the answer depend on the row order
 const routeErrs = routeProblems(ROUTES);
