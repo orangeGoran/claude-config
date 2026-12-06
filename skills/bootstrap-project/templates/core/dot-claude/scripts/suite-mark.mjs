@@ -4,6 +4,7 @@
 //   node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref> [--version-file <path>]
 //   node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>
+//   node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>
 //
 // <suite> matches ^[a-z0-9]+$ (the pipeline skills use "full" and "e2e").
 // start  — run right before the full command. Deletes the mark of the suite and writes the
@@ -13,6 +14,13 @@
 //          It deletes the pending mark in every outcome.
 // check  — exit 0: no counted file changed since the mark; exit 1: a counted file changed;
 //          exit 2: no mark, a bad mark or an error. A run never reuses a suite on exit 2.
+// covers — suite e2e only. Reads the regular expressions pipeline.e2ePaths of
+//          <repo root>/.claude/bootstrap.json when it runs, and matches the files that changed
+//          since the e2e mark against them. Exit 0: no changed file matches ("not covered: …");
+//          exit 1: one or more match, or a submodule whose content is not known ("covered: …");
+//          exit 2: no list (missing or empty), a bad answers file or pattern, no mark, a bad mark
+//          or an error. A run never skips the suite on exit 1 or 2. It only reads: it never
+//          writes or deletes a mark.
 //
 // The files: the changes against the merge base (git diff, committed or not) plus the untracked
 // files that git does not ignore. Edits under .plans/ and changelog.d/ and the version field of
@@ -42,6 +50,7 @@ const USAGE = [
   '  node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref> [--version-file <path>]',
   '  node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>',
+  '  node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>',
   '<suite> matches ^[a-z0-9]+$ (for example full, e2e).',
 ].join('\n');
 
@@ -179,16 +188,24 @@ export function baseEntry(cwd, base, p, versionFile) {
   return `${mode}:${blobHash(rel === versionFile ? versionlessText(rel, blob) : blob)}`;
 }
 
-/** Returns the counted paths whose entry now differs from the mark (or from the base, for a path the mark does not hold), sorted. */
-export function compare(cwd, mark) {
+/**
+ * Returns {p, now, want} for each counted path whose entry now differs from the mark (or from the
+ * base, for a path the mark does not hold), sorted by path.
+ */
+export function changedEntries(cwd, mark) {
   const paths = new Set([...changedPaths(cwd, mark.base), ...Object.keys(mark.files)].filter((p) => !ignored(p)));
   const changed = [];
   for (const p of [...paths].sort()) {
     const now = entryOf(cwd, p, mark.versionFile, mark.base);
     const want = Object.hasOwn(mark.files, p) ? mark.files[p] : baseEntry(cwd, mark.base, p, mark.versionFile);
-    if (ALWAYS_CHANGED.has(now) || ALWAYS_CHANGED.has(want) || now !== want) changed.push(p);
+    if (ALWAYS_CHANGED.has(now) || ALWAYS_CHANGED.has(want) || now !== want) changed.push({ p, now, want });
   }
   return changed;
+}
+
+/** Returns the counted paths whose entry now differs from the mark (or from the base, for a path the mark does not hold), sorted. */
+export function compare(cwd, mark) {
+  return changedEntries(cwd, mark).map((x) => x.p);
 }
 
 /** Returns the reason why the mark is bad, or null when it is good. A pending mark needs no recordedAt. */
@@ -237,10 +254,41 @@ export function listPaths(paths) {
   return paths.length > MAX_LISTED ? `${head}, … and ${paths.length - MAX_LISTED} more` : head;
 }
 
+/**
+ * Reads pipeline.e2ePaths of <root>/.claude/bootstrap.json and returns the list of RegExp.
+ * Returns [] when the file, the pipeline key or the field is missing. Throws when the file is
+ * not valid JSON, the field is not a list of texts, or a text is not a valid regular expression.
+ */
+export function e2ePathsOf(root) {
+  const file = path.join(root, '.claude', 'bootstrap.json');
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+  let answers;
+  try { answers = JSON.parse(text); } catch (e) { throw new Error(`${file}: bad JSON (${e.message})`); }
+  const list = answers && typeof answers === 'object' ? answers.pipeline?.e2ePaths : undefined;
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) throw new Error(`${file}: pipeline.e2ePaths is not a list of texts`);
+  return list.map((x) => {
+    try { return new RegExp(x); } catch { throw new Error(`${file}: pipeline.e2ePaths: ${JSON.stringify(x)} is not a valid regular expression`); }
+  });
+}
+
+/** Returns the paths of changed that match one of the patterns, in their order. */
+export function coveredPaths(changed, patterns) {
+  return changed.filter((p) => patterns.some((re) => re.test(p)));
+}
+
 /** Parses the command line. Returns {cmd, suite, report, base, versionFile} or {usage}. */
 export function parseArgs(argv) {
   const [cmd, suite, ...rest] = argv;
-  if (!['start', 'record', 'check'].includes(cmd) || typeof suite !== 'string' || !SUITE_RE.test(suite)) return { usage: true };
+  if (!['start', 'record', 'check', 'covers'].includes(cmd) || typeof suite !== 'string' || !SUITE_RE.test(suite)) return { usage: true };
+  // only the end-to-end suite has a path list
+  if (cmd === 'covers' && suite !== 'e2e') return { usage: true };
   const opts = {};
   const names = { '--report': 'report', '--base': 'base', '--version-file': 'versionFile' };
   for (let i = 0; i < rest.length; i += 2) {
@@ -297,6 +345,21 @@ export function main(argv, cwd = process.cwd()) {
       console.log(`recorded: ${a.suite} (${Object.keys(files).length} files)`);
       return 0;
     }
+    if (a.cmd === 'covers') {
+      // read when it runs, never cached: a changed answer counts at once
+      const patterns = e2ePathsOf(root);
+      if (!patterns.length) { console.error('no end-to-end paths: pipeline.e2ePaths in .claude/bootstrap.json is empty'); return 2; }
+      const r = readMark(mark, a.suite, false);
+      if (!r.mark) { console.error(`no mark: ${mark} (${r.reason})`); return 2; }
+      const entries = changedEntries(root, r.mark);
+      const changed = entries.map((x) => x.p);
+      // a submodule whose content is not known always counts as covered
+      const unknown = entries.filter((x) => ALWAYS_CHANGED.has(x.now) || ALWAYS_CHANGED.has(x.want)).map((x) => x.p);
+      const hit = [...new Set([...coveredPaths(changed, patterns), ...unknown])].sort();
+      if (hit.length) { console.log(`covered: ${listPaths(hit)}`); return 1; }
+      console.log(`not covered: ${changed.length} changed files, none matches an end-to-end path`);
+      return 0;
+    }
     const r = readMark(mark, a.suite, false);
     if (!r.mark) { console.error(`no mark: ${mark} (${r.reason})`); return 2; }
     const changed = compare(root, r.mark);
@@ -304,7 +367,8 @@ export function main(argv, cwd = process.cwd()) {
     console.log(`unchanged since ${hhmm(r.mark.recordedAt)} (${r.mark.recordedAt}, ${Object.keys(r.mark.files).length} files)`);
     return 0;
   } catch (e) {
-    if (a.cmd !== 'check') {
+    // check and covers only read: an error deletes no mark
+    if (a.cmd === 'start' || a.cmd === 'record') {
       rmSync(mark, { force: true });
       rmSync(pending, { force: true });
     }

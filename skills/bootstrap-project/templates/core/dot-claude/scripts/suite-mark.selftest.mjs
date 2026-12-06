@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, coveredPaths, e2ePathsOf } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -441,4 +441,168 @@ test('a submodule: clean is 160000:<sha>; an edit, an untracked file or no init 
     cleanup(r);
     rmSync(lib, { recursive: true, force: true });
   }
+});
+
+// covers e2e: the base commit holds the answers file (an untracked one would count as a changed path)
+const ANSWERS = '.claude/bootstrap.json';
+const answers = (e2ePaths) => JSON.stringify({ pipeline: { e2ePaths } }, null, 2) + '\n';
+const E2E_PATHS = ['\\.controller\\.js$', '^src/migrations/'];
+const e2eRepo = (text = answers(E2E_PATHS), extra = {}) => repo({ ...(text === null ? {} : { [ANSWERS]: text }), 'src/orders.controller.js': 'export const orders = 1;\n', ...extra });
+const e2eMark = (r) => markPath(path.join(r.dir, REPORT), 'e2e');
+const covers = (r, ...extra) => run(r, 'covers', 'e2e', '--report', REPORT, ...extra);
+
+/** start e2e + record e2e, both must pass. */
+function greenE2e(r) {
+  const s = run(r, 'start', 'e2e', '--report', REPORT, '--base', 'main');
+  assert.equal(s.status, 0, s.stderr);
+  const rec = run(r, 'record', 'e2e', '--report', REPORT);
+  assert.equal(rec.status, 0, rec.stdout + rec.stderr);
+}
+
+test('covers e2e: a changed file that no pattern matches exits 0; check e2e still exits 1', () => {
+  const r = e2eRepo();
+  try {
+    greenE2e(r);
+    r.put('src/app.service.js', 'export const service = 1;\n');
+    expect(check(r, 'e2e'), 1, /^changed: src\/app\.service\.js$/m);
+    expect(covers(r), 0, /^not covered: 1 changed files, none matches an end-to-end path$/m);
+  } finally { cleanup(r); }
+});
+
+test('covers e2e: an edited controller or a new untracked migration exits 1 and lists the path', () => {
+  const r = e2eRepo();
+  try {
+    greenE2e(r);
+    r.put('src/orders.controller.js', 'export const orders = 2;\n');
+    expect(covers(r), 1, /^covered: src\/orders\.controller\.js$/m);
+  } finally { cleanup(r); }
+  const m = e2eRepo();
+  try {
+    greenE2e(m);
+    m.put('src/migrations/0002-notes.js', 'export const up = 1;\n');
+    expect(covers(m), 1, /^covered: src\/migrations\/0002-notes\.js$/m);
+  } finally { cleanup(m); }
+});
+
+test('covers e2e: a merge that brings a base commit with a covered path exits 1', () => {
+  const r = e2eRepo();
+  try {
+    git(r.dir, 'add', 'src/app.js');
+    git(r.dir, 'commit', '-q', '-m', 'work');
+    greenE2e(r);
+    git(r.dir, 'checkout', '-q', 'main');
+    r.put('src/orders.controller.js', 'export const orders = 3;\n');
+    git(r.dir, 'add', 'src/orders.controller.js');
+    git(r.dir, 'commit', '-q', '-m', 'orders');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', '--no-edit', 'main');
+    expect(covers(r), 1, /^covered: src\/orders\.controller\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('covers e2e: no change since the mark, or edits only under .plans/ and changelog.d/, exit 0', () => {
+  const r = e2eRepo();
+  try {
+    greenE2e(r);
+    expect(covers(r), 0, /^not covered: 0 changed files, none matches an end-to-end path$/m);
+    r.put('.plans/done/20261201-090000-demo.md', '# Plan\n');
+    r.put('changelog.d/20261201-demo.yaml', 'summary: made up\n');
+    r.put('.plans/src/migrations/x.controller.js', 'export const x = 1;\n');
+    expect(covers(r), 0, /^not covered: 0 changed files/m);
+  } finally { cleanup(r); }
+});
+
+test('covers e2e: an empty list, no pipeline key or no answers file exits 2 with "no end-to-end paths"', () => {
+  for (const text of [answers([]), JSON.stringify({ stack: {} }), null]) {
+    const r = e2eRepo(text);
+    try {
+      greenE2e(r);
+      r.put('src/app.service.js', 'export const service = 1;\n');
+      expect(covers(r), 2, /no end-to-end paths: pipeline\.e2ePaths in \.claude\/bootstrap\.json is empty/);
+      assert.ok(existsSync(e2eMark(r)));
+    } finally { cleanup(r); }
+  }
+});
+
+test('covers e2e: bad JSON or a bad pattern exits 2 and deletes no mark', () => {
+  for (const text of ['{ not json', answers(['('])]) {
+    const r = e2eRepo(text);
+    try {
+      greenE2e(r);
+      const before = readFileSync(e2eMark(r), 'utf8');
+      expect(covers(r), 2, /suite-mark covers: .*(bad JSON|not a valid regular expression)/);
+      assert.equal(readFileSync(e2eMark(r), 'utf8'), before);
+    } finally { cleanup(r); }
+  }
+});
+
+test('e2ePathsOf: [] for a missing file or field; throws on a list that is not texts', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'suite-mark-answers-'));
+  try {
+    assert.deepEqual(e2ePathsOf(dir), []);
+    mkdirSync(path.join(dir, '.claude'));
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: {} }));
+    assert.deepEqual(e2ePathsOf(dir), []);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { e2ePaths: '^src/' } }));
+    assert.throws(() => e2ePathsOf(dir), /not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { e2ePaths: [1] } }));
+    assert.throws(() => e2ePathsOf(dir), /not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), answers(['^src/', '\\.dto\\.ts$']));
+    assert.deepEqual(e2ePathsOf(dir).map(String), ['/^src\\//', '/\\.dto\\.ts$/']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('covers e2e: the list is read when it runs, never cached', () => {
+  const r = e2eRepo(answers(['\\.controller\\.js$']));
+  try {
+    greenE2e(r);
+    r.put('src/app.service.js', 'export const service = 1;\n');
+    expect(covers(r), 0, /^not covered: 1 changed files/m);
+    r.put(ANSWERS, answers(['\\.service\\.js$']));
+    expect(covers(r), 1, /^covered: src\/app\.service\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('covers e2e: no e2e mark or a bad mark exits 2 and deletes no file', () => {
+  const r = e2eRepo();
+  try {
+    expect(covers(r), 2, /no mark: .*missing/);
+    greenE2e(r);
+    const bad = JSON.stringify({ ...JSON.parse(readFileSync(e2eMark(r), 'utf8')), v: 2 });
+    writeFileSync(e2eMark(r), bad);
+    expect(covers(r), 2, /no mark:/);
+    assert.equal(readFileSync(e2eMark(r), 'utf8'), bad);
+    assert.ok(existsSync(r.file(REPORT)));
+  } finally { cleanup(r); }
+});
+
+test('covers takes only the suite e2e and no --base or --version-file', () => {
+  const r = e2eRepo();
+  try {
+    greenE2e(r);
+    expect(run(r, 'covers', 'full', '--report', REPORT), 2, /usage:/);
+    expect(covers(r, '--base', 'x'), 2, /usage:/);
+    expect(covers(r, '--version-file', 'package.json'), 2, /usage:/);
+    assert.ok(existsSync(e2eMark(r)), 'a bad covers call deletes no mark');
+  } finally { cleanup(r); }
+});
+
+test('covers e2e: an unregistered nested repository counts as covered (its content is not known)', () => {
+  const r = e2eRepo();
+  try {
+    greenE2e(r);
+    const tool = r.file('vendor/tool');
+    mkdirSync(tool, { recursive: true });
+    git(tool, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(tool, 'tool.js'), 'export const tool = 1;\n');
+    git(tool, 'add', '-A');
+    git(tool, 'commit', '-q', '-m', 'tool');
+    expect(covers(r), 1, /^covered: vendor\/tool\/$/m);
+  } finally { cleanup(r); }
+});
+
+test('coveredPaths keeps the matching paths in their order', () => {
+  assert.deepEqual(coveredPaths(['a.controller.js', 'b.js'], [/\.controller\.js$/]), ['a.controller.js']);
+  assert.deepEqual(coveredPaths(['z.controller.js', 'b.js', 'src/migrations/1.js'], [/\.controller\.js$/, /^src\/migrations\//]), ['z.controller.js', 'src/migrations/1.js']);
+  assert.deepEqual(coveredPaths(['a.js'], []), []);
 });
