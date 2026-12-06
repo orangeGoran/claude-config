@@ -334,7 +334,7 @@ Checks: all passed
 Keep the blank line after `<summary>` and before `</details>`: GitHub renders Markdown inside the block only then.
 @@IF MOD_CHANGELOG@@
 
-The entry is the one source. Each skill that writes this body again (`/pr-feedback`, the finish step) copies the entry again, so an edit of the entry shows here.
+The entry is the one source. Each step that writes this body again (the finish step, or a follow-up turn whose change makes the Summary wrong) copies the entry again, so an edit of the entry shows here.
 @@END@@
 @@IF MOD_DECISION_SHEET@@
 

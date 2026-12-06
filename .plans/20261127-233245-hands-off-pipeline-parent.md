@@ -42,7 +42,7 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - `skill-4-verify` (template): a review loop of max 2 rounds; a VALID finding with no clear fix, or one the cap leaves, is "deferred" and goes under Open items (Step 1 items 3 to 6, "Converged" and "Only deferrals left"). The caps come from `.plans/done/20261125-210049-review-loop-caps.md`.
 - The decision sheet (module `decision-sheet`, `SKILL.md` Steps 2 to 5): in "to PR" mode it runs before the commit with `--fix` and fixes its VALID Codex findings (`.plans/done/20261124-161043-pipeline-diet-templates.md`, owner decision 3B). It asks at most 5 questions of six kinds (behavior, breaking, production, access, choice nobody planned, open finding). Each question is one checkbox line plus at most 3 lines, not the owner's question format.
 - The "Decision Sheet" CI check (`decision-sheet.yml`) fails while a line `- [ ] <n>.` is in the sheet, and passes when every box is ticked. A ticked box passes already, so a ticked "Decided by policy" item needs no CI change.
-- `/pr-feedback` (module) keeps the owner's ticks by box text, and only a comment counts as a "no" (Step 4, "Keep the owner's ticks").
+- A sheet rebuild keeps the owner's ticks by box text, and a "no" is an answer in the plan chat (`AGENTS.md`, Git, "Follow-ups on an open PR").
 - `skill-5-ship` (template): Step 2 merges the base and already resolves a version field that is the only conflict hunk ("make this branch's step again"); Step 4 posts the evidence comment with before/after pictures on each ticket; Step 5 writes the PR body (Summary, Plan, Changes, Verification, Code review, Test review, Browser test, …, Open points); Step 6.5 moves the tickets on the board.
 - `render.mjs`: with tickets, every run already gets `Bash(gh issue comment*)`; with a board, `Bash(gh project item-edit*)` and the other `gh project` read rules (`runExtra`, lines 459 to 461). `Bash(gh issue create*)` comes with pipeline diet plan 2 (below), in the "to PR" overlay only.
 - `merge-parent` is a global skill (`skills/merge-parent/SKILL.md`), not a template. Its commands use pipes, `2>/dev/null` and `$(…)`, so a headless run cannot use it as it is. The dashboard chat's "Fix conflicts" button sends `/merge-parent <base>` into the plan chat (`apps/dashboard/page/app.js`, `paintSync()`).
@@ -96,12 +96,12 @@ The evidence comes from the sessions of the first target project (a frontend rep
 
 ### B. The decision sheet in two sections
 
-- The sheet keeps its markers and its checkbox format (the CI check and `/pr-feedback` read them). It gets two sections: **Decided by policy** (ticked boxes, each with the kind, the rule and a link to the comment, the ticket or the commit) and **Needs you** (unticked boxes, only the kinds of the last table row).
+- The sheet keeps its markers and its checkbox format (the CI check and the follow-up turns read them). It gets two sections: **Decided by policy** (ticked boxes, each with the kind, the rule and a link to the comment, the ticket or the commit) and **Needs you** (unticked boxes, only the kinds of the last table row).
 - Each "Needs you" item uses the owner's question format: plain words, one example step by step with real values, Option A (recommended), Option B, why A. The CI check still sees one `- [ ] <n>.` line per item; the format lines are indented under it.
-- The numbers run across both sections, so `/pr-feedback` keeps matching boxes by text.
+- The numbers run across both sections, so a rebuild keeps matching boxes by text.
 - Status: zero "Needs you" items and every check ran → 🟢. The 5-question limit counts only "Needs you" items.
 - An item whose action is not done yet (plan 1 runs before the finish step exists) is ticked with `action: open (<what>)`, so the owner sees the work that plan 3 later does by itself.
-- The plan's `## Decisions taken for the owner` lines (orchestrator phase 4) go into "Decided by policy" as ticked "Decided in the plan" notes, with no confirmation (Q1, 2026-11-29). Unticking one is still a "no": the owner comments and runs `/pr-feedback`.
+- The plan's `## Decisions taken for the owner` lines (orchestrator phase 4) go into "Decided by policy" as ticked "Decided in the plan" notes, with no confirmation (Q1, 2026-11-29). Unticking one is still a "no": the owner says it in the plan chat.
 
 ### C. The finish step `/skill-6-finish`
 
@@ -204,7 +204,13 @@ The evidence comes from the sessions of the first target project (a frontend rep
 - **Owner decisions:** "go" (2026-11-30).
 - **Open decisions:** none.
 - **Waits for:** nothing (owner decision 1A, 2026-11-30). It edits text next to the texts of `20261125-125414-run-command-allow-rules` and plans 1 to 3, and keeps their texts; the second to merge fixes the conflict with `/merge-parent`.
-- **Open item:** a browser test and ticket evidence inside `/pr-feedback` itself. Four plans of this parent edit that skill, so plan 8 leaves it out; add it after plan 3.
+- **Open item:** Dropped (owner, 2026-12-03): plan 9 removes `/pr-feedback`; the owner answers in the plan chat.
+
+### 9. Remove the pr-feedback module: `.plans/done/20261203-150721-remove-pr-feedback-module.md`
+
+- **Scope:** remove the optional bootstrap module `pr-feedback` (the `/pr-feedback <PR#>` skill) from the templates, the scripts, the docs and the tests. The owner answers a PR in the plan chat (the follow-up rule of the AGENTS.md template, which now writes the `Decided by the owner.` plan line). `render.mjs` keeps accepting the old `modules["pr-feedback"]` answer (`RETIRED_MODULES`), and the unattended upgrade run deletes the rendered `.claude/skills/pr-feedback/SKILL.md` with no question.
+- **Owner decisions:** remove the module (2026-12-03); question 1 → B, the upgrade run deletes the file of the removed module itself (2026-12-03); the owner-answer rule moves into the follow-up rule (2026-12-03).
+- **Open decisions:** none.
 
 Cause P1 of the same report (clear fixes left open by `skill-3-test` and `skill-4-verify`) went into plan 1 as Steps 18a and 18b. Causes P2, P7 and P8 are already the scope of plans 1, 3 and 5. Two asks of the report are left out on purpose: no `git grep` allow rule (plan 5: `git grep -O` starts a program), and no `git add`, `git commit` or `gh pr edit` in the shared allow list (lesson 1; plan 5 gives follow-up chats their rules).
 

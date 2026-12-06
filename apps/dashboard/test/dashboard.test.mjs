@@ -5389,6 +5389,16 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.match(src, /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
   assert.match(src, /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
   assert.ok(!/const stripName = .*prChip\(/.test(src), 'run strip: no second PR chip');
+  // the run strip names the tickets of a plan and the time a finished run took
+  const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
+    '\nreturn { minutesText, ticketUrl };')();
+  assert.equal(helpers.minutesText(155.9), '2h 35m');
+  assert.equal(helpers.minutesText(46.2), '46m');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, 'https://github.com/demo/app/issues/'), 'https://github.com/demo/app/issues/57');
+  assert.equal(helpers.ticketUrl({ repo: 'demo/api', number: 9 }, ''), 'https://github.com/demo/api/issues/9');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, ''), '', 'no issues address: no link');
+  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\);/, 'run strip: tickets after the name');
+  assert.match(src, /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
   assert.match(src, /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
   assert.match(src, /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');
   assert.match(src, /\(p\.pr \? prNumChip\(p\.pr\) : ''\) \+\n\s*projPill\(p\.project\)/, 'palette row');
@@ -6083,6 +6093,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const leadBtns = [], bodyBtns = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
+    const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
     const boardBtn = { dataset: { board: 'example/1' }, on: null, addEventListener(type, fn) { this.on = fn; } };
     // the board form: each open keeps its group, its board and its save function
     const forms = [];
@@ -6090,7 +6101,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
       // the conductor bar under the chat tabs: its rounds picker and its board button
-      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
+      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
       ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
@@ -6133,7 +6144,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, els, saved, boardBtn, forms, postAnswers, setLeads };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -6176,6 +6187,14 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  // the token limit field saves thousands as tokens; an empty field posts nothing
+  t.fresh.value = '300';
+  await t.fresh.on();
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', freshAtTokens: 300000 }]);
+  const n = t.posts.length;
+  t.fresh.value = '';
+  await t.fresh.on();
+  assert.equal(t.posts.length, n, 'an empty field saves nothing');
   // the board button opens the board form with the group and the current board; opening it posts nothing
   const before = t.posts.length;
   t.boardBtn.on();
@@ -6330,7 +6349,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, conductor });
   const on = { on: true, freshAtTokens: 200000, queued: 0, sending: 0, paused: false, live: false, busy: false, asks: false, context: null,
-    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 } };
+    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 }, fresh: { min: 50000, max: 1000000 } };
 
   const a = t.checklistHtml(base({ ...on, ask: { at: new Date(2026, 11, 1, 9, 40).toISOString(), text: 'Push the plan <b>now</b>' } }));
   const you = a.indexOf('Needs you now'), asked = a.indexOf('The conductor asks you');
@@ -6374,6 +6393,9 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(opts(t.ckCondBarHtml(on)), ['ask', '1', '2', '3', '4']);
   assert.deepEqual(opts(t.ckCondBarHtml({ ...on, rounds: { min: 2, max: 3 } })), ['ask', '2', '3'], 'the range comes from the server');
+  // the token limit field: thousands of tokens, its range from the server; no range, no field
+  assert.ok(t.ckCondBarHtml({ ...on, freshAtTokens: 300000 }).includes('<input type="number" id="ckFresh" min="50" max="1000" step="10" value="300"'));
+  assert.ok(!t.ckCondBarHtml({ ...on, fresh: undefined }).includes('ckFresh'));
 
   // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
   assert.ok(t.ckCondBarHtml({ ...on, board: 'example/1' }).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard" data-board="example/1">Change</button></div>'));
@@ -6646,6 +6668,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
@@ -6806,7 +6829,14 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
   assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which is not active</span>'));
   const endedOther = t.sprintBoxHtml([sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
-  assert.ok(endedOther.includes('data-sopen="acme-api/p2">p2</a>') && !endedOther.includes('ck-bar'), 'an ended sprint with a live plan: only the warning');
+  // an ended sprint with a live plan: the warning, then a closed fold with its table and the copy buttons, but no Next card and no End or Edit
+  const [endedHead, endedFold = ''] = endedOther.split('<details class="ck-sp-more"');
+  assert.ok(endedHead.includes('data-sopen="acme-api/p2">p2</a>') && !endedHead.includes('ck-bar') && !endedHead.includes('ck-tt'), 'the warning comes first, the table only in the fold');
+  assert.ok(endedFold.startsWith(' data-ckfold="sprint:lang-demo"><summary>Show the sprint (4 tickets)</summary>'), 'the fold is closed by default and counts the tickets');
+  assert.ok(endedFold.includes('class="ck-bar"') && endedFold.includes('<table class="ck-tt">') && endedFold.includes('data-sprint-copy="img"') && endedFold.includes('data-sprint-copy="text"'));
+  assert.ok(!endedOther.includes('ck-tr-next') && !endedOther.includes('ck-nx') && !endedOther.includes('data-sprint-act'), 'no Next card, no End and no Edit on an ended sprint');
+  const endedEmpty = t.sprintBoxHtml([sprintItem({ status: 'ended', tickets: [], others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
+  assert.ok(endedEmpty.includes('data-sopen="acme-api/p2"') && !endedEmpty.includes('ck-sp-more'), 'no tickets: no fold');
   const also = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })], now);
   assert.ok(also.includes('<span class="chip warn">also in a</span>'));
   // no checkpoint with a time, or only the deadline (the header names it): no time line

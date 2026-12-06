@@ -17,7 +17,7 @@ Test review: $ARGUMENTS
 ## Step 0 — Arguments and crash recovery
 
 - `--base` (default `@@BASE_BRANCH@@`), `--plan` (optional), `--fix` (default off), `--max-checks` (default 10).
-- `--focus "<text>"` (optional): the behaviors to review, for example the ones that a `/pr-feedback` fix changed. Give it to the reviewer word for word. The reviewer then reviews only those.
+- `--focus "<text>"` (optional): the behaviors to review, for example the ones that a follow-up fix changed. Give it to the reviewer word for word. The reviewer then reviews only those.
 - `--out` default: `.plans/.test-review/<branch-with-slashes-as-dashes>.md`. Run `mkdir -p .plans/.test-review` when you use the default.
 - **Crash recovery:** if the report file exists and has a `## Revert check in progress` section, an earlier run stopped while a revert check was applied. Undo it first: Edit `replace` → `find` in that file, run `git hash-object <file>`, and compare the result with the recorded hash. Equal → delete the section and continue. Not equal → **stop**, show the section, and tell the owner to examine the file by hand. Never guess.
 

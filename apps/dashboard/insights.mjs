@@ -212,6 +212,21 @@ export function readLedger(file = LEDGER) {
   return parseLedger(text);
 }
 
+// the last read of the run log by runMinutes(): read again only when its size or change time changes
+let minutesRead = { stamp: '', map: new Map() };
+/**
+ * Gives the minutes that the last finished run of `key` ("project/slug") ran, from the run log `file`
+ * (the wall time of its sessions, without the pauses between them), or null when the log has no number.
+ */
+export function runMinutes(key, file = LEDGER) {
+  let st;
+  try { st = statSync(file); } catch { return null; }
+  const stamp = file + ':' + st.size + ':' + st.mtimeMs;
+  if (minutesRead.stamp !== stamp) minutesRead = { stamp, map: readLedger(file) };
+  const m = minutesRead.map.get(key)?.minutes;
+  return typeof m === 'number' && m >= 0 ? m : null;
+}
+
 /**
  * Tells if a plan text is a parent plan. The rule is a copy of `looksRoadmap` in
  * .claude/scripts/plan-lanes.mjs, so the dashboard and the lane checker agree: true when a

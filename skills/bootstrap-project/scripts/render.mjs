@@ -17,7 +17,8 @@
 //               same first-plan file name.
 //   config      only the CONFIG block differs: the repo keeps its block, and the
 //               differing lines are printed. --reset-config --apply <path> takes the new block.
-//   orphan      a file of a module that is now off. Shown only; never deleted.
+//   orphan      a file of a module that is now off. Shown only; never deleted. Or a file
+//               of a retired module (retired: true): the upgrade run deletes it.
 // --apply new   write the new files and merge .gitignore. Never replaces a file.
 // --apply all   also replace the changed files. Use only after the owner said yes.
 // --apply <list>  write only these repo paths (comma separated).
@@ -72,7 +73,13 @@ const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const TEMPLATES = path.join(SKILL_DIR, 'templates');
 
 export const MODULES = ['codex', 'changelog', 'decision-sheet', 'test-review', 'step-gate',
-  'post-edit-lint', 'plans-parallel', 'pr-feedback', 'run-skill', 'contracts-jump'];
+  'post-edit-lint', 'plans-parallel', 'run-skill', 'contracts-jump'];
+/**
+ * The modules that the templates no longer have, each with the repo paths it rendered.
+ * A bootstrap.json can still name such a module: checkParams() accepts the name, the render
+ * ignores it, and --apply removes it. The upgrade run deletes the files of a retired module.
+ */
+export const RETIRED_MODULES = { 'pr-feedback': ['.claude/skills/pr-feedback/SKILL.md'] };
 export const MODES = ['verify', 'commit', 'pr'];
 // the plan headings the skills, validators and plan-lanes.mjs read (rules.planSections)
 export const PLAN_SECTION_KEYS = ['goal', 'context', 'steps', 'tests', 'verify'];
@@ -151,7 +158,7 @@ export function checkParams(p) {
   if (civ !== undefined && typeof civ !== 'boolean') errs.push('pipeline.codexInVerify must be true or false');
   else if (civ === true && p.modules?.codex === false) errs.push('pipeline.codexInVerify needs modules.codex');
   for (const k of Object.keys(p.modules || {})) {
-    if (!MODULES.includes(k)) errs.push(`modules.${k} is not a known module (${MODULES.join(', ')})`);
+    if (!MODULES.includes(k) && !Object.hasOwn(RETIRED_MODULES, k)) errs.push(`modules.${k} is not a known module (${MODULES.join(', ')})`);
   }
   // these values go into double-quoted bash strings and single prefix rules:
   // one bare command each, no shell operators, quotes or expansions
@@ -396,7 +403,6 @@ const MODULE_INFO = {
   'step-gate': 'a hook that blocks "git commit" until the plan steps (implement, test, verify, document) are done',
   'post-edit-lint': 'a hook that runs the lint fixer and the formatter on each file Claude edits',
   'plans-parallel': 'a report of which plans can run at the same time and which must wait (plans-parallel skill)',
-  'pr-feedback': 'applies your review comments on an open PR, tests again, pushes and replies to each comment (pr-feedback skill)',
   'run-skill': 'a manual launcher that runs one plan skill headless in the current checkout (run-skill.sh)',
   'contracts-jump': 'a project rule and a skill for the contracts jump plans that the plans dashboard proposes for a watched submodule (contracts-jump skill)',
 };
@@ -604,8 +610,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     .map((c) => c.replace(/\s*<[^>]*>.*$/, '').replace(/\s+"?\{?file\}?"?$/, '')))];
   // never a push or a PR write rule here: those live only in the "to PR" overlay of
   // auto-pipeline.sh (lesson 1; verify.mjs checks it). The read-only PR and git commands
-  // stay, so a chat that continues a run (/pr-feedback, /merge-parent) does not ask for each one.
-  // git remote get-url and git rev-list are read only (/pr-feedback, /merge-parent, the GitHub
+  // stay, so a chat that continues a run (/merge-parent) does not ask for each one.
+  // git remote get-url and git rev-list are read only (/merge-parent, the GitHub
   // link rule). No git grep rule: git grep -O starts a program.
   const allow = [
     'Read(./**)', 'Edit(./**)',
@@ -954,7 +960,6 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     MOD_STEP_GATE: moduleOn(p, 'step-gate'),
     MOD_POST_EDIT_LINT: moduleOn(p, 'post-edit-lint'),
     MOD_PLANS_PARALLEL: moduleOn(p, 'plans-parallel'),
-    MOD_PR_FEEDBACK: moduleOn(p, 'pr-feedback'),
     MOD_RUN_SKILL: moduleOn(p, 'run-skill'),
     MOD_CONTRACTS_JUMP: moduleOn(p, 'contracts-jump'),
     HAS_SERVICES: services.length > 0,
@@ -1131,6 +1136,13 @@ export function renderAll(params, { upgrade = false, now = new Date(), repo = nu
       if (p !== 'gitignore.fragment' && !files.has(p)) files.set(p, { path: p, content: '', kind: 'orphan', module: m });
     }
   }
+  // files of retired modules (no template any more): one row for every project, whatever its
+  // answers say, so the render hash is the same with or without the old module key
+  for (const [m, paths] of Object.entries(RETIRED_MODULES)) {
+    for (const p of paths) {
+      if (!files.has(p)) files.set(p, { path: p, content: '', kind: 'orphan', module: m, retired: true, note: `the ${m} module was removed from the templates; the upgrade deletes this file` });
+    }
+  }
   return [...files.values()];
 }
 
@@ -1268,6 +1280,14 @@ export function plan(repo, files, { resetConfig = false } = {}) {
     const abs = path.join(repo, f.path);
     if (f.kind === 'first-plan' && planHasPlans) return [];
     if (f.kind === 'once' && existsSync(abs)) return [];
+    if (f.kind === 'orphan' && f.retired) {
+      // a dangling symlink is there too (lstat), so the upgrade sees it and does not delete through it
+      try { lstatSync(abs); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return []; throw e; }
+      const note = symlinkedPath(repo, [f.path])
+        ? `the ${f.module} module was removed from the templates; this path is a symlink or lies under one: delete it by hand`
+        : f.note;
+      return [{ ...f, status: 'orphan', note }];
+    }
     if (f.kind === 'orphan') return existsSync(abs) ? [{ ...f, status: 'orphan', note: f.note || `module "${f.module}" is off; delete by hand if unused` }] : [];
     // the root CLAUDE.md has another job (for example global rules linked into ~/.claude/), and
     // .claude/CLAUDE.md loads AGENTS.md instead: leave the root file alone
@@ -1560,12 +1580,16 @@ function main(argv) {
     // dashboard stops showing "update available" until the templates or the answers change
     // the hash of the render (parts off), the file as read (a part that is off stays asked for)
     answers.renderHash = renderHash(params, repo);
+    // a retired module key has no effect any more: the apply removes it from the answers
+    if (answers.modules && typeof answers.modules === 'object') {
+      for (const m of Object.keys(RETIRED_MODULES)) delete answers.modules[m];
+    }
     writeAnswers(answers);
   }
 
   const pending = ownerValues(answers);
   if (opt.json) {
-    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff }) => ({ path: p, status, kind, note, diff })), applied, pending }, null, 2));
+    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff, retired }) => ({ path: p, status, kind, note, diff, retired })), applied, pending }, null, 2));
     return;
   }
   // quoted: a value with a space (a command) must stay one --set argument

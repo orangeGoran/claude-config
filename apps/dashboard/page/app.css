@@ -258,6 +258,8 @@
   .runstrip .rp .rst { margin-top:3px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .runstrip .rp .acts .rtime { align-self:center; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
+  .runstrip .rp .n .tkt { margin-left:6px; cursor:pointer; }
   /* a live row's second line: phase steps, phase name, running time (right), log */
   .runstrip .rp .rline { display:flex; align-items:center; gap:8px; margin-top:5px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
   .runstrip .rp .rsteps { display:inline-flex; gap:2px; flex:none; }
@@ -772,15 +774,15 @@
   #chat[hidden], .csplit[hidden] { display:none; }
   .csplit { width:9px; margin:0 -4px; cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
-  .chead { display:flex; align-items:center; gap:8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
+  .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }
   /* the conductor's pill: the shape of a project pill, in the accent color (a group has no project color) */
   .ppgroup { --pc:var(--accent); }
   .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
   .chead .cicon { padding:4px 6px; line-height:0; }
   .chead .cicon svg { display:block; }
-  /* the session text wraps to a second line: no part of it is cut off */
-  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+  /* the session text wraps at its spaces; in a narrow panel it moves to its own line (never one letter per line) */
+  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:break-word; flex:1 1 16ch; min-width:16ch; }
   .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
   .cbase[hidden] { display:none; }
   /* the status line under the header: is the branch up to date with its base? */
@@ -1371,8 +1373,8 @@
   .ck-sp-foot > details > summary { cursor:pointer; }
   .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
   .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
-  .ck-sp-held { margin:12px 0 0; }
-  .ck-sp-held > summary { cursor:pointer; color:var(--dim); }
+  .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
+  .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
   .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }
   /* the Next card: the ticket that comes next (or the whole sprint), who acts, what happens and at most one main button */
   .ck-nx { border-left:3px solid var(--accent); border-radius:8px; padding:8px 10px; margin:12px 0 6px; background:color-mix(in srgb, var(--accent) 8%, transparent); }
@@ -1491,6 +1493,9 @@
   .ck-ask-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
   .ck-ask-top .ppill { margin:0; }
   .ck-ask-top .mini { margin-left:auto; }
+  .ck-lead-wait { margin:6px 0 2px; }
+  .ck-lead-wait code { display:block; white-space:pre-wrap; max-height:8em; overflow:auto; }
+  .ck-lead-btns { display:flex; gap:6px; margin-top:6px; }
   .ck-badge { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line); }
   .ck-badge.warn { color:var(--warn); border-color:var(--warn); }
   .ck-ask-at { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
@@ -1530,6 +1535,8 @@
   .ck-cond-more > summary { cursor:pointer; color:var(--dim); margin-top:2px; }
   .ck-cond-more .ck-go { margin:4px 0; }
   .ck-rounds { display:flex; align-items:center; gap:8px; margin:6px 0 0; }
+  /* the token limit field: styled as the launch queue number field, as wide as its number */
+  .ck-rounds input[type=number] { width:5.5em; background:var(--input); border:1px solid var(--line); border-radius:6px; padding:3px 6px; color:var(--fg); font:inherit; }
   .ck-lead .ck-yt { color:var(--fg); }
   .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr) auto; }
   .ck-gorow > details, .ck-go-none { padding:0 4px 4px; font-size:calc(12px * var(--fs)); }

@@ -1,0 +1,27 @@
+kind: removed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The optional pr-feedback module (the /pr-feedback skill) is gone from the bootstrap templates.
+  The owner answers a PR in the plan chat: the follow-up turn ships the change and writes the
+  owner's answer into the plan, so a rebuilt decision sheet keeps it. The next upgrade of each
+  project deletes its old pr-feedback skill file and drops the module from bootstrap.json, with
+  no question. The decision sheet and the Decision Sheet check now point to the plan chat.
+internal: |
+  `render.mjs`: `MODULES` loses `pr-feedback`; new export
+  `RETIRED_MODULES = { 'pr-feedback': ['.claude/skills/pr-feedback/SKILL.md'] }`. `checkParams()`
+  accepts a retired name with any value; `renderAll()` adds one `orphan` row with `retired: true`
+  per retired path (for every project, so the render hash ignores the key); `plan()` keeps that row
+  when `lstat` finds the path (a dangling symlink too) and marks a symlinked path in its note;
+  `--json` rows carry `retired`; `--apply` removes retired keys from `modules`. `MOD_PR_FEEDBACK`
+  and the module template are gone. `upgrade-run.mjs`: new export `retiredPresent(wt)`; a retired
+  path that is a symlink or lies under one fails the run before Claude; a retired file or key is
+  upgrade work (no "nothing to upgrade"); after the apply the run does `git rm --ignore-unmatch`
+  plus `rmSync` of each retired path; `task.json` `orphans` and the "Not deleted" box leave the
+  retired files out, and the PR body gets `- **Deleted** (module removed from the templates): …`.
+  `prBody()` loses `prFeedback`. Templates: the AGENTS.md follow-up rule writes the plan line
+  `- <title>: option <letter> (<choice>), from the owner's answer in the plan chat. Decided by the
+  owner.` (decision-sheet module only); the decision sheet, skill-6-finish, skill-5-ship,
+  skill-auto-pipeline, test-review, the after-PR partial and decision-sheet.yml no longer name
+  /pr-feedback; the sheet's Codex line is `⏭ Codex: skipped (<reason>).`. This repo's own
+  `.claude/` copies need `/bootstrap-project --upgrade` after the merge.

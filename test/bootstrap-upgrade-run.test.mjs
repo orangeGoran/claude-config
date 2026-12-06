@@ -14,7 +14,7 @@ const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const SKILL_FILE = '.claude/skills/skill-3-test/SKILL.md';
 const PROJECT_LINE = 'Acme project line: keep the acme fixtures small.';
-const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, projectNames, parsePages, repoChecks, checkTail, compareChecks } = await import(SCRIPT);
+const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, projectNames, parsePages, repoChecks, checkTail, compareChecks, retiredPresent } = await import(SCRIPT);
 
 // the fake claude: reads task.json, writes merged/<n> and decisions.json. FAKE_MODE picks a
 // bad output for one test. It logs its argv, its cwd and the files of its folder.
@@ -446,9 +446,20 @@ test('prBody: the 📝 section asks for each owner value, with the ways to answe
   assert.match(one, /No question for you\. 1 value for you to give below\./);
   assert.ok(one.includes('- [ ] **the PR body line**: The changelog check command. Field `changelog.validateCmd`, for example `pnpm changelog:validate`. <!-- bootstrap-upgrade:value changelog.validateCmd -->'));
   assert.ok(one.indexOf('## 📝 Values the upgrade needs from you') < one.indexOf('## ⚠️ What changes in your current setup'));
-  for (const want of ['/pr-feedback <PR number>', '💬', "render.mjs . --set '<key>=<value>'", 'PR author or a repo member']) assert.ok(one.includes(want), want);
-  const noFeedback = prBody({ ...base, pending: [VALUE], prFeedback: false });
-  assert.ok(!noFeedback.includes('/pr-feedback') && noFeedback.includes('render.mjs . --set'));
+  for (const want of ['💬', "render.mjs . --set '<key>=<value>'"]) assert.ok(one.includes(want), want);
+  assert.ok(!one.includes('/pr-feedback'));
+  // a retired orphan is a Deleted line, not a question; a plain orphan stays a question
+  const retired = { path: '.claude/skills/pr-feedback/SKILL.md', status: 'orphan', kind: 'orphan', retired: true, note: 'the pr-feedback module was removed from the templates; the upgrade deletes this file' };
+  const gone = prBody({ ...base, files: [retired] });
+  assert.ok(gone.includes('- **Deleted** (module removed from the templates): `.claude/skills/pr-feedback/SKILL.md`'));
+  assert.ok(gone.includes(' new, 1 deleted (module removed from the templates). '), 'the TLDR counts the deleted file');
+  assert.ok(!plain.includes(' deleted (module removed'), 'no deleted count without a retired file');
+  assert.ok(!gone.includes('Not deleted: `.claude/skills/pr-feedback/SKILL.md`'));
+  assert.ok(gone.includes('- **Not deleted**: none.'));
+  assert.ok(gone.includes('No question for you.'), 'the questions count stays 0');
+  assert.ok(!plain.includes('**Deleted**'), 'no Deleted line without a retired file');
+  const orphan = prBody({ ...base, files: [{ path: '.codex/skills/validate-plan/SKILL.md', status: 'orphan', kind: 'orphan', note: 'module "codex" is off; delete by hand if unused' }] });
+  assert.ok(orphan.includes('Not deleted: `.codex/skills/validate-plan/SKILL.md`') && orphan.includes('Delete it by hand, or keep it?'));
   const noChat = prBody({ ...base, pending: [VALUE], chat: false });
   assert.ok(!noChat.includes('💬') && noChat.includes('render.mjs . --set'));
   const two = prBody({ ...base, pending: [VALUE, { ...VALUE, key: 'git.staging' }] });
@@ -473,8 +484,9 @@ test('a missing owner value does not stop the run: its part stays off, and the P
     assert.equal(r.status, 0, r.stderr);
     assert.equal(status(t).state, 'committed');
     const body = read(n.body);
-    for (const want of ['## 📝 Values the upgrade needs from you', '<!-- bootstrap-upgrade:value changelog.validateCmd -->', '/pr-feedback', '1 value for you to give below.', '💬', "render.mjs . --set '<key>=<value>'"])
+    for (const want of ['## 📝 Values the upgrade needs from you', '<!-- bootstrap-upgrade:value changelog.validateCmd -->', '1 value for you to give below.', '💬', "render.mjs . --set '<key>=<value>'"])
       assert.ok(body.includes(want), want);
+    assert.ok(!body.includes('/pr-feedback'));
     assert.ok(!body.includes('`bootstrap-json`'), 'verify does not count the missing value as a failed check');
     const committed = JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`));
     assert.equal(committed.changelog.noEntry, 'body', 'the answers keep the part asked for');
@@ -486,22 +498,123 @@ test('a missing owner value does not stop the run: its part stays off, and the P
   } finally { done(t); }
 });
 
-test('with the pr-feedback module off, the 📝 section of the run does not name /pr-feedback', () => {
-  const t = setup({ edit: (p) => { p.git.base = 'main'; p.modules['pr-feedback'] = false; p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; } });
+const RETIRED_FILE = '.claude/skills/pr-feedback/SKILL.md';
+/**
+ * Puts the state of a project from before the pr-feedback module was removed back: setup()'s
+ * --apply drops the retired key, so this writes it again. `key` is the value it writes (true,
+ * false, or null for no key); `file` writes the old skill file. Then it commits and pushes.
+ */
+const retire = (t, { key = true, file = true } = {}) => {
+  const f = path.join(t.repo, '.claude/bootstrap.json');
+  const p = JSON.parse(readFileSync(f, 'utf8'));
+  if (key === null) delete p.modules['pr-feedback'];
+  else p.modules['pr-feedback'] = key;
+  writeFileSync(f, JSON.stringify(p, null, 2) + '\n');
+  if (file) {
+    mkdirSync(path.join(t.repo, path.dirname(RETIRED_FILE)), { recursive: true });
+    writeFileSync(path.join(t.repo, RETIRED_FILE), '# pr-feedback\nAn old skill of Ana Example.\n');
+  }
+  commitPush(t, 'acme: the old pr-feedback state');
+  const pushed = JSON.parse(t.g(t.repo, 'show', `origin/${t.branch}:.claude/bootstrap.json`)).modules;
+  if (key === null) assert.ok(!Object.hasOwn(pushed, 'pr-feedback'));
+  else assert.equal(pushed['pr-feedback'], key);
+};
+// stores the current hash (a retired key does not change it, so often nothing changes) and pushes,
+// so the old run would end with "nothing to upgrade"
+const rehashPush = (t) => {
+  execFileSync(process.execPath, [path.join(SKILL, 'scripts/render.mjs'), t.repo, '--rehash'], { env: t.env, encoding: 'utf8' });
+  if (t.g(t.repo, 'status', '--porcelain') !== '') commitPush(t, 'acme: rehash');
+  assert.equal(JSON.parse(t.g(t.repo, 'show', `origin/${t.branch}:.claude/bootstrap.json`)).renderHash, hashOf(t), 'the saved hash is current');
+};
+
+test('the run deletes the file of a retired module and drops its key, with a Deleted line and no question', () => {
+  const t = setup();
   try {
-    const f = path.join(t.repo, '.claude/bootstrap.json');
-    const p = JSON.parse(readFileSync(f, 'utf8'));
-    delete p.changelog.validateCmd;
-    writeFileSync(f, JSON.stringify(p, null, 2) + '\n');
-    commitPush(t, 'acme: no validateCmd');
+    retire(t);
     const n = names(t);
     const r = up(t, ['--no-push']);
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.ok(!t.g(t.repo, 'ls-tree', '-r', '--name-only', n.branch).split('\n').includes(RETIRED_FILE), 'the file is gone on the branch');
+    assert.ok(!Object.hasOwn(JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`)).modules, 'pr-feedback'));
     const body = read(n.body);
-    assert.ok(body.includes('<!-- bootstrap-upgrade:value changelog.validateCmd -->'));
-    assert.ok(!body.includes('/pr-feedback'), 'no /pr-feedback line without the module');
-    assert.ok(body.includes("render.mjs . --set '<key>=<value>'"));
+    assert.ok(body.includes('- **Deleted** (module removed from the templates): `.claude/skills/pr-feedback/SKILL.md`'));
+    assert.ok(!body.includes(`Not deleted: \`${RETIRED_FILE}\``));
+    assert.ok(!claudeLog(t)[0].task.orphans.includes(RETIRED_FILE), 'task.json orphans leave it out');
   } finally { done(t); }
+});
+
+test('a retired file alone is upgrade work, not "nothing to upgrade"', () => {
+  const t = setup({ change: false });
+  try {
+    retire(t, { key: null });
+    rehashPush(t);
+    // a check that fails before the upgrade too: the checks must run before the delete, so it is not new
+    touch(t, 'lint-mode', 'always');
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.ok(!t.g(t.repo, 'ls-tree', '-r', '--name-only', n.branch).split('\n').includes(RETIRED_FILE));
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+    const body = read(n.body);
+    assert.ok(!body.includes('## ❌'), 'a check that failed before is not new');
+    assert.match(body, /- `lintCheck` \(`pnpm lint:check`\): already failing before the upgrade/);
+  } finally { done(t); }
+});
+
+test('a retired key alone is upgrade work: the branch drops it from bootstrap.json', () => {
+  const t = setup({ change: false });
+  try {
+    retire(t, { file: false });
+    rehashPush(t);
+    // a check that fails before the upgrade too: the checks must run before the apply, so it is not new
+    touch(t, 'lint-mode', 'always');
+    const n = names(t);
+    const r = up(t, ['--no-push']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.ok(!Object.hasOwn(JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`)).modules, 'pr-feedback'));
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+    const body = read(n.body);
+    assert.ok(!body.includes('## ❌'), 'a check that failed before is not new');
+    assert.match(body, /- `lintCheck` \(`pnpm lint:check`\): already failing before the upgrade/);
+  } finally { done(t); }
+});
+
+test('a dangling symlink at the retired path stops the run before Claude', () => {
+  const t = setup();
+  try {
+    retire(t, { key: false, file: false });
+    mkdirSync(path.join(t.repo, path.dirname(RETIRED_FILE)), { recursive: true });
+    symlinkSync('/nonexistent-target', path.join(t.repo, RETIRED_FILE));
+    commitPush(t, 'acme: a dangling link');
+    const n = names(t);
+    assert.equal(up(t, ['--no-push']).status, 1);
+    assert.match(status(t).error, /is a symlink or lies under one/);
+    assert.deepEqual(claudeLog(t), []);
+    noLeftover(t, n);
+  } finally { done(t); }
+});
+
+test('retiredPresent() tells "not there" from "cannot read"', () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-retired-')));
+  const folder = path.join(dir, path.dirname(RETIRED_FILE));
+  try {
+    assert.deepEqual(retiredPresent(dir), []);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(dir, RETIRED_FILE), 'old\n');
+    assert.deepEqual(retiredPresent(dir), [RETIRED_FILE]);
+    if (process.getuid?.() !== 0) {
+      chmodSync(folder, 0o000);
+      try { assert.throws(() => retiredPresent(dir), { code: 'EACCES' }); } finally { chmodSync(folder, 0o755); }
+    }
+    // a symlinked parent folder with no retired file: nothing there, so the run does not stop
+    const other = path.join(dir, 'other'), wt = path.join(dir, 'wt');
+    mkdirSync(other); mkdirSync(path.join(wt, '.claude'), { recursive: true });
+    symlinkSync(other, path.join(wt, '.claude', 'skills'));
+    assert.deepEqual(retiredPresent(wt), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('question() keeps a string, shapes an object, and turns an object with one option into a string', () => {

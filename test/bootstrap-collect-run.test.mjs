@@ -597,14 +597,18 @@ test('checkCollect refuses project names, emails, home paths, secrets and marker
   assert.equal(add(agents), null, 'a moved generic line passes');
   assert.match(add(`${agents} (nimbus-web)`), /nimbus-web/);
   // a marker counts as placeholder text only in a file that already uses it: a line with <id> moved
-  // from the pr-feedback template into core/README.md is refused, the same edit inside pr-feedback passes
-  const prRel = 'modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md';
-  const prText = readFileSync(path.join(SKILL, 'templates', prRel), 'utf8');
-  const idLine = prText.split('\n').find((l) => l.includes('/comments/<id>/replies'));
-  assert.ok(idLine, 'the pr-feedback template has a line with <id>');
+  // from the skill-6-finish template into core/README.md is refused, the same edit inside skill-6-finish passes
+  const finRel = 'modules/decision-sheet/dot-claude/skills/skill-6-finish/SKILL.md';
+  const finText = readFileSync(path.join(SKILL, 'templates', finRel), 'utf8');
+  const idLine = finText.split('\n').find((l) => l.includes('`comment posting: <id> <repo>#<n>`'));
+  assert.ok(idLine, 'the skill-6-finish template has a line with <id>');
   assert.match(add(idLine), /redaction marker <id>/);
-  const prOut = { [prRel]: prText.replace(idLine, idLine.replace('Inline review comment', 'Inline review comment (one reply)')) };
-  assert.equal(refused({ out: prOut, collect: { features: [feat({ files: [prRel] })], skipped: [skip()], questions: [] } }), null);
+  const finOut = { [finRel]: finText.replace(idLine, idLine.replace('post, then write', 'post once, then write')) };
+  assert.notEqual(finOut[finRel], finText, 'the edit changed the line');
+  assert.equal(refused({ out: finOut, collect: { features: [feat({ files: [finRel] })], skipped: [skip()], questions: [] } }), null);
+  // the removed pr-feedback module cannot come back through a template update (D8)
+  const prRel = 'modules/pr-feedback/dot-claude/skills/pr-feedback/SKILL.md';
+  assert.match(refused({ out: { [prRel]: 'x\n' }, collect: { features: [feat({ files: [prRel] })], skipped: [skip()], questions: [] } }), /not under core\//);
   const base = { features: [feat()], skipped: [skip()], questions: [] };
   assert.match(refused({ collect: { ...base, features: [feat({ title: 'A lock from nimbus-web' })] } }), /title of feature 1/);
   assert.match(refused({ collect: { ...base, features: [feat({ why: 'nimbus-web needs it' })] } }), /why of feature 1/);
