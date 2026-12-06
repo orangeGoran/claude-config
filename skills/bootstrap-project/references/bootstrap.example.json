@@ -152,7 +152,6 @@
     "step-gate": true,
     "post-edit-lint": true,
     "plans-parallel": true,
-    "pr-feedback": true,
     "run-skill": true,
     "contracts-jump": false
   },
