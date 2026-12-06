@@ -13,8 +13,8 @@
     "hard": [
       {
         "title": "Restart after dashboard changes",
-        "rule": "After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run pgrep -fl chat-relay.mjs, then npm run restart, but only when it shows that the live chats run under the relay. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.",
-        "check": "A run that touches apps/dashboard/server.mjs or apps/dashboard/page/ lists \"after merge: pgrep -fl chat-relay.mjs, then npm run restart\" under Open items; a session in the main checkout shows the pgrep check and the restart, or says why the restart was left to the owner."
+        "rule": "After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run npm run restart. The live chats run under the chat relay, so a restart keeps them. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.",
+        "check": "A run that touches apps/dashboard/server.mjs or apps/dashboard/page/ lists \"after merge: npm run restart\" under Open items; a session in the main checkout shows the restart, or says why the restart was left to the owner."
       },
       {
         "title": "No npm dependencies",
@@ -79,7 +79,6 @@
     "step-gate": true,
     "post-edit-lint": true,
     "plans-parallel": true,
-    "pr-feedback": true,
     "run-skill": true
   },
   "git": {
@@ -127,7 +126,7 @@
       {
         "label": "Restart the dashboard service",
         "cmd": "npm run restart",
-        "note": "(check pgrep -fl chat-relay.mjs first)"
+        "note": "(the live chats keep running)"
       },
       {
         "label": "Read a group's checklist from the CLI",
@@ -229,5 +228,5 @@
     "appUrl": "http://127.0.0.1:4899"
   },
   "firstPlanTs": "20261122-110845",
-  "renderHash": "f23a481ce5aef7b5"
+  "renderHash": "e1b6e48a10420c99"
 }
