@@ -27,10 +27,15 @@ One pipeline run takes about 40 minutes. Ten runs at the same time on one Mac (1
 
 ## Plans
 
+<<<<<<< Updated upstream
 1. **Tick on demand and test cost per file** (built) — `.plans/done/20261206-114058-tick-on-demand.md`. A new script `scripts/test-cost.mjs` shows the wall time and the CPU time of each test file. The dashboard server gets the test hook `DASH_TEST_TICK=1`: no watcher timer, and `POST /api/test/tick` runs one watcher tick and one launch-queue check and answers when both end. `apps/dashboard/test/watcher.test.mjs` asks for ticks instead of waiting for the clock.
 2. **Conductor and page server tests on ticks** — not written yet. `apps/dashboard/test/conductor.test.mjs` (24 server starts, `TICK = 1000`, tests that wait for a 15 s tick) and the server tests of `apps/dashboard/test/dashboard.test.mjs` use the tick request of plan 1.
+=======
+1. **Tick on demand and test cost per file** — `.plans/20261206-114058-tick-on-demand.md`. A new script `scripts/test-cost.mjs` shows the wall time and the CPU time of each test file. The dashboard server gets the test hook `DASH_TEST_TICK=1`: no watcher timer, and `POST /api/test/tick` runs one watcher tick and one launch-queue check and answers when both end. `apps/dashboard/test/watcher.test.mjs` asks for ticks instead of waiting for the clock.
+2. **Conductor server tests on ticks** — `.plans/20261206-151431-server-tests-on-ticks.md` (#57, waits for plan 1 merged). `apps/dashboard/test/conductor.test.mjs` (`TICK = 1000`, a test that waits for a 15 s tick) uses the tick request of plan 1. `apps/dashboard/test/dashboard.test.mjs` is not in it: all its servers run with the watcher off (`DASH_WATCH_MS: '0'`), so it has no tick to ask for; plan 3 takes it when the cost table shows it first.
+>>>>>>> Stashed changes
 3. **The file with the most CPU** — not written yet. The file that the cost table of plan 1 shows first (by CPU time), for example `test/bootstrap-project.test.mjs`. Scope from the measurement.
-4. **Check slots with fair-share workers in the bootstrap templates** — not written yet. A core script `.claude/scripts/check-slot.mjs` runs "Test (full)" and "Test (end to end)" by suite name (`full`, `e2e`) in a machine-wide pool of slots. Each suite gets `cores ÷ (running + 1)` workers through a `<workers>` mark in its command, and optional shards. Every bootstrapped repo gets it through `/bootstrap-project --upgrade`.
+4. **Check slots with fair-share workers in the bootstrap templates** — `.plans/20261206-153317-check-slots.md` (#59, waits for `20261206-151536-handoff-default` merged). A core script `.claude/scripts/check-slot.mjs` runs "Test (full)" and "Test (end to end)" by suite name (`full`, `e2e`) in a machine-wide pool of slots. Each suite gets `cores ÷ (running + 1)` workers through a `<workers>` mark in its command, and optional shards. Every bootstrapped repo gets it through `/bootstrap-project --upgrade`.
 
 ## Owner actions (not plans)
 
