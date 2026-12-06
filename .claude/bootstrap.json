@@ -64,7 +64,8 @@
     "extraAllow": [
       "Bash(node apps/dashboard/state-load.mjs *)",
       "Bash(node apps/dashboard/dash.mjs *)",
-      "Bash(npm run build-app*)"
+      "Bash(npm run build-app*)",
+      "Bash(node scripts/test-cost.mjs*)"
     ],
     "validatorLimits": [
       "restart or stop the real dashboard service (com.plans-dashboard) or a chat-relay process"
@@ -145,6 +146,12 @@
         "label": "Run a test dashboard by hand",
         "cmd": "DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs",
         "note": "(stop it by its PID)"
+      },
+      {
+        "label": "Test cost per file (one at a time)",
+        "cmd": "node scripts/test-cost.mjs",
+        "note": "(options: --json, --busy N, test files; default: the npm test files)",
+        "run": true
       }
     ],
     "nodeVersionFile": ""
@@ -222,5 +229,5 @@
     "appUrl": "http://127.0.0.1:4899"
   },
   "firstPlanTs": "20261122-110845",
-  "renderHash": "785f4baeb4509fd3"
+  "renderHash": "f23a481ce5aef7b5"
 }

@@ -895,6 +895,8 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 | `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
 | `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
 | `DASH_LOAD_FILE` | test hook: a JSON file `{ "load": 1, "cores": 8, "memFree": 80 }` that the launch gate reads instead of the real CPU load and free memory |
+| `DASH_TEST_TICK` | test hook: `1` keeps the watcher on with no tick timer and no queue timer (▶ Launch, a check during a check and the gap retry still check the line); `POST /api/test/tick` runs one watcher tick and one launch-queue check after the ones that run, and answers `{ "tick": n, "ran": true }`, or `"ran": false` when another dashboard of the same HOME holds the watcher lock |
+| `DASH_TEST_QUEUE_DELAY_MS` | test hook, only with `DASH_TEST_TICK=1`: each launch-queue check, after it started the plans of the line, logs `launch queue: test delay` and waits this many ms (only when greater than 0) |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the server sends no macOS notifications (watcher events and permission asks) |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |

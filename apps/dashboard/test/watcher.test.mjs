@@ -120,6 +120,8 @@ const envFor = (h, p, q, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: String(q), QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, DASH_WATCH_MS: String(TICK),
+  // no watcher or queue timer: each test asks for its ticks (tick(), ticks(), settle())
+  DASH_TEST_TICK: '1',
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', CODE_LOG: path.join(tmp, 'code.log'),
   // each test reads the files it just wrote; the result cache has its own test
   DASH_STATE_CACHE_MS: '0',
@@ -159,6 +161,31 @@ const until = async (fn, what, ms = WAIT_MS) => {
   }
   throw new Error('timed out waiting for ' + what + (last instanceof Error ? ': ' + last.message : ''));
 };
+// ---- ticks on demand (DASH_TEST_TICK): the server runs a watcher tick and a queue check only when a test asks ----
+/** Asks the server on port p for one whole watcher tick and queue check. Gives { tick, ran }. */
+const tick = async (p = port) => {
+  const r = await fetch(`http://127.0.0.1:${p}/api/test/tick`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(r.status, 200, 'test tick on port ' + p);
+  return r.json();
+};
+/** Asks for n ticks, one after another. It lets no time pass: a check that needs real time sleeps first. */
+const ticks = async (n, p = port) => { for (let i = 0; i < n; i++) await tick(p); };
+/** Like until(), with one tick on port p before each check: waits for watcher work. */
+const settle = async (fn, what, ms = WAIT_MS, p = port) => {
+  const deadline = Date.now() + ms;
+  let last, asked = 0;
+  while (Date.now() < deadline) {
+    await tick(p);
+    asked += 1;
+    try { last = await fn(); if (last) return last; } catch (e) { last = e; }
+    await sleep(100);
+  }
+  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ')' + (last instanceof Error ? ': ' + last.message : ''));
+};
+// a launch (caffeinate bash) and a notification run in child processes: their log lines come after the tick answers
+const CHILD_MS = 1500;
+/** Waits for the child processes of the last tick, before a check that something did not happen in their logs. */
+const quiet = () => sleep(CHILD_MS);
 
 // ---- worlds: repos, registry, fake PRs ----
 const regFile = (h = home) => path.join(h, '.claude', 'pipeline-projects.json');
@@ -204,7 +231,7 @@ const report = (root, slug, status) =>
 const stateDir = (name, h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'state', name);
 const watchJson = (name, h = home) => { try { return JSON.parse(readFileSync(path.join(stateDir(name, h), 'watch.json'), 'utf8')); } catch { return null; } };
 // the watcher has seen the project and read its PR list once
-const seen = (name, h = home) => until(() => watchJson(name, h)?.prs, 'the first tick of ' + name);
+const seen = (name, h = home, p = port) => settle(() => watchJson(name, h)?.prs, 'the first tick of ' + name, WAIT_MS, p);
 const events = async (name, p = port) => (await (await fetch(`http://127.0.0.1:${p}/api/events?project=${name}&limit=1000`)).json()).events;
 const ofType = (list, type) => list.filter((e) => e.type === type);
 const plan = async (name, slug, p = port) =>
@@ -226,7 +253,14 @@ const itemPath = (name, slug, h = home) => path.join(queueDir(h), name, slug + '
 const readItemFile = (name, slug, h = home) => JSON.parse(readFileSync(itemPath(name, slug, h), 'utf8'));
 // every queue test ends with an empty line, the calm load and the default cap
 const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: true }); setLoad(CALM); await setCap(6); };
-const ticks = (n) => sleep(n * TICK + 400);
+// a PO question's comments are read again after QUESTION_TTL = 5 watcher ticks (server.mjs): a second read waits this long
+const QUESTION_MS = 5 * TICK + 200;
+/** Stops the main server, starts it again on the same port, and asks one tick, so it holds the watcher lock again. */
+const restartMain = async () => {
+  await stop(server);
+  server = await startServer(mainEnv());
+  await tick();
+};
 
 before(async () => {
   tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-watch-test-')));
@@ -246,6 +280,7 @@ before(async () => {
   port = await freePort();
   qaPort = await freePort();
   server = await startServer(mainEnv());
+  await tick();   // the main server holds the watcher lock from the start
 });
 
 after(async () => {
@@ -276,13 +311,14 @@ test('a merge starts the waiting plan once, in PR mode; an example in the body n
   await seen('api1');
   await seen('web1');
   await ticks(2);
+  await quiet();
   assert.deepEqual(argsOf(web), [], 'nothing starts before the merge');
   assert.deepEqual((await plan('web1', 'waiting')).waits, [{ text: 'api1 PR #7 merged', met: false, error: null }]);
 
   setPrs('api1', [prRow(7, 'MERGED')]);
-  const lines = await until(() => argsOf(web).length && argsOf(web), 'the launch', 5000);
+  const lines = await settle(() => argsOf(web).length && argsOf(web), 'the launch', 5000);
   assert.deepEqual(lines, ['--to-pr waiting.md']);
-  const apiEv = await until(async () => ofType(await events('api1'), 'pr-merged').length && await events('api1'), 'the pr-merged event');
+  const apiEv = await settle(async () => ofType(await events('api1'), 'pr-merged').length && await events('api1'), 'the pr-merged event');
   assert.equal(ofType(apiEv, 'pr-merged')[0].number, 7);
   assert.equal(ofType(apiEv, 'pr-merged')[0].base, 'main');
   const webEv = await events('web1');
@@ -292,6 +328,7 @@ test('a merge starts the waiting plan once, in PR mode; an example in the body n
   await until(() => notes().some((l) => l.includes('-title web1 · started -subtitle ') && l.includes('-message Started by the plans watcher -open')
     && l.includes('?sel=web1%2Fwaiting')), 'the Started notification');
   await ticks(3);
+  await quiet();
   assert.equal(notes().filter((l) => l.includes('-message Started by the plans watcher')).length, 1, 'one Started notification');
   assert.deepEqual(argsOf(web), ['--to-pr waiting.md'], 'started once');
   assert.equal((await plan('web1', 'waiting')).waits, null, 'a started plan waits no more');
@@ -306,10 +343,10 @@ test('an old PR and a reused branch: each merge and close is one event, and a wa
   await seen('api3');
   setPrs('api3', [prRow(2, 'MERGED', { createdAt: ago(90 * 86400000) }), prRow(11, 'MERGED', { headRefName: 'feature/reuse' }),
     prRow(8, 'CLOSED', { headRefName: 'feature/reuse' })], 'updated.json');
-  const ev = await until(async () => { const e = await events('api3'); return e.length >= 3 && e; }, 'three PR events');
+  const ev = await settle(async () => { const e = await events('api3'); return e.length >= 3 && e; }, 'three PR events');
   assert.deepEqual(ofType(ev, 'pr-merged').map((e) => e.number).sort((a, b) => a - b), [2, 11]);
   assert.deepEqual(ofType(ev, 'pr-closed').map((e) => e.number), [8]);
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr old-pr.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr old-pr.md']);
   await ticks(2);
   assert.equal((await events('api3')).length, 3, 'no event twice');
   unregister(['api3', 'web3']);
@@ -325,7 +362,7 @@ test('more than one page of updates: a merge on page 2 is seen, and one on both 
   rows[5] = { ...rows[130] };   // updated during the read: on page 1 and on page 2
   rows[140] = prRow(1140, 'MERGED');   // only on page 2
   writeFileSync(path.join(ghData('api4'), 'updated.json'), JSON.stringify(rows));
-  const ev = await until(async () => { const e = ofType(await events('api4'), 'pr-merged'); return e.length >= 2 && e; }, 'the pr-merged events');
+  const ev = await settle(async () => { const e = ofType(await events('api4'), 'pr-merged'); return e.length >= 2 && e; }, 'the pr-merged events');
   await ticks(2);
   assert.deepEqual(ofType(await events('api4'), 'pr-merged').map((e) => e.number).sort(), [1130, 1140], 'page 2 is read; one event per PR');
   for (const e of ev) assert.match(e.pull, /^Not pulled: .* is not a git repository\.$/, 'one pull per merged PR');
@@ -339,19 +376,21 @@ test('gh errors: redacted everywhere and no notification; a config error notifie
   writeFileSync(path.join(ghData('api5'), 'fail-pr-3'), 'HTTP 401 https://api.example.test/x?token=abc');
   const web = makeRepo('web5', { plans: { 'gh-down': planText(['api5 PR #3 merged']), 'no-such': planText(['nope PR #1 merged']) } });
   register([{ name: 'api5', root: api }, { name: 'web5', root: web }]);
-  const p = await until(async () => { const x = await plan('web5', 'gh-down'); return x.waits[0].error && x; }, 'the gh error');
+  const p = await settle(async () => { const x = await plan('web5', 'gh-down'); return x.waits[0].error && x; }, 'the gh error');
   assert.match(p.waits[0].error, /HTTP 401/);
   assert.doesNotMatch(JSON.stringify(p.waits), /abc/);
-  const ev = await until(async () => { const e = await events('web5'); return ofType(e, 'wait-error').length >= 2 && e; }, 'two wait-error events');
+  const ev = await settle(async () => { const e = await events('web5'); return ofType(e, 'wait-error').length >= 2 && e; }, 'two wait-error events');
   assert.doesNotMatch(JSON.stringify(ev), /abc/);
   assert.deepEqual(ofType(ev, 'wait-error').find((e) => e.slug === 'no-such').reason, 'unknown project');
-  await until(() => notes().some((l) => l.includes('-title web5 · cannot start by itself -subtitle ') && l.includes('-message unknown project')
+  await settle(() => notes().some((l) => l.includes('-title web5 · cannot start by itself -subtitle ') && l.includes('-message unknown project')
     && l.includes('?sel=web5%2Fno-such')), 'the config error notification');
   await ticks(3);
+  await quiet();
   assert.equal(notes().filter((l) => l.includes('no-such')).length, 1, 'notified once');
   assert.equal(notes().filter((l) => l.includes('gh-down')).length, 0, 'a passing gh error does not notify');
   unlinkSync(path.join(ghData('api5'), 'fail-pr-3'));
-  await until(async () => (await plan('web5', 'gh-down')).waits[0].error === null, 'the error to go');
+  await settle(async () => (await plan('web5', 'gh-down')).waits[0].error === null, 'the error to go');
+  await quiet();
   assert.deepEqual(argsOf(web), []);
   unregister(['api5', 'web5']);
 });
@@ -362,13 +401,14 @@ test('a failed auto-start is reported with redacted text and a notification, and
   const script = PIPE_SCRIPT.replace(/\n$/, '') + `\necho "SKIP: skipped.md is not on origin/main https://x.test/?token=abc ${'x'.repeat(2000)}"\nexit 0\n`;
   const web = makeRepo('web7', { plans: { skipped: planText(['api7 PR #1 merged']) }, script });
   register([{ name: 'api7', root: api }, { name: 'web7', root: web }]);
-  const ev = await until(async () => { const e = await events('web7'); return ofType(e, 'auto-launch-failed').length && e; }, 'auto-launch-failed');
+  const ev = await settle(async () => { const e = await events('web7'); return ofType(e, 'auto-launch-failed').length && e; }, 'auto-launch-failed');
   const failed = ofType(ev, 'auto-launch-failed')[0];
   assert.match(failed.output, /^SKIP: skipped\.md is not on origin\/main/);
   assert.doesNotMatch(failed.output, /abc/);
   assert.ok(failed.output.length <= 500);
-  await until(() => notes().some((l) => l.includes('-title web7 · did not start -subtitle ') && l.includes('-message SKIP: skipped.md is not on origin/main') && l.includes('%2Fskipped')), 'the notification');
+  await settle(() => notes().some((l) => l.includes('-title web7 · did not start -subtitle ') && l.includes('-message SKIP: skipped.md is not on origin/main') && l.includes('%2Fskipped')), 'the notification');
   await ticks(3);
+  await quiet();
   assert.equal(argsOf(web).length, 1, 'no second launch');
   assert.equal(ofType(await events('web7'), 'auto-launch').length, 1);
 });
@@ -382,13 +422,16 @@ test('a plan parked, or its Waits for line removed, while the watcher checks it 
   const web2 = makeRepo('web23b', { plans: { 'unwait-me': planText(['api23 PR #2 merged']) } });
   register([{ name: 'api23', root: api }, { name: 'web23', root: web }, { name: 'web23b', root: web2 }]);
   const calls = () => { try { return readFileSync(path.join(ghData('api23'), 'calls.log'), 'utf8'); } catch { return ''; } };
-  // while gh answers slowly, the owner parks the first plan and removes the line of the second
+  // while gh answers slowly, the owner parks the first plan and removes the line of the second (during the tick)
+  const t = tick();
   await until(() => /pulls\/1 /.test(calls()), 'the check of PR #1 to start');
   mkdirSync(stateDir('web23'), { recursive: true });
   writeFileSync(path.join(stateDir('web23'), 'plan-meta.json'), JSON.stringify({ 'park-me': { status: 'parked', tags: [] } }));
   await until(() => /pulls\/2 /.test(calls()), 'the check of PR #2 to start');
   writeFileSync(path.join(web2, '.plans', 'unwait-me.md'), planText([]));
-  await sleep(4000);
+  await t;
+  await ticks(1);
+  await quiet();
   assert.deepEqual(argsOf(web), [], 'the parked plan did not start');
   assert.deepEqual(argsOf(web2), [], 'the plan without its line did not start');
   unregister(['api23', 'web23', 'web23b']);
@@ -401,8 +444,9 @@ test('a parked plan never starts by itself', async () => {
   mkdirSync(stateDir('web8'), { recursive: true });
   writeFileSync(path.join(stateDir('web8'), 'plan-meta.json'), JSON.stringify({ parked: { status: 'parked', tags: [] } }));
   register([{ name: 'api8', root: api }, { name: 'web8', root: web }]);
-  await until(async () => ofType(await events('web8'), 'wait-met').length, 'wait-met');
+  await settle(async () => ofType(await events('web8'), 'wait-met').length, 'wait-met');
   await ticks(3);
+  await quiet();
   assert.deepEqual(argsOf(web), []);
   unregister(['api8', 'web8']);
 });
@@ -426,13 +470,15 @@ test('short names and plan … merged: waits for the PR on auto/<slug>; a short 
   const web = makeRepo('web10', { plans: { 'by-short': planText(['a10 plan other-slug merged']), 'by-dup': planText(['d10 plan x merged']) } });
   register([{ name: 'api10', root: api, short: 'a10' }, { name: 'dup10a', root: d1, short: 'd10' }, { name: 'dup10b', root: d2, short: 'd10' },
     { name: 'web10', root: web }]);
-  const ev = await until(async () => { const e = await events('web10'); return ofType(e, 'wait-error').length && e; }, 'wait-error');
+  const ev = await settle(async () => { const e = await events('web10'); return ofType(e, 'wait-error').length && e; }, 'wait-error');
   assert.deepEqual(ofType(ev, 'wait-error').map((e) => [e.slug, e.reason]), [['by-dup', 'two projects have this short name']]);
   await ticks(2);
+  await quiet();
   assert.deepEqual(argsOf(web), [], 'waits while the PR is open');
   setPrs('api10', [prRow(4, 'MERGED', { headRefName: 'auto/other-slug' })]);
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr by-short.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr by-short.md']);
   await ticks(2);
+  await quiet();
   assert.deepEqual(argsOf(web), ['--to-pr by-short.md'], 'the short name two projects have never starts');
   unregister(['api10', 'dup10a', 'dup10b', 'web10']);
 });
@@ -442,9 +488,10 @@ test('plan … merged with a slug that has no plan file and no PR is an error th
   setPrs('api10t', [prRow(4, 'OPEN', { headRefName: 'auto/some-other' })]);
   const web = makeRepo('web10t', { plans: { typo: planText(['api10t plan no-such-slug merged']) } });
   register([{ name: 'api10t', root: api }, { name: 'web10t', root: web }]);
-  const ev = await until(async () => { const e = await events('web10t'); return ofType(e, 'wait-error').length && e; }, 'wait-error');
+  const ev = await settle(async () => { const e = await events('web10t'); return ofType(e, 'wait-error').length && e; }, 'wait-error');
   assert.deepEqual(ofType(ev, 'wait-error').map((e) => [e.slug, e.reason]), [['typo', 'unknown plan']]);
-  await until(() => notes().some((l) => l.includes(' · cannot start by itself -subtitle ') && l.includes('-message unknown plan') && l.includes('%2Ftypo')), 'the notification');
+  await settle(() => notes().some((l) => l.includes(' · cannot start by itself -subtitle ') && l.includes('-message unknown plan') && l.includes('%2Ftypo')), 'the notification');
+  await quiet();
   assert.deepEqual(argsOf(web), []);
   unregister(['api10t', 'web10t']);
 });
@@ -463,17 +510,19 @@ test('the launch gate: a met plan waits while the cap of runs on the computer is
     // 2 runs in a11 and 2 in web11 fill the cap: only the sum of both projects closes the gate
     await setCap(base + 4);
     register([{ name: 'api11', root: api }, { name: 'a11', root: other }, { name: 'web11', root: web }]);
-    await until(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
+    await settle(async () => ofType(await events('web11'), 'wait-met').length, 'wait-met');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(web), [], 'four runs run in two projects');
     assert.equal(await runningNow(), base + 4, 'the CLEANED report does not count');
     report(other, 'r2', 'PR OPEN — https://example.test/pr/1');
     const beforeStart = Date.now();
-    assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
+    assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr fifth.md']);
     // the watcher's start writes the last start too, so the line waits the gap after it
     const last = JSON.parse(readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'launch-last.json'), 'utf8')).at;
     assert.ok(last >= beforeStart, 'the auto-start wrote launch-last.json');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(web), ['--to-pr fifth.md'], 'started once');
   } finally {
     unregister(['api11', 'a11', 'web11']);
@@ -490,13 +539,14 @@ test('a busy chat delays the start until the chat ends', async () => {
   register([{ name: 'api12', root: api }, { name: 'web12', root: web }]);
   await seen('web12');
   assert.deepEqual(await post('/api/chat/send', { project: 'web12', slug: 'chatty', text: 'hold on' }), { ok: true });
-  await until(async () => (await plan('web12', 'chatty')).chatting, 'the chat to be busy');
+  await settle(async () => (await plan('web12', 'chatty')).chatting, 'the chat to be busy');
   setPrs('api12', [prRow(1, 'MERGED')]);
-  await until(async () => ofType(await events('web12'), 'wait-met').length, 'wait-met');
+  await settle(async () => ofType(await events('web12'), 'wait-met').length, 'wait-met');
   await ticks(3);
+  await quiet();
   assert.deepEqual(argsOf(web), [], 'no start while the chat works');
   assert.deepEqual(await post('/api/chat/stop', { project: 'web12', slug: 'chatty' }), { ok: true });
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr chatty.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr chatty.md']);
   unregister(['api12', 'web12']);
 });
 
@@ -531,21 +581,21 @@ test('a permission ask rings once, with the ask flags and its own group; AskUser
     assert.doesNotMatch(lines('two')[0], /-askId/);
 
     // a restart: the relay replays the ask, and the rung id keeps the second ring away
-    await stop(server);
-    server = await startServer(mainEnv());
+    await restartMain();
     await until(async () => (await chatState('ask30', 'one')).waits?.length === 1, 'the replayed wait');
     await ticks(2);
+    await quiet();
     assert.equal(asks('req-Bash-1').length, 1, 'no second ring after a restart');
 
     // without the rung id, the replayed ask rings again: the rung list, not a lock, stops the second ring
     const a = JSON.parse(readFileSync(chatFileOf('ask30', 'one'), 'utf8'));
     delete a.rung;
     writeFileSync(chatFileOf('ask30', 'one'), JSON.stringify(a));
-    await stop(server);
-    server = await startServer(mainEnv());
+    await restartMain();
     await until(async () => (await chatState('ask30', 'one')).waits?.length === 1, 'the replayed wait');
     await until(() => asks('req-Bash-1').length === 2, 'the ring of the replayed ask');
     await ticks(2);
+    await quiet();
     assert.equal(asks('req-Bash-1').length, 2);
 
     // the Shipyard button path: the native answer with no Origin
@@ -566,6 +616,7 @@ test('mute: the permission ask of a muted project rings nothing; after the unmut
     assert.deepEqual(await post('/api/chat/send', { project: 'mu-ask', slug: 'one', text: 'ask Bash' }), { ok: true });
     await until(async () => (await chatState('mu-ask', 'one')).waits?.length === 1, 'the wait of the muted ask');
     await ticks(2);
+    await quiet();
     assert.deepEqual(lines('one'), [], 'a muted project: no ask notification');
     assert.equal(JSON.parse(readFileSync(chatFileOf('mu-ask', 'one'), 'utf8')).rung, undefined, 'the muted ask is not marked as rung');
     assert.deepEqual(await post('/api/mute', { projects: ['mu-ask'], mute: false }), { ok: true });
@@ -647,7 +698,8 @@ test('a server without the watcher lock rings the asks of its own chat; DASH_NO_
     assert.match(lines('own')[0], new RegExp('-open http://127\\.0\\.0\\.1:' + p1 + '/'));
     assert.deepEqual(await send(p2, { project: 'ask32', slug: 'quiet', text: 'ask Bash' }), { ok: true });
     await until(async () => (await chatState('ask32', 'quiet', p2)).waits?.length === 1, 'the wait on the silent server');
-    await ticks(2);
+    await ticks(2, p2);
+    await quiet();
     assert.equal(lines('quiet').length, 0, 'DASH_NO_NOTIFY=1: no ring');
   } finally {
     await stopChat(p1, 'own');
@@ -665,7 +717,7 @@ test('the served page of the main watcher server says the server rings asks and 
 
 test('a server that can ring but has its watcher off rings asks, not run outcomes, so its page keeps those', async () => {
   const [p1, q1] = [await freePort(), await freePort()];
-  const off = await startServer(envFor(home, p1, q1, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog, DASH_WATCH_MS: '0' }));
+  const off = await startServer(envFor(home, p1, q1, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog, DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(off);
   try {
     const page = await (await fetch(`http://127.0.0.1:${p1}/`)).text();
@@ -695,7 +747,7 @@ test('a met plan starts while a running run changes the same files', async () =>
   await seen('api31');
   await seen('web31');
   setPrs('api31', [prRow(1, 'MERGED')]);
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start of alpha'), ['--to-pr alpha.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the start of alpha'), ['--to-pr alpha.md']);
   assert.equal((await plan('web31', 'run-z')).run.status, 'RUNNING', 'run-z still runs');
   unregister(['api31', 'web31']);
 });
@@ -707,12 +759,12 @@ test('an edited Waits for line on a met plan resets met, and the new line is che
   mkdirSync(stateDir('web33'), { recursive: true });
   writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({ edit: { status: 'parked', tags: [] } }));
   register([{ name: 'api33', root: api }, { name: 'web33', root: web }]);
-  await until(async () => ofType(await events('web33'), 'wait-met').length, 'wait-met');
-  await until(() => watchJson('web33')?.met?.edit === true, 'met.edit');
+  await settle(async () => ofType(await events('web33'), 'wait-met').length, 'wait-met');
+  await settle(() => watchJson('web33')?.met?.edit === true, 'met.edit');
   assert.deepEqual(watchJson('web33').waits.edit, [{ text: 'api33 PR #1 merged', met: true, error: null }]);
 
   writeFileSync(path.join(web, '.plans', 'edit.md'), planText(['api33 PR #2 merged']));
-  const [reset] = await until(async () => { const r = ofType(await events('web33'), 'wait-reset'); return r.length && r; }, 'wait-reset');
+  const [reset] = await settle(async () => { const r = ofType(await events('web33'), 'wait-reset'); return r.length && r; }, 'wait-reset');
   assert.equal(reset.slug, 'edit');
   assert.deepEqual(reset.was, ['api33 PR #1 merged']);
   assert.deepEqual(reset.conditions, ['api33 PR #2 merged']);
@@ -722,11 +774,12 @@ test('an edited Waits for line on a met plan resets met, and the new line is che
 
   writeFileSync(path.join(stateDir('web33'), 'plan-meta.json'), JSON.stringify({}));
   await ticks(3);
+  await quiet();
   assert.deepEqual(argsOf(web), [], 'the new condition is not met');
   assert.equal(ofType(await events('web33'), 'wait-reset').length, 1, 'one reset');
 
   setPrs('api33', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr edit.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the start'), ['--to-pr edit.md']);
   assert.equal(ofType(await events('web33'), 'wait-met').length, 2, 'a second wait-met for the new line');
   unregister(['api33', 'web33']);
 });
@@ -738,11 +791,11 @@ test('the saved waits show on a server without the watcher lock', async () => {
   mkdirSync(stateDir('web38'), { recursive: true });
   writeFileSync(path.join(stateDir('web38'), 'plan-meta.json'), JSON.stringify({ 'parked-met': { status: 'parked', tags: [] } }));
   register([{ name: 'api38', root: api }, { name: 'web38', root: web }]);
-  await until(() => watchJson('web38')?.met?.['parked-met'] === true, 'met');
+  await settle(() => watchJson('web38')?.met?.['parked-met'] === true, 'met');
   const main = (await plan('web38', 'parked-met')).waits;
   assert.deepEqual(main, [{ text: 'api38 PR #1 merged', met: true, error: null }]);
   const p = await freePort(), q = await freePort();
-  const s = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0' }));
+  const s = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(s);
   try {
     assert.deepEqual((await plan('web38', 'parked-met', p)).waits, main, 'the saved result, not "not met"');
@@ -762,8 +815,9 @@ test('an old watch.json keeps met with no reset; a plan with no Waits for line l
     met: { kept: true, unwaited: true },
     waits: { unwaited: [{ text: 'api40 PR #1 merged', met: true, error: null }] } }));
   register([{ name: 'api40', root: api }, { name: 'web40', root: web }]);
-  await until(() => watchJson('web40')?.waits?.kept, 'the first check of kept');
+  await settle(() => watchJson('web40')?.waits?.kept, 'the first check of kept');
   await ticks(2);
+  await quiet();
   const w = watchJson('web40');
   assert.equal(w.met.kept, true, 'met counts at any age: no waits entry means no reset');
   assert.deepEqual(w.waits.kept, [{ text: 'api40 PR #1 merged', met: false, error: null }]);
@@ -799,11 +853,12 @@ test('submodule condition: starts when the pointer on origin/<base> contains the
   setPrs('web13', []);
   register([{ name: 'web13', root: web }]);
 
-  const ev = await until(async () => { const e = await events('web13'); return ofType(e, 'wait-error').length >= 2 && e; }, 'two wait-errors');
+  const ev = await settle(async () => { const e = await events('web13'); return ofType(e, 'wait-error').length >= 2 && e; }, 'two wait-errors');
   assert.deepEqual(ofType(ev, 'wait-error').map((e) => [e.slug, e.reason]).sort(),
     [['sub-bad', 'commit not found (unknown or ambiguous)'], ['sub-none', 'submodule not initialized in the main checkout']]);
-  await until(() => notes().some((l) => l.includes(' · cannot start by itself -subtitle ') && l.includes('-message commit not found') && l.includes('%2Fsub-bad')), 'the notification');
+  await settle(() => notes().some((l) => l.includes(' · cannot start by itself -subtitle ') && l.includes('-message commit not found') && l.includes('%2Fsub-bad')), 'the notification');
   assert.deepEqual((await plan('web13', 'sub-wait')).waits[0].met, false);
+  await quiet();
   assert.deepEqual(argsOf(web), []);
 
   // the pointer moves to c2 on origin/main, from another clone
@@ -811,8 +866,9 @@ test('submodule condition: starts when the pointer on origin/<base> contains the
   git(tmp, 'clone', '-q', origin, other);
   git(other, 'update-index', '--cacheinfo', '160000,' + c2 + ',contracts');
   git(other, 'commit', '-qm', 'pointer at c2'); git(other, 'push', '-q');
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr sub-wait.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr sub-wait.md']);
   await ticks(2);
+  await quiet();
   assert.equal(argsOf(web).length, 1, 'the bad conditions never start');
   unregister(['web13']);
 });
@@ -822,9 +878,9 @@ test('a gh error skips only the PR part: run outcome events still come', async (
   writeFileSync(path.join(ghData('web14'), 'fail-list'), 'HTTP 502');
   report(web, 'run', 'RUNNING');
   register([{ name: 'web14', root: web }]);
-  await until(() => watchJson('web14')?.outcomes, 'the first tick');
+  await settle(() => watchJson('web14')?.outcomes, 'the first tick');
   report(web, 'run', 'PR OPEN — https://example.test/pr/2');
-  const ev = await until(async () => { const e = await events('web14'); return ofType(e, 'run-outcome').length && e; }, 'run-outcome');
+  const ev = await settle(async () => { const e = await events('web14'); return ofType(e, 'run-outcome').length && e; }, 'run-outcome');
   assert.deepEqual(ofType(ev, 'run-outcome').map((e) => [e.slug, e.outcome, e.previous]), [['run', 'needs-you', 'running']]);
   assert.equal(watchJson('web14').prs, null, 'no PR state without a PR list');
   unregister(['web14']);
@@ -835,7 +891,7 @@ test('a generic project: a Waits for line says it needs auto-pipeline.sh and not
   setPrs('api15', [prRow(1, 'MERGED')]);
   const gen = makeRepo('gen15', { pipeline: false, plans: { generic: planText(['api15 PR #1 merged']) } });
   register([{ name: 'api15', root: api }, { name: 'gen15', root: gen }]);
-  const p = await until(async () => { const x = await plan('gen15', 'generic'); return x.waits[0].error && x; }, 'the error');
+  const p = await settle(async () => { const x = await plan('gen15', 'generic'); return x.waits[0].error && x; }, 'the error');
   assert.match(p.waits[0].error, /auto-pipeline\.sh/);
   assert.equal(p.waits[0].met, false);
   assert.equal(ofType(await events('gen15'), 'auto-launch').length, 0);
@@ -851,16 +907,16 @@ test('a button merge is not pulled twice; a failed button merge leaves the pull 
   const r = await post('/api/pr-action', { project: 'api16', slug: 'x', number: 7, action: 'merge', method: 'squash', head: 'b'.repeat(40) });
   assert.equal(r.ok, true, JSON.stringify(r));
   setPrs('api16', [prRow(7, 'MERGED'), prRow(8, 'OPEN')]);   // GitHub now says merged
-  const ev = await until(async () => ofType(await events('api16'), 'pr-merged')[0], 'pr-merged #7');
+  const ev = await settle(async () => ofType(await events('api16'), 'pr-merged')[0], 'pr-merged #7');
   assert.equal(ev.pull, 'Pull left to the merge button.');
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr after-button.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--to-pr after-button.md']);
 
   writeFileSync(path.join(ghData('api16'), 'fail-merge'), 'merge refused');
   const r2 = await post('/api/pr-action', { project: 'api16', slug: 'x', number: 8, action: 'merge', method: 'squash', head: 'b'.repeat(40) });
   assert.equal(r2.ok, false);
   unlinkSync(path.join(ghData('api16'), 'fail-merge'));
   setPrs('api16', [prRow(7, 'MERGED'), prRow(8, 'MERGED')]);
-  const ev8 = await until(async () => ofType(await events('api16'), 'pr-merged').find((e) => e.number === 8), 'pr-merged #8');
+  const ev8 = await settle(async () => ofType(await events('api16'), 'pr-merged').find((e) => e.number === 8), 'pr-merged #8');
   assert.match(ev8.pull, /^Not pulled: .* is not a git repository\.$/, 'the watcher tried the pull itself');
   unregister(['api16', 'web16']);
 });
@@ -870,12 +926,13 @@ test('a plan moved back from done/ does not start again', async () => {
   setPrs('api17', [prRow(1, 'MERGED')]);
   const web = makeRepo('web17', { plans: { again: planText(['api17 PR #1 merged']) } });
   register([{ name: 'api17', root: api }, { name: 'web17', root: web }]);
-  await until(() => argsOf(web).length, 'the launch');
-  await until(async () => (await plan('web17', 'again')).launch === null, 'the launcher to finish');
+  await settle(() => argsOf(web).length, 'the launch');
+  await settle(async () => (await plan('web17', 'again')).launch === null, 'the launcher to finish');
   assert.equal((await post('/api/archive', { project: 'web17', slug: 'again' })).ok, true);
-  await until(() => watchJson('web17')?.launched?.again?.state === 'started', 'the record to say started');
+  await settle(() => watchJson('web17')?.launched?.again?.state === 'started', 'the record to say started');
   assert.equal((await post('/api/unarchive', { project: 'web17', slug: 'again' })).ok, true);
   await ticks(3);
+  await quiet();
   assert.equal(argsOf(web).length, 1);
   assert.equal((await plan('web17', 'again')).waits, null);
   unregister(['api17', 'web17']);
@@ -898,7 +955,7 @@ test('a merge on GitHub pulls the main checkout, and the run worktrees stay', as
   register([{ name: 'api18', root: api }]);
   await seen('api18');
   setPrs('api18', [prRow(7, 'MERGED', { headRefName: 'auto/some-plan' })]);
-  const ev = await until(async () => ofType(await events('api18'), 'pr-merged')[0], 'pr-merged');
+  const ev = await settle(async () => ofType(await events('api18'), 'pr-merged')[0], 'pr-merged');
   assert.match(ev.pull, /^Pulled main/);
   assert.ok(existsSync(path.join(api, 'merged.txt')), 'the main checkout was pulled');
   assert.ok(existsSync(wt), 'the worktree is not removed');
@@ -911,25 +968,26 @@ test('run outcome events, and one notification per outcome change with a link to
   report(web, 'a', 'RUNNING');
   report(web, 'b', 'RUNNING');
   register([{ name: 'web19', root: web }]);
-  await until(() => watchJson('web19')?.outcomes, 'the first tick');
+  await settle(() => watchJson('web19')?.outcomes, 'the first tick');
   const lines = (slug) => notes().filter((l) => l.includes('?sel=web19%2F' + slug));
   report(web, 'a', 'PR OPEN — https://example.test/pr/3');
-  await until(async () => ofType(await events('web19'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'needs-you'), 'needs-you');
-  await until(() => lines('a').length === 1, 'the first notification');
+  await settle(async () => ofType(await events('web19'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'needs-you'), 'needs-you');
+  await settle(() => lines('a').length === 1, 'the first notification');
   // read like a tab: project and what happened in the title, the plan under it, no link in the text
   assert.match(lines('a')[0], new RegExp('-title web19 · your turn -subtitle a -message PR OPEN -open http://127.0.0.1:' + port + '/\\?sel=web19%2Fa'));
   report(web, 'a', 'FAILED: test');
-  await until(async () => ofType(await events('web19'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'failed'), 'failed');
-  await until(() => lines('a').length === 2, 'the second notification');
+  await settle(async () => ofType(await events('web19'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'failed'), 'failed');
+  await settle(() => lines('a').length === 2, 'the second notification');
   assert.match(lines('a')[1], /-title web19 · run failed -subtitle a -message FAILED: test -open/);
 
   report(web, 'b', 'COMMITTED — READY TO PUSH');
-  await until(() => lines('b').length === 1, 'the COMMITTED notification');
+  await settle(() => lines('b').length === 1, 'the COMMITTED notification');
   report(web, 'b', 'PR OPEN — https://example.test/pr/4');
-  await until(() => lines('b').length === 2, 'the PR OPEN notification');
+  await settle(() => lines('b').length === 2, 'the PR OPEN notification');
   assert.match(lines('b')[1], /-title web19 · your turn · PR #4 -subtitle b -message PR OPEN -open/);
   assert.doesNotMatch(notes().join('\n'), /example\.test/, 'no link in a notification text');
   await ticks(3);
+  await quiet();
   assert.equal(lines('a').length, 2);
   assert.equal(lines('b').length, 2, 'never two for one change');
   unregister(['web19']);
@@ -952,9 +1010,9 @@ test('events.jsonl keeps its last 5000 lines; /api/events gives 200 by default a
   const f = path.join(stateDir('cap22'), 'events.jsonl');
   writeFileSync(f, Array.from({ length: 5000 }, (_, n) => JSON.stringify({ at: ago(60000), project: 'cap22', type: 'fake', n }) + '\n').join(''));
   register([{ name: 'cap22', root: web }]);
-  await until(() => watchJson('cap22')?.outcomes, 'the first tick');
+  await settle(() => watchJson('cap22')?.outcomes, 'the first tick');
   report(web, 'r', 'PR OPEN — https://example.test/pr/9');
-  await until(() => readFileSync(f, 'utf8').includes('run-outcome'), 'the run-outcome event');
+  await settle(() => readFileSync(f, 'utf8').includes('run-outcome'), 'the run-outcome event');
   const lines = readFileSync(f, 'utf8').trim().split('\n');
   assert.equal(lines.length, 5000, 'the file is cut to 5000 lines');
   assert.equal(JSON.parse(lines[0]).n, 1, 'the oldest line went');
@@ -976,10 +1034,11 @@ test('an auto-start that shows no run after 10 minutes is reported as failed, on
   writeFileSync(path.join(stateDir('web27'), 'watch.json'), JSON.stringify({ prs: {}, outcomes: {}, met: {}, errors: {},
     launched: { stuck: { at: ago(11 * 60000), mode: 'pr', state: 'pending' } }, since: ago(3600000), checkedAt: null }));
   register([{ name: 'web27', root: web }]);
-  const ev = await until(async () => ofType(await events('web27'), 'auto-launch-failed')[0], 'auto-launch-failed');
+  const ev = await settle(async () => ofType(await events('web27'), 'auto-launch-failed')[0], 'auto-launch-failed');
   assert.deepEqual([ev.slug, ev.output], ['stuck', 'no run started']);
-  await until(() => notes().some((l) => l.includes(' · did not start -subtitle ') && l.includes('-message no run started') && l.includes('%2Fstuck')), 'the notification');
+  await settle(() => notes().some((l) => l.includes(' · did not start -subtitle ') && l.includes('-message no run started') && l.includes('%2Fstuck')), 'the notification');
   await ticks(3);
+  await quiet();
   assert.equal(ofType(await events('web27'), 'auto-launch-failed').length, 1, 'reported once');
   assert.equal(watchJson('web27').launched.stuck.state, 'failed');
   assert.deepEqual(argsOf(web), [], 'not started again');
@@ -991,7 +1050,7 @@ test('an auto-start uses the default mode when the project has no "to PR" mode',
   setPrs('api24', [prRow(1, 'MERGED')]);
   const web = makeRepo('web24', { plans: { plain: planText(['api24 PR #1 merged']) }, script: 'echo "$*" >> "$(dirname "$0")/args.log"\n' });
   register([{ name: 'api24', root: api }, { name: 'web24', root: web }]);
-  assert.deepEqual(await until(() => argsOf(web).length && argsOf(web), 'the launch'), ['--stop-at-verify plain.md']);
+  assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the launch'), ['--stop-at-verify plain.md']);
   assert.deepEqual(ofType(await events('web24'), 'auto-launch').map((e) => e.mode), ['verify']);
   unregister(['api24', 'web24']);
 });
@@ -1004,10 +1063,10 @@ test('DASH_WATCH_MS=0 turns the watcher off: no lock, no state, no start', async
   const web = makeRepo('web26', { plans: { off: planText(['api26 PR #1 merged']) } });
   register([{ name: 'api26', root: api }, { name: 'web26', root: web }], h);
   const p = await freePort(), q = await freePort();
-  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0' }));
+  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(s);
-  await sleep(2000);
-  await ticks(3);
+  // real time: a watcher that is off has no tick to ask for; this is longer than the first tick (2 s) and a few ticks
+  await sleep(3500);
   assert.deepEqual(argsOf(web), []);
   assert.equal(watchJson('web26', h), null);
   assert.equal(existsSync(path.join(h, '.claude', 'pipeline-dashboard', 'watcher.lock')), false);
@@ -1046,12 +1105,11 @@ test('a restart keeps the state: no repeated events or launches, and started pla
     return out;
   };
   const before = await count();
-  await stop(server);
-  server = await startServer(mainEnv());
+  await restartMain();
   assert.equal((await plan('web1', 'waiting')).waits, null, 'an auto-launched plan shows no waits chip');
   assert.equal((await plan('web7', 'skipped')).waits, null, 'a failed auto-start shows no chip');
-  await sleep(2000);
   await ticks(4);
+  await quiet();
   assert.deepEqual(await count(), before);
   assert.deepEqual(argsOf(path.join(tmp, 'web1')), ['--to-pr waiting.md']);
   assert.equal(argsOf(path.join(tmp, 'web7')).length, 1);
@@ -1080,9 +1138,9 @@ test("the dashboard's own repo is not pulled", async () => {
   const p = await freePort(), q = await freePort();
   const own = await startServer(envFor(ownHome, p, q), script);
   extraServers.push(own);
-  await seen('dash', ownHome);
+  await seen('dash', ownHome, p);
   setPrs('claude-config', [prRow(5, 'MERGED')]);
-  const ev = await until(async () => ofType(await events('dash', p), 'pr-merged')[0], 'pr-merged');
+  const ev = await settle(async () => ofType(await events('dash', p), 'pr-merged')[0], 'pr-merged', WAIT_MS, p);
   assert.match(ev.pull, /^Not pulled: this is the dashboard's own repo/);
   assert.equal(git(dash, 'rev-parse', 'HEAD'), headBefore, 'HEAD did not move');
   assert.equal(existsSync(path.join(dash, 'new.txt')), false);
@@ -1113,9 +1171,9 @@ test("a dashboard that runs from a worktree does not pull its repo's main checko
   const p = await freePort(), q = await freePort();
   const own = await startServer(envFor(wtHome, p, q), path.join(wt, 'apps', 'dashboard', 'server.mjs'));
   extraServers.push(own);
-  await seen('dash', wtHome);
+  await seen('dash', wtHome, p);
   setPrs('claude-config', [prRow(6, 'MERGED')]);
-  const ev = await until(async () => ofType(await events('dash', p), 'pr-merged')[0], 'pr-merged');
+  const ev = await settle(async () => ofType(await events('dash', p), 'pr-merged')[0], 'pr-merged', WAIT_MS, p);
   assert.match(ev.pull, /^Not pulled: this is the dashboard's own repo/);
   assert.equal(git(dash, 'rev-parse', 'HEAD'), headBefore, 'HEAD did not move');
   await stop(own);
@@ -1131,8 +1189,11 @@ test('one watcher per HOME: one launch from two servers, a takeover after the ho
   const [p1, q1, p2, q2] = [await freePort(), await freePort(), await freePort(), await freePort()];
   const [s1, s2] = await Promise.all([startServer(envFor(h, p1, q1)), startServer(envFor(h, p2, q2))]);
   extraServers.push(s1, s2);
-  await until(() => argsOf(web).length, 'the launch');
-  await sleep(2500);
+  // both servers race for the watcher lock: each check asks both for a tick at the same time
+  const both = () => Promise.all([tick(p1), tick(p2)]);
+  await until(async () => { await both(); return argsOf(web).length; }, 'the launch');
+  await both();
+  await quiet();
   assert.equal(argsOf(web).length, 1);
   assert.equal(ofType(await events('web25', p1), 'auto-launch').length, 1);
   const lock = path.join(h, '.claude', 'pipeline-dashboard', 'watcher.lock');
@@ -1146,7 +1207,7 @@ test('one watcher per HOME: one launch from two servers, a takeover after the ho
   // the holder stops: the other server takes the lock and sees the next merge
   await stop(holder);
   setPrs('api25', [prRow(1, 'MERGED'), prRow(2, 'MERGED'), prRow(3, 'OPEN')]);
-  await until(async () => ofType(await events('api25', waiterPort), 'pr-merged').some((e) => e.number === 2), 'pr-merged #2');
+  await settle(async () => ofType(await events('api25', waiterPort), 'pr-merged').some((e) => e.number === 2), 'pr-merged #2', WAIT_MS, waiterPort);
   assert.equal(JSON.parse(readFileSync(lock, 'utf8')).pid, waiter.pid);
 
   // fencing: the lock names another live program now, so the server writes nothing
@@ -1159,19 +1220,21 @@ test('one watcher per HOME: one launch from two servers, a takeover after the ho
     writeFileSync(path.join(ghData('api25'), 'delay-pr-4'), '1500');
     writeFileSync(path.join(web, '.plans', 'slow-check.md'), planText(['api25 PR #4 merged']));
     const calls = () => { try { return readFileSync(path.join(ghData('api25'), 'calls.log'), 'utf8'); } catch { return ''; } };
+    const t = tick(waiterPort);
     await until(() => /pulls\/4 /.test(calls()), 'the slow check of PR #4');
     writeFileSync(lock, JSON.stringify({ pid: helper.pid, cmd }));
     const webWatch = path.join(stateDir('web25', h), 'watch.json');
     const midTick = statSync(webWatch).mtimeMs;
-    await sleep(2500);
+    await t;
     assert.equal(statSync(webWatch).mtimeMs, midTick, 'the tick that lost the lock wrote no watch.json');
     assert.match(waiter.out(), /watcher: lost the lock, tick stopped/);
-    await ticks(2);
+    await ticks(2, waiterPort);
     const files = ['api25', 'web25'].map((n) => path.join(stateDir(n, h), 'watch.json'));
     const mtimes = files.map((f) => statSync(f).mtimeMs);
     const evCount = (await events('api25', waiterPort)).length;
     setPrs('api25', [prRow(1, 'MERGED'), prRow(2, 'MERGED'), prRow(3, 'MERGED')]);
-    await ticks(4);
+    await ticks(4, waiterPort);
+    await quiet();
     assert.deepEqual(files.map((f) => statSync(f).mtimeMs), mtimes, 'no watch.json written');
     assert.equal((await events('api25', waiterPort)).length, evCount, 'no event written');
     assert.equal(argsOf(web).length, 1, 'no launch');
@@ -1192,19 +1255,18 @@ test('a stale lock is taken: a PID of another program, and an unreadable file ol
   let p = await freePort(), q = await freePort();
   let s = await startServer(envFor(h, p, q));
   extraServers.push(s);
-  await until(() => JSON.parse(readFileSync(lock, 'utf8')).pid === s.pid, 'the takeover of a live non-dashboard PID');
+  await settle(() => JSON.parse(readFileSync(lock, 'utf8')).pid === s.pid, 'the takeover of a live non-dashboard PID', WAIT_MS, p);
   await stop(s);
 
   writeFileSync(lock, 'not json');
   p = await freePort(); q = await freePort();
   s = await startServer(envFor(h, p, q));
   extraServers.push(s);
-  await sleep(2000);
-  await ticks(3);
+  await ticks(3, p);
   assert.equal(readFileSync(lock, 'utf8'), 'not json', 'a fresh unreadable lock is held');
   const old = (Date.now() - 20000) / 1000;
   utimesSync(lock, old, old);
-  await until(() => { try { return JSON.parse(readFileSync(lock, 'utf8')).pid === s.pid; } catch { return false; } }, 'the takeover of an old unreadable lock');
+  await settle(() => { try { return JSON.parse(readFileSync(lock, 'utf8')).pid === s.pid; } catch { return false; } }, 'the takeover of an old unreadable lock', WAIT_MS, p);
   await stop(s);
 });
 
@@ -1253,7 +1315,7 @@ test('group ledger: the chain of one ticket from two repos', async () => {
   setPrs('gl-web', []);
   try {
     register([{ name: 'gl-api', root: api, group: 'gl-group' }, { name: 'gl-web', root: web, group: 'gl-group' }]);
-    const r = await until(async () => {
+    const r = await settle(async () => {
       const x = await getLedger('gl-group');
       return x.status === 200 && x.body.chain.tickets[0]?.plans.find((p) => p.project === 'gl-api')?.pr?.number === 7 && x;
     }, 'the ledger with PR #7');
@@ -1290,7 +1352,7 @@ test('group ledger: the chain follows a merge', async () => {
   setPrs('gl-merge', [prRow(8, 'OPEN', { headRefName: 'auto/' + slug })]);
   try {
     register([{ name: 'gl-merge', root, group: 'gl-group3' }]);
-    const r = await until(async () => {
+    const r = await settle(async () => {
       const x = await getLedger('gl-group3');
       return x.status === 200 && x.body.chain.tickets[0]?.plans[0]?.pr?.number === 8 && x;
     }, 'the ledger with PR #8');
@@ -1300,7 +1362,7 @@ test('group ledger: the chain follows a merge', async () => {
     assert.equal(t.plans[0].step, 'needs-you');
     setPrs('gl-merge', [prRow(8, 'MERGED', { headRefName: 'auto/' + slug })]);
     await post('/api/pr-refresh', { project: 'gl-merge', slug });
-    const m = await until(async () => {
+    const m = await settle(async () => {
       const x = await getLedger('gl-group3');
       return x.body?.chain.tickets[0]?.plans[0]?.step === 'done' && x;
     }, 'the merged step');
@@ -1385,7 +1447,7 @@ test('group ledger: the ledger text, its 256 KB limit and the read errors', asyn
     assert.equal(o.status, 200);
     assert.equal(o.body.ok, false);
     assert.match(o.body.output, /^Cannot write/);
-    await ticks(2);
+    await quiet();
     assert.equal(codeLog().length, before, 'nothing opened in VS Code');
 
     // a file at groups/gl-group4b: the ledger folder cannot be made
@@ -1561,7 +1623,7 @@ const jumpPost = async (data, headers = {}) => {
 };
 const jumpFiles = (root) => readdirSync(path.join(root, '.plans')).filter((f) => f.includes('-contracts-jump-'));
 const cardOf = async (group) => { const r = await getLedger(group); return r.status === 200 && r.body.contracts && r.body.contracts[0]; };
-const cardIn = (group, state) => until(async () => { const c = await cardOf(group); return c && c.state === state && c; }, group + ' card ' + state);
+const cardIn = (group, state) => settle(async () => { const c = await cardOf(group); return c && c.state === state && c; }, group + ' card ' + state);
 const jumpEntries = (p) => [{ name: p + '-api', root: path.join(tmp, p + '-api') },
   { name: p + '-web', root: path.join(tmp, p + '-web'), group: p + '-group', watchSubmodules: ['contracts'] }];
 
@@ -1571,11 +1633,11 @@ test('contracts jump: opt-in, one submodule-behind event per new tip, and one no
   const c2 = w.push();
   try {
     register([...jumpEntries('cj1'), { name: 'cj1-web2', root: web2, group: 'cj1-group' }]);
-    const ev = await until(async () => { const e = ofType(await events('cj1-web'), 'submodule-behind'); return e.length && e; }, 'submodule-behind');
+    const ev = await settle(async () => { const e = ofType(await events('cj1-web'), 'submodule-behind'); return e.length && e; }, 'submodule-behind');
     assert.equal(ev.length, 1);
     assert.deepEqual({ ...ev[0], at: undefined, project: undefined }, { at: undefined, project: undefined, type: 'submodule-behind',
       path: 'contracts', branch: 'main', pin: w.c1, tip: c2, upstream: 'cj1-api' });
-    await until(() => notes().some((l) => l.includes('cj1-web · submodule behind')
+    await settle(() => notes().some((l) => l.includes('cj1-web · submodule behind')
       && (l.includes('checklist%3Dcj1-group') || l.includes('checklist=cj1-group'))
       // the path makes the notifier group key unique, so a second watched path does not replace this one
       && l.includes('plans-?checklist=cj1-group&sub=cj1-web%2Fcontracts')), 'the notification');
@@ -1584,9 +1646,9 @@ test('contracts jump: opt-in, one submodule-behind event per new tip, and one no
     assert.equal(ofType(await events('cj1-web2'), 'submodule-behind').length, 0, 'not watched: no event');
     assert.deepEqual(watchJson('cj1-web2').subs, {});
     const c3 = w.push();
-    const ev2 = await until(async () => { const e = ofType(await events('cj1-web'), 'submodule-behind'); return e.length === 2 && e; }, 'the second event');
+    const ev2 = await settle(async () => { const e = ofType(await events('cj1-web'), 'submodule-behind'); return e.length === 2 && e; }, 'the second event');
     assert.equal(ev2[1].tip, c3);
-    const sub = await until(() => watchJson('cj1-web')?.subs?.contracts?.notedTip === c3 && watchJson('cj1-web').subs.contracts, 'notedTip c3');
+    const sub = await settle(() => watchJson('cj1-web')?.subs?.contracts?.notedTip === c3 && watchJson('cj1-web').subs.contracts, 'notedTip c3');
     assert.equal(sub.behind, true);
   } finally { unregister(['cj1-api', 'cj1-web', 'cj1-web2']); }
 });
@@ -1644,7 +1706,7 @@ test('contracts jump: Confirm writes one jump plan, refuses bad input, and block
     assert.ok(i41 > 0 && i42 > i41, 'one Waits for line per PR, in number order');
     assert.match(ok.body.output, /git push origin main/);
     assert.match(ok.body.output, /It starts by itself when #41, #42 are merged\./);
-    const p = await until(async () => { const x = await plan('cj3-web', ok.body.slug); return x && x.waits && x.waits.length === 2 && x; }, 'the plan waits');
+    const p = await settle(async () => { const x = await plan('cj3-web', ok.body.slug); return x && x.waits && x.waits.length === 2 && x; }, 'the plan waits');
     assert.deepEqual(p.waits.map((x) => x.met), [false, false]);
     const blocked = await cardIn('cj3-group', 'blocked');
     assert.equal(blocked.blockers[0].slug, ok.body.slug);
@@ -1660,19 +1722,20 @@ test('contracts jump: Confirm writes one jump plan, refuses bad input, and block
     git(w.web, 'add', '--', '.plans/' + ok.body.slug + '.md');
     git(w.web, 'commit', '-qm', 'docs(plans): add contracts jump plan for contracts');
     git(w.web, 'push', '-q', 'origin', 'main');
-    await until(async () => { const c = await cardOf('cj3-group'); return c && c.blockers[0] && c.blockers[0].pushed === true && c; }, 'pushed ✓');
+    await settle(async () => { const c = await cardOf('cj3-group'); return c && c.blockers[0] && c.blockers[0].pushed === true && c; }, 'pushed ✓');
 
     // archived, but its PR is open: still blocked (by the open jump PR, not by the file)
     mkdirSync(path.join(w.web, '.plans', 'done'), { recursive: true });
     renameSync(path.join(w.web, '.plans', ok.body.slug + '.md'), path.join(w.web, '.plans', 'done', ok.body.slug + '.md'));
     setPrs('cj3-web', [prRow(9, 'OPEN', { headRefName: 'auto/' + ok.body.slug })]);
-    await until(async () => { const c = await cardOf('cj3-group'); return c && c.state === 'blocked' && c.blockers.some((b) => b.archived && b.pr && b.pr.number === 9) && c; },
+    await settle(async () => { const c = await cardOf('cj3-group'); return c && c.state === 'blocked' && c.blockers.some((b) => b.archived && b.pr && b.pr.number === 9) && c; },
       'blocked by the open jump PR');
     // the open PRs of this repo cannot be read: an unknown PR state blocks
     writeFileSync(path.join(ghData('cj3-web'), 'fail-list'), 'HTTP 502');
-    await until(async () => { const c = await cardOf('cj3-group'); return c && c.state === 'blocked' && c.blockers.some((b) => b.slug === null && b.error) && c; },
+    await settle(async () => { const c = await cardOf('cj3-group'); return c && c.state === 'blocked' && c.blockers.some((b) => b.slug === null && b.error) && c; },
       'blocked by an unknown PR state');
     await ticks(2);
+    await quiet();
     assert.deepEqual(argsOf(w.web), [], 'no auto-launch: the PRs are not merged');
   } finally {
     try { unlinkSync(path.join(ghData('cj3-web'), 'fail-list')); } catch {}
@@ -1794,7 +1857,7 @@ test('contracts jump: a pin that is not behind gives no event and nothing to jum
     register([...jumpEntries('cj5'),
       { name: 'cj5-bad', root: bad, group: 'cj5-group', watchSubmodules: ['nothere'] },
       { name: 'cj5-nobase', root: nobase, group: 'cj5-group', watchSubmodules: ['contracts'] }]);
-    const c = await until(async () => { const r = await getLedger('cj5-group');
+    const c = await settle(async () => { const r = await getLedger('cj5-group');
       return r.status === 200 && r.body.contracts.find((x) => x.project === 'cj5-web' && x.state === 'up-to-date'); }, 'up-to-date');
     assert.equal(c.behind, false);
     assert.equal(c.relation, 'equal');
@@ -1820,7 +1883,7 @@ test('contracts jump: a pin that is not behind gives no event and nothing to jum
     assert.ok('nothere' in watchJson('cj5-bad').subs);
     unregister(['cj5-bad']);
     register([{ name: 'cj5-bad', root: bad, group: 'cj5-group' }]);
-    await until(() => watchJson('cj5-bad') && !('nothere' in watchJson('cj5-bad').subs), 'the path leaves subs');
+    await settle(() => watchJson('cj5-bad') && !('nothere' in watchJson('cj5-bad').subs), 'the path leaves subs');
   } finally { unregister(['cj5-api', 'cj5-web', 'cj5-bad', 'cj5-nobase']); }
 });
 
@@ -1907,11 +1970,11 @@ test('insights ledger: the watcher adds one line for a finished run, no second l
   const ours = () => all().filter((l) => l.project === 'ledger-demo' && l.slug === 'demo-run');
   try {
     register([{ name: 'ledger-generic', root: generic }, { name: 'ledger-demo', root }]);
-    const found = await until(() => ours().length && ours(), 'the ledger line of ledger-demo/demo-run');
+    const found = await settle(() => ours().length && ours(), 'the ledger line of ledger-demo/demo-run');
     assert.equal(found.length, 1);
     assert.equal(found[0].cost, 1.5);
     assert.equal(found[0].outcome, 'needs-you');
-    await sleep(TICK * 3);
+    await ticks(3);
     assert.equal(ours().length, 1, 'later ticks add no second line');
     assert.equal(all().filter((l) => l.project === 'ledger-generic').length, 0, 'a generic-flavor project is not in the ledger');
   } finally { unregister(['ledger-demo', 'ledger-generic']); }
@@ -1945,7 +2008,7 @@ test('a stale upgrade PR gives one upgrade-stale event and one notification', as
   upgradeRunFile(noBoot, 42);
   try {
     register([{ name: 'upgstale', root }, { name: 'upgnoboot', root: noBoot }]);
-    const ev = await until(async () => { const e = ofType(await events('upgstale'), 'upgrade-stale'); return e.length && e; }, 'upgrade-stale');
+    const ev = await settle(async () => { const e = ofType(await events('upgstale'), 'upgrade-stale'); return e.length && e; }, 'upgrade-stale');
     assert.equal(ev.length, 1);
     assert.equal(ev[0].number, 41);
     assert.equal(ev[0].prHash, OLD_UPGRADE);
@@ -1960,6 +2023,7 @@ test('a stale upgrade PR gives one upgrade-stale event and one notification', as
     assert.equal(watchJson('upgstale').upgradeStale, '41:' + ev[0].hash);
     // no repeat on later ticks
     await ticks(2);
+    await quiet();
     assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no second event');
     assert.equal(staleNotes('upgstale').length, 1, 'no second notification');
     // no bootstrap.json: no event, no key
@@ -1967,8 +2031,9 @@ test('a stale upgrade PR gives one upgrade-stale event and one notification', as
     assert.equal(watchJson('upgnoboot')?.upgradeStale ?? null, null);
     // a PR of the current hash is not stale: the key clears, with no new event
     upgradeRunFile(root, 41, ev[0].hash);
-    await until(() => watchJson('upgstale')?.upgradeStale === null, 'the key cleared');
+    await settle(() => watchJson('upgstale')?.upgradeStale === null, 'the key cleared');
     await ticks(2);
+    await quiet();
     assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no event for a PR of the current hash');
     assert.equal(staleNotes('upgstale').length, 1);
     // a failed PR list read keeps the last good list, whose PR state can be old: no event while gh fails
@@ -1980,7 +2045,7 @@ test('a stale upgrade PR gives one upgrade-stale event and one notification', as
     assert.equal(ofType(await events('upgstale'), 'upgrade-stale').length, 1, 'no event while the PR list cannot be read');
     assert.equal(watchJson('upgstale').upgradeStale, null, 'the key stays while the PR list cannot be read');
     unlinkSync(failList);
-    await until(async () => ofType(await events('upgstale'), 'upgrade-stale').length === 2, 'the event after the PR list reads again');
+    await settle(async () => ofType(await events('upgstale'), 'upgrade-stale').length === 2, 'the event after the PR list reads again');
   } finally { unregister(['upgstale', 'upgnoboot']); }
 });
 
@@ -2051,9 +2116,10 @@ test("the dashboard's own repo gets no upgrade-stale event, also with an open up
   const own = await startServer(envFor(ownHome, p, q), script);
   extraServers.push(own);
   try {
-    await seen('dash', ownHome);
-    // time for the templates status to be read in the background and for later ticks to use it
-    await sleep(6000);
+    await seen('dash', ownHome, p);
+    // real time: the templates status is read in the background (render.mjs --status); later ticks use it
+    await sleep(3000);
+    await ticks(3, p);
     assert.equal(ofType(await events('dash', p), 'upgrade-stale').length, 0, "no event for the dashboard's own repo");
     assert.equal(watchJson('dash', ownHome)?.upgradeStale ?? null, null);
   } finally { await stop(own); }
@@ -2068,7 +2134,7 @@ test('insights ledger: the watcher logs a run it cannot read once, also when the
   const said = () => server.out().split('\n').filter((l) => l.includes('watcher: insights: cannot read') && l.includes(bad)).length;
   try {
     register([{ name: 'ledger-broken', root }]);
-    await until(() => said() >= 1, 'the cannot-read line');
+    await settle(() => said() >= 1, 'the cannot-read line');
     // a new file in the folder changes its time, so the run is tried (and fails) again
     writeFileSync(path.join(bad, 'more.txt'), 'x');
     await ticks(3);
@@ -2133,22 +2199,23 @@ test('cross-repo tickets: the watcher reads needs-triage issues, notifies each n
   try {
     register([{ name: 'ct-tri', root, group: 'ct-group3' }]);
     // the first read is a baseline: no event, no notification
-    await until(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[89]', 'the baseline [89]');
+    await settle(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[89]', 'the baseline [89]');
     assert.deepEqual(await triEvents(), []);
     assert.deepEqual(triNotes('ct-tri', 89), []);
     assert.ok(ghCalls('ct-tri').includes('repos/{owner}/{repo}/issues?labels=from-pipeline,needs-triage&state=open&per_page=100'), 'the triage query');
     // a new issue: one event and one notification that opens the checklist of the group
     setIssues('ct-tri', [issue(89), issue(90, '2026-11-28T10:00:00Z')]);
-    const ev = await until(async () => { const e = await triEvents(); return e.length && e; }, 'the triage-ticket event');
+    const ev = await settle(async () => { const e = await triEvents(); return e.length && e; }, 'the triage-ticket event');
     assert.deepEqual({ ...ev[0], at: undefined }, { at: undefined, project: 'ct-tri', type: 'triage-ticket', number: 90,
       title: 'Total is null', url: 'https://example.test/issues/90' });
-    await until(() => triNotes('ct-tri', 90).length === 1, 'the notification of #90');
+    await settle(() => triNotes('ct-tri', 90).length === 1, 'the notification of #90');
     assert.ok(triNotes('ct-tri', 90)[0].includes('?checklist=ct-group3&issue=90'), triNotes('ct-tri', 90)[0]);
     await ticks(2);
+    await quiet();
     assert.equal(triNotes('ct-tri', 90).length, 1, 'one notification');
     assert.equal((await triEvents()).length, 1, 'one event');
     // GET /api/ledger has the triage items, newest first
-    const led = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.items?.length === 2 && r.body; }, 'the ledger triage');
+    const led = await settle(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.items?.length === 2 && r.body; }, 'the ledger triage');
     assert.deepEqual(led.triage.items[0], { project: 'ct-tri', repo: 'example/ct-tri', number: 90, title: 'Total is null',
       url: 'https://example.test/issues/90', createdAt: '2026-11-28T10:00:00Z' });
     assert.equal(led.triage.items[1].number, 89);
@@ -2158,7 +2225,7 @@ test('cross-repo tickets: the watcher reads needs-triage issues, notifies each n
     assert.equal((await getLedger('ct-group3', { Origin: 'https://evil.example' })).status, 403);
     // a failed read keeps the baseline and the items of the last good read
     writeFileSync(path.join(ghData('ct-tri'), 'fail-issues'), 'HTTP 502: Bad Gateway');
-    const bad = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error');
+    const bad = await settle(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error');
     assert.equal(bad.triage.errors[0].project, 'ct-tri');
     assert.match(bad.triage.errors[0].error, /^HTTP 502/);
     assert.equal(bad.triage.items.length, 2, 'the items of the last good read stay');
@@ -2167,13 +2234,13 @@ test('cross-repo tickets: the watcher reads needs-triage issues, notifies each n
     assert.equal((await triEvents()).length, 1);
     unlinkSync(path.join(ghData('ct-tri'), 'fail-issues'));
     setIssues('ct-tri', [issue(90, '2026-11-28T10:00:00Z')]);
-    await until(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[90]', 'the triage [90]');
+    await settle(() => JSON.stringify(watchJson('ct-tri')?.triage) === '[90]', 'the triage [90]');
     assert.equal((await triEvents()).length, 1, 'a closed issue gives no event');
     // a full page: an issue that drops off the page and comes back does not notify again
     const page = Array.from({ length: 100 }, (_, i) => issue(1000 + i));
     setIssues('ct-tri', page, true);
-    await until(async () => (await triEvents()).some((e) => e.number === 1000), 'the event of #1000');
-    await until(() => (watchJson('ct-tri')?.triage || []).includes(1099), 'the full baseline');
+    await settle(async () => (await triEvents()).some((e) => e.number === 1000), 'the event of #1000');
+    await settle(() => (watchJson('ct-tri')?.triage || []).includes(1099), 'the full baseline');
     setIssues('ct-tri', page.slice(1), true);
     await ticks(2);
     assert.ok(watchJson('ct-tri').triage.includes(1000), 'the full page keeps the old number');
@@ -2181,7 +2248,7 @@ test('cross-repo tickets: the watcher reads needs-triage issues, notifies each n
     await ticks(2);
     assert.equal((await triEvents()).filter((e) => e.number === 1000).length, 1, 'no second event for #1000');
     // the 99-item page above was full too: wait for the tick that read the 100-item page again (a slow tick takes over 1 s)
-    const full = await until(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.full && r.body.triage.items?.length === 100 && r.body; }, 'full: true with the 100-item page');
+    const full = await settle(async () => { const r = await getLedger('ct-group3'); return r.body?.triage?.full && r.body.triage.items?.length === 100 && r.body; }, 'full: true with the 100-item page');
     assert.equal(full.triage.items.length, 100);
   } finally { unregister(['ct-tri']); }
 });
@@ -2196,11 +2263,12 @@ test('cross-repo tickets: one triage reader per repo, and a project that leaves 
   writeFileSync(path.join(stateDir('ct-dup-b'), 'watch.json'), JSON.stringify({ triage: [1] }));
   try {
     register([{ name: 'ct-dup-a', root: a, group: 'ct-group5' }, { name: 'ct-dup-b', root: b, group: 'ct-group5' }]);
-    await until(() => JSON.stringify(watchJson('ct-dup-a')?.triage) === '[5]', 'the baseline [5]');
+    await settle(() => JSON.stringify(watchJson('ct-dup-a')?.triage) === '[5]', 'the baseline [5]');
     setIssues('ct-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
-    await until(async () => ofType(await events('ct-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
-    await until(() => triNotes('ct-dup-a', 6).length === 1, 'the notification of #6');
+    await settle(async () => ofType(await events('ct-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
+    await settle(() => triNotes('ct-dup-a', 6).length === 1, 'the notification of #6');
     await ticks(2);
+    await quiet();
     assert.equal(ofType(await events('ct-dup-a'), 'triage-ticket').length, 1);
     assert.equal(ofType(await events('ct-dup-b'), 'triage-ticket').length, 0, 'the second entry reads nothing');
     assert.equal(triNotes('ct-dup-b', 6).length, 0);
@@ -2211,15 +2279,16 @@ test('cross-repo tickets: one triage reader per repo, and a project that leaves 
     assert.deepEqual(led.body.triage.items.filter((i) => i.number === 6).length, 1, 'the issue is listed once');
     // a failed read of the shared repo gives one error row, not one per registry entry
     writeFileSync(path.join(ghData('ct-dup-a'), 'fail-issues'), 'HTTP 502: Bad Gateway');
-    const bad = await until(async () => { const r = await getLedger('ct-group5'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error of ct-dup');
+    const bad = await settle(async () => { const r = await getLedger('ct-group5'); return r.body?.triage?.errors?.length && r.body; }, 'the triage error of ct-dup');
     assert.deepEqual(bad.triage.errors.map((e) => e.project), ['ct-dup-a']);
     unlinkSync(path.join(ghData('ct-dup-a'), 'fail-issues'));
     // ct-dup-a leaves the group: ct-dup-b reads now, with a new baseline, so #5 and #6 do not notify again
     setIssues('ct-dup-b', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
     writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'ct-dup-a' ? { name: e.name, root: e.root } : e)) }));
-    await until(() => watchJson('ct-dup-a')?.triage === null, 'triage null after the group is removed');
-    await until(() => JSON.stringify(watchJson('ct-dup-b')?.triage) === '[5,6]', 'the new baseline of ct-dup-b');
+    await settle(() => watchJson('ct-dup-a')?.triage === null, 'triage null after the group is removed');
+    await settle(() => JSON.stringify(watchJson('ct-dup-b')?.triage) === '[5,6]', 'the new baseline of ct-dup-b');
     await ticks(1);
+    await quiet();
     assert.equal(ofType(await events('ct-dup-b'), 'triage-ticket').length, 0, 'the new reader gives no event for old issues');
     assert.equal(triNotes('ct-dup-b', 6).length, 0);
   } finally { unregister(['ct-dup-a', 'ct-dup-b']); }
@@ -2231,9 +2300,9 @@ test('cross-repo tickets: the notification subtitle has no link and no secret of
   setIssues('ct-sub', [issue(1)]);
   try {
     register([{ name: 'ct-sub', root, group: 'ct-group6' }]);
-    await until(() => JSON.stringify(watchJson('ct-sub')?.triage) === '[1]', 'the baseline [1]');
+    await settle(() => JSON.stringify(watchJson('ct-sub')?.triage) === '[1]', 'the baseline [1]');
     setIssues('ct-sub', [issue(1), { ...issue(2), title: 'Total is null https://example.test/x?y=1 token=sk-test-0000' }]);
-    const line = await until(() => triNotes('ct-sub', 2)[0], 'the notification of #2');
+    const line = await settle(() => triNotes('ct-sub', 2)[0], 'the notification of #2');
     assert.ok(line.includes('-subtitle Total is null token=[redacted] -message'), line);
     assert.ok(!line.includes('example.test/x') && !line.includes('sk-test-0000'), line);
   } finally { unregister(['ct-sub']); }
@@ -2311,16 +2380,17 @@ test('mute: a muted project gets events but no notification', async () => {
   const lines = () => notes().filter((l) => l.includes('?sel=mu-web%2Fa'));
   try {
     register([{ name: 'mu-web', root: web, mute: true }]);
-    await until(() => watchJson('mu-web')?.outcomes, 'the first tick');
+    await settle(() => watchJson('mu-web')?.outcomes, 'the first tick');
     report(web, 'a', 'PR OPEN — https://example.test/pr/3');
-    await until(async () => ofType(await events('mu-web'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'needs-you'), 'needs-you');
+    await settle(async () => ofType(await events('mu-web'), 'run-outcome').some((e) => e.slug === 'a' && e.outcome === 'needs-you'), 'needs-you');
     await ticks(2);
+    await quiet();
     assert.deepEqual(lines(), [], 'a muted project gets no notification');
     // unmuted: the next outcome change notifies
     writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'mu-web' ? { name: e.name, root: e.root } : e)) }));
     await ticks(1);
     report(web, 'a', 'FAILED: test');
-    await until(() => lines().some((l) => l.includes('-title mu-web · run failed')), 'the notification after the unmute');
+    await settle(() => lines().some((l) => l.includes('-title mu-web · run failed')), 'the notification after the unmute');
   } finally { unregister(['mu-web']); }
 });
 
@@ -2331,18 +2401,19 @@ test('mute: a triage notification is skipped only when every entry on the repo i
   setIssues('mt-dup-a', [issue(5)]);
   try {
     register([{ name: 'mt-dup-a', root: a, group: 'mt-group', mute: true }, { name: 'mt-dup-b', root: b, group: 'mt-group' }]);
-    await until(() => JSON.stringify(watchJson('mt-dup-a')?.triage) === '[5]', 'the baseline [5]');
+    await settle(() => JSON.stringify(watchJson('mt-dup-a')?.triage) === '[5]', 'the baseline [5]');
     // the reader mt-dup-a is muted, mt-dup-b on the same repo is not: the notification comes, with the label of mt-dup-b
     setIssues('mt-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z')]);
-    await until(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
-    await until(() => triNotes('mt-dup-b', 6).length === 1, 'the notification of #6');
+    await settle(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 1, 'the event of #6');
+    await settle(() => triNotes('mt-dup-b', 6).length === 1, 'the notification of #6');
     assert.deepEqual(triNotes('mt-dup-a', 6), [], 'no notification names the muted reader');
     // every entry on the repo muted: the event comes, the notification does not
     writeFileSync(regFile(), JSON.stringify({ projects: registry().map((e) => (e.name === 'mt-dup-b' ? { ...e, mute: true } : e)) }));
     await ticks(1);
     setIssues('mt-dup-a', [issue(5), issue(6, '2026-11-28T10:00:00Z'), issue(7, '2026-11-28T11:00:00Z')]);
-    await until(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 2, 'the event of #7');
+    await settle(async () => ofType(await events('mt-dup-a'), 'triage-ticket').length === 2, 'the event of #7');
     await ticks(2);
+    await quiet();
     assert.deepEqual([...triNotes('mt-dup-a', 7), ...triNotes('mt-dup-b', 7)], []);
     assert.equal(triNotes('mt-dup-b', 6).length, 1);
   } finally { unregister(['mt-dup-a', 'mt-dup-b']); }
@@ -2384,7 +2455,7 @@ test('the chat of an open "to PR" run in its worktree gets the run rules; a merg
     // cr-open and cr-merged are one group: the --chat-rules call of cr-open gets the root of cr-merged
     register(names.map((name) => ({ name, root: roots[name], autoUpdatePrs: false, ...(name === 'cr-open' || name === 'cr-merged' ? { group: 'crg' } : {}) })));
     for (const name of names)
-      await until(async () => (await plan(name, slug))?.pr?.state === (name === 'cr-merged' ? 'MERGED' : 'OPEN'), 'the PR of ' + name);
+      await settle(async () => (await plan(name, slug))?.pr?.state === (name === 'cr-merged' ? 'MERGED' : 'OPEN'), 'the PR of ' + name);
     for (const name of names) {
       assert.deepEqual(await post('/api/chat/send', { project: name, slug, text: 'fix F3' }), { ok: true }, name);
       await until(() => spawnOf(name), 'the chat of ' + name);
@@ -2435,7 +2506,8 @@ const pqRepo = (name, plans, done = {}) => {
 const poEvents = async (name) => ofType(await events(name), 'po-answer');
 const poNotes = (name, n) => notes().filter((l) => l.includes(name + ' · PO answered · #' + n));
 const commentCalls = (name, n) => ghCalls(name).split('\n').filter((l) => l.includes('/issues/' + n + '/comments?')).length;
-const baseline = (name, keys) => until(() => JSON.stringify(watchJson(name)?.questions?.tickets) === JSON.stringify(keys), 'the baseline of ' + name);
+const baseline = (name, keys, p = port) =>
+  settle(() => JSON.stringify(watchJson(name)?.questions?.tickets) === JSON.stringify(keys), 'the baseline of ' + name, WAIT_MS, p);
 const ledgerQ = async (group) => (await getLedger(group)).body?.questions;
 const trustPost = async (data, headers = {}) => {
   const r = await fetch(`http://127.0.0.1:${port}/api/questions/trusted`, {
@@ -2457,7 +2529,7 @@ test('PO questions: the watcher reads the ticket comments, the first read is a b
     await baseline('pq-web', ['example/pq-web#31']);
     assert.deepEqual(await poEvents('pq-web'), []);
     assert.ok(ghCalls('pq-web').includes('api repos/example/pq-web/issues/31/comments?per_page=100 --paginate --jq'), ghCalls('pq-web'));
-    const Q = await until(async () => { const x = await ledgerQ('pq-group'); return x?.items?.length === 1 && x; }, 'the ledger item');
+    const Q = await settle(async () => { const x = await ledgerQ('pq-group'); return x?.items?.length === 1 && x; }, 'the ledger item');
     assert.equal(Q.source, 'github-comments');
     assert.deepEqual(Q.errors, []);
     assert.equal(Q.full, false);
@@ -2470,10 +2542,10 @@ test('PO questions: the watcher reads the ticket comments, the first read is a b
     // the PO answers
     const a = poReply(31, '1B, the finance team sorts by amount');
     setComments('pq-web', 31, [q, a]);
-    const ev = await until(async () => { const e = await poEvents('pq-web'); return e.length && e; }, 'the po-answer event');
+    const ev = await settle(async () => { const e = await poEvents('pq-web'); return e.length && e; }, 'the po-answer event');
     assert.deepEqual({ ...ev[0], at: undefined }, { at: undefined, project: 'pq-web', type: 'po-answer', slug: 's1', id: 's1-q1',
       ticket: 'example/pq-web#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push' });
-    await until(() => poNotes('pq-web', 31).length === 1, 'the notification');
+    await settle(() => poNotes('pq-web', 31).length === 1, 'the notification');
     const note = poNotes('pq-web', 31)[0];
     assert.ok(note.includes('?checklist=pq-group&q=s1-q1'), note);
     assert.ok(note.includes('q1: B (not the shipped A) by ana-po'), note);
@@ -2481,7 +2553,10 @@ test('PO questions: the watcher reads the ticket comments, the first read is a b
     const led = await ledgerQ('pq-group');
     assert.equal(led.items[0].state, 'answered');
     assert.deepEqual(led.items[0].answer, { choice: 'B', by: 'ana-po', at: a.createdAt, url: a.url });
-    await ticks(6);
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
+    await ticks(2);
+    await quiet();
     assert.equal((await poEvents('pq-web')).length, 1, 'one event');
     assert.equal(poNotes('pq-web', 31).length, 1, 'one notification');
   } finally { unregister(['pq-web']); }
@@ -2494,13 +2569,15 @@ test('PO questions: an answer that was there before the first read makes no even
     register([{ name: 'pq-pre', root, group: 'pq-pre-group' }]);
     await baseline('pq-pre', ['example/pq-pre#31']);
     assert.equal(watchJson('pq-pre').questions.states['example/pq-pre#31']['s1-q1'], 'answered:B');
-    const led = await until(async () => { const x = await ledgerQ('pq-pre-group'); return x?.items?.length === 1 && x; }, 'the ledger item');
+    const led = await settle(async () => { const x = await ledgerQ('pq-pre-group'); return x?.items?.length === 1 && x; }, 'the ledger item');
     assert.equal(led.items[0].state, 'answered');
     assert.deepEqual(await poEvents('pq-pre'), []);
-    await stop(server);
-    server = await startServer(mainEnv());
-    await until(() => commentCalls('pq-pre', 31) >= 2, 'a read after the restart');
-    await ticks(6);
+    await restartMain();
+    await settle(() => commentCalls('pq-pre', 31) >= 2, 'a read after the restart');
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
+    await ticks(2);
+    await quiet();
     assert.deepEqual(await poEvents('pq-pre'), [], 'no event after the restart');
     assert.equal(poNotes('pq-pre', 31).length, 0);
   } finally { unregister(['pq-pre']); }
@@ -2516,7 +2593,7 @@ test('PO questions: an untrusted reply and a quoted reply do not count', async (
     const n0 = commentCalls('pq-untr', 31);
     setComments('pq-untr', 31, [q, poReply(31, '1B', 'eve-guest', 'NONE'), poReply(31, '> Reply with 1A or 1B', 'bea-dev'),
       poReply(31, 'I moved this to step 1b of the plan', 'bea-dev')]);
-    await until(() => commentCalls('pq-untr', 31) > n0, 'a read of the replies');
+    await settle(() => commentCalls('pq-untr', 31) > n0, 'a read of the replies');
     await ticks(2);
     assert.equal((await ledgerQ('pq-untr-group')).items[0].state, 'open');
     assert.deepEqual(await poEvents('pq-untr'), []);
@@ -2532,16 +2609,19 @@ test('PO questions: a failed read keeps the baseline and shows the error', async
     register([{ name: 'pq-fail', root, group: 'pq-fail-group' }]);
     await baseline('pq-fail', ['example/pq-fail#31']);
     writeFileSync(failFile, 'HTTP 502: Bad Gateway');
-    const bad = await until(async () => { const x = await ledgerQ('pq-fail-group'); return x?.errors?.length && x; }, 'the read error');
+    const bad = await settle(async () => { const x = await ledgerQ('pq-fail-group'); return x?.errors?.length && x; }, 'the read error');
     assert.deepEqual(bad.errors[0], { project: 'pq-fail', ticket: 'example/pq-fail#31', error: 'HTTP 502: Bad Gateway' });
     assert.equal(bad.items.length, 1, 'the item of the last good read stays');
     assert.equal(bad.items[0].state, 'open');
     setComments('pq-fail', 31, [q, poReply(31, '1B')]);
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
     await ticks(2);
     assert.deepEqual(await poEvents('pq-fail'), [], 'no event while the read fails');
     unlinkSync(failFile);
-    await until(async () => (await poEvents('pq-fail')).length === 1, 'the event after the read works again');
-    await ticks(6);
+    await settle(async () => (await poEvents('pq-fail')).length === 1, 'the event after the read works again');
+    await sleep(QUESTION_MS);
+    await ticks(2);
     assert.equal((await poEvents('pq-fail')).length, 1);
     assert.deepEqual((await ledgerQ('pq-fail-group')).errors, []);
   } finally { unregister(['pq-fail']); }
@@ -2559,15 +2639,17 @@ test('PO questions: a bad comment list fails the whole read', async () => {
     const a = poReply(31, '1B');
     setComments('pq-raw', 31, [q, a]);
     writeFileSync(rawFile, JSON.stringify(q) + '\n' + JSON.stringify(a) + '\nnot json\n');
-    const bad = await until(async () => { const x = await ledgerQ('pq-raw-group'); return x?.errors?.length && x; }, 'the bad list error');
+    const bad = await settle(async () => { const x = await ledgerQ('pq-raw-group'); return x?.errors?.length && x; }, 'the bad list error');
     assert.equal(bad.errors[0].error, 'gh gave a bad comment list');
     assert.equal(bad.items[0].state, 'open', 'a part read sets no answer');
     await ticks(2);
     assert.equal(JSON.stringify(watchJson('pq-raw').questions.states), states);
     assert.deepEqual(await poEvents('pq-raw'), []);
     unlinkSync(rawFile);
-    await until(async () => (await poEvents('pq-raw')).length === 1, 'the event after a good read');
-    await ticks(6);
+    await settle(async () => (await poEvents('pq-raw')).length === 1, 'the event after a good read');
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
+    await ticks(2);
     assert.equal((await poEvents('pq-raw')).length, 1);
   } finally { unregister(['pq-raw']); }
 });
@@ -2585,8 +2667,10 @@ test('PO questions: the question belongs to the project of its plan, and a proje
     await baseline('pq-own-api', ['example/pq-own-web#31']);
     const a = poReply(31, '1A');
     for (const n of ['pq-own-web', 'pq-own-api']) setComments(n, 31, [q, a]);
-    await until(async () => (await poEvents('pq-own-web')).length === 1, 'the event in pq-own-web');
-    await ticks(6);
+    await settle(async () => (await poEvents('pq-own-web')).length === 1, 'the event in pq-own-web');
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
+    await ticks(2);
     assert.deepEqual(await poEvents('pq-own-api'), [], 'no event in the other repo');
     assert.equal((await poEvents('pq-own-web')).length, 1);
     const led = await ledgerQ('pq-own-group');
@@ -2613,11 +2697,11 @@ test('PO questions: archived plans count while their PR is open or merged in the
   setComments('pq-arch', 33, [poComment('a2-q1', 'a2', 33)]);
   try {
     register([{ name: 'pq-arch', root, group: 'pq-arch-group' }]);
-    await until(() => (watchJson('pq-arch')?.questions?.tickets || []).includes('example/pq-arch#32'), 'the baseline of #32');
+    await settle(() => (watchJson('pq-arch')?.questions?.tickets || []).includes('example/pq-arch#32'), 'the baseline of #32');
     setComments('pq-arch', 32, [q, poReply(32, '1B')]);
-    await until(async () => (await poEvents('pq-arch')).length === 1, 'the event of the archived plan');
+    await settle(async () => (await poEvents('pq-arch')).length === 1, 'the event of the archived plan');
     assert.equal((await poEvents('pq-arch'))[0].slug, 'a1');
-    await until(() => poNotes('pq-arch', 32).length === 1, 'the notification of #32');
+    await settle(() => poNotes('pq-arch', 32).length === 1, 'the notification of #32');
     const note = poNotes('pq-arch', 32)[0];
     assert.ok(note.includes('-subtitle Default sort, see of the list. -message'), note);
     assert.ok(!note.includes('example.test/spec') && !note.includes('token=x'), 'no link in the notification: ' + note);
@@ -2634,13 +2718,13 @@ test('PO questions: a ledger request starts no read, and one tick reads at most 
     await baseline('pq-bud', ['example/pq-bud#31']);
     // right after a read the cache is fresh for 5 ticks: the ledger requests must not add a read
     const c0 = commentCalls('pq-bud', 31);
-    await until(() => commentCalls('pq-bud', 31) > c0, 'a new read');
+    await settle(() => commentCalls('pq-bud', 31) > c0, 'a new read');
     const c1 = commentCalls('pq-bud', 31);
     for (let i = 0; i < 5; i++) assert.equal((await getLedger('pq-bud-group')).status, 200);
     assert.equal(commentCalls('pq-bud', 31), c1, 'no read from GET /api/ledger');
     // a dashboard with the watcher off reads nothing and says so in the empty box
     const p = await freePort(), q = await freePort();
-    const off = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0' }));
+    const off = await startServer(envFor(home, p, q, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
     extraServers.push(off);
     try {
       const r = await (await fetch(`http://127.0.0.1:${p}/api/ledger?group=pq-bud-group`)).json();
@@ -2656,9 +2740,9 @@ test('PO questions: a ledger request starts no read, and one tick reads at most 
     + ghCalls('pq-many2').split('\n').filter((l) => l.includes('/comments?')).length;
   try {
     register([{ name: 'pq-many', root: r1, group: 'pq-many-group' }, { name: 'pq-many2', root: r2, group: 'pq-many-group' }]);
-    await until(() => watchJson('pq-many')?.questions, 'the first read of pq-many');
+    await settle(() => watchJson('pq-many')?.questions, 'the first read of pq-many');
     assert.ok(total() <= 20, 'one tick reads at most 20 tickets: ' + total());
-    await until(() => watchJson('pq-many2')?.questions?.tickets?.length === 5, 'the reads of pq-many2');
+    await settle(() => watchJson('pq-many2')?.questions?.tickets?.length === 5, 'the reads of pq-many2');
     // pq-many used the 20 reads of the first tick: pq-many2 read its tickets only in a later tick, so its PR list
     // (read once at the start of each tick) was read at least twice before its first comment read
     const lines2 = ghCalls('pq-many2').split('\n');
@@ -2684,7 +2768,7 @@ test('PO questions: a trusted login set in the checklist makes an outside PO\'s 
     await baseline('pq-tr', ['example/pq-tr#31']);
     setComments('pq-tr', 31, [q, poReply(31, '1B', 'ana-po', 'CONTRIBUTOR')]);
     const n0 = commentCalls('pq-tr', 31);
-    await until(() => commentCalls('pq-tr', 31) > n0, 'the read of the reply');
+    await settle(() => commentCalls('pq-tr', 31) > n0, 'the read of the reply');
     await ticks(1);
     assert.equal((await ledgerQ('pq-tr-group')).items[0].state, 'open', 'a CONTRIBUTOR does not count');
     assert.deepEqual(await poEvents('pq-tr'), []);
@@ -2695,24 +2779,27 @@ test('PO questions: a trusted login set in the checklist makes an outside PO\'s 
     assert.deepEqual(led.trusted, ['ana-po']);
     assert.equal(led.items[0].state, 'answered');
     assert.equal(led.items[0].answer.by, 'ana-po');
-    const ev = await until(async () => { const e = await poEvents('pq-tr'); return e.length && e; }, 'the event of the trusted answer');
+    const ev = await settle(async () => { const e = await poEvents('pq-tr'); return e.length && e; }, 'the event of the trusted answer');
     assert.equal(ev[0].by, 'ana-po');
+    // real time: the comments are read again only after QUESTION_TTL
+    await sleep(QUESTION_MS);
     await ticks(2);
     assert.equal((await poEvents('pq-tr')).length, 1);
     // removed again: open, no event
     assert.equal((await trustPost({ group: 'pq-tr-group', trustedLogins: [] })).status, 200);
     assert.equal((await ledgerQ('pq-tr-group')).items[0].state, 'open');
-    await until(() => watchJson('pq-tr').questions.states['example/pq-tr#31']['s1-q1'] === 'open', 'the state open');
+    await settle(() => watchJson('pq-tr').questions.states['example/pq-tr#31']['s1-q1'] === 'open', 'the state open');
     assert.equal((await poEvents('pq-tr')).length, 1);
     // added during a failed read: the change applies to the last good rows
     writeFileSync(failFile, 'HTTP 502: Bad Gateway');
-    await until(async () => (await ledgerQ('pq-tr-group'))?.errors?.some((e) => e.ticket === 'example/pq-tr#31'), 'the read error');
+    await settle(async () => (await ledgerQ('pq-tr-group'))?.errors?.some((e) => e.ticket === 'example/pq-tr#31'), 'the read error');
     assert.equal((await trustPost({ group: 'pq-tr-group', trustedLogins: ['ana-po'] })).status, 200);
-    await until(async () => (await poEvents('pq-tr')).length === 2, 'the second event');
+    await settle(async () => (await poEvents('pq-tr')).length === 2, 'the second event');
     assert.equal(watchJson('pq-tr').questions.states['example/pq-tr#31']['s1-q1'], 'answered:B');
     const n1 = commentCalls('pq-tr', 31);
     unlinkSync(failFile);
-    await until(() => commentCalls('pq-tr', 31) > n1, 'a good read again');
+    await settle(() => commentCalls('pq-tr', 31) > n1, 'a good read again');
+    await sleep(QUESTION_MS);
     await ticks(2);
     assert.equal((await poEvents('pq-tr')).length, 2, 'no third event');
     // bad values leave the file as it is
@@ -2793,7 +2880,7 @@ const prow = (w, n, branch, sha, state = 'OPEN', extra = {}) =>
   prRow(n, state, { headRefName: branch, headRefOid: sha, headRepo: 'example/' + w.name, baseRepo: 'example/' + w.name, ...extra });
 const prUpdateEvents = async (name) => ofType(await events(name), 'pr-update');
 const waitPrUpdates = (name, n, what) =>
-  until(async () => { const l = await prUpdateEvents(name); return l.length >= n && l; }, what || n + ' pr-update events', 40000);
+  settle(async () => { const l = await prUpdateEvents(name); return l.length >= n && l; }, what || n + ' pr-update events', 40000);
 const prNotes = (name) => notes().filter((l) => l.includes('-title ' + name + ' · '));
 const CV = (v) => "#!/usr/bin/env node\nconst VERSION_FILE = '" + v + "';\n";
 const VALIDATE = '.claude/scripts/changelog-validate.mjs';
@@ -2892,15 +2979,16 @@ test('PR update: a real conflict stops, the branch stays and the owner gets one 
     assert.equal(ev.kind, 'conflict');
     assert.deepEqual(ev.files, ['README.md']);
     assert.equal(headOf(w, 'auto/pr-d'), d, 'the branch stays as it was');
-    await until(() => prNotes(w.name).length, 'the stop notification');
+    await settle(() => prNotes(w.name).length, 'the stop notification');
     await ticks(2);
+    await quiet();
     const n = prNotes(w.name);
     assert.equal(n.length, 1, 'one notification');
     assert.ok(n[0].includes('PR needs a merge') && n[0].includes('PR #43') && n[0].includes('/merge-parent'), n[0]);
     assert.equal((await prUpdateEvents(w.name)).length, 1, 'one event');
     // the chat's status line reads the stop from the plan row while the PR head is still d
     assert.deepEqual(watchJson(w.name).prStops['auto/pr-d'].files, ['README.md']);
-    const row = await until(async () => (await plan(w.name, 'pr-d'))?.prUpdate, 'the stop on the plan row');
+    const row = await settle(async () => (await plan(w.name, 'pr-d'))?.prUpdate, 'the stop on the plan row');
     assert.deepEqual([row.state, row.kind, row.reason, row.files], ['stopped', 'conflict', 'merge conflict in README.md', ['README.md']]);
     const dirs = readdirSync(updateDir(w.name)).filter((x) => statSync(path.join(updateDir(w.name), x)).isDirectory());
     assert.deepEqual(dirs, [], 'no temporary worktree folder is left');
@@ -2944,9 +3032,10 @@ test('PR update: a version file that is not a package.json makes no stop when no
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED')]);
-    await until(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length,
+    await settle(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length,
       'the base is read', 30000);
     await ticks(2);
+    await quiet();
     assert.equal((await prUpdateEvents(w.name)).length, 0);
     assert.equal(prNotes(w.name).length, 0, 'no notification');
   } finally { unregister([w.name]); }
@@ -2982,7 +3071,7 @@ test('PR update: a failed open-PR list keeps the queue', async () => {
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
+    await settle(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
     await ticks(3);
     assert.ok(watchJson(w.name).prBases.main, 'the base stays queued');
     assert.equal((await prUpdateEvents(w.name)).length, 0);
@@ -3003,7 +3092,7 @@ test('PR update: more than 1000 open PRs keeps the queue', async () => {
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), ...many]);
-    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event', 30000);
+    await settle(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event', 30000);
     await ticks(3);
     assert.ok(watchJson(w.name).prBases.main, 'the base stays queued');
     assert.deepEqual(watchJson(w.name).prUpdates, {});
@@ -3022,7 +3111,7 @@ test('PR update: a row head that is not the branch head waits, then updates', as
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prRow(41, 'OPEN', { headRefName: 'auto/pr-b', headRepo: 'example/' + w.name, baseRepo: 'example/' + w.name })]);
-    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason, 'the queued PR', 30000);
+    await settle(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason, 'the queued PR', 30000);
     await ticks(3);
     assert.equal(watchJson(w.name).prUpdates['auto/pr-b'].lastReason, 'the branch changed');
     assert.equal((await prUpdateEvents(w.name)).length, 0);
@@ -3067,7 +3156,7 @@ test('PR update: the version file is read from the base that is merged', async (
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason === 'busy', 'the busy PR', 30000);
+    await settle(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason === 'busy', 'the busy PR', 30000);
     commitOnMain(w, VALIDATE, CV('pyproject.toml'));
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.equal(ev.result, 'stopped');
@@ -3116,7 +3205,7 @@ test('PR update: a fork PR with the same branch name is not touched', async () =
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), fork]);
-    await until(() => watchJson(w.name)?.prBases && !Object.keys(watchJson(w.name).prBases).length
+    await settle(() => watchJson(w.name)?.prBases && !Object.keys(watchJson(w.name).prBases).length
       && ofType(readFileSync(path.join(stateDir(w.name), 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)), 'pr-merged').length,
     'the base is read', 30000);
     await ticks(2);
@@ -3202,7 +3291,7 @@ test('PR update: a base that cannot be read is dropped after 24 hours', async ()
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.deepEqual([ev.number, ev.result, ev.base], [41, 'skipped', 'gone']);
     assert.match(ev.reason, /^not updated for 24 hours: cannot read origin\/gone/);
-    await until(() => { const j = watchJson(w.name); return j && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
+    await settle(() => { const j = watchJson(w.name); return j && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
       'an empty queue');
     assert.equal(headOf(w, 'auto/pr-b'), b);
   } finally { unregister([w.name]); }
@@ -3211,7 +3300,7 @@ test('PR update: a base that cannot be read is dropped after 24 hours', async ()
 test('PR update: a PR closed during the update gets no push, and the lock blocks a launch', async () => {
   const w = prWorld('pu-closed');
   const [p2, q2] = [await freePort(), await freePort()];
-  const second = await startServer(envFor(home, p2, q2, { DASH_WATCH_MS: '0' }));
+  const second = await startServer(envFor(home, p2, q2, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(second);
   try {
     const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
@@ -3222,6 +3311,8 @@ test('PR update: a PR closed during the update gets no push, and the lock blocks
     writeFileSync(path.join(ghData(w.name), 'delay-pr-41'), '8000');
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    // the tick holds in the slow check before the push: the test acts during it
+    const t = tick();
     await until(() => /pulls\/41 /.test(ghCalls(w.name)), 'the check before the push', 30000);
     const call = (p, route, data) => fetch(`http://127.0.0.1:${p}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data) }).then(async (r) => ({ status: r.status, body: await r.json() }));
@@ -3246,6 +3337,7 @@ test('PR update: a PR closed during the update gets no push, and the lock blocks
       assert.equal(chat.body.output, 'A Push, Discard or PR update is running in this plan. Send it when that has finished.');
     }
     writeFileSync(path.join(ghData(w.name), 'pr-41.json'), JSON.stringify({ merged_at: null, state: 'closed', baseRefName: 'main' }));
+    await t;
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.equal(ev.result, 'skipped');
     assert.equal(ev.reason, 'the PR changed during the update');
@@ -3290,7 +3382,7 @@ test('PR update: turning it off clears a saved queue', async () => {
       prBases: { main: { after: 40, branch: 'auto/pr-a', at } },
       prUpdates: { 'auto/pr-b': { number: 41, base: 'main', after: 40, at, head: b } } }));
     register([w.entry]);
-    await until(() => { const j = watchJson(w.name); return j && j.checkedAt !== at && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
+    await settle(() => { const j = watchJson(w.name); return j && j.checkedAt !== at && !Object.keys(j.prBases).length && !Object.keys(j.prUpdates).length; },
       'the cleared queue', 30000);
     await ticks(2);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
@@ -3354,7 +3446,7 @@ test('PR update: a version conflict in the lock file only, with no version step 
     assert.equal(ev.kind, 'version');
     assert.equal(ev.reason, 'the version lines conflict, but the PR made no version step');
     assert.equal(headOf(w, 'auto/pr-k'), k);
-    const n = await until(() => prNotes(w.name)[0], 'the stop notification');
+    const n = await settle(() => prNotes(w.name)[0], 'the stop notification');
     assert.ok(n.includes('Set the version by hand'), n);
   } finally { unregister([w.name]); }
 });
@@ -3372,6 +3464,8 @@ test('PR update: the temporary update worktree does not show in the worktree lis
     writeFileSync(path.join(ghData(w.name), 'delay-pr-41'), '25000');
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
+    // the tick holds in the slow check before the push: the test reads the worktree list during it
+    const t = tick();
     await until(() => /pulls\/41 /.test(ghCalls(w.name)), 'the check before the push', 30000);
     const tmpWt = readdirSync(updateDir(w.name)).find((x) => statSync(path.join(updateDir(w.name), x)).isDirectory());
     assert.ok(tmpWt, 'the temporary worktree exists while the update waits');
@@ -3383,6 +3477,7 @@ test('PR update: the temporary update worktree does not show in the worktree lis
       return wts.some((x) => x.path === extra) && wts;
     }, 'the refreshed worktree list', 25000);
     assert.ok(list.every((x) => !x.path.includes(path.sep + 'pr-update' + path.sep)), JSON.stringify(list.map((x) => x.path)));
+    await t;
     await waitPrUpdates(w.name, 1);
   } finally {
     try { git(w.root, 'worktree', 'remove', '--force', extra); } catch {}
@@ -3432,7 +3527,7 @@ test('PR update: a refused push stops with a git hint and leaves the branch', as
       assert.equal(ev.result, 'stopped', JSON.stringify(ev));
       assert.equal(ev.kind, 'git');
       assert.match(ev.reason, /^git push refused/);
-      const n = await until(() => prNotes(w.name)[0], 'the stop notification');
+      const n = await settle(() => prNotes(w.name)[0], 'the stop notification');
       assert.ok(n.includes('The next merge tries again'), n);
     } finally { unlinkSync(refLock); }
     assert.equal(headOf(w, 'auto/pr-b'), b);
@@ -3454,11 +3549,12 @@ test('PR update: the watcher does not auto-start a plan that a PR update holds',
     writeFileSync(path.join(updateDir(w.name), 'pr-h.lock'), JSON.stringify({ pid: helper.pid, cmd }));
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED')]);
-    await until(async () => ofType(await events(w.name), 'wait-met').length, 'the wait-met event', 30000);
+    await settle(async () => ofType(await events(w.name), 'wait-met').length, 'the wait-met event', 30000);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(w.root), [], 'no auto-start while the PR update holds the plan');
     helper.kill();
-    const lines = await until(() => argsOf(w.root).length && argsOf(w.root), 'the auto-start after the holder stops', 30000);
+    const lines = await settle(() => argsOf(w.root).length && argsOf(w.root), 'the auto-start after the holder stops', 30000);
     assert.deepEqual(lines, ['--to-pr pr-h.md']);
   } finally { helper.kill(); unregister([w.name]); }
 });
@@ -3491,7 +3587,7 @@ test('PR update: off with autoUpdatePrs false', async () => {
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await until(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
+    await settle(async () => ofType(await events(w.name), 'pr-merged').length, 'the pr-merged event');
     await ticks(3);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
     assert.deepEqual(watchJson(w.name).prBases, {});
@@ -3513,7 +3609,7 @@ test('PR update: only open auto/ PRs on the same base', async () => {
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, rows('MERGED'));
-    await until(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length, 'the base is read', 30000);
+    await settle(async () => ofType(await events(w.name), 'pr-merged').length && !Object.keys(watchJson(w.name).prBases).length, 'the base is read', 30000);
     await ticks(2);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
     assert.deepEqual(watchJson(w.name).prBases, {});
@@ -3533,7 +3629,7 @@ test('PR update: a live run waits, and is updated when it stops', async () => {
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await until(() => watchJson(w.name)?.prUpdates?.['auto/pr-b'], 'the queued PR', 30000);
+    await settle(() => watchJson(w.name)?.prUpdates?.['auto/pr-b'], 'the queued PR', 30000);
     await ticks(3);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
     assert.equal(watchJson(w.name).prUpdates['auto/pr-b'].lastReason, 'busy');
@@ -3591,10 +3687,10 @@ const RUNNING_SCRIPT = PIPE_SCRIPT +
   `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a" ;; esac; done\n`;
 const HIGH = { load: 20, cores: 8, memFree: 80 };
 const launchOf = async (name, slug, p = port) => (await plan(name, slug, p)).launch;
-const inLineWith = (name, slug, test, p = port) => until(async () => {
+const inLineWith = (name, slug, test, p = port) => settle(async () => {
   const l = await launchOf(name, slug, p);
   return l && l.state === 'queued' && test(l) && l;
-}, name + '/' + slug + ' in line');
+}, name + '/' + slug + ' in line', WAIT_MS, p);
 const queuePlans = (...slugs) => Object.fromEntries(slugs.map((s) => [s, '# Plan: ' + s + '\n']));
 const launchIn = (name, slugs, mode = 'pr', p = port) =>
   postTo(p, '/api/launch', { project: name, items: slugs.map((slug) => ({ slug, mode })) });
@@ -3607,16 +3703,17 @@ test('launch queue: a batch goes in line and starts one by one, in the order of 
     register([{ name: 'q-batch', root }]);
     // the batch order is one, two, three; the slug order would be one, three, two
     assert.deepEqual(await launchIn('q-batch', ['one', 'two', 'three']), { ok: true });
-    await until(() => argsOf(root).length === 2, 'two starts');
+    await settle(() => argsOf(root).length === 2, 'two starts');
     assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md']);
     const l = await inLineWith('q-batch', 'three', (x) => x.reason);
     assert.equal(l.position, 1);
     assert.equal(l.reason, `runs ${base + 2}/${base + 2}`);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), ['--to-pr one.md', '--to-pr two.md'], 'the cap holds three');
     assert.equal((await launchOf('q-batch', 'three')).state, 'queued');
     report(root, 'one', 'PR OPEN — https://example.test/pr/1');
-    await until(() => argsOf(root).length === 3, 'three starts');
+    await settle(() => argsOf(root).length === 3, 'three starts');
     assert.equal(argsOf(root)[2], '--to-pr three.md');
     assert.equal(existsSync(itemPath('q-batch', 'three')), false, 'the item file is gone');
   } finally { unregister(['q-batch']); await resetGate(); }
@@ -3627,7 +3724,7 @@ test('launch queue: an eligible item starts at once, and its item file is gone',
   try {
     register([{ name: 'q-start', root }]);
     assert.deepEqual(await launchIn('q-start', ['solo']), { ok: true });
-    await until(() => argsOf(root).length === 1, 'the start', 2 * TICK + 3000);
+    await settle(() => argsOf(root).length === 1, 'the start', 2 * TICK + 3000);
     assert.deepEqual(argsOf(root), ['--to-pr solo.md']);
     await until(() => !existsSync(itemPath('q-start', 'solo')), 'the item removed');
   } finally { unregister(['q-start']); await resetGate(); }
@@ -3644,7 +3741,7 @@ test('launch queue: a high CPU load and low memory hold the line; a calm machine
     await inLineWith('q-load', 'held', (l) => l.reason === 'memory 10% free');
     assert.deepEqual(argsOf(root), []);
     setLoad(CALM);
-    await until(() => argsOf(root).length === 1, 'the start');
+    await settle(() => argsOf(root).length === 1, 'the start');
     assert.deepEqual(argsOf(root), ['--to-pr held.md']);
   } finally { unregister(['q-load']); await resetGate(); }
 });
@@ -3658,7 +3755,7 @@ test('launch queue: a plan moved to done/ leaves the line while the gate is clos
     await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/8');
     mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
     renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
-    await until(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
+    await settle(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
     await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/8');
     assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
   } finally { unregister(['q-gone']); await resetGate(); }
@@ -3674,23 +3771,23 @@ test('launch queue: the gap between two starts, and a resume closes the gap too'
   extraServers.push(s2);
   try {
     assert.deepEqual(await launchIn('q-gap', ['g1', 'g2'], 'pr', p2), { ok: true });
-    await until(() => argsOf(root).length === 1, 'the first start');
+    await settle(() => argsOf(root).length === 1, 'the first start', WAIT_MS, p2);
     const t1 = Date.now();
     await inLineWith('q-gap', 'g2', (l) => /^next start in \d+ s$/.test(l.reason || ''), p2);
-    await until(() => argsOf(root).length === 2, 'the second start', 3000 + 2 * TICK + 5000);
+    await settle(() => argsOf(root).length === 2, 'the second start', 3000 + 2 * TICK + 5000, p2);
     assert.ok(Date.now() - t1 >= 2000, 'the second start waited the gap');
     assert.deepEqual(argsOf(root), ['--to-pr g1.md', '--to-pr g2.md']);
     // a resume starts at once and writes the last start, so the next plan from the line waits the gap again
-    await sleep(3200);
+    await sleep(3200);   // real time: the launch gap (3 s) of the second start ends
     const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
     const before = JSON.parse(readFileSync(lastFile, 'utf8')).at;
     assert.deepEqual(await postTo(p2, '/api/resume', { project: 'q-gap', slug: 'r' }), { ok: true });
     assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > before, 'the resume wrote launch-last.json');
     const tr = Date.now();
     await launchIn('q-gap', ['n'], 'pr', p2);
-    await until(() => argsOf(root).some((a) => a.startsWith('--resume r')), 'the resume');
+    await settle(() => argsOf(root).some((a) => a.startsWith('--resume r')), 'the resume', WAIT_MS, p2);
     await inLineWith('q-gap', 'n', (l) => /^next start in/.test(l.reason || ''), p2);
-    await until(() => argsOf(root).includes('--to-pr n.md'), 'the start after the gap', 3000 + 2 * TICK + 5000);
+    await settle(() => argsOf(root).includes('--to-pr n.md'), 'the start after the gap', 3000 + 2 * TICK + 5000, p2);
     assert.ok(Date.now() - tr >= 2000, 'n waited the gap after the resume');
   } finally { await stop(s2); }
 });
@@ -3705,6 +3802,7 @@ test('launch queue: a check that only the gap holds checks again when the gap en
   const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '1500', DASH_QUEUE_MS: '60000' }));
   extraServers.push(s2);
   try {
+    // no tick requests here: the check of ▶ Launch and the gap retry start the plans by themselves
     assert.deepEqual(await launchIn('q-gap-timer', ['a1'], 'pr', p2), { ok: true });
     await until(() => argsOf(root).length === 1, 'the first start');
     const t1 = Date.now();
@@ -3752,7 +3850,7 @@ test('launch queue: a re-launch after "didn\'t start" goes in line again and sta
     assert.equal(await launchOf('q-again', 'again'), null, 'the old failure is gone');
     await launchIn('q-again', ['again']);
     setLoad(CALM);
-    await until(() => argsOf(root).length === 2, 'the second start');
+    await settle(() => argsOf(root).length === 2, 'the second start');
     assert.equal(existsSync(itemPath('q-again', 'again')), false);
   } finally { unregister(['q-again']); await resetGate(); }
 });
@@ -3766,7 +3864,7 @@ test('launch queue: an old mark with no launcher goes back in line and starts', 
     writeFileSync(itemPath('q-retry', 'stale'), JSON.stringify({
       id: 'feedbeef00112233', project: 'q-retry', slug: 'stale', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
     }));
-    await until(() => argsOf(root).length === 1, 'the start after the retry');
+    await settle(() => argsOf(root).length === 1, 'the start after the retry');
     assert.deepEqual(argsOf(root), ['--to-pr stale.md']);
     assert.equal(existsSync(itemPath('q-retry', 'stale')), false);
   } finally { unregister(['q-retry']); await resetGate(); }
@@ -3787,7 +3885,7 @@ test('launch queue: a launch that throws keeps the plan in line at its place, wi
     assert.deepEqual(argsOf(root), []);
     rmSync(runs, { force: true });
     mkdirSync(runs, { recursive: true });
-    await until(() => argsOf(root).length === 1, 'the start once the log can be written');
+    await settle(() => argsOf(root).length === 1, 'the start once the log can be written');
     assert.equal(readFileSync(path.join(root, '.claude', 'scripts', 'args.log'), 'utf8').trim(), '--to-pr boom.md');
   } finally { unregister(['q-throw']); await resetGate(); }
 });
@@ -3828,7 +3926,7 @@ test('launch queue: the same slug removed and added again with another mode gets
     assert.notEqual(second.id, first.id);
     assert.equal(second.mode, 'pr');
     setLoad(CALM);
-    await until(() => argsOf(root).length === 1, 'the start');
+    await settle(() => argsOf(root).length === 1, 'the start');
     assert.deepEqual(argsOf(root), ['--to-pr swap.md']);
   } finally { unregister(['q-mode']); await resetGate(); }
 });
@@ -3845,10 +3943,11 @@ test('launch queue: an item marked by a crash is not started twice, and is dropp
     // its launcher may still be in its preflight: the fresh mark counts as a run, so it holds a full cap
     assert.equal(await runningNow(), base + 1, 'a fresh mark counts toward the cap');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), [], 'a fresh mark waits');
     assert.ok(existsSync(itemPath('q-crash', 'marked')), 'the item stays');
     mkdirSync(path.join(tmp, 'worktrees', 'q-crash', 'marked'), { recursive: true });
-    await until(() => !existsSync(itemPath('q-crash', 'marked')), 'the drop');
+    await settle(() => !existsSync(itemPath('q-crash', 'marked')), 'the drop');
     assert.deepEqual(argsOf(root), []);
     assert.notEqual((await launchOf('q-crash', 'marked'))?.state, 'failed', 'a marked item that got a worktree did start');
     // a start whose run ended (report, no worktree) before the server came back: an old mark is dropped, not retried
@@ -3857,8 +3956,9 @@ test('launch queue: an item marked by a crash is not started twice, and is dropp
       id: '0123abcd0123abcd', project: 'q-crash', slug: 'done-run', mode: 'pr', at: new Date().toISOString(), startedAt: Date.now() - 11 * 60 * 1000,
     }));
     report(root, 'done-run', 'PR OPEN — https://example.test/pr/9');
-    await until(() => !existsSync(itemPath('q-crash', 'done-run')), 'the drop of the finished start');
+    await settle(() => !existsSync(itemPath('q-crash', 'done-run')), 'the drop of the finished start');
     await ticks(2);
+    await quiet();
     assert.deepEqual(argsOf(root), [], 'the finished start is not launched again');
     assert.notEqual((await launchOf('q-crash', 'done-run'))?.state, 'failed');
   } finally { unregister(['q-crash']); await resetGate(); }
@@ -3875,6 +3975,7 @@ test('launch queue: Remove from line, and the bad requests of /api/unqueue', asy
     assert.equal(await launchOf('q-rm', 'gone'), null);
     setLoad(CALM);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), []);
     assert.deepEqual(await post('/api/unqueue', { project: 'q-rm', slug: 'gone' }), { ok: true, removed: false });
     const raw = (data, headers = {}) => fetch(`http://127.0.0.1:${port}/api/unqueue`, {
@@ -3894,7 +3995,7 @@ test('launch queue: off when the watcher is off — /api/launch-gate says so, /a
   const root = makeRepo('q-off', { plans: queuePlans('now') });
   register([{ name: 'q-off', root }], h);
   const [p, q] = [await freePort(), await freePort()];
-  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0' }));
+  const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(s);
   try {
     const g = await gateInfo(p);
@@ -3921,16 +4022,18 @@ test('launch queue: the line owns a plan in line — the watcher does not start 
   try {
     setLoad(HIGH);
     register([{ name: 'api-qown', root: api }, { name: 'q-own', root }]);
-    await until(async () => ofType(await events('q-own'), 'wait-met').length, 'the wait-met of met');
+    await settle(async () => ofType(await events('q-own'), 'wait-met').length, 'the wait-met of met');
     // "met" is met already, the gate is closed; it is put in line by hand before the gate opens
     await launchIn('q-own', ['owned', 'met']);
     setPrs('api-qown', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
-    await until(async () => ofType(await events('q-own'), 'wait-met').length === 2, 'the wait-met of owned');
+    await settle(async () => ofType(await events('q-own'), 'wait-met').length === 2, 'the wait-met of owned');
     await ticks(2);
+    await quiet();
     assert.deepEqual(argsOf(root), []);
     setLoad(CALM);
-    await until(() => argsOf(root).length === 2, 'both start from the line');
+    await settle(() => argsOf(root).length === 2, 'both start from the line');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root).sort(), ['--to-pr met.md', '--to-pr owned.md'], 'each started once');
     assert.deepEqual(ofType(await events('q-own'), 'auto-launch'), [], 'no auto-start of a plan in line');
   } finally { unregister(['api-qown', 'q-own']); await resetGate(); }
@@ -3943,16 +4046,17 @@ test('launch queue: a busy chat holds its plan in line, and the chat is not ende
   try {
     register([{ name: 'q-chat', root }]);
     assert.deepEqual(await post('/api/chat/send', { project: 'q-chat', slug: 'talk', text: 'hold on' }), { ok: true });
-    await until(async () => (await plan('q-chat', 'talk')).chatting, 'the chat to be busy');
+    await settle(async () => (await plan('q-chat', 'talk')).chatting, 'the chat to be busy');
     await launchIn('q-chat', ['talk']);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), [], 'no start while the chat works');
     const held = await launchOf('q-chat', 'talk');
     assert.equal(held.state, 'queued');
     assert.equal(held.reason, 'waits for its chat', 'the row says why, also with an open gate');
     assert.equal((await plan('q-chat', 'talk')).chatting, true, 'the chat still works');
     assert.deepEqual(await post('/api/chat/stop', { project: 'q-chat', slug: 'talk' }), { ok: true });
-    await until(() => argsOf(root).length === 1, 'the start after the chat');
+    await settle(() => argsOf(root).length === 1, 'the start after the chat');
   } finally { unregister(['q-chat']); await resetGate(); }
 });
 
@@ -3964,9 +4068,9 @@ test('launch queue: a parked plan and a cleaned plan start; a plan with a worktr
     register([{ name: 'q-kinds', root }]);
     assert.deepEqual(await post('/api/meta', { project: 'q-kinds', slug: 'parkd', status: 'parked' }), { ok: true });
     await launchIn('q-kinds', ['parkd', 'clnd', 'wtree']);
-    await until(() => argsOf(root).length === 2, 'two starts');
+    await settle(() => argsOf(root).length === 2, 'two starts');
     assert.deepEqual(argsOf(root).sort(), ['--to-pr clnd.md', '--to-pr parkd.md']);
-    const l = await until(async () => { const x = await launchOf('q-kinds', 'wtree'); return x?.state === 'failed' && x; }, 'the removed item');
+    const l = await settle(async () => { const x = await launchOf('q-kinds', 'wtree'); return x?.state === 'failed' && x; }, 'the removed item');
     assert.match(l.output, /^removed from the launch line: /);
     assert.equal(existsSync(itemPath('q-kinds', 'wtree')), false);
   } finally { unregister(['q-kinds']); await resetGate(); }
@@ -4001,14 +4105,15 @@ test('launch queue: a second server on the same HOME adds a plan; only the lock 
     s3 = await startServer(envFor(home, p3, q3));
     extraServers.push(s3);
     assert.deepEqual(await launchIn('q-two', ['shared'], 'pr', p3), { ok: true });
-    await until(() => argsOf(root).length === 1, 'the start');
+    await settle(() => argsOf(root).length === 1, 'the start');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), ['--to-pr shared.md'], 'started once');
     // the lock holder keeps a "didn't start" in memory; a re-launch through the second server shows in line there too
     const skipRoot = makeRepo('q-two-skip', { plans: queuePlans('again2'), script: PIPE_SCRIPT + 'echo "SKIP: again2.md has a worktree"\n' });
     register([{ name: 'q-two-skip', root: skipRoot }]);
     await launchIn('q-two-skip', ['again2']);
-    await until(async () => (await launchOf('q-two-skip', 'again2'))?.state === 'failed', 'the failed launch in the holder');
+    await settle(async () => (await launchOf('q-two-skip', 'again2'))?.state === 'failed', 'the failed launch in the holder');
     setLoad(HIGH);
     assert.deepEqual(await launchIn('q-two-skip', ['again2'], 'pr', p3), { ok: true });
     assert.equal((await launchOf('q-two-skip', 'again2')).state, 'queued', 'the holder shows the shared line, not its old failure');
@@ -4022,14 +4127,14 @@ test('launch queue: a restart keeps the line and its place', async () => {
     setLoad(HIGH);
     await launchIn('q-rest', ['kept']);
     const before = await inLineWith('q-rest', 'kept', (l) => l.reason);
-    await stop(server);
-    server = await startServer(mainEnv());
+    await restartMain();
     const after = await inLineWith('q-rest', 'kept', () => true);
     assert.equal(after.position, before.position);
     assert.equal(after.at, before.at);
     setLoad(CALM);
-    await until(() => argsOf(root).length === 1, 'the start');
+    await settle(() => argsOf(root).length === 1, 'the start');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(root), ['--to-pr kept.md']);
   } finally { unregister(['q-rest']); await resetGate(); }
 });
@@ -4046,9 +4151,9 @@ test('launch queue: a bad queue file is skipped and kept; a drop leaves a log li
     writeFileSync(itemPath('ghost-q', 'lost'), JSON.stringify({ id: '0011223344556677', project: 'ghost-q', slug: 'lost', mode: 'pr', at: new Date().toISOString() }));
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 200);
     await launchIn('q-bad', ['good']);
-    await until(() => argsOf(root).length === 1, 'the good item starts');
+    await settle(() => argsOf(root).length === 1, 'the good item starts');
     assert.ok(existsSync(badFile), 'the bad file stays');
-    await until(() => !existsSync(itemPath('ghost-q', 'lost')), 'the drop of the unknown project');
+    await settle(() => !existsSync(itemPath('ghost-q', 'lost')), 'the drop of the unknown project');
     assert.match(server.out(), /launch queue: removed ghost-q\/lost: no project/);
   } finally { unregister(['q-bad']); await resetGate(); }
 });
@@ -4080,7 +4185,7 @@ test('launch queue: a "running" report with no process holds its place one minut
     // the run died two minutes ago: its report was not written since, and no process runs it
     const old = (Date.now() - 2 * 60 * 1000) / 1000;
     utimesSync(path.join(root, '.plans', 'auto-runs', 'dead.md'), old, old);
-    await until(() => argsOf(root).length === 1, 'the next plan to take the place');
+    await settle(() => argsOf(root).length === 1, 'the next plan to take the place');
     assert.deepEqual(argsOf(root), ['--to-pr next.md']);
   } finally { unregister(['q-dead']); await resetGate(); }
 });
@@ -4093,7 +4198,7 @@ test('launch queue: a resume is not held by a full cap', async () => {
     await setCap(Math.max(1, await runningNow()));
     assert.equal((await gateInfo()).gate.open, false);
     assert.deepEqual(await post('/api/resume', { project: 'q-res', slug: 'back' }), { ok: true });
-    await until(() => argsOf(root).some((a) => a.startsWith('--resume back')), 'the resume');
+    await settle(() => argsOf(root).some((a) => a.startsWith('--resume back')), 'the resume');
   } finally { unregister(['q-res']); await resetGate(); }
 });
 
@@ -4151,17 +4256,18 @@ test('dash launch: the watcher starts a pushed and validated go plan at its next
     const rec = JSON.parse(readFileSync(path.join(goDir('go1'), 'alpha.json'), 'utf8'));
     assert.equal(rec.blob, git(r.root, 'rev-parse', 'origin/main:.plans/alpha.md'));
     assert.deepEqual(rec.decisions, ['D1 one', 'D2 two', 'D3 three']);
-    assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the go launch'), ['--to-pr alpha.md']);
-    const ev = await until(async () => { const e = ofType(await events('go1'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the go launch'), ['--to-pr alpha.md']);
+    const ev = await settle(async () => { const e = ofType(await events('go1'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
     assert.deepEqual(ev.map((e) => [e.slug, e.mode, e.by]), [['alpha', 'pr', 'conductor']]);
     assert.equal(ofType(await events('go1'), 'wait-met').length, 0, 'a go plan writes no wait-met');
-    await until(() => notes().some((l) => l.includes('-title go1 · started') && l.includes('-message Started for the conductor')), 'the notification');
+    await settle(() => notes().some((l) => l.includes('-title go1 · started') && l.includes('-message Started for the conductor')), 'the notification');
     assert.deepEqual(await goList('go1g'), [], 'a started plan leaves the go list');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), ['--to-pr alpha.md'], 'started once');
     assert.equal(watchJson('go1').met?.alpha, undefined, 'no met is saved for a go plan');
     // a started go plan is done with its go record: a later Discard of the run must not start it again
-    await until(() => !existsSync(path.join(goDir('go1'), 'alpha.json')), 'the go record goes after the start');
+    await settle(() => !existsSync(path.join(goDir('go1'), 'alpha.json')), 'the go record goes after the start');
   } finally { unregister(['go1']); }
 });
 
@@ -4180,7 +4286,7 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
     park('go2', 'parkd');
     report(r.root, 'ran', 'RUNNING');
     // a launch of the watcher that failed before; the watcher keeps it in watch.json
-    await until(() => {
+    await settle(() => {
       const w = watchJson('go2');
       if (w?.launched?.failed?.state === 'failed') return true;
       if (w) writeFileSync(path.join(stateDir('go2'), 'watch.json'), JSON.stringify({ ...w, launched: { ...w.launched, failed: { at: ago(0), mode: 'pr', state: 'failed' } } }));
@@ -4206,6 +4312,7 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
     assert.equal(d.code, 1);
     assert.match(d.stderr, /dash: 409 validate the plan first/);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'no plan started: quiet has no go and no Waits for line');
     const cross = await fetch(`http://127.0.0.1:${port}/api/conductor/launch`, { method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ project: 'go2', slug: 'quiet' }) });
@@ -4273,6 +4380,7 @@ test('dash launch: a plan that it cannot push waits for the owner\'s push, and t
     assert.deepEqual([rec.push, rec.blob, rec.decisions], [true, git(r.root, 'hash-object', '.plans/later.md'), ['W1 only']]);
     r.edit('edited', goPlan() + '\nchanged after the launch\n');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'no plan starts before the push');
     assert.deepEqual((await goList('go8g')).map((g) => [g.slug, g.held]).sort(),
       [['edited', 'changed after dash launch'], ['later', 'waits for the push to origin/main']]);
@@ -4284,10 +4392,11 @@ test('dash launch: a plan that it cannot push waits for the owner\'s push, and t
     git(other, 'add', '.plans/later.md');
     git(other, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '-m', 'plan');
     git(other, 'push', '-q', 'origin', 'main');
-    assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the start after the push'), ['--to-pr later.md']);
-    const ev = await until(async () => { const e = ofType(await events('go8'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the start after the push'), ['--to-pr later.md']);
+    const ev = await settle(async () => { const e = ofType(await events('go8'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
     assert.deepEqual(ev.map((e) => [e.slug, e.by]), [['later', 'conductor']]);
     await ticks(2);
+    await quiet();
     assert.deepEqual(argsOf(r.root), ['--to-pr later.md'], 'the edited plan does not start');
   } finally { unregister(['go8']); }
 });
@@ -4304,6 +4413,7 @@ test('dash launch: the gate holds a go plan; a plan parked after the go waits; d
     assert.equal((await launchGo('go3', 'parked')).status, 200);
     park('go3', 'parked');
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'the closed gate holds the go plan');
     const go = await goList('go3g');
     assert.deepEqual(go.map((g) => [g.slug, g.held, g.decisions.length]), [['held', null, 3], ['parked', 'parked', 1]]);
@@ -4312,12 +4422,13 @@ test('dash launch: the gate holds a go plan; a plan parked after the go waits; d
     assert.deepEqual((await plan('go3', 'parked')).go, { at: go[1].at, held: 'parked' });
     assert.equal((await plan('go3', 'held')).launch, null, 'a go is no launch: the watcher still starts the plan');
     setLoad(CALM);
-    assert.deepEqual(await until(() => argsOf(r.root).length && argsOf(r.root), 'the start after the gate opens'), ['--to-pr held.md']);
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the start after the gate opens'), ['--to-pr held.md']);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), ['--to-pr held.md'], 'the parked go plan does not start');
     assert.equal((await plan('go3', 'held')).go, null, 'a started plan has no go');
     park('go3', null);
-    await until(() => argsOf(r.root).length === 2, 'the start after the unpark');
+    await settle(() => argsOf(r.root).length === 2, 'the start after the unpark');
     assert.equal(argsOf(r.root)[1], '--to-pr parked.md');
   } finally { unregister(['go3']); setLoad(CALM); }
 });
@@ -4335,13 +4446,14 @@ test('dash launch: a plan changed after the go does not start until it is pushed
     r.edit('localedit', goPlan(['L1']) + '\nnot pushed\n');
     setLoad(CALM);
     await ticks(3);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'a changed plan does not start');
     assert.deepEqual((await goList('go4g')).map((g) => [g.slug, g.held]),
       [['pushedagain', 'changed after dash launch'], ['localedit', 'changed after dash launch']]);
     // (a) a new dash launch binds the go to the new pushed content; (b) the local file is the launched content again
     assert.equal((await launchGo('go4', 'pushedagain')).status, 200);
     git(r.root, 'checkout', '--', '.plans/localedit.md');
-    await until(() => argsOf(r.root).length === 2, 'both starts');
+    await settle(() => argsOf(r.root).length === 2, 'both starts');
     assert.deepEqual(argsOf(r.root).sort(), ['--to-pr localedit.md', '--to-pr pushedagain.md']);
   } finally { unregister(['go4']); setLoad(CALM); }
 });
@@ -4396,6 +4508,7 @@ test('dash launch: the held reasons of the go list, a worktree refusal, and the 
     assert.equal((await launchGo('go6', 'next')).status, 200);
     assert.deepEqual(readdirSync(goDir('go6')).filter((n) => n.endsWith('.json')).sort(), ['asklater.json', 'next.json', 'waitslater.json', 'wtlater.json']);
     await ticks(2);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'the closed gate holds them all');
   } finally { setLoad(CALM); unregister(['go6']); }
 });
@@ -4413,7 +4526,7 @@ test('dash launch: go requests at the same time, also from a second dashboard, a
     assert.deepEqual(answers.map((a) => a.status), [200, 200, 200]);
     assert.deepEqual(readdirSync(goDir('go5')).filter((n) => n.endsWith('.json')).sort(), ['one.json', 'three.json', 'two.json']);
     setLoad(CALM);
-    await until(() => argsOf(r.root).length === 3, 'three starts');
+    await settle(() => argsOf(r.root).length === 3, 'three starts');
     assert.deepEqual(argsOf(r.root).sort(), ['--to-pr one.md', '--to-pr three.md', '--to-pr two.md']);
   } finally { await stop(second); unregister(['go5']); setLoad(CALM); }
 });
@@ -4528,7 +4641,9 @@ const fleetWorld = async (prefix, repos, { dirty = false, self = false, local = 
   w.branch = (short, hash = w.repos[short].bh) => 'auto/bootstrap-upgrade-' + hash;
   w.pr = (short, n, state, branch = w.branch(short)) => setPrs(w.repos[short].name, [prRow(n, state, { headRefName: branch })]);
   // the baseline is saved, and each repo's bootstrap status is read (its files count shows)
-  w.ready = (shorts = repos.map(([s]) => s)) => until(async () => {
+  // a wait for the watcher work of this world's server: it asks that server for the ticks
+  w.settle = (fn, what, ms = WAIT_MS) => settle(fn, what, ms, w.port);
+  w.ready = (shorts = repos.map(([s]) => s)) => w.settle(async () => {
     if (!w.file()?.baseline) return false;
     const f = await w.fleet();
     return shorts.every((s) => f.projects.find((r) => r.name === w.repos[s].name)?.differ != null) && f;
@@ -4546,7 +4661,8 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
     assert.equal(w.file().baseline, w.hash());
     assert.deepEqual(w.file().waves, []);
     assert.equal(f0.ready, true, f0.why);
-    await ticks(3);
+    await ticks(3, w.port);
+    await quiet();
     assert.deepEqual(w.lines(), [], 'the baseline starts nothing');
     assert.ok(await w.differ('api') < await w.differ('web'), 'api has fewer changed files than web');
     assert.equal((await w.row('self')).state, 'self');
@@ -4554,13 +4670,14 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
 
     // an uncommitted edit, a commit that is not pushed, another branch: not ready, nothing starts
     writeFileSync(path.join(w.tdir, 'core.md'), 'v2\n');
-    await until(async () => /uncommitted/.test((await w.fleet()).why || ''), 'the uncommitted reason');
+    await w.settle(async () => /uncommitted/.test((await w.fleet()).why || ''), 'the uncommitted reason');
     assert.equal((await w.fleet()).ready, false);
     git(w.tpl, 'add', '-A'); git(w.tpl, 'commit', '-qm', 'v2');
-    await until(async () => /not pushed/.test((await w.fleet()).why || ''), 'the not-pushed reason');
+    await w.settle(async () => /not pushed/.test((await w.fleet()).why || ''), 'the not-pushed reason');
     git(w.tpl, 'checkout', '-q', '-b', 'side');
-    await until(async () => /not on main/.test((await w.fleet()).why || ''), 'the base-branch reason');
+    await w.settle(async () => /not on main/.test((await w.fleet()).why || ''), 'the base-branch reason');
     git(w.tpl, 'checkout', '-q', 'main');
+    await quiet();
     assert.deepEqual(w.lines(), []);
     assert.deepEqual(w.file().waves, []);
 
@@ -4568,27 +4685,28 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
     w.saveHash();
     git(w.tpl, 'push', '-q');
     const h1 = w.hash();
-    await until(() => w.lines().length === 1, 'the canary start');
+    await w.settle(() => w.lines().length === 1, 'the canary start');
     assert.deepEqual(w.lines(), [w.repos.api.root]);
     const launch = ofType(await events(w.repos.api.name, w.port), 'wave-launch');
     assert.deepEqual(launch.map((e) => [e.hash, e.role]), [[h1, 'canary']]);
     w.pr('api', 12, 'OPEN');
-    await until(async () => { const r = await w.row('api'); return r.state === 'pr' && r.pr?.number === 12 && r.role === 'canary'; }, 'the canary PR row');
-    const canaryNote = await until(() => w.notes().find((l) => l.includes('Fleet · canary-pr')), 'the canary notification');
+    await w.settle(async () => { const r = await w.row('api'); return r.state === 'pr' && r.pr?.number === 12 && r.role === 'canary'; }, 'the canary PR row');
+    const canaryNote = await w.settle(() => w.notes().find((l) => l.includes('Fleet · canary-pr')), 'the canary notification');
     assert.match(canaryNote, /canary/);
     assert.ok(canaryNote.includes('?fleet=1&n='), canaryNote);
-    await ticks(3);
+    await ticks(3, w.port);
+    await quiet();
     assert.equal(w.lines().length, 1, 'no follower before the canary merge');
     assert.equal(w.notes().filter((l) => l.includes('Fleet · canary-pr')).length, 1, 'one canary notification');
 
     // the merge: the follower starts, then the collector (no wave list: nothing to collect), then done
     w.pr('api', 12, 'MERGED');
-    await until(() => w.lines().length === 2, 'the follower start');
+    await w.settle(() => w.lines().length === 2, 'the follower start');
     assert.equal(w.lines()[1], w.repos.web.root);
-    await until(() => w.wave()?.stage === 'done', 'the wave end');
+    await w.settle(() => w.wave()?.stage === 'done', 'the wave end');
     assert.ok(w.wave().collect.at);
     assert.equal(w.wave().collect.output, 'nothing to collect');
-    const doneNote = await until(() => w.notes().find((l) => l.includes('Fleet · done')), 'the done notification');
+    const doneNote = await w.settle(() => w.notes().find((l) => l.includes('Fleet · done')), 'the done notification');
     const collectNote = w.notes().find((l) => l.includes('Fleet · collect'));
     assert.ok(collectNote, 'a collect notification');
     assert.notEqual(groupOf(doneNote), groupOf(collectNote), 'the done notice has its own notifier group');
@@ -4611,30 +4729,31 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
         { ...base, kind: 'update', id: run + '#1', names: [p, 'Nimbus Example Co'], path: 'core/x.md', repoPath: '', feature: 'a run lock', why: 'every project needs it', excerpt: '' }];
     }).map((l) => JSON.stringify(l) + '\n').join(''));
     w.commitPush();
-    await until(() => w.file().waves.length === 2 && w.wave().hash === h2, 'the wave of the delete-only commit');
-    await until(() => existsSync(path.join(collect, '.plans', 'auto-runs', 'bootstrap-collect.json')), 'the collector start');
-    await until(() => w.wave().stage === 'done', 'the second wave end');
+    await w.settle(() => w.file().waves.length === 2 && w.wave().hash === h2, 'the wave of the delete-only commit');
+    await w.settle(() => existsSync(path.join(collect, '.plans', 'auto-runs', 'bootstrap-collect.json')), 'the collector start');
+    await w.settle(() => w.wave().stage === 'done', 'the second wave end');
 
     // a newer hash supersedes a wave in its canary stage; the canary run of the older templates is not adopted
     await sleep(5500);   // the runs of the last wave are now older than the 5 s slack of the next one
     w.fake('api', { state: 'running', pid: helper.pid, hash: FAKE_HASH });
     const before3 = w.lines().length;
     const h3 = w.push('core.md', 'v3\n');
-    await until(() => w.wave().hash === h3 && w.member('api').state === 'running', 'the canary of the third wave runs');
+    await w.settle(() => w.wave().hash === h3 && w.member('api').state === 'running', 'the canary of the third wave runs');
     assert.equal(w.lines().length, before3 + 1);
     w.fake('api');
     const h4 = w.push('core.md', 'v4\n');
-    await until(() => w.file().waves.length === 4 && w.wave().hash === h4, 'the fourth wave');
+    await w.settle(() => w.file().waves.length === 4 && w.wave().hash === h4, 'the fourth wave');
     assert.equal(w.file().waves[2].stage, 'superseded');
-    await ticks(4);
+    await ticks(4, w.port);
+    await quiet();
     assert.equal(w.lines().length, before3 + 1, 'the live run of older templates holds the start');
     assert.equal(w.member('api').state, 'waiting');
     assert.equal(ofType(await events(w.repos.api.name, w.port), 'wave-launch').filter((e) => e.hash === h4).length, 0);
     assert.equal(w.file().waves[2].stage, 'superseded', 'a superseded wave stays so');
     // the old run ends: the next tick starts the repo for the new wave
     await stop(helper);
-    await until(() => w.lines().length === before3 + 2, 'the start after the old run ended');
-    await until(async () => ofType(await events(w.repos.api.name, w.port), 'wave-launch').some((e) => e.hash === h4), 'the wave-launch event of the new wave');
+    await w.settle(() => w.lines().length === before3 + 2, 'the start after the old run ended');
+    await w.settle(async () => ofType(await events(w.repos.api.name, w.port), 'wave-launch').some((e) => e.hash === h4), 'the wave-launch event of the new wave');
   } finally { await stop(helper); await stop(w.server); }
 });
 
@@ -4646,42 +4765,43 @@ test('fleet: a failed canary blocks the wave, Next canary goes on, a closed cana
     assert.ok(d[0] < d[1] && d[1] < d[2], 'the files counts differ: ' + d);
     w.fake('api', { state: 'failed', hash: FAKE_HASH, error: SECRET_ERROR });
     w.push('core.md', 'v2\n');
-    await until(() => w.wave()?.stage === 'blocked', 'the blocked wave');
+    await w.settle(() => w.wave()?.stage === 'blocked', 'the blocked wave');
     assert.match(w.wave().why, /canary fb-api failed/);
     assert.deepEqual(w.lines(), [w.repos.api.root]);
-    const blocked = await until(() => { const l = w.notes().filter((x) => x.includes('Fleet · blocked')); return l.length && l; }, 'the blocked notification');
+    const blocked = await w.settle(() => { const l = w.notes().filter((x) => x.includes('Fleet · blocked')); return l.length && l; }, 'the blocked notification');
     assert.equal(blocked.length, 1);
-    const failedEv = await until(async () => { const e = ofType(await events(w.repos.api.name, w.port), 'wave-launch-failed'); return e.length && e; }, 'the wave-launch-failed event');
+    const failedEv = await w.settle(async () => { const e = ofType(await events(w.repos.api.name, w.port), 'wave-launch-failed'); return e.length && e; }, 'the wave-launch-failed event');
     for (const text of [readFileSync(w.fleetFile, 'utf8'), JSON.stringify(await w.fleet()), blocked[0], JSON.stringify(failedEv)]) {
       assert.ok(!text.includes('abc') && !text.includes('sk-test-0000'), 'redacted: ' + text.slice(0, 300));
     }
-    await ticks(3);
+    await ticks(3, w.port);
+    await quiet();
     assert.equal(w.lines().length, 1, 'no follower while blocked');
 
     // Next canary: web
     assert.deepEqual(await w.act('next'), { ok: true });
-    await until(() => w.lines().length === 2, 'the next canary');
+    await w.settle(() => w.lines().length === 2, 'the next canary');
     assert.equal(w.lines()[1], w.repos.web.root);
-    await until(() => w.member('web')?.state === 'pr', 'the web canary PR');
+    await w.settle(() => w.member('web')?.state === 'pr', 'the web canary PR');
     // its PR closed: blocked; Retry is refused for a closed PR, Next canary works
     w.pr('web', 12, 'CLOSED');
-    await until(() => w.wave().stage === 'blocked' && w.wave().why === 'canary PR #12 was closed', 'the closed canary');
+    await w.settle(() => w.wave().stage === 'blocked' && w.wave().why === 'canary PR #12 was closed', 'the closed canary');
     const retry = await w.act('retry');
     assert.equal(retry.ok, false);
     assert.deepEqual(await w.act('next'), { ok: true });
-    await until(() => w.lines().length === 3, 'the third canary');
+    await w.settle(() => w.lines().length === 3, 'the third canary');
     assert.equal(w.lines()[2], w.repos.docs.root);
     w.pr('docs', 12, 'MERGED');
-    await until(() => w.wave().stage === 'done', 'the wave end: no follower is left');
+    await w.settle(() => w.wave().stage === 'done', 'the wave end: no follower is left');
     assert.equal(w.file().waves[0].members[w.repos.api.name].state, 'failed', 'a rejected canary stays failed');
     assert.equal(w.file().waves[0].members[w.repos.web.name].state, 'closed', 'a rejected canary stays closed');
 
     // a newer hash supersedes a blocked wave too (after the 5 s slack, so the runs of the first wave do not count)
     await sleep(5500);
     const h2 = w.push('core.md', 'v3\n');
-    await until(() => w.wave().hash === h2 && w.wave().stage === 'blocked', 'the second wave blocks on the failed canary');
+    await w.settle(() => w.wave().hash === h2 && w.wave().stage === 'blocked', 'the second wave blocks on the failed canary');
     const h3 = w.push('core.md', 'v4\n');
-    await until(() => w.wave().hash === h3 && w.wave().stage === 'blocked', 'the third wave blocks');
+    await w.settle(() => w.wave().hash === h3 && w.wave().stage === 'blocked', 'the third wave blocks');
     assert.equal(w.file().waves.at(-2).stage, 'superseded');
     const apiStarts = w.lines().filter((l) => l === w.repos.api.root).length;
     // Retry canary after the fix: the same repo starts again, and its failed run is set aside
@@ -4690,8 +4810,8 @@ test('fleet: a failed canary blocks the wave, Next canary goes on, a closed cana
     assert.match(failedRun, /^[0-9a-f-]{36}$/);
     assert.deepEqual(await w.act('retry'), { ok: true });
     assert.equal(w.wave().members[w.repos.api.name].skipRun, failedRun, 'the failed run is set aside');
-    await until(() => w.lines().filter((l) => l === w.repos.api.root).length === apiStarts + 1, 'the retried canary start');
-    await until(() => w.member('api').state === 'pr', 'the retried canary PR');
+    await w.settle(() => w.lines().filter((l) => l === w.repos.api.root).length === apiStarts + 1, 'the retried canary start');
+    await w.settle(() => w.member('api').state === 'pr', 'the retried canary PR');
   } finally { await stop(w.server); }
 });
 
@@ -4713,7 +4833,7 @@ test('fleet: Start wave works once, Pause holds new starts, 2 runs at a time, a 
     for (const a of ['retry', 'next']) assert.equal((await w.act(a)).ok, false, a);
 
     assert.deepEqual(await w.act('start'), { ok: true });
-    await until(() => w.lines().length === 1, 'the canary of Start wave');
+    await w.settle(() => w.lines().length === 1, 'the canary of Start wave');
     assert.deepEqual(w.lines(), [w.repos.a.root]);
     const again = await w.act('start');
     assert.deepEqual(again, { ok: false, output: 'a wave for this hash exists' });
@@ -4722,25 +4842,28 @@ test('fleet: Start wave works once, Pause holds new starts, 2 runs at a time, a 
     // Pause: the canary merge starts nothing
     assert.deepEqual(await w.act('pause'), { ok: true });
     w.pr('a', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'followers', 'the followers stage');
-    await ticks(3);
+    await w.settle(() => w.wave()?.stage === 'followers', 'the followers stage');
+    await ticks(3, w.port);
+    await quiet();
     assert.equal(w.lines().length, 1, 'paused: no follower start');
     assert.equal((await w.fleet()).paused, true);
 
     // Resume: 2 runs at a time
     for (const s of ['b', 'c', 'd']) w.fake(s, { state: 'running', pid: helper.pid });
     assert.deepEqual(await w.act('resume'), { ok: true });
-    await until(() => w.lines().length === 3, 'two follower starts');
+    await w.settle(() => w.lines().length === 3, 'two follower starts');
     assert.deepEqual(w.lines().slice(1).sort(), [w.repos.b.root, w.repos.c.root], 'the first two followers by name');
-    await ticks(3);
+    await ticks(3, w.port);
+    await quiet();
     assert.equal(w.lines().length, 3, 'at most 2 runs at a time');
 
     // a restart keeps the wave: no second start per repo
     await stop(w.server);
     await w.start();
     const lock = path.join(w.h, '.claude', 'pipeline-dashboard', 'watcher.lock');
-    await until(() => { try { return JSON.parse(readFileSync(lock, 'utf8')).pid === w.server.pid; } catch { return false; } }, 'the restarted server holds the lock');
-    await ticks(6);
+    await w.settle(() => { try { return JSON.parse(readFileSync(lock, 'utf8')).pid === w.server.pid; } catch { return false; } }, 'the restarted server holds the lock');
+    await ticks(6, w.port);
+    await quiet();
     assert.equal(w.lines().length, 3, 'no repeated start after the restart');
     assert.equal(w.wave().stage, 'followers');
 
@@ -4753,7 +4876,7 @@ test('fleet: Start wave works once, Pause holds new starts, 2 runs at a time, a 
 
     // one run ends: the next follower starts
     w.setRun('b', { ...w.run('b'), state: 'pr' });
-    await until(() => w.lines().length === 4, 'the third follower');
+    await w.settle(() => w.lines().length === 4, 'the third follower');
     assert.equal(w.lines()[3], w.repos.d.root);
   } finally { await stop(helper); await stop(second); await stop(w.server); }
 });
@@ -4765,13 +4888,13 @@ test('fleet: a run started with the chip is adopted, an open upgrade PR from bef
     const d = [await w.differ('api'), await w.differ('web'), await w.differ('docs')];
     assert.ok(d[0] < d[1] && d[1] < d[2], 'the files counts differ: ' + d);
     const h1 = w.push('core.md', 'v2\n');
-    await until(() => w.lines().length === 1, 'the canary start');
+    await w.settle(() => w.lines().length === 1, 'the canary start');
     // the owner starts web with its chip during the wave: its status has the wave's templates
     w.setRun('web', { state: 'pr', templatesHash: h1, hash: w.repos.web.bh, runId: 'chip-1', startedAt: new Date().toISOString(),
       branch: w.branch('web'), pr: { number: 21, url: 'https://github.com/example/fd-web/pull/21' } });
-    await until(async () => (await w.row('web')).state === 'pr', 'the chip run adopted');
+    await w.settle(async () => (await w.row('web')).state === 'pr', 'the chip run adopted');
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'done', 'the first wave end');
+    await w.settle(() => w.wave()?.stage === 'done', 'the first wave end');
     assert.deepEqual(w.lines(), [w.repos.api.root, w.repos.docs.root], 'web was not started');
     assert.equal(w.file().waves[0].members[w.repos.web.name].pr.number, 21);
 
@@ -4782,21 +4905,23 @@ test('fleet: a run started with the chip is adopted, an open upgrade PR from bef
     w.pr('docs', 12, 'MERGED');
     await sleep(5500);   // the docs run of the first wave is now older than the 5 s slack: it needs a new start
     const h2 = w.push('core.md', 'v3\n');
-    await until(() => w.wave()?.hash === h2 && w.member('api')?.state === 'pr' && w.member('api').pr?.number === 30, 'the open PR adopted');
-    await ticks(3);
+    await w.settle(() => w.wave()?.hash === h2 && w.member('api')?.state === 'pr' && w.member('api').pr?.number === 30, 'the open PR adopted');
+    await ticks(3, w.port);
+    await quiet();
     assert.equal(w.lines().length, 2, 'no run for the adopted PR');
     assert.equal(w.member('api').state, 'pr');
     w.pr('api', 30, 'MERGED');
-    await until(() => w.lines().length === 3, 'the follower after the adopted PR merged');
+    await w.settle(() => w.lines().length === 3, 'the follower after the adopted PR merged');
     assert.equal(w.lines()[2], w.repos.docs.root);
-    await until(() => w.wave().stage === 'done', 'the second wave end');
+    await w.settle(() => w.wave().stage === 'done', 'the second wave end');
 
     // a fleet file that cannot be read: nothing changes, the drawer says why, the actions are refused, one log line
     writeFileSync(w.fleetFile, '{"waves":');
     w.push('core.md', 'v4\n');
     const badLines = () => w.server.out().split('bootstrap-fleet.json cannot be read').length - 1;
-    await until(() => badLines() >= 1, 'the log line of the bad fleet file');
-    await ticks(4);
+    await w.settle(() => badLines() >= 1, 'the log line of the bad fleet file');
+    await ticks(4, w.port);
+    await quiet();
     assert.equal(readFileSync(w.fleetFile, 'utf8'), '{"waves":');
     assert.equal(w.lines().length, 3);
     const f = await w.fleet();
@@ -4814,26 +4939,27 @@ test('fleet: while the PR list cannot be read, an old merged PR on the reused br
     await w.ready();
     // the first wave: api's PR #12 on auto/bootstrap-upgrade-<api hash> merges, web follows and merges too
     w.push('core.md', 'v2\n');
-    await until(() => w.lines().length === 1, 'the first canary');
+    await w.settle(() => w.lines().length === 1, 'the first canary');
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'done', 'the first wave end');
+    await w.settle(() => w.wave()?.stage === 'done', 'the first wave end');
     w.pr('web', 12, 'MERGED');
     await sleep(5500);   // the runs of the first wave are older than the 5 s slack of the next one
     // the next wave reuses the branch: its new run opens PR #13 there, but gh fails, so the list still says #12 MERGED
     writeFileSync(failList(), 'gh: network down');
     w.fake('api', { number: 13 });
     w.push('core.md', 'v3\n');
-    await until(() => w.lines().length === 3, 'the second canary');
+    await w.settle(() => w.lines().length === 3, 'the second canary');
     assert.equal(w.lines()[2], w.repos.api.root);
-    await until(() => w.run('api').pr?.number === 13, 'the new run status');
-    await ticks(5);
+    await w.settle(() => w.run('api').pr?.number === 13, 'the new run status');
+    await ticks(5, w.port);
+    await quiet();
     assert.notEqual(w.member('api').state, 'merged', 'no merge while the PR list cannot be read');
     assert.equal(w.wave().stage, 'canary');
     assert.equal(w.lines().length, 3, 'no follower start');
     // gh works again and shows the new open PR: the canary waits for its merge
     w.pr('api', 13, 'OPEN');
     unlinkSync(failList());
-    await until(() => w.member('api')?.state === 'pr' && w.member('api').pr?.number === 13, 'the canary PR #13');
+    await w.settle(() => w.member('api')?.state === 'pr' && w.member('api').pr?.number === 13, 'the canary PR #13');
     assert.equal(w.lines().length, 3);
   } finally { try { unlinkSync(failList()); } catch {} await stop(w.server); }
 });
@@ -4843,18 +4969,19 @@ test('fleet: a template edit in progress holds the next starts of a wave; the wa
   try {
     await w.ready();
     w.push('core.md', 'v2\n');
-    await until(() => w.lines().length === 1, 'the canary');
-    await until(() => w.member('api')?.state === 'pr', 'the canary PR');
+    await w.settle(() => w.lines().length === 1, 'the canary');
+    await w.settle(() => w.member('api')?.state === 'pr', 'the canary PR');
     // an uncommitted edit, then the canary merge: the follower would render the edited templates, so it waits
     writeFileSync(path.join(w.tdir, 'core.md'), 'an edit in progress\n');
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'followers', 'the followers stage');
-    await ticks(5);
+    await w.settle(() => w.wave()?.stage === 'followers', 'the followers stage');
+    await ticks(5, w.port);
+    await quiet();
     assert.equal(w.lines().length, 1, 'no follower start while the templates are not ready');
     assert.equal((await w.fleet()).ready, false);
     // the edit is undone: the templates are the wave's again, and the follower starts
     git(w.tpl, 'checkout', '-q', '--', 'templates');
-    await until(() => w.lines().length === 2, 'the follower after the edit was undone');
+    await w.settle(() => w.lines().length === 2, 'the follower after the edit was undone');
     assert.equal(w.lines()[1], w.repos.web.root);
   } finally { await stop(w.server); }
 });
@@ -4871,13 +4998,13 @@ test('fleet: the start answers — a live chip run from before the wave counts, 
       pid: helper.pid, branch: w.branch('api'), pr: null });
     await sleep(6000);
     w.commitPush();
-    await until(() => w.wave()?.hash === h && w.member('api')?.state === 'running', 'the early chip run counts for the canary', 20000);
+    await w.settle(() => w.wave()?.hash === h && w.member('api')?.state === 'running', 'the early chip run counts for the canary', 20000);
     assert.deepEqual(w.lines(), [], 'no second run');
     assert.equal(w.member('api').launchedAt, w.run('api').startedAt);
     // before the followers start: web's answers break (status error), docs cannot start (its run folder is a file),
     // and gone leaves the registry
     writeFileSync(path.join(w.repos.web.root, '.claude', 'bootstrap.json'), 'not json');
-    await until(async () => (await (await fetch(`http://127.0.0.1:${w.port}/api/state`)).json()).find((p) => p.name === w.repos.web.name)?.bootstrap === 'error', 'the status error of web');
+    await w.settle(async () => (await (await fetch(`http://127.0.0.1:${w.port}/api/state`)).json()).find((p) => p.name === w.repos.web.name)?.bootstrap === 'error', 'the status error of web');
     rmSync(path.join(w.repos.docs.root, '.plans', 'auto-runs'), { recursive: true, force: true });
     writeFileSync(path.join(w.repos.docs.root, '.plans', 'auto-runs'), 'a file, not a folder');
     unregister([w.repos.gone.name], w.h);
@@ -4885,7 +5012,7 @@ test('fleet: the start answers — a live chip run from before the wave counts, 
       'the server reads the registry without gone');
     w.setRun('api', { ...w.run('api'), state: 'pr', pr: { number: 12, url: 'https://github.com/example/fi-api/pull/12' } });
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'done', 'the wave end');
+    await w.settle(() => w.wave()?.stage === 'done', 'the wave end');
     const m = w.wave().members;
     assert.equal(m[w.repos.docs.name].state, 'failed');
     assert.match(m[w.repos.docs.name].error, /could not start/);
@@ -4898,7 +5025,7 @@ test('fleet: the start answers — a live chip run from before the wave counts, 
       assert.equal(ev[0].hash, h);
     }
     assert.deepEqual(w.lines(), [], 'none of them started a run');
-    assert.match((await until(() => w.notes().find((l) => l.includes('Fleet · done')), 'the done notice')), /2 failed/);
+    assert.match((await w.settle(() => w.notes().find((l) => l.includes('Fleet · done')), 'the done notice')), /2 failed/);
   } finally { await stop(helper); await stop(w.server); }
 });
 
@@ -4924,11 +5051,11 @@ test('fleet: a wave takes only a status checked after the new hash showed; the c
       .map((l) => JSON.stringify(l) + '\n').join(''));
     writeFileSync(path.join(w.repos.web.root, '.claude', 'bootstrap.json'), JSON.stringify(params, null, 2) + '\n');
     w.commitPush();
-    await until(() => w.wave()?.hash === h, 'the wave');
+    await w.settle(() => w.wave()?.hash === h, 'the wave');
     assert.deepEqual(Object.keys(w.wave().members), [w.repos.api.name], 'web is up to date now: not a member');
-    await until(() => w.member('api')?.state === 'pr', 'the canary PR');
+    await w.settle(() => w.member('api')?.state === 'pr', 'the canary PR');
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'done', 'the wave end');
+    await w.settle(() => w.wave()?.stage === 'done', 'the wave end');
     const out = w.wave().collect.output;
     assert.match(out, /could not start/);
     assert.ok(out.includes('token=[redacted]') && !out.includes('token=abc'), out);
@@ -4942,18 +5069,19 @@ test('fleet: a dirty first tick is still a baseline; the same edit pushed starts
     assert.equal(w.file().baseline, w.hash(), 'the baseline is the hash of the dirty files');
     assert.equal((await w.fleet()).ready, false);
     w.commitPush();
-    await ticks(4);
+    await ticks(4, w.port);
+    await quiet();
     assert.deepEqual(w.file().waves, [], 'the hash did not change');
     assert.deepEqual(w.lines(), []);
     // the canary project is muted: its notices go through it and are not sent; the wave notices still are
     writeFileSync(regFile(w.h), JSON.stringify({ projects: registry(w.h).map((e) => (e.name === w.repos.api.name ? { ...e, mute: true } : e)) }));
     w.push('core.md', 'v2\n');
-    await until(() => w.lines().length === 1, 'the wave of the later change');
+    await w.settle(() => w.lines().length === 1, 'the wave of the later change');
     assert.deepEqual(w.lines(), [w.repos.api.root]);
-    await until(() => w.member('api')?.state === 'pr', 'the canary PR');
+    await w.settle(() => w.member('api')?.state === 'pr', 'the canary PR');
     w.pr('api', 12, 'MERGED');
-    await until(() => w.wave()?.stage === 'done', 'the wave end');
-    await until(() => w.notes().some((l) => l.includes('Fleet · done')), 'the done notification');
+    await w.settle(() => w.wave()?.stage === 'done', 'the wave end');
+    await w.settle(() => w.notes().some((l) => l.includes('Fleet · done')), 'the done notification');
     assert.ok(w.wave().notified.includes('canary-pr:' + w.repos.api.name), 'the canary notice was due');
     assert.equal(w.notes().filter((l) => l.includes('Fleet · canary-pr')).length, 0, 'a muted canary sends no canary notice');
     assert.equal(w.notes().filter((l) => l.includes('Fleet · collect')).length, 1, 'the wave notices are never muted');
@@ -5105,7 +5233,7 @@ test('dash push and the pull after a merge: a push skips the pull, and a pull re
     const first = pushGo('gp9', ['a']);
     await until(() => existsSync(held), 'the push in its pre-push hook');
     setPrs('gp9', [prRow(901, 'MERGED')], 'updated.json');
-    const ev1 = await until(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 901), 'the first merge');
+    const ev1 = await settle(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 901), 'the first merge');
     assert.match(ev1.pull, /^Not pulled: a plan push runs in .*gp9\. Pull by hand\.$/);
     writeFileSync(release, '');
     assert.equal((await first).body.ok, true);
@@ -5115,12 +5243,15 @@ test('dash push and the pull after a merge: a push skips the pull, and a pull re
     r.otherCommit('docs/other.md', 'other\n');
     r.hook('post-merge', hold);
     setPrs('gp9', [prRow(901, 'MERGED'), prRow(902, 'MERGED')], 'updated.json');
+    // the tick's pull holds in the hook: the test acts during the tick, then lets it go
+    const t = tick();
     await until(() => existsSync(held), 'the pull in its post-merge hook');
     const before = r.originHead();
     assert.deepEqual(await pushGo('gp9', ['b']), { status: 200, body: { ok: false, output: 'a pull runs in gp9: try again' } });
     assert.equal(r.originHead(), before, 'no push during the pull');
     writeFileSync(release, '');
-    const ev2 = await until(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 902), 'the second merge');
+    await t;
+    const ev2 = await settle(async () => ofType(await events('gp9'), 'pr-merged').find((e) => e.number === 902), 'the second merge');
     assert.match(ev2.pull, /^Pulled main in /);
     assert.equal((await pushGo('gp9', ['b'])).body.ok, true, 'the push runs after the pull');
   } finally { writeFileSync(release, ''); r.unhook('pre-push'); r.unhook('post-merge'); unregister(['gp9']); }
@@ -5313,10 +5444,10 @@ for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
     writeSprint('sp41' + tag, 's1', { status });
     try {
       register([{ name: 'api41' + tag, root: api }, { name: 'web41' + tag, root: web, group: 'sp41' + tag }]);
-      await until(async () => ofType(await events('web41' + tag), 'wait-met').length === 2, 'two wait-met');
-      const args = await until(() => argsOf(web).length && argsOf(web), 'the first start');
+      await settle(async () => ofType(await events('web41' + tag), 'wait-met').length === 2, 'two wait-met');
+      const args = await settle(() => argsOf(web).length && argsOf(web), 'the first start');
       assert.equal(args[0], '--to-pr ' + first + '.md');
-      await until(() => argsOf(web).length === 2, 'the second start, at a later tick');
+      await settle(() => argsOf(web).length === 2, 'the second start, at a later tick');
     } finally { unregister(['api41' + tag, 'web41' + tag]); }
   });
 }
@@ -5355,9 +5486,170 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
     assert.equal((await goList('gosg')).find((g) => g.slug === 'runs').held, waitsWhy);
     setLoad(CALM);
     await ticks(4);
+    await quiet();
     assert.deepEqual(argsOf(r.root), [], 'the held go plan did not start');
     setLoad(HIGH);
     writeSprint('gosg', 's1', { deadline: sprintTime(new Date(Date.now() - 5 * 60000)) });
     assert.deepEqual((await launchGo('gos', 'late')).body.queued, true, 'after the deadline the sprint no longer blocks');
   } finally { setLoad(CALM); unregister(['gos']); }
+});
+
+// ---- tick on demand (DASH_TEST_TICK) ----
+// a server with its own HOME and port (the hook on unless `extra` says otherwise) and the projects `entries` registered there
+const tickServer = async (prefix, entries = [], extra = {}) => {
+  const h = path.join(tmp, prefix + '-home');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  register(entries, h);
+  const [p, q] = [await freePort(), await freePort()];
+  const s = await startServer(envFor(h, p, q, extra));
+  extraServers.push(s);
+  return { h, p, s };
+};
+const tickRaw = (p, headers = {}) => fetch(`http://127.0.0.1:${p}/api/test/tick`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+// a plan of project `web` that waits for PR #1 of `api`, which is merged: the next watcher tick starts it
+const metWorld = (prefix) => {
+  const api = makeRepo(prefix + '-api', { pipeline: false });
+  setPrs(prefix + '-api', [prRow(1, 'MERGED')]);
+  const web = makeRepo(prefix + '-web', { plans: { met: planText([prefix + '-api PR #1 merged']) } });
+  return { api, web, entries: [{ name: prefix + '-api', root: api }, { name: prefix + '-web', root: web }] };
+};
+
+test('tick on demand: without the hook, or with the watcher off, POST /api/test/tick is not found', async () => {
+  for (const [prefix, extra] of [['tk-off', { DASH_TEST_TICK: '' }], ['tk-nowatch', { DASH_WATCH_MS: '0' }]]) {
+    const { s, p } = await tickServer(prefix, [], extra);
+    try {
+      const r = await tickRaw(p);
+      assert.equal(r.status, 404, prefix);
+      assert.deepEqual(await r.json(), { error: 'not found' });
+    } finally { await stop(s); }
+  }
+});
+
+test('tick on demand: no tick runs by itself; one request runs one tick that starts a met plan, and the counter counts', async () => {
+  const w = metWorld('tk-one');
+  const { s, p, h } = await tickServer('tk-one', w.entries);
+  try {
+    // real time: longer than the first tick of a timer (2 s)
+    await sleep(3000);
+    assert.equal(watchJson('tk-one-web', h), null, 'no tick ran: no state');
+    assert.deepEqual(argsOf(w.web), []);
+    assert.deepEqual(await tick(p), { tick: 1, ran: true });
+    // the state is written before the answer; the launcher (a child process) logs its line after it
+    assert.ok(watchJson('tk-one-web', h).launched.met, 'the plan started in that tick');
+    await until(() => argsOf(w.web).length === 1, 'the launch');
+    assert.deepEqual(await tick(p), { tick: 2, ran: true });
+    await quiet();
+    assert.deepEqual(argsOf(w.web), ['--to-pr met.md'], 'started once');
+  } finally { await stop(s); }
+});
+
+test('tick on demand: two requests at once are answered one after another', async () => {
+  const api = makeRepo('tk-line-api', { pipeline: false });
+  setPrs('tk-line-api', [prRow(5, 'OPEN')]);
+  writeFileSync(path.join(ghData('tk-line-api'), 'delay-pr-5'), '1500');
+  const web = makeRepo('tk-line-web', { plans: { slow: planText(['tk-line-api PR #5 merged']) } });
+  const { s, p } = await tickServer('tk-line', [{ name: 'tk-line-api', root: api }, { name: 'tk-line-web', root: web }]);
+  try {
+    const done = [];
+    const a = tick(p).then((x) => { done.push('a'); return x; });
+    const b = tick(p).then((x) => { done.push('b'); return x; });
+    const [ra, rb] = await Promise.all([a, b]);
+    assert.deepEqual(done, ['a', 'b'], 'b answers after a');
+    assert.ok(rb.tick > ra.tick, JSON.stringify([ra, rb]));
+    assert.match(ghCalls('tk-line-api'), /pulls\/5/, 'the slow PR read ran');
+  } finally { await stop(s); }
+});
+
+test('tick on demand: a tick waits for the follow-up check of a ▶ Launch during its queue check', async () => {
+  const root = makeRepo('tk-q', { plans: queuePlans('one', 'two') });
+  const { s, p, h } = await tickServer('tk-q', [{ name: 'tk-q', root }], { DASH_TEST_QUEUE_DELAY_MS: '3000' });
+  const delays = () => s.out().split('launch queue: test delay').length - 1;
+  try {
+    assert.deepEqual(await launchIn('tk-q', ['one'], 'pr', p), { ok: true });
+    await until(() => !existsSync(itemPath('tk-q', 'one', h)) && delays() === 1, 'the check of ▶ Launch');
+    const t = tick(p);
+    await until(() => delays() === 2, 'the queue check of the tick');
+    const t2 = Date.now();
+    assert.deepEqual(await launchIn('tk-q', ['two'], 'pr', p), { ok: true });
+    await t;
+    // each check waits 3000 ms. With the wait for the follow-up, the answer comes about 6000 ms after the second log line
+    // (the rest of the tick's own check, then the whole follow-up); without it, before 3000 ms. t2 is taken up to one poll
+    // after the log line (150 ms, or more on a busy machine), so 4500 leaves 1500 ms on each side
+    assert.ok(Date.now() - t2 >= 4500, 'the tick waited for its own check and the follow-up: ' + (Date.now() - t2) + ' ms');
+    assert.equal(existsSync(itemPath('tk-q', 'two', h)), false, 'the follow-up check started two');
+    assert.equal(delays(), 3);
+  } finally { await stop(s); }
+});
+
+test('tick on demand: DASH_TEST_QUEUE_DELAY_MS does nothing without DASH_TEST_TICK', async () => {
+  const root = makeRepo('tk-qoff', { plans: queuePlans('one') });
+  const { s, p } = await tickServer('tk-qoff', [{ name: 'tk-qoff', root }], { DASH_TEST_TICK: '', DASH_TEST_QUEUE_DELAY_MS: '1000' });
+  try {
+    assert.deepEqual(await launchIn('tk-qoff', ['one'], 'pr', p), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.equal(s.out().includes('launch queue: test delay'), false, 'no test delay without the hook');
+  } finally { await stop(s); }
+});
+
+test('tick on demand: a "did not start" check on the server state fails when the plan started', async () => {
+  const w = metWorld('tk-neg');
+  const { s, p, h } = await tickServer('tk-neg', w.entries);
+  try {
+    await ticks(1, p);
+    assert.ok(watchJson('tk-neg-web', h).launched.met, 'the state says started at once, with no wait for the launcher');
+  } finally { await stop(s); }
+});
+
+test('tick on demand: ▶ Launch with the hook and the queue on starts the plan with no tick request', async () => {
+  const root = makeRepo('tk-launch', { plans: queuePlans('now') });
+  const { s, p } = await tickServer('tk-launch', [{ name: 'tk-launch', root }]);
+  try {
+    assert.equal((await gateInfo(p)).on, true, 'the queue is on');
+    assert.deepEqual(await launchIn('tk-launch', ['now'], 'pr', p), { ok: true });
+    await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr now.md']);
+  } finally { await stop(s); }
+});
+
+test('tick on demand: a cross-site request is refused and runs no tick', async () => {
+  const { s, p } = await tickServer('tk-cross');
+  try {
+    assert.equal((await tick(p)).tick, 1);
+    const r = await tickRaw(p, { Origin: 'http://evil.example.test' });
+    assert.equal(r.status, 403);
+    assert.equal(await r.text(), 'refused: cross-site request');
+    assert.equal((await tick(p)).tick, 2, 'the refused request ran no tick');
+  } finally { await stop(s); }
+});
+
+test('tick on demand: a second server in the HOME of the main server answers ran false', async () => {
+  const [p2, q2] = [await freePort(), await freePort()];
+  const second = await startServer(envFor(home, p2, q2));
+  extraServers.push(second);
+  try {
+    assert.equal((await tick()).ran, true, 'the main server holds the lock');
+    assert.equal((await tick(p2)).ran, false);
+  } finally { await stop(second); }
+});
+
+test('tick on demand: settle() asks one tick per check, takes a thrown error as not yet, and times out', async () => {
+  const { s, p } = await tickServer('tk-settle');
+  try {
+    const c0 = (await tick(p)).tick;
+    let n = 0;
+    assert.equal(await settle(() => ++n === 3 && 'yes', 'the third check', WAIT_MS, p), 'yes');
+    assert.equal((await tick(p)).tick - c0 - 1, 3, 'three ticks for three checks');
+    let m = 0;
+    assert.equal(await settle(async () => { if (++m === 1) throw new Error('not yet'); return true; }, 'the second try', WAIT_MS, p), true);
+    await assert.rejects(settle(() => false, 'never', 1000, p), /timed out waiting for never \(ticks asked: \d+\)/);
+  } finally { await stop(s); }
+});
+
+test('tick on demand: the file asks for ticks and has no timer sleeps left', () => {
+  const text = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  assert.ok(!text.includes('sleep(' + 'n * TICK'), 'the old ticks() sleep is gone');
+  assert.ok(!text.includes('sleep(' + 'TICK'), 'no sleep of a few ticks');
+  const env = text.slice(text.indexOf('const envFor = '), text.indexOf('const startServer = '));
+  assert.match(env, /DASH_TEST_TICK: '1'/, 'envFor() sets the hook');
 });
