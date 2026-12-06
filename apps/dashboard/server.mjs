@@ -49,6 +49,7 @@ import {
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
+import { findRoute, routeProblems } from './router.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
@@ -7655,6 +7656,540 @@ const body = (req) =>
   });
 const safeName = (s) => /^[A-Za-z0-9._-]+$/.test(s || '');
 
+// ---------- route table ----------
+// Each endpoint is one row `{ method, path, handler }` of ROUTES; findRoute() in router.mjs finds the row of a request
+// (exact path; method 'GET', 'POST' or '*' for any method). A handler gets one argument
+// c = { req, res, url, slug, pname, getProj, b, proj }: `b` (the JSON body) and `proj` (the project that the body names)
+// are null for a row that is not 'POST'. A handler takes from c only the names that its body reads.
+
+/**
+ * Gives a POST handler that needs a project and a plan slug in the body: it answers 400 `bad request` when the body
+ * names no known project or no safe `slug`, else it gives the result of `fn(c)`.
+ */
+const planPost = (fn) => async (c) => {
+  if (!c.proj || !safeName(c.b.slug)) return json(c.res, 400, { error: 'bad request' });
+  return fn(c);
+};
+
+/**
+ * Gives the handler of a POST chat path. A conductor chat (`group`) or a lead chat (`lead`, chatKind()) runs only in the
+ * dashboard that owns the conductors (D7, D14): a bad chat answers 400, another dashboard answers `{ ok: false }`. A plan
+ * chat needs a project and a plan slug, as planPost(). Then it answers 200 with `await fn(proj, slug, b)`.
+ */
+const chatPost = (fn) => async (c) => {
+  const k = chatKind(c.b);
+  if (k) {
+    if (k.bad) return json(c.res, 400, { error: 'bad request' });
+    if (!ownsConductors()) return json(c.res, 200, { ok: false, output: NOT_OWNER });
+    // the delivery fields are never read from a body: chatMessage gets three arguments here
+    return json(c.res, 200, await fn(k.proj, k.slug, c.b));
+  }
+  if (!c.proj || !safeName(c.b.slug)) return json(c.res, 400, { error: 'bad request' });
+  return json(c.res, 200, await fn(c.proj, c.b.slug, c.b));
+};
+
+/**
+ * Gives the handler of a GET chat path. A conductor chat: `group` and the slug `conductor`; a lead chat: `lead` and the
+ * slug `lead`; else a plan chat of `project`. It answers 400 `bad request` for a bad chat, a missing project or a bad
+ * slug, else it gives the result of `fn(c, proj)`.
+ */
+const chatGet = (fn) => async (c) => {
+  const { res, url, slug, getProj } = c;
+  const k = chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
+  if (k && k.bad) return json(res, 400, { error: 'bad request' });
+  const proj = k ? k.proj : getProj();
+  if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+  return fn(c, proj);
+};
+
+// the page: one handler for its three paths (it does not read the path)
+const pageRoute = async ({ res }) => {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  return res.end(PAGE);
+};
+
+const ROUTES = [
+  { method: '*', path: '/', handler: pageRoute },
+  { method: '*', path: '/insights', handler: pageRoute },
+  { method: '*', path: '/dashboard', handler: pageRoute },
+  { method: 'GET', path: '/api/scout', handler: async ({ res }) => json(res, 200, scoutStatus()) },
+  { method: 'GET', path: '/api/fleet', handler: async ({ res }) => json(res, 200, fleetView()) },
+  { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
+  { method: 'GET', path: '/api/app', handler: async ({ res }) => json(res, 200, appState()) },
+  { method: '*', path: '/api/state', handler: async ({ res }) => {
+    const { n, body } = await buildStateBody();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
+    return res.end(body);
+  } },
+  { method: 'GET', path: '/api/insights', handler: async ({ res }) => {
+    // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
+    let body;
+    try { body = insightsBody(); } catch (e) {
+      console.log('insights: ' + redact(String(e.message || e)));
+      return json(res, 500, { error: 'Cannot read the run log or the plan files. See the server log.' });
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(body);
+  } },
+  { method: '*', path: '/api/lanes', handler: async ({ res, getProj }) => {
+    const proj = getProj();
+    if (!proj || !proj.hasLanes) return json(res, 400, { error: 'no lane analyzer for this project' });
+    const r = await runLanes(proj);
+    // a checker can print valid JSON that is not an object (null, a number)
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return json(res, 500, { error: 'analyzer returned invalid JSON' });
+    return json(res, r.error ? 500 : 200, r);
+  } },
+  // one batch across every project; refused until each project has its own lane checker
+  { method: '*', path: '/api/lanes-all', handler: async ({ res }) => {
+    const all = allProjects(), missing = all.filter((p) => !p.hasLanes);
+    if (missing.length)
+      return json(res, 409, {
+        error: missing.length + ' of ' + all.length + ' projects have no lane checker',
+        missing: missing.map((p) => ({ name: p.name, root: tilde(p.root) })),
+        prompt: lanesFixPrompt(missing, all.find((p) => p.hasLanes)),
+      });
+    const runs = await Promise.all(all.map(runLanes));
+    return json(res, 200, { projects: all.map((p, i) => ({ name: p.name, ...runs[i] })) });
+  } },
+  // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue")
+  { method: 'GET', path: '/api/launch-gate', handler: async ({ res }) => {
+    try {
+      const on = queueOn();
+      let gate = null;
+      if (on) {
+        const g = await gateNow(allProjects());
+        gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
+      }
+      const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
+      return json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: GAP_MS, gate, items });
+    } catch (e) {
+      console.log('launch queue: ' + redact(e.message || e));
+      return json(res, 500, { error: 'launch queue error' });
+    }
+  } },
+  { method: 'GET', path: '/api/registry', handler: async ({ res }) =>
+    json(res, 200, loadRegistry().map((e) => ({
+      ...e, _hasPipeline: resolveProject(e).hasPipeline,
+    }))) },
+  { method: '*', path: '/api/onboarding', handler: async ({ res }) =>
+    json(res, 200, {
+      system: await systemCheck(),
+      dashRepo: tilde(DASH_REPO),
+      registryFile: tilde(REG_FILE),
+      projects: loadRegistry().map((e) => ({
+        ...projectHealth(expand(e.root), e), name: e.name, client: e.client || 'Default',
+      })),
+    }) },
+  { method: '*', path: '/api/scan', handler: async ({ res, url }) => {
+    const dir = (url.searchParams.get('dir') || '').trim();
+    if (dir && !existsSync(expand(dir))) return json(res, 400, { error: 'Folder not found: ' + dir });
+    return json(res, 200, scanProjects(dir ? [path.resolve(expand(dir))] : defaultScanRoots()));
+  } },
+  { method: '*', path: '/api/discover', handler: async ({ res, getProj }) => {
+    const proj = getProj();
+    if (!proj) return json(res, 400, { error: 'bad project' });
+    return json(res, 200, discover(proj));
+  } },
+  { method: '*', path: '/api/plan', handler: async ({ res, slug, getProj }) => {
+    const proj = getProj();
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    const f = path.join(proj.plansDir, slug + '.md');
+    const fd = path.join(proj.doneDir, slug + '.md');
+    return text(res, existsSync(f) ? readFileSync(f, 'utf8')
+      : existsSync(fd) ? readFileSync(fd, 'utf8') : '(plan not found)');
+  } },
+  { method: '*', path: '/api/log', handler: async ({ res, url, slug, getProj }) => {
+    const proj = getProj();
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, logHistory(proj, slug,
+      Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))));
+  } },
+  { method: '*', path: '/api/report', handler: async ({ res, slug, getProj }) => {
+    const proj = getProj();
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    const f = path.join(proj.autoRunsDir, slug + '.md');
+    return text(res, existsSync(f) ? readFileSync(f, 'utf8') : '(no report yet)');
+  } },
+  // the watcher's events of one project, or of one group (`group`: the sprint events), oldest first: the last `limit` (default 200, max 1000)
+  { method: '*', path: '/api/events', handler: async ({ res, url, getProj }) => {
+    const group = url.searchParams.get('group');
+    if (group != null && url.searchParams.get('project') != null) return json(res, 400, { error: 'bad request' });
+    const proj = group != null ? groupChatProj(String(group).toLowerCase()) : getProj();
+    if (!proj) return json(res, 400, { error: group != null ? 'bad group' : 'bad project' });
+    let limit = parseInt(url.searchParams.get('limit') || '', 10);
+    if (!(limit >= 1)) limit = 200;
+    limit = Math.min(limit, 1000);
+    const events = [];
+    let t = '';
+    try { t = readFileSync(eventsFile(proj), 'utf8'); } catch {}
+    for (const line of t.split('\n')) {
+      if (!line.trim()) continue;
+      try { events.push(JSON.parse(line)); } catch {}
+    }
+    return json(res, 200, { events: events.slice(-limit) });
+  } },
+  // the group ledger and the computed chain of one group (docs/plans-dashboard.md, "Groups and the checklist")
+  { method: 'GET', path: '/api/ledger', handler: async ({ res, url }) => {
+    // group names are stored in lower case: Acme-Product and acme-product are the same group
+    const r = await ledgerState((url.searchParams.get('group') || '').toLowerCase());
+    return !r ? json(res, 400, { error: 'bad group' })
+      : r.failed ? json(res, 500, { error: 'Cannot build the state. See server.log.' })
+      : json(res, 200, r);
+  } },
+  // one sprint with its text and its view (dash sprint)
+  { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {
+    const group = (url.searchParams.get('group') || '').toLowerCase(), name = url.searchParams.get('name') || '';
+    if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
+    if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
+    let st;
+    try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+    const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
+    if (!s) return json(res, 404, { error: 'sprint not found' });
+    // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
+    const size = CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
+    return json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
+  } },
+  // the columns of the group's GitHub Projects board, or the open tickets of one column (dash board, plan 3c-2)
+  { method: 'GET', path: '/api/board', handler: async ({ res, url }) => {
+    // readBoard() checks the column as sent, then reads it without its outer spaces
+    const r = await readBoard((url.searchParams.get('group') || '').toLowerCase(), url.searchParams.has('column') ? url.searchParams.get('column') : null);
+    return json(res, r.code, r.body);
+  } },
+  // a lead chat slot of a project (`lead`, default slot 1): its state and its full last reply (dash lead)
+  { method: 'GET', path: '/api/lead', handler: async ({ res, url, pname }) => {
+    const ls = url.searchParams.get('lead');
+    if (ls != null && !LEAD_SLUGS.includes(ls)) return json(res, 400, { error: 'bad lead' });
+    const r = leadState(pname || '', ls == null ? LEAD_SLUG : ls);
+    return r ? json(res, 200, r) : json(res, 400, { error: 'bad project' });
+  } },
+  // the GET chat paths: a plan chat, a conductor chat (`group`) or a lead chat (`lead`); chatGet() checks the chat
+  { method: 'GET', path: '/api/chat', handler: chatGet(({ res, slug }, proj) => json(res, 200, chatState(proj, slug))) },
+  { method: 'GET', path: '/api/chat/history', handler: chatGet(({ res, url, slug }, proj) => json(res, 200, chatHistory(proj, slug,
+    Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))))) },
+  { method: 'GET', path: '/api/chat/meta', handler: chatGet(async ({ res, slug }, proj) => json(res, 200, await chatMeta(proj, slug))) },
+  { method: 'GET', path: '/api/chat/image', handler: chatGet(({ res, url, slug }, proj) => {
+    const im = chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
+    if (!im) return json(res, 404, { error: 'image not found' });
+    res.writeHead(200, { 'Content-Type': im.type, 'Cache-Control': 'private, max-age=604800' });
+    return res.end(im.data);
+  }) },
+  { method: 'GET', path: '/api/chat/events', handler: chatGet(({ req, res, slug }, proj) => chatEvents(req, res, proj, slug)) },
+  { method: '*', path: '/api/pr', handler: async ({ res, url, getProj }) => {
+    const proj = getProj();
+    const n = url.searchParams.get('number') || '';
+    if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, await prDetail(proj, n));
+  } },
+  { method: '*', path: '/api/pr-diff', handler: async ({ res, url, getProj }) => {
+    const proj = getProj();
+    const n = url.searchParams.get('number') || '';
+    if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
+    const local = await localPrDiff(proj, n);
+    if (local) return json(res, 200, local);
+    const r = await gh(proj, ['api', '-H', 'Accept: application/vnd.github.diff', 'repos/{owner}/{repo}/pulls/' + n]);
+    if (r.ok || !/HTTP 406|maximum number of files|too_large/i.test(r.output)) return json(res, 200, r.ok ? { ok: true, diff: r.out } : r);
+    return json(res, 200, await prDiffFromFiles(proj, n));
+  } },
+  { method: '*', path: '/api/pr-image', handler: async ({ res, url, getProj }) => {
+    // one picture of a PR body: user-attachments of that PR, or a file of the project's own repo
+    const proj = getProj();
+    const n = url.searchParams.get('number') || '', src = url.searchParams.get('src') || '';
+    if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
+    const r = await prImage(proj, n, src);
+    if (r.code !== 200) return json(res, r.code, { error: r.code === 400 ? 'bad request' : 'image not found' });
+    res.writeHead(200, { 'Content-Type': r.im.type, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(r.im.data);
+  } },
+  { method: '*', path: '/api/local', handler: async ({ res, url, slug, getProj }) => {
+    const proj = getProj();
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, await localFor(proj, slug, url.searchParams.get('since') || ''));
+  } },
+  { method: '*', path: '/api/local-file', handler: async ({ res, url, slug, getProj }) => {
+    const proj = getProj(), file = url.searchParams.get('path') || '';
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    if (!file || file.split('/').some((s) => !s || s === '..' || s === '.')) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, localFile(proj, slug, file));
+  } },
+  { method: '*', path: '/api/pr-file', handler: async ({ res, url, getProj }) => {
+    // one file at the PR's head commit: the whole-file view fills the lines between hunks from it
+    const proj = getProj();
+    const sha = url.searchParams.get('sha') || '', file = url.searchParams.get('path') || '';
+    if (!proj || !/^[0-9a-f]{40}$/.test(sha) || !file || file.split('/').some((s) => !s || s === '..' || s === '.'))
+      return json(res, 400, { error: 'bad request' });
+    const local = await localPrFile(proj, sha, file);
+    if (local) return json(res, 200, local);
+    const r = await gh(proj, ['api', '-H', 'Accept: application/vnd.github.raw',
+      'repos/{owner}/{repo}/contents/' + file.split('/').map(encodeURIComponent).join('/') + '?ref=' + sha]);
+    return json(res, 200, r.ok ? { ok: true, text: r.out } : r);
+  } },
+  // ---- POST rows: the server reads the JSON body (`b`) and its project (`proj`) before the handler ----
+  { method: 'POST', path: '/api/launch', handler: async ({ res, b, proj }) => {
+    if (!proj || !proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
+    if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => safeName(i.slug)))
+      return json(res, 400, { error: 'no valid plans' });
+    if (b.items.some((i) => prUpdateHeld(proj, i.slug))) return json(res, 409, PR_UPDATE_BUSY);
+    // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
+    if (!queueOn()) { noteStart(); launchPipeline(proj, b.items); return json(res, 200, { ok: true }); }
+    // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
+    try {
+      // each item after the newest one in line and after the one before it: the batch keeps its order (D14)
+      let last = readQueue().reduce((m, q) => Math.max(m, Date.parse(q.at)), 0);
+      for (const it of b.items) {
+        const key = proj.name + '/' + it.slug;
+        if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
+        last = Math.max(last + 1, Date.now());
+        writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
+      }
+    } catch (e) {
+      console.log('launch queue: ' + redact(e.message || e));
+      return json(res, 500, { error: 'launch queue error' });
+    }
+    queueTick();
+    return json(res, 200, { ok: true });
+  } },
+  { method: 'POST', path: '/api/launch-gate', handler: async ({ res, b }) => {
+    const n = b.maxRuns;
+    if (!Number.isInteger(n) || n < 1 || n > 50) return json(res, 400, { error: 'maxRuns must be 1 to 50' });
+    try { saveGate(n); } catch (e) {
+      console.log('launch queue: ' + redact(e.message || e));
+      return json(res, 500, { error: 'launch queue error' });
+    }
+    return json(res, 200, { ok: true, maxRuns: n });
+  } },
+  { method: 'POST', path: '/api/unqueue', handler: async ({ res, b, proj }) => {
+    if (!proj || !safeName(b.slug)) return json(res, 400, { error: 'bad request' });
+    if (!queueOn()) return json(res, 409, { error: 'the launch queue is off' });
+    let removed;
+    try { removed = removeItem(proj.name, b.slug); } catch (e) {
+      console.log('launch queue: ' + redact(e.message || e));
+      return json(res, 500, { error: 'launch queue error' });
+    }
+    return json(res, 200, { ok: true, removed });
+  } },
+  { method: 'POST', path: '/api/fleet', handler: async ({ res, b }) => {
+    if (!FLEET_ACTIONS.includes(b.action)) return json(res, 400, { error: 'bad action' });
+    return json(res, 200, fleetAction(b.action));
+  } },
+  { method: 'POST', path: '/api/bootstrap-upgrade', handler: async ({ res, proj }) => {
+    if (!proj) return json(res, 400, { error: 'unknown project' });
+    return json(res, 200, bootstrapUpgrade(proj));
+  } },
+  { method: 'POST', path: '/api/bootstrap-collect', handler: async ({ res, b }) => {
+    if (b.hash != null && !/^[0-9a-f]{16}$/.test(String(b.hash))) return json(res, 400, { error: 'bad hash' });
+    return json(res, 200, startBootstrapCollect(b.hash || null));
+  } },
+  { method: 'POST', path: '/api/registry', handler: async ({ res, b }) => {
+    if (!Array.isArray(b.projects)) return json(res, 400, { error: 'bad registry' });
+    const seen = new Set(); const cleaned = []; const warnings = [];
+    const was = new Map(loadRegistry().map((e) => [e.name, e]));
+    for (const e of b.projects) {
+      const { entry, warning } = cleanEntry(e);
+      if (!entry) { warnings.push(warning); continue; }
+      // the mute changes only through POST /api/mute, so a Settings panel opened before a bell click does not undo it
+      if (was.get(e._orig || e.name)?.mute === true) entry.mute = true;
+      if (seen.has(entry.name)) { warnings.push('Duplicate name skipped: ' + entry.name); continue; }
+      seen.add(entry.name);
+      if (warning) warnings.push(warning);
+      cleaned.push(entry);
+    }
+    saveRegistry(cleaned);
+    return json(res, 200, { ok: true, warnings,
+      output: warnings.length ? warnings.join('\n') : 'Settings saved — ' + cleaned.length + ' project(s).' });
+  } },
+  { method: 'POST', path: '/api/add-project', handler: async ({ res, b }) => json(res, 200, addProject(b)) },
+  // Build and install in Shipyard's update bar: one build at a time, also across a restart
+  { method: 'POST', path: '/api/app/build', handler: async ({ res }) => json(res, 200, appBuildStart()) },
+  // the Code button in the page header: this dashboard's own repo
+  { method: 'POST', path: '/api/vscode-dash', handler: async ({ res }) => json(res, 200, { ok: true, target: openFolderInVsCode(DASH_REPO) }) },
+  { method: 'POST', path: '/api/launchers', handler: async ({ res, b, proj }) => {
+    if (!proj) return json(res, 400, { error: 'bad project' });
+    return json(res, 200, saveLaunchers(proj.name, Array.isArray(b.launchers) ? b.launchers : []));
+  } },
+  // the 🔔 of the project picker: changes only the `mute` key of the named registry entries
+  { method: 'POST', path: '/api/mute', handler: async ({ res, b }) => {
+    const names = b.projects, known = new Set(loadRegistry().map((e) => e.name));
+    if (!(Array.isArray(names) && names.length >= 1 && names.length <= MUTE_MAX
+      && names.every((n) => typeof n === 'string' && safeName(n) && known.has(n)) && typeof b.mute === 'boolean'))
+      return json(res, 400, { error: 'bad mute' });
+    saveMute(names, b.mute);
+    return json(res, 200, { ok: true });
+  } },
+  // the VS Code button on a project header: the main checkout, not a plan's worktree
+  { method: 'POST', path: '/api/vscode-project', handler: async ({ res, proj }) => {
+    if (!proj) return json(res, 400, { error: 'bad project' });
+    return json(res, 200, { ok: true, target: openInVsCode(proj) });
+  } },
+  { method: 'POST', path: '/api/scout/run', handler: async ({ res }) => json(res, 200, scoutRun()) },
+  { method: 'POST', path: '/api/scout/unmute', handler: async ({ res, b }) => json(res, 200, scoutUnmute(b)) },
+  // ✎ Edit ledger: makes the group's ledger.md once (never overwrites), then opens it in VS Code
+  { method: 'POST', path: '/api/ledger/open', handler: async ({ res, b }) => {
+    const r = ledgerOpen(String(b.group || '').toLowerCase());
+    return r ? json(res, 200, r) : json(res, 400, { error: 'bad group' });
+  } },
+  // Confirm of the Contracts jump card: writes one jump plan (docs/plans-dashboard.md, "Contracts jump")
+  { method: 'POST', path: '/api/contracts/jump', handler: async ({ res, b, proj }) => {
+    if (!proj) return json(res, 400, { error: 'bad project' });
+    const r = jumpConfirm(proj, b);
+    return r === null ? json(res, 400, { error: 'not a watched submodule' })
+      : r === 'bad prs' ? json(res, 400, { error: 'bad prs' }) : json(res, 200, r);
+  } },
+  // the conductor switch and its token limit: writes only conductor.json (docs/plans-dashboard.md, "The conductor")
+  { method: 'POST', path: '/api/conductor', handler: async ({ res, b }) => {
+    const group = String(b.group || '').toLowerCase();
+    if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
+    const f = b.freshAtTokens;
+    if (f !== undefined && conductorSettings({ freshAtTokens: f }).freshAtTokens !== f) return json(res, 400, { error: 'bad freshAtTokens' });
+    // the validation rounds: an integer 1–4, or null (ask the owner); nothing is saved for a bad value (plan 3b D12)
+    if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
+    // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
+    if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
+    const s = loadConductor(group);
+    if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
+    if (f !== undefined) s.freshAtTokens = f;
+    if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
+    if (b.board !== undefined) s.board = b.board;
+    saveConductor(group, s);
+    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
+  } },
+  // the trusted PO logins of a group: writes only questions.json (docs/plans-dashboard.md, "Groups and the checklist")
+  { method: 'POST', path: '/api/questions/trusted', handler: async ({ res, b }) => {
+    const group = String(b.group || '').toLowerCase();
+    if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
+    const r = checkLogins(b.trustedLogins);
+    if (!r.ok) return json(res, 400, { error: r.error });
+    saveQuestionSettings(group, { trustedLogins: r.logins });
+    return json(res, 200, { ok: true, trustedLogins: r.logins });
+  } },
+  // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
+  { method: 'POST', path: '/api/project-chat', handler: async ({ res, b, proj }) => {
+    if (!proj) return json(res, 400, { error: 'bad project' });
+    if (b.type !== 'ask' && b.type !== 'plan') return json(res, 400, { error: 'bad type' });
+    return json(res, 200, await projectChatStart(proj, b));
+  } },
+  { method: 'POST', path: '/api/project-chat/archive', handler: async ({ res, b, proj }) => {
+    if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
+    const r = projectChatArchive(proj, b.slug, b.archived);
+    return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
+  } },
+  // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
+  // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
+  { method: 'POST', path: '/api/clipboard-image', handler: async ({ res, b }) => {
+    const png = pngBytes(b.png);
+    if (!png) return json(res, 400, { error: 'bad png' });
+    const file = path.join(COPY_DIR, 'shipyard-share.png');
+    try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
+    const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
+    return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+  } },
+  // dash note: one line under ## Notes of the group's ledger.md
+  { method: 'POST', path: '/api/ledger/note', handler: async ({ res, b }) => {
+    const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
+    return json(res, r.code, r.body);
+  } },
+  // the sprints (docs/plans-dashboard.md, "Sprints"): dash propose-sprint, the checklist's Confirm / End and ✎ Edit
+  { method: 'POST', path: '/api/sprint', handler: async ({ res, b }) => {
+    const r = sprintPropose(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/status', handler: async ({ res, b }) => {
+    const r = sprintStatus(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/deadline', handler: async ({ res, b }) => {
+    const r = sprintDeadline(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/discard', handler: async ({ res, b }) => {
+    const r = sprintDiscard(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/note', handler: async ({ res, b }) => {
+    const r = sprintNote(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/open', handler: async ({ res, b }) => {
+    const r = sprintOpen(b);
+    return json(res, r.code, r.body);
+  } },
+  // dash send: work for the lead chat of a project (plan 3b D8)
+  { method: 'POST', path: '/api/lead/send', handler: async ({ res, b }) => {
+    const r = await leadSend(b);
+    return json(res, r.code, r.body);
+  } },
+  // dash launch: a go record that the watcher starts at its next check (plan 3b D1–D5)
+  { method: 'POST', path: '/api/conductor/launch', handler: async ({ res, b }) => {
+    const r = await conductorLaunch(b);
+    return json(res, r.code, r.body);
+  } },
+  // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
+  { method: 'POST', path: '/api/conductor/push', handler: async ({ res, b }) => { const r = await conductorPush(b); return json(res, r.code, r.body); } },
+  // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
+  { method: 'POST', path: '/api/conductor/merge-parent', handler: async ({ res, b }) => { const r = await conductorMergeParent(b); return json(res, r.code, r.body); } },
+  // dash ask: the conductor's one open message to the owner (plan 3b D11)
+  { method: 'POST', path: '/api/conductor/ask', handler: async ({ res, b }) => {
+    const r = conductorAsk(b);
+    return json(res, r.code, r.body);
+  } },
+  // the POST chat paths of a plan chat, a conductor chat (`group`) or a lead chat (`lead`): chatPost() checks the chat
+  { method: 'POST', path: '/api/chat/send', handler: chatPost(chatMessage) },
+  { method: 'POST', path: '/api/chat/answer', handler: chatPost(chatAnswer) },
+  { method: 'POST', path: '/api/chat/stop', handler: chatPost(chatStop) },
+  { method: 'POST', path: '/api/chat/mode', handler: chatPost(chatSetMode) },
+  { method: 'POST', path: '/api/chat/fork', handler: chatPost((p, s) => chatRestart(p, s, true)) },
+  { method: 'POST', path: '/api/chat/new', handler: chatPost((p, s) => chatRestart(p, s, false)) },
+  { method: 'POST', path: '/api/chat/switch', handler: chatPost((p, s, b) => chatSwitch(p, s, String(b.id || ''))) },
+  // the per-plan POST paths: planPost() checks the project and the plan slug of the body
+  { method: 'POST', path: '/api/launch-generic', handler: planPost(async ({ res, b, proj }) =>
+    json(res, 200, launchGeneric(proj, b.slug, +b.launcher || 0))) },
+  { method: 'POST', path: '/api/clear-run', handler: planPost(async ({ res, b, proj }) =>
+    json(res, 200, clearGenericRun(proj, b.slug))) },
+  { method: 'POST', path: '/api/meta', handler: planPost(async ({ res, b, proj }) => {
+    const m = loadMeta(proj);
+    m[b.slug] = {
+      status: typeof b.status === 'string' && b.status ? b.status.slice(0, 40) : null,
+      tags: Array.isArray(b.tags) ? b.tags.map((t) => String(t).slice(0, 30)).slice(0, 12) : [],
+    };
+    saveMeta(proj, m);
+    return json(res, 200, { ok: true });
+  }) },
+  { method: 'POST', path: '/api/resume', handler: planPost(async ({ res, b, proj }) => {
+    if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
+    if (prUpdateHeld(proj, b.slug)) return json(res, 409, PR_UPDATE_BUSY);
+    // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
+    noteStart();
+    runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug]);
+    return json(res, 200, { ok: true });
+  }) },
+  { method: 'POST', path: '/api/cleanup', handler: planPost(async ({ res, b, proj }) => {
+    if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
+    if (prUpdateHeld(proj, b.slug)) return json(res, 409, PR_UPDATE_BUSY);
+    return json(res, 200, await cleanup(proj, b.slug, !!b.artifacts));
+  }) },
+  { method: 'POST', path: '/api/archive', handler: planPost(async ({ res, b, proj }) => json(res, 200, await archivePlan(proj, b.slug))) },
+  { method: 'POST', path: '/api/unarchive', handler: planPost(async ({ res, b, proj }) => json(res, 200, unarchivePlan(proj, b.slug))) },
+  { method: 'POST', path: '/api/scout/confirm', handler: planPost(async ({ res, b, proj }) => json(res, 200, await scoutConfirm(proj, b.slug))) },
+  { method: 'POST', path: '/api/scout/dismiss', handler: planPost(async ({ res, b, proj }) => json(res, 200, await scoutDismiss(proj, b.slug))) },
+  { method: 'POST', path: '/api/vscode', handler: planPost(async ({ res, b, proj }) => json(res, 200, { ok: true, target: openInVsCode(proj, b.slug) })) },
+  // ⟳ in the PR bar: read the PR list now, not at the next minute (a push changes the head)
+  { method: 'POST', path: '/api/pr-refresh', handler: planPost(async ({ res, proj }) => { await refreshPrList(proj); return json(res, 200, { ok: true }); }) },
+  { method: 'POST', path: '/api/local-push', handler: planPost(async ({ res, b, proj }) => {
+    if (!/^[0-9a-f]{40}$/.test(String(b.head)) || !/^[0-9a-f]{40}$/.test(String(b.sig))) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, await localPush(proj, b.slug, b));
+  }) },
+  { method: 'POST', path: '/api/local-discard', handler: planPost(async ({ res, b, proj }) => {
+    if (!/^[0-9a-f]{40}$/.test(String(b.head)) || !/^[0-9a-f]{40}$/.test(String(b.sig))) return json(res, 400, { error: 'bad request' });
+    return json(res, 200, await localDiscard(proj, b.slug, b));
+  }) },
+  { method: 'POST', path: '/api/pr-action', handler: planPost(async ({ res, b, proj }) => {
+    const r = await prAction(proj, b);
+    return json(res, 200, r.ok ? { ok: true, notes: r.notes } : r);
+  }) },
+];
+// the server does not start with a bad route table: a duplicate row would make the answer depend on the row order
+const routeErrs = routeProblems(ROUTES);
+if (routeErrs.length) { console.error('Bad route table:\n' + routeErrs.join('\n')); process.exit(1); }
+
 const server = http.createServer(async (req, res) => {
   if (BIND !== '127.0.0.1' && !LOOPBACK.has(req.socket.remoteAddress)) {
     res.writeHead(403); return res.end('local access only');
@@ -7669,495 +8204,14 @@ const server = http.createServer(async (req, res) => {
   const pname = url.searchParams.get('project');
   const getProj = () => (safeName(pname) ? projByName(pname) : null);
   try {
-    if (url.pathname === '/' || url.pathname === '/insights' || url.pathname === '/dashboard') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(PAGE);
+    const route = findRoute(ROUTES, req.method, url.pathname);
+    if (!route) return json(res, 404, { error: 'not found' });
+    let b = null, proj = null;
+    if (route.method === 'POST') {
+      b = await body(req);
+      proj = safeName(b.project) ? projByName(b.project) : null;
     }
-    if (url.pathname === '/api/scout' && req.method === 'GET') return json(res, 200, scoutStatus());
-    if (url.pathname === '/api/fleet' && req.method === 'GET') return json(res, 200, fleetView());
-    if (url.pathname === '/api/usage') { await usageClaudeRefresh(); return json(res, 200, usageState()); }
-    if (url.pathname === '/api/app' && req.method === 'GET') return json(res, 200, appState());
-    if (url.pathname === '/api/state') {
-      const { n, body } = await buildStateBody();
-      res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
-      return res.end(body);
-    }
-    if (url.pathname === '/api/insights' && req.method === 'GET') {
-      // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
-      let body;
-      try { body = insightsBody(); } catch (e) {
-        console.log('insights: ' + redact(String(e.message || e)));
-        return json(res, 500, { error: 'Cannot read the run log or the plan files. See the server log.' });
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(body);
-    }
-    if (url.pathname === '/api/lanes') {
-      const proj = getProj();
-      if (!proj || !proj.hasLanes) return json(res, 400, { error: 'no lane analyzer for this project' });
-      const r = await runLanes(proj);
-      // a checker can print valid JSON that is not an object (null, a number)
-      if (!r || typeof r !== 'object' || Array.isArray(r)) return json(res, 500, { error: 'analyzer returned invalid JSON' });
-      return json(res, r.error ? 500 : 200, r);
-    }
-    // one batch across every project; refused until each project has its own lane checker
-    if (url.pathname === '/api/lanes-all') {
-      const all = allProjects(), missing = all.filter((p) => !p.hasLanes);
-      if (missing.length)
-        return json(res, 409, {
-          error: missing.length + ' of ' + all.length + ' projects have no lane checker',
-          missing: missing.map((p) => ({ name: p.name, root: tilde(p.root) })),
-          prompt: lanesFixPrompt(missing, all.find((p) => p.hasLanes)),
-        });
-      const runs = await Promise.all(all.map(runLanes));
-      return json(res, 200, { projects: all.map((p, i) => ({ name: p.name, ...runs[i] })) });
-    }
-    // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue")
-    if (url.pathname === '/api/launch-gate' && req.method === 'GET') {
-      try {
-        const on = queueOn();
-        let gate = null;
-        if (on) {
-          const g = await gateNow(allProjects());
-          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
-        }
-        const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
-        return json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: GAP_MS, gate, items });
-      } catch (e) {
-        console.log('launch queue: ' + redact(e.message || e));
-        return json(res, 500, { error: 'launch queue error' });
-      }
-    }
-    if (url.pathname === '/api/registry' && req.method === 'GET')
-      return json(res, 200, loadRegistry().map((e) => ({
-        ...e, _hasPipeline: resolveProject(e).hasPipeline,
-      })));
-    if (url.pathname === '/api/onboarding')
-      return json(res, 200, {
-        system: await systemCheck(),
-        dashRepo: tilde(DASH_REPO),
-        registryFile: tilde(REG_FILE),
-        projects: loadRegistry().map((e) => ({
-          ...projectHealth(expand(e.root), e), name: e.name, client: e.client || 'Default',
-        })),
-      });
-    if (url.pathname === '/api/scan') {
-      const dir = (url.searchParams.get('dir') || '').trim();
-      if (dir && !existsSync(expand(dir))) return json(res, 400, { error: 'Folder not found: ' + dir });
-      return json(res, 200, scanProjects(dir ? [path.resolve(expand(dir))] : defaultScanRoots()));
-    }
-    if (url.pathname === '/api/discover') {
-      const proj = getProj();
-      if (!proj) return json(res, 400, { error: 'bad project' });
-      return json(res, 200, discover(proj));
-    }
-    if (url.pathname === '/api/plan') {
-      const proj = getProj();
-      if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-      const f = path.join(proj.plansDir, slug + '.md');
-      const fd = path.join(proj.doneDir, slug + '.md');
-      return text(res, existsSync(f) ? readFileSync(f, 'utf8')
-        : existsSync(fd) ? readFileSync(fd, 'utf8') : '(plan not found)');
-    }
-    if (url.pathname === '/api/log') {
-      const proj = getProj();
-      if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-      return json(res, 200, logHistory(proj, slug,
-        Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))));
-    }
-    if (url.pathname === '/api/report') {
-      const proj = getProj();
-      if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-      const f = path.join(proj.autoRunsDir, slug + '.md');
-      return text(res, existsSync(f) ? readFileSync(f, 'utf8') : '(no report yet)');
-    }
-    // the watcher's events of one project, or of one group (`group`: the sprint events), oldest first: the last `limit` (default 200, max 1000)
-    if (url.pathname === '/api/events') {
-      const group = url.searchParams.get('group');
-      if (group != null && url.searchParams.get('project') != null) return json(res, 400, { error: 'bad request' });
-      const proj = group != null ? groupChatProj(String(group).toLowerCase()) : getProj();
-      if (!proj) return json(res, 400, { error: group != null ? 'bad group' : 'bad project' });
-      let limit = parseInt(url.searchParams.get('limit') || '', 10);
-      if (!(limit >= 1)) limit = 200;
-      limit = Math.min(limit, 1000);
-      const events = [];
-      let t = '';
-      try { t = readFileSync(eventsFile(proj), 'utf8'); } catch {}
-      for (const line of t.split('\n')) {
-        if (!line.trim()) continue;
-        try { events.push(JSON.parse(line)); } catch {}
-      }
-      return json(res, 200, { events: events.slice(-limit) });
-    }
-    // the group ledger and the computed chain of one group (docs/plans-dashboard.md, "Groups and the checklist")
-    if (url.pathname === '/api/ledger' && req.method === 'GET') {
-      // group names are stored in lower case: Acme-Product and acme-product are the same group
-      const r = await ledgerState((url.searchParams.get('group') || '').toLowerCase());
-      return !r ? json(res, 400, { error: 'bad group' })
-        : r.failed ? json(res, 500, { error: 'Cannot build the state. See server.log.' })
-        : json(res, 200, r);
-    }
-    // one sprint with its text and its view (dash sprint)
-    if (url.pathname === '/api/sprint' && req.method === 'GET') {
-      const group = (url.searchParams.get('group') || '').toLowerCase(), name = url.searchParams.get('name') || '';
-      if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
-      if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
-      let st;
-      try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
-      const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
-      if (!s) return json(res, 404, { error: 'sprint not found' });
-      // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
-      const size = CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
-      return json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
-    }
-    // the columns of the group's GitHub Projects board, or the open tickets of one column (dash board, plan 3c-2)
-    if (url.pathname === '/api/board' && req.method === 'GET') {
-      // readBoard() checks the column as sent, then reads it without its outer spaces
-      const r = await readBoard((url.searchParams.get('group') || '').toLowerCase(), url.searchParams.has('column') ? url.searchParams.get('column') : null);
-      return json(res, r.code, r.body);
-    }
-    // a lead chat slot of a project (`lead`, default slot 1): its state and its full last reply (dash lead)
-    if (url.pathname === '/api/lead' && req.method === 'GET') {
-      const ls = url.searchParams.get('lead');
-      if (ls != null && !LEAD_SLUGS.includes(ls)) return json(res, 400, { error: 'bad lead' });
-      const r = leadState(pname || '', ls == null ? LEAD_SLUG : ls);
-      return r ? json(res, 200, r) : json(res, 400, { error: 'bad project' });
-    }
-    if (url.pathname.startsWith('/api/chat') && req.method === 'GET') {
-      // a conductor chat: `group` and the slug `conductor`; a lead chat: `lead` and the slug `lead`
-      const k = chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
-      if (k && k.bad) return json(res, 400, { error: 'bad request' });
-      const proj = k ? k.proj : getProj();
-      if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-      if (url.pathname === '/api/chat') return json(res, 200, chatState(proj, slug));
-      if (url.pathname === '/api/chat/history') return json(res, 200, chatHistory(proj, slug,
-        Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))));
-      if (url.pathname === '/api/chat/meta') return json(res, 200, await chatMeta(proj, slug));
-      if (url.pathname === '/api/chat/image') {
-        const im = chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
-        if (!im) return json(res, 404, { error: 'image not found' });
-        res.writeHead(200, { 'Content-Type': im.type, 'Cache-Control': 'private, max-age=604800' });
-        return res.end(im.data);
-      }
-      if (url.pathname === '/api/chat/events') return chatEvents(req, res, proj, slug);
-    }
-    if (url.pathname === '/api/pr' || url.pathname === '/api/pr-diff') {
-      const proj = getProj();
-      const n = url.searchParams.get('number') || '';
-      if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
-      if (url.pathname === '/api/pr') return json(res, 200, await prDetail(proj, n));
-      const local = await localPrDiff(proj, n);
-      if (local) return json(res, 200, local);
-      const r = await gh(proj, ['api', '-H', 'Accept: application/vnd.github.diff', 'repos/{owner}/{repo}/pulls/' + n]);
-      if (r.ok || !/HTTP 406|maximum number of files|too_large/i.test(r.output)) return json(res, 200, r.ok ? { ok: true, diff: r.out } : r);
-      return json(res, 200, await prDiffFromFiles(proj, n));
-    }
-    if (url.pathname === '/api/pr-image') {
-      // one picture of a PR body: user-attachments of that PR, or a file of the project's own repo
-      const proj = getProj();
-      const n = url.searchParams.get('number') || '', src = url.searchParams.get('src') || '';
-      if (!proj || !/^\d{1,7}$/.test(n)) return json(res, 400, { error: 'bad request' });
-      const r = await prImage(proj, n, src);
-      if (r.code !== 200) return json(res, r.code, { error: r.code === 400 ? 'bad request' : 'image not found' });
-      res.writeHead(200, { 'Content-Type': r.im.type, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
-      return res.end(r.im.data);
-    }
-    if (url.pathname === '/api/local' || url.pathname === '/api/local-file') {
-      const proj = getProj(), file = url.searchParams.get('path') || '';
-      if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-      if (url.pathname === '/api/local') return json(res, 200, await localFor(proj, slug, url.searchParams.get('since') || ''));
-      if (!file || file.split('/').some((s) => !s || s === '..' || s === '.')) return json(res, 400, { error: 'bad request' });
-      return json(res, 200, localFile(proj, slug, file));
-    }
-    if (url.pathname === '/api/pr-file') {
-      // one file at the PR's head commit: the whole-file view fills the lines between hunks from it
-      const proj = getProj();
-      const sha = url.searchParams.get('sha') || '', file = url.searchParams.get('path') || '';
-      if (!proj || !/^[0-9a-f]{40}$/.test(sha) || !file || file.split('/').some((s) => !s || s === '..' || s === '.'))
-        return json(res, 400, { error: 'bad request' });
-      const local = await localPrFile(proj, sha, file);
-      if (local) return json(res, 200, local);
-      const r = await gh(proj, ['api', '-H', 'Accept: application/vnd.github.raw',
-        'repos/{owner}/{repo}/contents/' + file.split('/').map(encodeURIComponent).join('/') + '?ref=' + sha]);
-      return json(res, 200, r.ok ? { ok: true, text: r.out } : r);
-    }
-    if (req.method === 'POST') {
-      const b = await body(req);
-      const proj = safeName(b.project) ? projByName(b.project) : null;
-      if (url.pathname === '/api/launch') {
-        if (!proj || !proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
-        if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => safeName(i.slug)))
-          return json(res, 400, { error: 'no valid plans' });
-        if (b.items.some((i) => prUpdateHeld(proj, i.slug))) return json(res, 409, PR_UPDATE_BUSY);
-        // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
-        if (!queueOn()) { noteStart(); launchPipeline(proj, b.items); return json(res, 200, { ok: true }); }
-        // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
-        try {
-          // each item after the newest one in line and after the one before it: the batch keeps its order (D14)
-          let last = readQueue().reduce((m, q) => Math.max(m, Date.parse(q.at)), 0);
-          for (const it of b.items) {
-            const key = proj.name + '/' + it.slug;
-            if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
-            last = Math.max(last + 1, Date.now());
-            writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
-          }
-        } catch (e) {
-          console.log('launch queue: ' + redact(e.message || e));
-          return json(res, 500, { error: 'launch queue error' });
-        }
-        queueTick();
-        return json(res, 200, { ok: true });
-      }
-      if (url.pathname === '/api/launch-gate') {
-        const n = b.maxRuns;
-        if (!Number.isInteger(n) || n < 1 || n > 50) return json(res, 400, { error: 'maxRuns must be 1 to 50' });
-        try { saveGate(n); } catch (e) {
-          console.log('launch queue: ' + redact(e.message || e));
-          return json(res, 500, { error: 'launch queue error' });
-        }
-        return json(res, 200, { ok: true, maxRuns: n });
-      }
-      if (url.pathname === '/api/unqueue') {
-        if (!proj || !safeName(b.slug)) return json(res, 400, { error: 'bad request' });
-        if (!queueOn()) return json(res, 409, { error: 'the launch queue is off' });
-        let removed;
-        try { removed = removeItem(proj.name, b.slug); } catch (e) {
-          console.log('launch queue: ' + redact(e.message || e));
-          return json(res, 500, { error: 'launch queue error' });
-        }
-        return json(res, 200, { ok: true, removed });
-      }
-      if (url.pathname === '/api/fleet') {
-        if (!FLEET_ACTIONS.includes(b.action)) return json(res, 400, { error: 'bad action' });
-        return json(res, 200, fleetAction(b.action));
-      }
-      if (url.pathname === '/api/bootstrap-upgrade') {
-        if (!proj) return json(res, 400, { error: 'unknown project' });
-        return json(res, 200, bootstrapUpgrade(proj));
-      }
-      if (url.pathname === '/api/bootstrap-collect') {
-        if (b.hash != null && !/^[0-9a-f]{16}$/.test(String(b.hash))) return json(res, 400, { error: 'bad hash' });
-        return json(res, 200, startBootstrapCollect(b.hash || null));
-      }
-      if (url.pathname === '/api/registry') {
-        if (!Array.isArray(b.projects)) return json(res, 400, { error: 'bad registry' });
-        const seen = new Set(); const cleaned = []; const warnings = [];
-        const was = new Map(loadRegistry().map((e) => [e.name, e]));
-        for (const e of b.projects) {
-          const { entry, warning } = cleanEntry(e);
-          if (!entry) { warnings.push(warning); continue; }
-          // the mute changes only through POST /api/mute, so a Settings panel opened before a bell click does not undo it
-          if (was.get(e._orig || e.name)?.mute === true) entry.mute = true;
-          if (seen.has(entry.name)) { warnings.push('Duplicate name skipped: ' + entry.name); continue; }
-          seen.add(entry.name);
-          if (warning) warnings.push(warning);
-          cleaned.push(entry);
-        }
-        saveRegistry(cleaned);
-        return json(res, 200, { ok: true, warnings,
-          output: warnings.length ? warnings.join('\n') : 'Settings saved — ' + cleaned.length + ' project(s).' });
-      }
-      if (url.pathname === '/api/add-project') return json(res, 200, addProject(b));
-      // Build and install in Shipyard's update bar: one build at a time, also across a restart
-      if (url.pathname === '/api/app/build') return json(res, 200, appBuildStart());
-      // the Code button in the page header: this dashboard's own repo
-      if (url.pathname === '/api/vscode-dash') return json(res, 200, { ok: true, target: openFolderInVsCode(DASH_REPO) });
-      if (url.pathname === '/api/launchers') {
-        if (!proj) return json(res, 400, { error: 'bad project' });
-        return json(res, 200, saveLaunchers(proj.name, Array.isArray(b.launchers) ? b.launchers : []));
-      }
-      // the 🔔 of the project picker: changes only the `mute` key of the named registry entries
-      if (url.pathname === '/api/mute') {
-        const names = b.projects, known = new Set(loadRegistry().map((e) => e.name));
-        if (!(Array.isArray(names) && names.length >= 1 && names.length <= MUTE_MAX
-          && names.every((n) => typeof n === 'string' && safeName(n) && known.has(n)) && typeof b.mute === 'boolean'))
-          return json(res, 400, { error: 'bad mute' });
-        saveMute(names, b.mute);
-        return json(res, 200, { ok: true });
-      }
-      // the VS Code button on a project header: the main checkout, not a plan's worktree
-      if (url.pathname === '/api/vscode-project') {
-        if (!proj) return json(res, 400, { error: 'bad project' });
-        return json(res, 200, { ok: true, target: openInVsCode(proj) });
-      }
-      if (url.pathname === '/api/scout/run') return json(res, 200, scoutRun());
-      if (url.pathname === '/api/scout/unmute') return json(res, 200, scoutUnmute(b));
-      // ✎ Edit ledger: makes the group's ledger.md once (never overwrites), then opens it in VS Code
-      if (url.pathname === '/api/ledger/open') {
-        const r = ledgerOpen(String(b.group || '').toLowerCase());
-        return r ? json(res, 200, r) : json(res, 400, { error: 'bad group' });
-      }
-      // Confirm of the Contracts jump card: writes one jump plan (docs/plans-dashboard.md, "Contracts jump")
-      if (url.pathname === '/api/contracts/jump') {
-        if (!proj) return json(res, 400, { error: 'bad project' });
-        const r = jumpConfirm(proj, b);
-        return r === null ? json(res, 400, { error: 'not a watched submodule' })
-          : r === 'bad prs' ? json(res, 400, { error: 'bad prs' }) : json(res, 200, r);
-      }
-      // the conductor switch and its token limit: writes only conductor.json (docs/plans-dashboard.md, "The conductor")
-      if (url.pathname === '/api/conductor') {
-        const group = String(b.group || '').toLowerCase();
-        if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
-        const f = b.freshAtTokens;
-        if (f !== undefined && conductorSettings({ freshAtTokens: f }).freshAtTokens !== f) return json(res, 400, { error: 'bad freshAtTokens' });
-        // the validation rounds: an integer 1–4, or null (ask the owner); nothing is saved for a bad value (plan 3b D12)
-        if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
-        // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
-        if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
-        const s = loadConductor(group);
-        if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
-        if (f !== undefined) s.freshAtTokens = f;
-        if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
-        if (b.board !== undefined) s.board = b.board;
-        saveConductor(group, s);
-        return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board } });
-      }
-      // the trusted PO logins of a group: writes only questions.json (docs/plans-dashboard.md, "Groups and the checklist")
-      if (url.pathname === '/api/questions/trusted') {
-        const group = String(b.group || '').toLowerCase();
-        if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
-        const r = checkLogins(b.trustedLogins);
-        if (!r.ok) return json(res, 400, { error: r.error });
-        saveQuestionSettings(group, { trustedLogins: r.logins });
-        return json(res, 200, { ok: true, trustedLogins: r.logins });
-      }
-      // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
-      if (url.pathname === '/api/project-chat') {
-        if (!proj) return json(res, 400, { error: 'bad project' });
-        if (b.type !== 'ask' && b.type !== 'plan') return json(res, 400, { error: 'bad type' });
-        return json(res, 200, await projectChatStart(proj, b));
-      }
-      if (url.pathname === '/api/project-chat/archive') {
-        if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
-        const r = projectChatArchive(proj, b.slug, b.archived);
-        return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
-      }
-      // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
-      // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
-      if (url.pathname === '/api/clipboard-image') {
-        const png = pngBytes(b.png);
-        if (!png) return json(res, 400, { error: 'bad png' });
-        const file = path.join(COPY_DIR, 'shipyard-share.png');
-        try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
-        const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
-        return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
-      }
-      // dash note: one line under ## Notes of the group's ledger.md
-      if (url.pathname === '/api/ledger/note') {
-        const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
-        return json(res, r.code, r.body);
-      }
-      // the sprints (docs/plans-dashboard.md, "Sprints"): dash propose-sprint, the checklist's Confirm / End and ✎ Edit
-      if (url.pathname === '/api/sprint') {
-        const r = sprintPropose(b);
-        return json(res, r.code, r.body);
-      }
-      if (url.pathname === '/api/sprint/status') {
-        const r = sprintStatus(b);
-        return json(res, r.code, r.body);
-      }
-      if (url.pathname === '/api/sprint/deadline') {
-        const r = sprintDeadline(b);
-        return json(res, r.code, r.body);
-      }
-      if (url.pathname === '/api/sprint/discard') {
-        const r = sprintDiscard(b);
-        return json(res, r.code, r.body);
-      }
-      if (url.pathname === '/api/sprint/note') {
-        const r = sprintNote(b);
-        return json(res, r.code, r.body);
-      }
-      if (url.pathname === '/api/sprint/open') {
-        const r = sprintOpen(b);
-        return json(res, r.code, r.body);
-      }
-      // dash send: work for the lead chat of a project (plan 3b D8)
-      if (url.pathname === '/api/lead/send') {
-        const r = await leadSend(b);
-        return json(res, r.code, r.body);
-      }
-      // dash launch: a go record that the watcher starts at its next check (plan 3b D1–D5)
-      if (url.pathname === '/api/conductor/launch') {
-        const r = await conductorLaunch(b);
-        return json(res, r.code, r.body);
-      }
-      // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
-      if (url.pathname === '/api/conductor/push') { const r = await conductorPush(b); return json(res, r.code, r.body); }
-      // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
-      if (url.pathname === '/api/conductor/merge-parent') { const r = await conductorMergeParent(b); return json(res, r.code, r.body); }
-      // dash ask: the conductor's one open message to the owner (plan 3b D11)
-      if (url.pathname === '/api/conductor/ask') {
-        const r = conductorAsk(b);
-        return json(res, r.code, r.body);
-      }
-      // the POST chat routes of a conductor (`group`) or a lead chat (`lead`), only in the dashboard that owns the conductors (D7, D14)
-      const CHAT_POSTS = ['/api/chat/send', '/api/chat/answer', '/api/chat/stop', '/api/chat/mode', '/api/chat/fork', '/api/chat/new', '/api/chat/switch'];
-      const k = CHAT_POSTS.includes(url.pathname) ? chatKind(b) : null;
-      if (k) {
-        if (k.bad) return json(res, 400, { error: 'bad request' });
-        const { proj: kp, slug: ks } = k;
-        if (!ownsConductors()) return json(res, 200, { ok: false, output: NOT_OWNER });
-        // the delivery fields are never read from a body: chatMessage gets three arguments here
-        if (url.pathname === '/api/chat/send') return json(res, 200, await chatMessage(kp, ks, b));
-        if (url.pathname === '/api/chat/answer') return json(res, 200, chatAnswer(kp, ks, b));
-        if (url.pathname === '/api/chat/stop') return json(res, 200, chatStop(kp, ks));
-        if (url.pathname === '/api/chat/mode') return json(res, 200, chatSetMode(kp, ks, b));
-        if (url.pathname === '/api/chat/fork') return json(res, 200, chatRestart(kp, ks, true));
-        if (url.pathname === '/api/chat/switch') return json(res, 200, chatSwitch(kp, ks, String(b.id || '')));
-        return json(res, 200, chatRestart(kp, ks, false));
-      }
-      if (!proj || !safeName(b.slug)) return json(res, 400, { error: 'bad request' });
-      if (url.pathname === '/api/launch-generic')
-        return json(res, 200, launchGeneric(proj, b.slug, +b.launcher || 0));
-      if (url.pathname === '/api/clear-run')
-        return json(res, 200, clearGenericRun(proj, b.slug));
-      if (url.pathname === '/api/meta') {
-        const m = loadMeta(proj);
-        m[b.slug] = {
-          status: typeof b.status === 'string' && b.status ? b.status.slice(0, 40) : null,
-          tags: Array.isArray(b.tags) ? b.tags.map((t) => String(t).slice(0, 30)).slice(0, 12) : [],
-        };
-        saveMeta(proj, m);
-        return json(res, 200, { ok: true });
-      }
-      if (url.pathname === '/api/resume') {
-        if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
-        if (prUpdateHeld(proj, b.slug)) return json(res, 409, PR_UPDATE_BUSY);
-        // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
-        noteStart();
-        runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug]);
-        return json(res, 200, { ok: true });
-      }
-      if (url.pathname === '/api/cleanup') {
-        if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
-        if (prUpdateHeld(proj, b.slug)) return json(res, 409, PR_UPDATE_BUSY);
-        return json(res, 200, await cleanup(proj, b.slug, !!b.artifacts));
-      }
-      if (url.pathname === '/api/archive') return json(res, 200, await archivePlan(proj, b.slug));
-      if (url.pathname === '/api/unarchive') return json(res, 200, unarchivePlan(proj, b.slug));
-      if (url.pathname === '/api/scout/confirm') return json(res, 200, await scoutConfirm(proj, b.slug));
-      if (url.pathname === '/api/scout/dismiss') return json(res, 200, await scoutDismiss(proj, b.slug));
-      if (url.pathname === '/api/vscode') return json(res, 200, { ok: true, target: openInVsCode(proj, b.slug) });
-      if (url.pathname === '/api/chat/send') return json(res, 200, await chatMessage(proj, b.slug, b));
-      if (url.pathname === '/api/chat/answer') return json(res, 200, chatAnswer(proj, b.slug, b));
-      if (url.pathname === '/api/chat/stop') return json(res, 200, chatStop(proj, b.slug));
-      if (url.pathname === '/api/chat/mode') return json(res, 200, chatSetMode(proj, b.slug, b));
-      if (url.pathname === '/api/chat/fork') return json(res, 200, chatRestart(proj, b.slug, true));
-      if (url.pathname === '/api/chat/new') return json(res, 200, chatRestart(proj, b.slug, false));
-      if (url.pathname === '/api/chat/switch') return json(res, 200, chatSwitch(proj, b.slug, String(b.id || '')));
-      // ⟳ in the PR bar: read the PR list now, not at the next minute (a push changes the head)
-      if (url.pathname === '/api/pr-refresh') { await refreshPrList(proj); return json(res, 200, { ok: true }); }
-      if (url.pathname === '/api/local-push' || url.pathname === '/api/local-discard') {
-        if (!/^[0-9a-f]{40}$/.test(String(b.head)) || !/^[0-9a-f]{40}$/.test(String(b.sig))) return json(res, 400, { error: 'bad request' });
-        return json(res, 200, await (url.pathname === '/api/local-push' ? localPush : localDiscard)(proj, b.slug, b));
-      }
-      if (url.pathname === '/api/pr-action') {
-        const r = await prAction(proj, b);
-        return json(res, 200, r.ok ? { ok: true, notes: r.notes } : r);
-      }
-    }
-    json(res, 404, { error: 'not found' });
+    return await route.handler({ req, res, url, slug, pname, getProj, b, proj });
   } catch (e) {
     json(res, 500, { error: String(e) });
   } finally {

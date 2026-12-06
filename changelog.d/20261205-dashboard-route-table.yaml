@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard server finds each endpoint in one route table now, not in a long chain of checks.
+  Nothing changes for the user: the page, `dash` and Shipyard get the same answers.
+  A request to an unknown path, or a POST to a path that takes only GET, now answers 404 (before: sometimes 400 or 500).
+  After the pull, run `pgrep -fl chat-relay.mjs`, and restart the dashboard with `npm run restart` only when the live chats run under the relay.
+internal: |
+  `apps/dashboard/server.mjs` has a `ROUTES` table (`{ method, path, handler }`, method `GET`, `POST` or `*`).
+  The new pure module `apps/dashboard/router.mjs` gives `findRoute()` (exact path match) and `routeProblems()`;
+  the server exits at startup with "Bad route table" when the table has a bad row or a duplicate. The wrappers
+  `planPost()`, `chatPost()` and `chatGet()` hold the shared project, slug and chat checks. The local and
+  same-origin checks stay before the route lookup. A POST to an unknown or GET-only path no longer reads its body
+  and answers 404 `not found` (was 400 `bad request`, or 500 for a JSON `null` body); `GET /api/chat/<unknown>`
+  answers 404 (was 400). A JSON `null` body on a known POST row still answers 500, as before. A new endpoint is one
+  row of `ROUTES` (`apps/dashboard/AGENTS.md`).
