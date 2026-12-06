@@ -2120,6 +2120,7 @@ const SUITE_MARK_ROWS = [
   '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
   '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
   '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+  '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
   '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
 ];
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
@@ -2225,6 +2226,13 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
     for (const want of ['`node .claude/scripts/suite-mark.mjs check full --report <report>`', '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'does not exit 0', 'wrapped in `start` and `record`']) {
       assert.ok(runAll.includes(want), want);
     }
+    // after check e2e exits 1, covers e2e decides
+    const coversAt = runAll.indexOf('When `check e2e` exits 1, run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`');
+    assert.ok(coversAt > runAll.indexOf('check e2e --report <report>`'), runAll);
+    for (const want of ['Timeline line `Test (end to end): covers e2e exit <code> — <its output>`', 'Exit 0 → do not run "Test (end to end)" (the line ends with `— skipped`)',
+      'Exit 1 or 2 → run it, wrapped in `start` and `record` (suite `e2e`)']) {
+      assert.ok(runAll.slice(coversAt).includes(want), want);
+    }
     const item55 = between(pipe, '5. **Test gate.**', '6. **After the commit**');
     for (const want of ['check full --report <report>`: exit 0 → do not run it', 'suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(item55.includes(want), want);
     // the check comes before the record in each place
@@ -2260,10 +2268,150 @@ test('ship reuses a green suite after "Already up to date" when suite-mark check
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
     for (const want of ['after a merge that printed "Already up to date"', '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
       '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
-      'The lint and the type check still run.', 'a merge that brought commits, exit 1 or 2) → run the suite']) {
+      'The lint and the type check still run.']) {
       assert.ok(reuse.includes(want), want);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ship: one end-to-end flow (check e2e, then covers e2e) for both merge outcomes; the skipped row counts as skipped', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const ship = skillOf(repo, 'skill-5-ship');
+    const step3 = between(ship, '## Step 3 — Checks', '## Step 3.5');
+    const first = 'One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below).';
+    const second = 'A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below).';
+    assert.ok(step3.includes(`${first} ${second}`), 'the second exception follows the first');
+    const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
+    for (const want of ['after both merge outcomes', 'Exit 1 → run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`',
+      '`Test (end to end): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line', 'Any other exit → run it.',
+      'Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" always runs.']) {
+      assert.ok(reuse.includes(want), want);
+    }
+    // a retry (an existing <merge>) never reuses "Test (full)"
+    assert.ok(reuse.includes('after a merge that printed "Already up to date" (Step 2) and with no `<merge>`'), reuse);
+    assert.ok(reuse.includes('a retry never reuses "Test (full)"'), reuse);
+    // the BLOCKED stop for a changed file is only for "Already up to date" without a retry
+    assert.ok(step3.includes('- Unattended, after "Already up to date" with no `<merge>` (no retry): stop with `BLOCKED: a check changed <file> on an unchanged tree`'), step3);
+    // a merge that brought commits is no longer a reason to run the end-to-end suite
+    assert.ok(!reuse.includes('a merge that brought commits, exit 1 or 2'), reuse);
+    assert.ok(reuse.indexOf('check e2e --report') < reuse.indexOf('covers e2e --report'));
+    // the Verification table and the Checks: line rule
+    // inside the body block without the em dash (the block has none): the row is named by its end
+    assert.ok(between(ship, '### Verification', '### Code review').includes('`(suite-mark covers)`'));
+    assert.ok(ship.includes('The `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too.'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ship: after a merge that brought commits, the checks run in order from the merge commit, also on a retry', () => {
+  const withRefresh = bootstrapRepo((p) => { p.stack.commands.refresh = 'pnpm build:shared'; return p; });
+  const without = bootstrapRepo();
+  try {
+    const after = (r) => between(between(skillOf(r, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5'), '**After a merge that brought commits**', 'When a check changes a tracked file');
+    const a = after(withRefresh.repo);
+    for (const want of ['`git rev-list --merges origin/<base>..HEAD`', 'newest first', '`<sha>..HEAD`', '`git merge-base --is-ancestor <m>^2 origin/<base>`',
+      'The first one that exits 0 merged the base: note its hash as `<merge>`', 'A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`',
+      'Step 2 printed "Already up to date" and `<merge>` exists', 'the "Test (full)" reuse of the paragraph above does not apply',
+      'gets its follow-up commit only after the last check passed']) {
+      assert.ok(a.includes(want), want);
+    }
+    const order = ['The "Refresh (after a merge)" command', '"Type check", then the check-only lint', '"Test (one file)" for each file that both sides changed',
+      '`git merge-base <merge>^1 <merge>^2`', '`git diff --name-only <mb> <merge>^1`', '`git diff --name-only <mb> <merge>^2`', '- "Test (full)".', '- "Test (end to end)", when the plan\'s checks include it: the end-to-end flow'];
+    let at = -1;
+    for (const want of order) {
+      const i = a.indexOf(want);
+      assert.ok(i > at, `out of order or missing: ${want}`);
+      at = i;
+    }
+    // without the answer: no refresh bullet, the rest stays
+    const b = after(without.repo);
+    assert.ok(!b.includes('Refresh (after a merge)'), b);
+    assert.ok(b.includes('"Type check", then the check-only lint'));
+    for (const r of [withRefresh.repo, without.repo]) assert.ok(!skillOf(r, 'skill-5-ship').includes('@@'), 'leftover @@');
+  } finally {
+    for (const r of [withRefresh, without]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('ship: the merge recipe picks the newest merge of the base, not a later merge of another branch', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ship-merge-test-'));
+  const g = (...args) => execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const put = (f, text) => { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), text); };
+  const commit = (f, text, msg) => { put(f, text); g('add', f); g('commit', '-q', '-m', msg); };
+  // the two commands of skill-5-ship Step 3, "After a merge that brought commits", taken from the template text, with main as the base
+  const after = between(readFileSync(path.join(SKILL, 'templates/core/dot-claude/skills/skill-5-ship/SKILL.md'), 'utf8'), '**After a merge that brought commits**', '\n\n');
+  const cmds = [...after.matchAll(/`(git (?:rev-list|merge-base) [^`]*)`/g)].map((x) => x[1]);
+  const list = cmds.find((c) => c.startsWith('git rev-list --merges'));
+  const isBase = cmds.find((c) => c.startsWith('git merge-base --is-ancestor'));
+  assert.equal(list, 'git rev-list --merges origin/<base>..HEAD', cmds.join('\n'));
+  assert.equal(isBase, 'git merge-base --is-ancestor <m>^2 origin/<base>', cmds.join('\n'));
+  const argv = (c, m) => c.replaceAll('origin/<base>', 'main').replaceAll('<m>', m ?? '').split(' ').slice(1);
+  const findMerge = () => {
+    for (const m of g(...argv(list)).split('\n').filter(Boolean)) {
+      if (spawnSync('git', argv(isBase, m), { cwd: dir }).status === 0) return m;
+    }
+    return null;
+  };
+  try {
+    g('init', '-q', '-b', 'main');
+    commit('src/app.js', 'export const app = 1;\n', 'base');
+    g('checkout', '-q', '-b', 'work');
+    commit('src/work.js', 'export const work = 1;\n', 'work');
+    assert.equal(findMerge(), null, 'no merge yet');
+    g('checkout', '-q', 'main');
+    commit('src/orders.controller.js', 'export const orders = 1;\n', 'base moves');
+    g('checkout', '-q', 'work');
+    g('merge', '-q', '--no-edit', 'main');
+    const baseMerge = g('rev-parse', 'HEAD');
+    // a later merge of another branch (not on the base)
+    g('checkout', '-q', '-b', 'side', 'main~1');
+    commit('src/side.js', 'export const side = 1;\n', 'side');
+    g('checkout', '-q', 'work');
+    g('merge', '-q', '--no-edit', 'side');
+    assert.notEqual(g('rev-parse', 'HEAD'), baseMerge);
+    assert.equal(g('rev-list', '--merges', '--max-count=1', 'main..HEAD'), g('rev-parse', 'HEAD'), 'the newest merge alone would be the side merge');
+    assert.equal(findMerge(), baseMerge);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stack.commands.refresh: a Commands row after Install, an allow rule, and "not available yet" when empty', () => {
+  const withRefresh = bootstrapRepo((p) => { p.stack.commands.refresh = 'pnpm build:shared'; return p; });
+  const without = bootstrapRepo();
+  try {
+    for (const f of ['AGENTS.md', 'README.md']) {
+      const lines = readF(withRefresh.repo, f).split('\n');
+      const i = lines.indexOf('| Refresh (after a merge) | `pnpm build:shared` |');
+      assert.ok(i > 0, f);
+      assert.match(lines[i - 1], /^\| Install \|/, f);
+      assert.ok(readF(without.repo, f).includes('| Refresh (after a merge) | not available yet |'), f);
+    }
+    // the example's `pnpm build` rule already covers `pnpm build:shared` (dedupeRules), so a refresh with no such neighbour shows its own rule
+    const allowOf = (r) => JSON.parse(readF(r, '.claude/settings.json')).permissions.allow;
+    assert.ok(allowOf(withRefresh.repo).includes('Bash(pnpm build*)'));
+    const own = bootstrapRepo((p) => { p.stack.commands.refresh = 'git submodule update --init --recursive'; return p; });
+    try {
+      assert.ok(allowOf(own.repo).includes('Bash(git submodule update --init --recursive*)'), allowOf(own.repo).join('\n'));
+    } finally { rmSync(own.dir, { recursive: true, force: true }); }
+    assert.ok(!allowOf(without.repo).some((x) => x.includes('submodule update --init --recursive')));
+  } finally {
+    for (const r of [withRefresh, without]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('checkParams: pipeline.e2ePaths is a list of valid, non-empty regular expressions; refresh is one bare command', () => {
+  const errsOf = (edit) => {
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    edit(p);
+    return render.checkParams(p);
+  };
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = 'x'; }).includes('pipeline.e2ePaths must be a list of texts'));
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = ['(']; }).includes('pipeline.e2ePaths: "(" is not a valid regular expression'));
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = ['']; }).includes('pipeline.e2ePaths: an empty pattern matches every path'));
+  assert.deepEqual(errsOf((p) => { p.pipeline.e2ePaths = ['^src/']; }), []);
+  assert.deepEqual(errsOf((p) => { delete p.pipeline.e2ePaths; }), []);
+  assert.ok(errsOf((p) => { p.stack.commands.refresh = 'pnpm build && rm x'; }).some((e) => /command "pnpm build && rm x" has a shell operator/.test(e)));
+  assert.deepEqual(errsOf((p) => { p.stack.commands.refresh = 'pnpm build:shared'; }), []);
 });
 
 test('plan validation runs max 4 rounds with an early stop, with and without Codex', () => {

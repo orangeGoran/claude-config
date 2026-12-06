@@ -131,17 +131,27 @@ The decision sheet was built before the merge. When this step resolved conflicts
 
 Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop.
 
-**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below). Read the whole output of each check, not only the last line:
+**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below). A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). Read the whole output of each check, not only the last line:
 
 - Tests pass when the summary shows 0 failed and 0 errors. A "flaky" test is a failure that you report, not a pass.
 - Lint passes only on exit code 0 and no `: error ` line in the output. Some linters print no summary line, so a missing summary is not a pass. Warnings do not fail the check.
 
-**Reuse of a green suite.** Unattended with `--report`, after a merge that printed "Already up to date" (Step 2): before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`, and before "Test (end to end)" (when the plan's checks include it) `node .claude/scripts/suite-mark.mjs check e2e --report <report>`. Exit 0 → do not run that suite; the PR-body Verification line is `<row>: reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)`. The lint and the type check still run. Any other case (interactive, a merge that brought commits, exit 1 or 2) → run the suite as above.
+**Reuse of a green suite.** Unattended with `--report`, after a merge that printed "Already up to date" (Step 2) and with no `<merge>` (find it first as the next paragraph says; a retry never reuses "Test (full)"): before "Test (full)", run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → do not run that suite; the PR-body Verification line is `<row>: reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)`. The lint and the type check still run. The end-to-end flow, unattended with `--report`, after both merge outcomes, when the plan's checks include "Test (end to end)": run `node .claude/scripts/suite-mark.mjs check e2e --report <report>`. Exit 0 → do not run it (the same `reused` Verification line). Exit 1 → run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`. Its exit 0 → do not run it; the PR-body Verification row is `Test (end to end): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line. Any other exit → run it. Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" always runs.
+
+**After a merge that brought commits** (both modes). First find the merge of the base: `git rev-list --merges origin/<base>..HEAD` lists the merge commits of the branch, newest first (a pilot run: `<sha>..HEAD`, with the pinned base of Step 2). For each, in that order, run `git merge-base --is-ancestor <m>^2 origin/<base>` (a pilot run: `<sha>` in place of `origin/<base>`). The first one that exits 0 merged the base: note its hash as `<merge>`. A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`. No such merge → there is no `<merge>`. This paragraph applies when Step 2 merged commits, and also when Step 2 printed "Already up to date" and `<merge>` exists: a retry after an earlier attempt merged. A stopped attempt left no proof that its checks passed, so the retry runs them again; in that retry case, the "Test (full)" reuse of the paragraph above does not apply, and a check that changes a tracked file is handled as after a merge that brought new commits (below). Run these checks in this order, each as a bare command. Each failure is a stop, as above. A check that changes a tracked file gets its follow-up commit only after the last check passed.
+
+@@IF HAS_REFRESH@@
+- The "Refresh (after a merge)" command (AGENTS.md, **Commands**). It brings generated or built inputs (a build output, submodules) to the merged tree before the checks.
+@@END@@
+- "Type check", then the check-only lint ("Lint (check only)", else "Lint").
+- "Test (one file)" for each file that both sides changed: `git merge-base <merge>^1 <merge>^2` for `<mb>`, then `git diff --name-only <mb> <merge>^1` and `git diff --name-only <mb> <merge>^2`, each in its own call. Take the files on both lists (the conflicted files are on both). For each: the file itself when it is a test, else its test files. A file with no test → name it in the Verification table. `<merge>` is the merge commit also after a resumed merge (Step 1, item 2) and after a follow-up commit.
+- "Test (full)".
+- "Test (end to end)", when the plan's checks include it: the end-to-end flow of the paragraph above (unattended with `--report`), else run it.
 
 When a check changes a tracked file (for example a lint fix or a formatter):
 
 - After a merge that brought new commits: stage the changed files by path and commit them as one follow-up commit, for example `chore(<scope>): apply the checks after merging <base>`.
-- Unattended, after "Already up to date": stop with `BLOCKED: a check changed <file> on an unchanged tree`. The pipeline ran the same checks before its commit, so a new change means that the checks do not give the same result twice. Name the check and the files under `## Diagnosis`.
+- Unattended, after "Already up to date" with no `<merge>` (no retry): stop with `BLOCKED: a check changed <file> on an unchanged tree`. The pipeline ran the same checks before its commit, so a new change means that the checks do not give the same result twice. Name the check and the files under `## Diagnosis`.
 @@IF MOD_CHANGELOG@@
 
 ## Step 3.5 — Changelog entry
@@ -286,7 +296,7 @@ Tickets: #<n>, #<m>
 @@END@@
 
 Checks: all passed
-<The line above is one of `Checks: all passed`, `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A failure is never only inside the block below.>
+<The line above is one of `Checks: all passed`, `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). The `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too. A failure is never only inside the block below.>
 
 <details>
 <summary>Checks and details</summary>
@@ -300,7 +310,7 @@ Checks: all passed
 ### Verification
 | Check | Result |
 | --- | --- |
-| <command> | <pass / fail / not available yet, with the counts> |
+| <command> | <pass / fail / not available yet, with the counts; a reused or a skipped suite: the line of Step 3 (`(suite-mark)` or `(suite-mark covers)`)> |
 
 ### Code review
 <the review rounds, the findings fixed and the findings deferred, from the report; "none" if none>
