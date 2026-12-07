@@ -6666,6 +6666,7 @@ const ckSprintParts = (pick) => [
   pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
+  'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
@@ -6702,7 +6703,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; } };')((name) => '<span class="ppill">' + name + '</span>');
+  return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')((name) => '<span class="ppill">' + name + '</span>');
 };
 
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
@@ -6720,6 +6721,20 @@ test('the page: sprintShareText gives the sprint table as chat text, and the car
   const h = sprintPage().sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 15, 0));
   assert.ok(h.includes('<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img"') && h.includes('data-sprint-copy="text"'));
   assert.ok(h.indexOf('data-sprint-copy') < h.indexOf('<table class="ck-tt">'));
+});
+
+test('the page: the Ticket cell of a sprint row links to the GitHub issue and shows only #n', () => {
+  const t = sprintPage();
+  t.setState([{ name: 'acme-web', issuesUrl: 'https://github.com/example/acme-web/issues/' }]);
+  const tickets = [
+    { ref: 'example/acme-api#41', label: 'Full ref', projects: ['acme-api'], done: false, alsoIn: [], plans: [] },
+    { ref: '#42', label: 'Bare ref of a known repo', projects: ['acme-web'], done: false, alsoIn: [], plans: [] },
+    { ref: '#50', label: 'Bare ref, no repo', projects: [], done: false, alsoIn: [], plans: [] },
+  ];
+  const h = t.sprintBoxHtml([sprintItem({ tickets, checkpoints: [] })], +new Date(2026, 11, 1, 15, 0));
+  assert.ok(h.includes('<td class="ck-tk-ref"><a href="https://github.com/example/acme-api/issues/41" target="_blank" rel="noopener" title="example/acme-api#41">#41</a></td>'), 'a full ref links by its own repo');
+  assert.ok(h.includes('<td class="ck-tk-ref"><a href="https://github.com/example/acme-web/issues/42" target="_blank" rel="noopener" title="#42">#42</a></td>'), 'a bare ref links by its project');
+  assert.ok(h.includes('<td class="ck-tk-ref">#50</td>'), 'no address: plain text');
 });
 
 test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {

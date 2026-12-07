@@ -7622,6 +7622,20 @@ const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip b
  * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
  * time), else what the state waits for, dimmed. `next` marks the row of the Next card. All text is escaped.
  */
+/**
+ * Gives the HTML of the ref of the sprint ticket `t` (`{ ref, repo, number, projects }`): a link to its GitHub issue, or the
+ * escaped ref when the address is not known. The link shows only #n (the Repo column names the repo; the full ref is the
+ * tooltip). A full ref links by its repo; a bare #n by the issues address of the ticket's first project. Example:
+ * `example/acme-web#42` gives `<a href="https://github.com/example/acme-web/issues/42" … title="example/acme-web#42">#42</a>`.
+ */
+function sprintRefHtml(t) {
+  const ref = String(t.ref || ''), m = ref.match(/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/);
+  if (!m) return esc(ref);
+  const sp = state.find((x) => x.name === (t.projects || [])[0]);
+  const url = ticketUrl({ repo: m[1] || null, number: +m[2] }, sp && sp.issuesUrl);
+  if (!url) return esc(ref);
+  return '<a href="' + escA(url) + '" target="_blank" rel="noopener" title="' + escA(ref) + '">#' + m[2] + '</a>';
+}
 function sprintRowHtml(t, n, now, next) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
@@ -7646,7 +7660,7 @@ function sprintRowHtml(t, n, now, next) {
     : auto ? '<span class="dim">' + auto + '</span>' : '';
   return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
     '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
-    '<td class="ck-tk-ref">' + esc(t.ref) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
+    '<td class="ck-tk-ref">' + sprintRefHtml(t) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
     '<td class="ck-tk-plan">' + plan + '</td><td class="ck-tk-st"><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
 }
 /**
