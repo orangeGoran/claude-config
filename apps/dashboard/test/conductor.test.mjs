@@ -3106,7 +3106,9 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
   writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
   assert.equal((await setStatus(port, w.g, 'over', 'active')).status, 409);
   const evil = { Origin: 'https://evil.example' };
-  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }]])
+  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }],
+    ['/api/sprint/deadline', { group: w.g, name: 'demo', deadline: dl }], ['/api/sprint/discard', { group: w.g, name: 'demo' }],
+    ['/api/sprint/note', { group: w.g, name: 'demo', ref: '#41', text: 'x' }], ['/api/sprint/ticket', { group: w.g, name: 'demo', ticket: '#73 x' }]])
     assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
   // a second dashboard confirms, and writes no event (only the watcher's dashboard does)
   const p2 = await freePort();
