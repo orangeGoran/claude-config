@@ -375,3 +375,23 @@ test('the page: the quality sums insHave, insRounds, insFindings and insReverts'
   assert.deepEqual(m.insReverts([b]), { have: 1, of: 1, killed: 0, survived: 0, invalid: 2, rate: null });
   assert.deepEqual(m.insReverts([]), { have: 0, of: 0, killed: 0, survived: 0, invalid: 0, rate: null });
 });
+
+test('insChatPick, insChatKinds and insBuckets: the chat turns of a period by kind', () => {
+  const m = insM;
+  const chat = (o) => ({ project: 'demo-api', group: 'demo', kind: 'plan', slug: 'p1', launched: daysAgo(1), turns: 2, cost: 1,
+    tokens: { input: 10, cacheWrite: 0, cacheRead: 0, output: 0 }, ...o });
+  const cs = [chat({}), chat({ kind: 'planning', cost: 3 }), chat({ project: 'demo-web', cost: 5 }),
+    chat({ project: null, kind: 'conductor', cost: 4 }), chat({ launched: daysAgo(40), cost: 9 })];
+  const span = { from: INS_NOW - 30 * 864e5, to: INS_NOW };
+  const picked = m.insChatPick(cs, { span, shown: ['demo-api'], groupShown: (g) => g === 'demo' });
+  assert.deepEqual(picked.map((c) => c.cost), [1, 3, 4]);   // not demo-web (chip off), not the old one
+  assert.deepEqual(m.insChatPick(cs, { span: null, shown: [], groupShown: () => false }), []);
+  assert.deepEqual(m.insChatKinds(picked).map((r) => [r.kind, r.name, r.turns, r.value, r.share]),
+    [['plan', 'Plan chats', 2, 1, 0.125], ['planning', 'Planning chats', 2, 3, 0.375], ['conductor', 'Conductor', 2, 4, 0.5]]);
+  assert.deepEqual(m.insChatKinds(picked, 'tokens').map((r) => r.value), [10, 10, 10]);
+  assert.equal(m.insChatName('lead'), 'Lead chats');
+  // a chat entry counts its turns in the bar; a run counts 1
+  const b = m.insBuckets([...picked.map((c) => ({ ...c, project: m.insChatName(c.kind) })), insRun({ launched: daysAgo(1) })], 'day', null, INS_NOW);
+  assert.equal(b.at(-2).runs, 7);   // one day before now
+  assert.equal(b.at(-2).by['Planning chats'], 3);
+});

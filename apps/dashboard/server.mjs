@@ -58,7 +58,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -889,10 +889,12 @@ let insightsBuilds = 0, insightsCache = null;
 const insightsBody = () => {
   let key = 'none';
   try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
+  try { const st = statSync(CHAT_LEDGER); key += '|' + st.size + ':' + st.mtimeMs; } catch {}
   if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
   const body = JSON.stringify({
     build: ++insightsBuilds,
     runs: insightsRuns(readLedger(LEDGER)),
+    chats: insightsChats(CHAT_LEDGER),
     projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
   });
   insightsCache = { key, at: performance.now(), body };
@@ -6121,6 +6123,16 @@ const chatMetaProbe = async (wtPath) => {
   chatMetaCache.set(wtPath, m);
   return { ok: true, ...m };
 };
+/**
+ * Gives the owner and the kind of a chat for the chat usage log: a conductor (its group), a lead (its project and group),
+ * a project chat ('planning' for a "New plan" chat, else 'project') or a chat on a plan ('plan').
+ */
+const chatUsageOwner = (proj, slug) => {
+  if (proj.isGroup) return { project: null, group: proj.group, kind: 'conductor' };
+  if (proj.isLead) return { project: proj.project, group: proj.group || null, kind: 'lead' };
+  if (PROJECT_CHAT.test(slug)) return { project: proj.name, group: proj.group || null, kind: loadChat(proj, slug).chat === 'plan' ? 'planning' : 'project' };
+  return { project: proj.name, group: proj.group || null, kind: 'plan' };
+};
 const chatOnLine = (ch, j) => {
   const { proj, slug } = ch;
   // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
@@ -6208,6 +6220,8 @@ const chatOnLine = (ch, j) => {
     ch.waits.clear();
     ch.leadAsked = false;
     ch.last = { ok: !j.is_error && j.subtype === 'success', subtype: j.subtype, cost: j.total_cost_usd };
+    try { appendChatTurn(chatTurnLine({ at: Date.now(), ...chatUsageOwner(proj, slug), slug, result: j })); }
+    catch (e) { console.log('chat usage ' + proj.name + '/' + slug + ': ' + redact(String(e.message || e))); }
     if (proj.isGroup) {
       // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
       let putBack = false;

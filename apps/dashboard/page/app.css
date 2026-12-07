@@ -1154,6 +1154,7 @@
   .insdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--pc); flex-shrink:0; }
   .inschip:not(.on) .insdot { background:none; border:1px solid var(--pc); }
   td .insdot { margin-right:7px; }
+  .inshb .n .insdot { margin-right:7px; } .inshb .bar.pcx i { background:var(--pc); }
   .insmsg { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0 0 12px; }
   .inskpis { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
   .inskpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }

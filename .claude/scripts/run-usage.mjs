@@ -45,7 +45,7 @@ const addTokens = (a, b) => { for (const k of Object.keys(a)) a[k] += b[k]; };
 export const weightOf = (t) => t.input * WEIGHTS.input + t.cacheWrite * WEIGHTS.cacheWrite + t.cacheRead * WEIGHTS.cacheRead + t.output * WEIGHTS.output;
 
 /** Sums the cost and the tokens of a model_usage_since_last_result object over its model keys. */
-function sumModelUsage(mu) {
+export function sumModelUsage(mu) {
   if (!mu || typeof mu !== 'object') return null;
   const out = { cost: 0, hasCost: false, tokens: emptyTokens(), thinking: 0, hasThinking: false };
   for (const m of Object.values(mu)) {

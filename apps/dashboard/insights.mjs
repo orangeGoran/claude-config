@@ -20,7 +20,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { parseLog, loadSubagents, phaseRows, applyCosts } from '../../.claude/scripts/run-usage.mjs';
+import { parseLog, loadSubagents, phaseRows, applyCosts, sumModelUsage } from '../../.claude/scripts/run-usage.mjs';
 
 /** The path of the ledger file. */
 export const LEDGER = path.join(os.homedir(), '.claude', 'pipeline-dashboard', 'insights.jsonl');
@@ -516,8 +516,106 @@ export function registryProjects(regFile = path.join(os.homedir(), '.claude', 'p
   });
 }
 
+// ---------- the chat usage log: one line per finished chat turn ----------
+// The dashboard chats (plan chats, project chats, conductors, leads) write no run log, so their usage comes from
+// the result line of each turn that the server reads from the chat stream (chatOnLine() in server.mjs).
+
+/** The path of the chat usage log. */
+export const CHAT_LEDGER = path.join(os.homedir(), '.claude', 'pipeline-dashboard', 'insights-chats.jsonl');
+/** The chat kinds of the chat usage log: a chat on a plan, a "New plan" chat, an "Ask" project chat, a conductor, a lead. */
+export const CHAT_KINDS = ['plan', 'planning', 'project', 'conductor', 'lead'];
+const CHAT_TAIL_BYTES = 256 * 1024;
+
+/**
+ * Makes one chat usage line from the result line `result` of one chat turn: `{ v: 1, at, key, project, group, kind, slug,
+ * session, cost, tokens }`. The cost and the tokens come from `model_usage_since_last_result` (all models of the turn,
+ * subagents too), else the tokens come from `usage` and the cost is null. `key` is the result's uuid, else the session,
+ * the turn count and the duration (the key of the lead's reply in server.mjs). Gives null for a bad kind, or a result
+ * with no usage.
+ */
+export function chatTurnLine({ at, project = null, group = null, kind, slug, result }) {
+  if (!CHAT_KINDS.includes(kind) || !result || typeof result !== 'object') return null;
+  const mu = sumModelUsage(result.model_usage_since_last_result);
+  const u = result.usage;
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const tokens = mu ? mu.tokens : u && typeof u === 'object'
+    ? { input: n(u.input_tokens), cacheWrite: n(u.cache_creation_input_tokens), cacheRead: n(u.cache_read_input_tokens), output: n(u.output_tokens) }
+    : null;
+  if (!tokens) return null;
+  const session = typeof result.session_id === 'string' ? result.session_id : null;
+  const key = result.uuid ? String(result.uuid) : session + ':' + result.num_turns + ':' + result.duration_ms;
+  return { v: 1, at: new Date(at).toISOString(), key, project, group, kind, slug, session,
+    cost: mu && mu.hasCost ? Math.round(mu.cost * 10000) / 10000 : null, tokens };
+}
+
+// the keys of the last lines of a chat usage log: its last CHAT_TAIL_BYTES bytes (a replayed result is always recent)
+const tailKeys = (file) => {
+  const keys = new Set();
+  let text = '';
+  try {
+    const st = statSync(file);
+    text = readFileSync(file, 'utf8');
+    if (st.size > CHAT_TAIL_BYTES) text = text.slice(-CHAT_TAIL_BYTES);
+  } catch { return keys; }
+  for (const raw of text.split('\n')) { try { const o = JSON.parse(raw); if (o && o.key) keys.add(o.key); } catch {} }
+  return keys;
+};
+
+// file -> the Set of keys that this process wrote or read
+const chatSeen = new Map();
+/**
+ * Appends `line` (of chatTurnLine()) to the chat usage log `file`, once per key: the chat relay sends the last result
+ * again after a restart, so a key that the log already holds is not written again. Gives true when it wrote the line.
+ */
+export function appendChatTurn(line, file = CHAT_LEDGER) {
+  if (!line) return false;
+  let seen = chatSeen.get(file);
+  if (!seen) { seen = tailKeys(file); chatSeen.set(file, seen); }
+  if (seen.has(line.key)) return false;
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(file, JSON.stringify(line) + '\n');
+  seen.add(line.key);
+  return true;
+}
+
+// the local 'YYYY-MM-DD' of a time
+const localDay = (t) => {
+  const d = new Date(t);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
+
+/**
+ * Reads the chat usage log and gives one entry per local day and chat: `{ launched, project, group, kind, slug, turns,
+ * cost, tokens }`, newest first. `launched` is the time of the first turn of that day, so the Insights page puts the entry
+ * in the bars of its day. The cost is null when no turn of the entry has a cost. Lines that are not valid are skipped;
+ * a missing file gives [].
+ */
+export function insightsChats(file = CHAT_LEDGER) {
+  let text = '';
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  const by = new Map();
+  for (const raw of text.split('\n')) {
+    let o;
+    try { o = JSON.parse(raw); } catch { continue; }
+    const t = o && Date.parse(o.at);
+    if (!o || o.v !== 1 || !CHAT_KINDS.includes(o.kind) || Number.isNaN(t) || !o.tokens) continue;
+    const k = [localDay(t), o.project, o.group, o.kind, o.slug].join('\u0000');
+    let e = by.get(k);
+    if (!e) {
+      e = { launched: o.at, project: o.project ?? null, group: o.group ?? null, kind: o.kind, slug: o.slug ?? null, turns: 0, cost: null,
+        tokens: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 } };
+      by.set(k, e);
+    }
+    if (Date.parse(e.launched) > t) e.launched = o.at;
+    e.turns++;
+    if (typeof o.cost === 'number') e.cost = Math.round(((e.cost ?? 0) + o.cost) * 10000) / 10000;
+    for (const f of Object.keys(e.tokens)) e.tokens[f] += Number(o.tokens[f]) || 0;
+  }
+  return [...by.values()].sort((a, b) => Date.parse(b.launched) - Date.parse(a.launched));
+}
+
 // ---------- command ----------
-const USAGE = 'usage: node apps/dashboard/insights.mjs --migrate [--dry-run]';
+const USAGE ='usage: node apps/dashboard/insights.mjs --migrate [--dry-run]';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const main = async (argv) => {
