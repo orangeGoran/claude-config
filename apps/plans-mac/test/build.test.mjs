@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appUrl, iconsetFiles, infoPlist, installApp, shellHash, siteUrl } from '../build.mjs';
+import { appUrl, iconsetFiles, infoPlist, installApp, reindexApp, shellHash, siteUrl } from '../build.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, '..', 'build.mjs');
@@ -266,6 +266,15 @@ const fakeApp = (dir, file) => {
   return dir;
 };
 
+test('reindexApp: registers the installed app and indexes it for Spotlight, and ignores a failure', () => {
+  const calls = [];
+  reindexApp('/Users/ana/Applications/Shipyard.app', { run: (cmd, args) => { calls.push([path.basename(cmd), ...args]); throw new Error('busy'); } });
+  assert.deepEqual(calls, [['lsregister', '-f', '/Users/ana/Applications/Shipyard.app'], ['mdimport', '/Users/ana/Applications/Shipyard.app']]);
+  // the install runs it after the swap, before it says that it installed the app
+  const main = readFileSync(new URL('../build.mjs', import.meta.url), 'utf8');
+  assert.match(main, /installApp\(APP, dest\);[\s\S]*?reindexApp\(dest\);\n\s*console\.log\('Installed '/);
+});
+
 test('installApp: makes the folder, swaps an old app, keeps the old app on a failure', () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'plans-install-'));
   try {
@@ -339,6 +348,17 @@ const swiftFunc = (name) => {
   const next = [...rest.matchAll(/\n(\s*)(?:@objc )?func /g)].find((m) => m[1].length <= indent);
   return next ? SWIFT.slice(i, i + 1 + next.index) : SWIFT.slice(i);
 };
+
+test('a notification click opens its link in the open page (openUrl hook), and loads it only as a fallback', () => {
+  const fn = swiftFunc('openFromNotification');
+  assert.ok(pageHooks().includes('openUrl'), 'the page has window.dashboard.openUrl');
+  assert.match(fn, /if !sameOrigin\(url\) \{ NSWorkspace\.shared\.open\(url\); return \}/, 'another origin opens in the browser');
+  assert.match(fn, /guard let web = web else \{ pendingOpen = url; return \}/, 'no window yet: the URL waits');
+  assert.match(fn, /window\.dashboard && window\.dashboard\.openUrl \? window\.dashboard\.openUrl\(\.\.\.\\\(arg\)\) : false/);
+  assert.match(fn, /if \(r as\? Bool\) != true \{ web\.load\(URLRequest\(url: url\)\) \}/, 'no hook or not opened: the window loads the URL');
+  // the link goes to the page as one JSON string, never pasted into the script as raw text
+  assert.match(fn, /JSONSerialization\.data\(withJSONObject: \[url\.absoluteString\]\)/);
+});
 
 test('a permission ask notification has Allow (unlock first) and Deny, set by the Shipyard ask flags', () => {
   const cat = swiftFunc('askCategory');

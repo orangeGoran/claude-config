@@ -50,6 +50,16 @@ test('parseWaitsFor: a line in a fence of the header, or after the first ## head
   assert.equal(parseWaitsFor('# Plan: x\n\n## Goal\n\n```\n- **Waits for**: api PR #7 merged\n```\n'), null);
 });
 
+test('parseWaitsFor: a ~~~ fence hides its lines, and only the same mark closes a fence', () => {
+  const pr = [{ kind: 'pr', project: 'api', number: 7, text: 'api PR #7 merged' }];
+  assert.equal(parseWaitsFor(head('~~~', '- **Waits for**: api PR #7 merged', '~~~')), null, 'inside a ~~~ fence');
+  assert.equal(parseWaitsFor(head('  ~~~md', '- **Waits for**: api PR #7 merged', '  ~~~')), null, 'inside an indented ~~~ fence');
+  assert.equal(parseWaitsFor(head('~~~', '```', '- **Waits for**: api PR #7 merged', '~~~')), null, '``` inside ~~~');
+  assert.equal(parseWaitsFor(head('```', '~~~', '- **Waits for**: api PR #7 merged', '```')), null, '~~~ inside ```');
+  assert.deepEqual(parseWaitsFor('# Plan: x\n\n~~~\n## Example\n~~~\n- **Waits for**: api PR #7 merged\n\n## Goal\n'), pr,
+    'a ## line inside a ~~~ fence does not end the header');
+});
+
 test('parseWaitsFor: unsafe or unknown conditions are bad', () => {
   for (const t of ['submodule ../x contains abc1234', 'submodule -x contains abc1234', 'submodule /x contains abc1234',
     'api plan ../x merged', 'api plan a..b merged', 'api PR #x merged', 'api PR #12345678 merged', 'when it rains',

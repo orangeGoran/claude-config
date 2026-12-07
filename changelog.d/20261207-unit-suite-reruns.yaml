@@ -1,0 +1,23 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Unattended pipeline runs in bootstrapped projects run the full unit suite once, at the end,
+  on the final tree. The test and verify steps run only the unit tests of the changed files.
+  When the full suite fails only in test files that the change does not touch, only those
+  files run again, one time; when they pass, the suite counts as green and the report names
+  each file as flaky. The finish step merges the base branch again only when the PR has a
+  conflict. Projects get this with their bootstrap upgrade.
+internal: |
+  New `suite-mark.mjs` commands (read only, no `--report`, no mark written or deleted):
+  `scope full --base <ref> [--version-file <path>]` picks the scoped unit tests of the change
+  (a changed test file itself, else the test files whose text holds the name key of the path;
+  exit 1 for an unknown submodule, half or more of all test files, or an odd file name), and
+  `flaky full --base <ref> --file <path> ...` decides which failed files may run again alone
+  (exit 1 for a file that is not a test file or that the change touches). Two new Commands rows
+  ("Suite mark: scope", "Suite mark: flaky"). skill-auto-pipeline gets a `## Unit-suite runs`
+  section (Scoped gate, Final run, Flaky rule, Fix round) that the test step, the regression
+  gate, the decision-sheet test gate, ship Step 3 and finish read. Finish Part 3 starts with
+  **Merge only on conflict** (`gh pr view <n> --json mergeable`: `MERGEABLE` means no merge and
+  no checks; `CONFLICTING` or `UNKNOWN` means the merge and its checks), and Part 4 starts with
+  the Final run. The interactive use of the skills keeps its full runs.

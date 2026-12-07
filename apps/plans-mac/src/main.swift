@@ -861,13 +861,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   }
 
   /// Opens a notification's URL: a page of the app's origin in the window (kept in pendingOpen while the window
-  /// does not exist yet), any other URL in the default browser.
+  /// does not exist yet), any other URL in the default browser. When the window shows the app's page, the page opens
+  /// the URL itself (window.dashboard.openUrl), so the open chats, tabs and drafts stay; when that hook is not there
+  /// or does not open it (an old page, a page that did not load), the window loads the URL.
   func openFromNotification(_ url: URL) {
     if !sameOrigin(url) { NSWorkspace.shared.open(url); return }
     guard let web = web else { pendingOpen = url; return }
-    web.load(URLRequest(url: url))
     showForPanel()
     NSApp.activate(ignoringOtherApps: true)
+    guard sameOrigin(web.url), let arg = String(data: (try? JSONSerialization.data(withJSONObject: [url.absoluteString])) ?? Data(), encoding: .utf8)
+    else { web.load(URLRequest(url: url)); return }
+    web.evaluateJavaScript("window.dashboard && window.dashboard.openUrl ? window.dashboard.openUrl(...\(arg)) : false") { r, _ in
+      if (r as? Bool) != true { web.load(URLRequest(url: url)) }
+    }
   }
 
   /// Answers a permission ask from its notification button: POSTs { project, slug, id, allow } to /api/chat/answer

@@ -625,6 +625,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
     '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
     '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+    '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
+    '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];
   // the two suite rows run their command in a machine-wide check slot; the note shows the real command

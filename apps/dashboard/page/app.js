@@ -3,7 +3,7 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
   insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
-  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
+  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep, insPlanUsage } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
@@ -414,6 +414,8 @@ const goWhy = (p) => slotReason(p);
 // a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
 const waitsStart = (p) => inLine(p) || goWaits(p);
 const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
+// the keys of the waiting rows on the screen (🚦 Ready, waiting for a run slot): a move under a project pick or a search changes only their places
+const shownStartKeys = () => [...byId('runstrip').querySelectorAll('[data-drag-start]')].map((el) => el.dataset.dragStart);
 // the waiting plans of all projects in start order: the owner's order, then the place in the line
 const startKeys = () => plans.filter(waitsStart)
   .sort((a, b) => startRank(a) - startRank(b) || (a.launch?.position || 0) - (b.launch?.position || 0)).map((p) => p.key);
@@ -808,11 +810,22 @@ function renderList() {
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
   // the time the run took (run.minutes: its sessions, without the pauses between them) closes the button line
-  const tookChip = (p) => p.run.minutes != null ? '<span class="rtime" title="The run took ' + escA(minutesText(p.run.minutes)) +
-    ' (the time of its sessions, without the pauses between them)">took ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
+  // then the tokens of all sessions of the plan (run.usage: the pipeline run and the plan chat)
+  const tookChip = (p) => {
+    const u = insPlanUsage(p.run.usage);
+    const took = p.run.minutes != null ? '<span title="The run took ' + escA(minutesText(p.run.minutes)) +
+      ' (the time of its sessions, without the pauses between them)">took ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
+    const tok = u ? '<span title="' + escA(u.title) + '">' + esc(u.text) + '</span>' : '';
+    return took || tok ? '<span class="rtime">' + took + (took && tok ? ' · ' : '') + tok + '</span>' : '';
+  };
   const doneRow = (dot) => (p) => stripRow(p, dot, p.run.status || '',
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p) + tookChip(p));
+  // the tokens of the plan so far on a live row (run.usage: the run log that grows, and the plan chat)
+  const liveTok = (p) => {
+    const u = p.run && insPlanUsage(p.run.usage);
+    return u ? '<span class="rtok" title="' + escA(u.title) + '">' + esc(u.text) + '</span>' : '';
+  };
   // a live row: the name, then one line with the phase steps, the phase name, the running time of the last
   // session (runningFor; runTicker keeps it current) and the log button
   const liveRow = (p) => {
@@ -822,7 +835,7 @@ function renderList() {
       '</span><span class="rph">' + esc(ph.name) + '</span>' : '';
     return '<div class="rp" data-go="' + p.key + '"><span class="dot live"></span><div class="t"><div class="n">' + stripName(p) + '</div>' +
       '<div class="rline">' + steps + '<span class="rtime"' + (since ? ' data-since="' + escA(since) +
-      '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
+      '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' + liveTok(p) +
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
   // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning
@@ -912,7 +925,7 @@ function renderList() {
       el.addEventListener('click', async (e) => {
         e.stopPropagation();
         // the whole order of all projects: the rows that the picker or the search hides keep their places
-        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir) });
+        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir, shownStartKeys()) });
         if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
       }));
     rs.querySelectorAll('[data-why]').forEach((el) =>
@@ -1184,6 +1197,22 @@ window.addEventListener('popstate', () => {
   readUrl(false); if (selected) revealInSide(selected);
   saveScope(); drawScopeBtn(); applyView(); applyPage(); renderList(); renderDetail(true); renderBoard(); drawSessionTabs(); scrollToSelected();
 });
+/**
+ * Opens a link of this origin in the page that is open, with no reload: the open chats, tabs and drafts stay.
+ * Shipyard calls it (window.dashboard.openUrl) for a notification click. It adds a history entry, draws the page of
+ * the link as Back does (a link with no proj keeps the pick), then runs the one-time actions of its query (linkActions).
+ * Gives true when it opened the link; false for a link of another origin or a bad link (the caller then loads it).
+ */
+function openUrl(href) {
+  let u;
+  try { u = new URL(String(href), location.href); } catch { return false; }
+  if (u.origin !== location.origin) return false;
+  history.pushState(null, '', u.pathname + u.search + u.hash);
+  readUrl(true); if (selected) revealInSide(selected);
+  saveScope(); drawScopeBtn(); applyView(); applyPage(); renderList(); renderDetail(true); renderBoard(); drawSessionTabs(); scrollToSelected();
+  linkActions(u.search);
+  return true;
+}
 async function renderDetail(loadPlan) {
   applyView();
   // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
@@ -5991,7 +6020,7 @@ byId('runstrip').addEventListener('drop', async (e) => {
   e.preventDefault();
   const key = startDrag, dir = dropBelow(t, e) ? 'down' : 'up';
   // the whole order of all projects: the rows that the picker or the search hides keep their places
-  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir) });
+  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir, shownStartKeys()) });
   if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
 });
 byId('runstrip').addEventListener('dragend', () => {
@@ -6450,7 +6479,7 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
-  newSession: newHook, appStatus };
+  newSession: newHook, appStatus, openUrl };
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
 // a card opens its plan in a panel beside the board (#detail), so the board stays in view. The filters, the
@@ -7266,6 +7295,7 @@ const CK_STEP_RANK = ['needs-you', 'failed', 'closed', 'running', 'waiting', 'pl
 // the sections of a sprint card, in the order it shows them: [key, title, dot color, hint]
 const CK_TK_BUCKETS = [
   ['you', 'Needs you', 'bad', 'open the plan to unblock it'],
+  ['review', 'Review PR', 'warn', 'review and merge the open PR'],
   ['failed', 'Failed', 'bad', 'open the plan to see why'],
   ['plan', 'Needs plan', 'warn', 'a lead writes each plan'],
   ['going', 'In progress', 'run', ''],
@@ -7277,7 +7307,8 @@ const CK_STEP_BUCKET = { 'needs-you': 'you', failed: 'failed', closed: 'failed',
 // the filter of each sprint card (sprint name → CK_TK_BUCKETS key or 'all'), for the open page only
 const ckSprintTab = new Map();
 /**
- * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; needs you or failed when a plan is in that step;
+ * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; review PR when each plan that needs you has an
+ * open PR (it waits for the owner's review and merge); needs you or failed when a plan is in that step;
  * needs plan when a repo of the ticket has no plan; in progress when a plan runs or waits; planned when its plans are
  * planned. A ticket whose plans are all done but that is not done (it waits for its last merge) is in progress.
  */
@@ -7285,14 +7316,15 @@ function sprintBucket(t) {
   if (t.done) return 'done';
   const plans = t.plans || [];
   const steps = plans.filter((p) => p.step !== 'done').map((p) => p.step);
-  if (steps.includes('needs-you')) return 'you';
+  const you = plans.filter((p) => p.step === 'needs-you');
+  if (you.length) return you.every((p) => p.pr && p.pr.state === 'OPEN') ? 'review' : 'you';
   if (steps.includes('failed') || steps.includes('closed')) return 'failed';
   if (!plans.length || (t.projects || []).some((p) => !plans.some((x) => x.project === p))) return 'plan';
   if (steps.includes('planned') && !steps.some((s) => s === 'running' || s === 'waiting')) return 'planned';
   return 'going';
 }
 // the State cell of a sprint ticket per sprintBucket() key: [text, chip class]
-const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
+const CK_TK_STATE = { you: ['needs you', 'chip bad'], review: ['review PR', 'chip warn'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
   going: ['in progress', 'chip warn'], planned: ['planned', 'chip'], done: ['✓ done', 'chip ok'] };
 /**
  * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
@@ -7334,7 +7366,8 @@ function sprintRowHtml(t, n, now, next) {
   if (!plan) plan = '<span class="dim">no plan yet</span>';
   let [state, cls] = CK_TK_STATE[b];
   if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
-  const auto = { you: 'you: open the plan', failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
+  const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
+  const auto = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
     planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
   const waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
     : auto ? '<span class="dim">' + auto + '</span>' : '';
@@ -7375,7 +7408,9 @@ function sprintNext(s, now, cond) {
   const tickets = s.tickets || [];
   for (let i = 0; i < tickets.length; i++) {
     const p = (tickets[i].plans || []).find((x) => x.step === 'needs-you');
-    if (p) return { i, who: 'you', cls: 'warn', text: 'Plan “' + esc(p.title || p.slug) + '” needs you.',
+    const pr = p && p.pr && p.pr.state === 'OPEN' && p.pr.number ? p.pr : null;
+    if (p) return { i, who: 'you', cls: 'warn', text: pr ? 'PR #' + esc(String(pr.number)) + ' of plan “' + esc(p.title || p.slug) + '” waits for your review and merge.'
+      : 'Plan “' + esc(p.title || p.slug) + '” needs you.',
       btns: '<button class="mini primary" data-sopen="' + escA(p.project + '/' + p.slug) + '">Open plan</button>', note: '' };
   }
   if (f.missed.length) return { i: -1, who: 'conductor', cls: 'bad', text: esc(f.missed.map(cpName).join(', ')) + ' missed' + (s.cut ? ' — cut rule: ' + esc(s.cut) : '') +
@@ -7625,7 +7660,7 @@ function sprintShareText(d) {
 }
 // the column widths (CSS px) of the shared picture, in the order of the table's columns
 const SHARE_COLS = [30, 230, 70, 150, 280, 100, 250];
-const SHARE_STATE = { you: '#cb2431', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
+const SHARE_STATE = { you: '#cb2431', review: '#9a6700', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
 /**
  * Gives a canvas with the sprint table `d` (sprintShareData()) drawn as a light picture at 2x: the title, the sub line,
  * the column names and one row per ticket. Long cell text wraps inside its column; the # column never wraps. The Next
@@ -9420,38 +9455,47 @@ setInterval(() => {
   if (!fast && Date.now() - lastTick < 5000) return;
   lastTick = Date.now(); refresh();
 }, 1000);
-if (new URLSearchParams(location.search).get('settings')) openSettings();
-// a click on a scout notification; after the first paint, so the drawer knows the plans
-if (new URLSearchParams(location.search).get('scout')) {
-  const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
-  scoutWhenPainted();
+/**
+ * Runs the one-time actions of a link query `search` (a notification click, a shared link): ?settings, ?scout,
+ * ?fleet, ?checklist (with q), ?tour and ?guide. The start of the page runs it for its own URL; openUrl() for a
+ * link that opens in the page that is open. The drawers wait for the first paint, so they know the plans.
+ */
+function linkActions(search) {
+  const q = new URLSearchParams(search);
+  if (q.get('settings')) openSettings();
+  // a click on a scout notification; after the first paint, so the drawer knows the plans
+  if (q.get('scout')) {
+    const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
+    scoutWhenPainted();
+  }
+  // a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
+  if (q.get('fleet')) {
+    const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
+    fleetWhenPainted();
+  }
+  // a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
+  // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
+  const ckq = q.get('checklist');
+  if (ckq) {
+    const checkWhenPainted = () => {
+      if (!firstPaint) return setTimeout(checkWhenPainted, 200);
+      // the link acts once: a reload must not pick the group again over a pick made after it
+      const u = new URLSearchParams(location.search);
+      u.delete('checklist');
+      history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
+      urlReplaceNext = true;
+      if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
+      // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
+      if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
+      showChecklist(ckq);
+    };
+    checkWhenPainted();
+  }
+  if (q.get('tour')) {
+    const tourWhenPainted = () => (firstPaint ? startTour() : setTimeout(tourWhenPainted, 200));
+    tourWhenPainted();
+  }
+  if (q.get('guide')) openGuide(+q.get('guide') - 1 || 0);
 }
-// a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
-if (new URLSearchParams(location.search).get('fleet')) {
-  const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
-  fleetWhenPainted();
-}
-// a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
-// The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
-const ckq = new URLSearchParams(location.search).get('checklist');
-if (ckq) {
-  const checkWhenPainted = () => {
-    if (!firstPaint) return setTimeout(checkWhenPainted, 200);
-    // the link acts once: a reload must not pick the group again over a pick made after it
-    const u = new URLSearchParams(location.search);
-    u.delete('checklist');
-    history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
-    urlReplaceNext = true;
-    if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
-    // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
-    if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
-    showChecklist(ckq);
-  };
-  checkWhenPainted();
-}
-if (new URLSearchParams(location.search).get('tour')) {
-  const tourWhenPainted = () => (firstPaint ? startTour() : setTimeout(tourWhenPainted, 200));
-  tourWhenPainted();
-}
-if (new URLSearchParams(location.search).get('guide')) openGuide(+new URLSearchParams(location.search).get('guide') - 1 || 0);
+linkActions(location.search);
 jumpToBottom(byId('logbody'));

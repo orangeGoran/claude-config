@@ -9,14 +9,14 @@
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync, symlinkSync, unlinkSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync, symlinkSync, unlinkSync, renameSync, realpathSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, coveredPaths, e2ePathsOf } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, coveredPaths, e2ePathsOf, nameKey, isUnitTestPath, normalizeFailed } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -605,4 +605,354 @@ test('coveredPaths keeps the matching paths in their order', () => {
   assert.deepEqual(coveredPaths(['a.controller.js', 'b.js'], [/\.controller\.js$/]), ['a.controller.js']);
   assert.deepEqual(coveredPaths(['z.controller.js', 'b.js', 'src/migrations/1.js'], [/\.controller\.js$/, /^src\/migrations\//]), ['z.controller.js', 'src/migrations/1.js']);
   assert.deepEqual(coveredPaths(['a.js'], []), []);
+});
+
+// scope full and flaky full: the base fixture edits src/app.js (named by src/app.test.js) on the
+// branch, and holds six filler tests that name no key of any case (7 base test files in all)
+const filler = (i) => `test/filler${i}.test.js`;
+const FILLER_TEXT = 'test("filler", () => {});\n';
+const FILLERS = Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [filler(i), FILLER_TEXT]));
+const scopeRepo = (extra = {}) => repo({ ...FILLERS, ...extra });
+const ORDERS = { 'src/feature/orders.js': 'export const orders = 1;\n', 'test/orders.test.js': "import '../src/feature/orders';\n" };
+const scope = (r, ...extra) => run(r, 'scope', 'full', '--base', 'main', ...extra);
+const flaky = (r, ...files) => run(r, 'flaky', 'full', '--base', 'main', ...files.flatMap((f) => ['--file', f]));
+const outLines = (res) => res.stdout.split('\n').filter((l) => l !== '');
+const editOrders = (r) => r.put('src/feature/orders.js', 'export const orders = 2;\n');
+
+test('scope full: an uncommitted edit lists the base test and the test that names the file (no extension in the key)', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 2 test files (2 changed files)', 'no test: none', 'src/app.test.js', 'test/orders.test.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a new untracked test and a file committed on the branch count', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    r.put('test/orders-more.test.js', "test('orders more', () => {});\n");
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/orders-more.test.js'), res.stdout);
+  } finally { cleanup(r); }
+  const c = scopeRepo({ 'test/report.test.js': "import '../src/feature/report';\n" });
+  try {
+    c.put('src/feature/report.js', 'export const report = 1;\n');
+    git(c.dir, 'add', 'src/feature/report.js');
+    git(c.dir, 'commit', '-q', '-m', 'report');
+    const res = scope(c);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/report.test.js'), res.stdout);
+  } finally { cleanup(c); }
+});
+
+test('scope full: the files that a merge of the base brought are not in the change', () => {
+  const r = scopeRepo();
+  try {
+    git(r.dir, 'add', 'src/app.js');
+    git(r.dir, 'commit', '-q', '-m', 'work');
+    git(r.dir, 'checkout', '-q', 'main');
+    r.put('src/other.js', 'export const other = 2;\n');
+    r.put('test/other.test.js', "import '../src/other';\n");
+    git(r.dir, 'add', 'src/other.js', 'test/other.test.js');
+    git(r.dir, 'commit', '-q', '-m', 'other');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', '--no-edit', 'main');
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (1 changed files)', 'no test: none', 'src/app.test.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a file that no test names, or a key shorter than 3, is "no test" and exits 0', () => {
+  const r = scopeRepo({ 'src/feature/billing.js': 'export const billing = 1;\n' });
+  try {
+    r.put('src/feature/billing.js', 'export const billing = 2;\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (2 changed files)', 'no test: src/feature/billing.js', 'src/app.test.js']);
+  } finally { cleanup(r); }
+  const s = scopeRepo({ 'src/ab.js': 'export const ab = 1;\n', 'test/ab-user.test.js': "import '../src/ab';\n" });
+  try {
+    s.put('src/ab.js', 'export const ab = 2;\n');
+    const res = scope(s);
+    expect(res, 0);
+    assert.equal(outLines(res)[1], 'no test: src/ab.js');
+    assert.ok(!res.stdout.includes('test/ab-user.test.js'), res.stdout);
+  } finally { cleanup(s); }
+});
+
+test('scope full: a base name that is not unique takes the folder key; a root file with such a name has no key', () => {
+  const r = scopeRepo({ 'skills/alpha/SKILL.md': '# alpha\n', 'skills/beta/SKILL.md': '# beta\n',
+    'test/alpha.test.js': "read('skills/alpha/SKILL.md');\n", 'test/beta.test.js': "read('skills/beta/SKILL.md');\n" });
+  try {
+    r.put('skills/alpha/SKILL.md', '# alpha 2\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/alpha.test.js'), res.stdout);
+    assert.ok(!res.stdout.includes('test/beta.test.js'), res.stdout);
+  } finally { cleanup(r); }
+  const n = scopeRepo({ 'NOTES.md': 'root notes\n', 'docs/NOTES.md': 'doc notes\n', 'test/notes.test.js': "read('NOTES.md');\n" });
+  try {
+    n.put('NOTES.md', 'root notes 2\n');
+    const res = scope(n);
+    expect(res, 0);
+    assert.equal(outLines(res)[1], 'no test: NOTES.md');
+    assert.ok(!res.stdout.includes('test/notes.test.js'), res.stdout);
+  } finally { cleanup(n); }
+  assert.equal(nameKey('src/cases/case.service.ts', new Map([['case.service.ts', 1]])), 'case.service');
+  assert.equal(nameKey('skills/skill-5-ship/SKILL.md', new Map([['SKILL.md', 2]])), 'skill-5-ship');
+  assert.equal(nameKey('NOTES.md', new Map([['NOTES.md', 2]])), null);
+  assert.equal(nameKey('src/ab.js', new Map([['ab.js', 1]])), null);
+});
+
+test('scope full: a changed test file is listed itself; a deleted file finds its test; a deleted test needs none', () => {
+  const r = scopeRepo({ 'test/orders.test.js': 'test("orders", () => {});\n' });
+  try {
+    r.put('test/orders.test.js', 'test("orders 2", () => {});\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/orders.test.js'), res.stdout);
+  } finally { cleanup(r); }
+  const d = scopeRepo({ 'src/feature/legacy.js': 'export const legacy = 1;\n', 'test/legacy.test.js': "import '../src/feature/legacy';\n" });
+  try {
+    unlinkSync(d.file('src/feature/legacy.js'));
+    const res = scope(d);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/legacy.test.js'), res.stdout);
+  } finally { cleanup(d); }
+  const o = scopeRepo({ 'test/old.test.js': 'test("old", () => {});\n' });
+  try {
+    o.put('src/app.js', 'export const app = 1;\n');
+    unlinkSync(o.file('test/old.test.js'));
+    const res = scope(o);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 0 test files (1 changed files)', 'no test: none']);
+  } finally { cleanup(o); }
+  // another test that names the deleted test file is not selected by it
+  const n = scopeRepo({ 'test/old.test.js': 'test("old", () => {});\n', 'test/suite-list.test.js': "// runs old.test and more\n" });
+  try {
+    n.put('src/app.js', 'export const app = 1;\n');
+    unlinkSync(n.file('test/old.test.js'));
+    const res = scope(n);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 0 test files (1 changed files)', 'no test: none']);
+  } finally { cleanup(n); }
+});
+
+test('scope full: end-to-end files (name part e2e, pipeline.e2ePaths) are never scoped unit tests', () => {
+  const imp = "import '../src/feature/orders';\n";
+  const r = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', 'test/orders.e2e-spec.js': imp, 'e2e/orders.test.js': imp,
+    'it/orders.test.js': imp, [ANSWERS]: answers(['^it/']) });
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    for (const f of ['test/orders.e2e-spec.js', 'e2e/orders.test.js', 'it/orders.test.js']) assert.ok(!res.stdout.includes(f), `${f}\n${res.stdout}`);
+    assert.equal(outLines(res)[1], 'no test: src/feature/orders.js');
+  } finally { cleanup(r); }
+  assert.equal(isUnitTestPath('src/app.test.js', []), true);
+  assert.equal(isUnitTestPath('test/app.e2e-spec.ts', []), false);
+});
+
+test('scope full: half or more of all test files exits 1 with "too many tests"', () => {
+  const r = scopeRepo({ 'src/feature/shared.js': 'export const shared = 1;\n' });
+  try {
+    r.put('src/feature/shared.js', 'export const shared = 2;\n');
+    for (const i of [1, 2, 3, 4]) r.put(filler(i), 'test("filler shared", () => {});\n');
+    expect(scope(r), 1, /^too many tests: 5 of 7 test files$/m);
+  } finally { cleanup(r); }
+  // exactly half counts as too many: 4 of 8 test files
+  const h = scopeRepo({ 'src/feature/shared.js': 'export const shared = 1;\n', 'test/filler7.test.js': 'test("filler", () => {});\n' });
+  try {
+    h.put('src/feature/shared.js', 'export const shared = 2;\n');
+    for (const i of [1, 2, 3]) h.put(filler(i), 'test("filler shared", () => {});\n');
+    expect(scope(h), 1, /^too many tests: 4 of 8 test files$/m);
+  } finally { cleanup(h); }
+});
+
+test('scope full: plans, changelog entries, snapshots and fixtures are not test files', () => {
+  const r = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', '.plans/done/x-orders-test.md': 'orders\n',
+    'changelog.d/x-orders-test.yaml': 'summary: orders\n', 'src/__snapshots__/orders.spec.js.snap': 'orders\n',
+    'src/__tests__/fixtures/orders.json': '{ "orders": 1 }\n' });
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (2 changed files)', 'no test: src/feature/orders.js', 'src/app.test.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a version-only raise of the version file is not in the change', () => {
+  const r = scopeRepo({ 'test/package.test.js': "read('package.json');\n" });
+  try {
+    r.put('package.json', PKG.replace('1.0.0', '1.1.0'));
+    const res = scope(r, '--version-file', 'package.json');
+    expect(res, 0);
+    assert.ok(!res.stdout.includes('test/package.test.js'), res.stdout);
+    // without the version file, the raise counts
+    assert.ok(outLines(scope(r)).includes('test/package.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('scope full: an unregistered nested repository exits 1 with "unknown submodule"', () => {
+  const r = scopeRepo();
+  try {
+    const tool = r.file('vendor/tool');
+    mkdirSync(tool, { recursive: true });
+    git(tool, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(tool, 'tool.js'), 'export const tool = 1;\n');
+    git(tool, 'add', '-A');
+    git(tool, 'commit', '-q', '-m', 'tool');
+    expect(scope(r), 1, /^unknown submodule: vendor\/tool\/$/m);
+    expect(flaky(r, filler(1)), 1, /^unknown submodule: vendor\/tool\/$/m);
+  } finally { cleanup(r); }
+});
+
+test('scope full: only edits under .plans/ and changelog.d/ give 0 test files and 0 changed files', () => {
+  const r = scopeRepo();
+  try {
+    git(r.dir, 'add', 'src/app.js');
+    git(r.dir, 'commit', '-q', '-m', 'work');
+    r.put('src/app.js', 'export const app = 1;\n');
+    git(r.dir, 'commit', '-q', '-am', 'revert work');
+    r.put('.plans/x.md', '# Plan app\n');
+    r.put('changelog.d/x.yaml', 'summary: app\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 0 test files (0 changed files)', 'no test: none']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: every test file is printed (no "… and <n> more")', () => {
+  const extra = { ...ORDERS };
+  for (let i = 7; i <= 60; i++) extra[filler(i)] = FILLER_TEXT;
+  for (let i = 1; i <= 24; i++) extra[`test/orders-${String(i).padStart(2, '0')}.test.js`] = "import '../src/feature/orders';\n";
+  const r = scopeRepo(extra);
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.equal(out[0], 'scoped: 26 test files (2 changed files)');
+    assert.equal(out.length - 2, 26);
+    assert.ok(!res.stdout.includes('more'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('scope full: usage errors exit 2, and scope writes and deletes no mark', () => {
+  const r = scopeRepo();
+  try {
+    expect(run(r, 'scope', 'e2e', '--base', 'main'), 2, /usage:/);
+    expect(run(r, 'scope', 'full'), 2, /usage:/);
+    expect(scope(r, '--report', REPORT), 2, /usage:/);
+    expect(scope(r, '--file', filler(1)), 2, /usage:/);
+    expect(run(r, 'scope', 'full', '--base', 'no-such-branch'), 2, /suite-mark scope:/);
+    green(r);
+    const before = readFileSync(r.mark(), 'utf8');
+    expect(scope(r), 0);
+    expect(scope(r, '--report', REPORT), 2);
+    assert.equal(readFileSync(r.mark(), 'utf8'), before);
+    assert.ok(!existsSync(r.mark().replace(/\.json$/, '.pending.json')));
+  } finally { cleanup(r); }
+});
+
+test('flaky full: an untouched test file may run again alone', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    const res = flaky(r, filler(1));
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['rerun alone: 1 test files', 'test/filler1.test.js']);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: a scoped test, a changed test or one touched file among others exits 1', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    expect(flaky(r, 'test/orders.test.js'), 1, /^touched by the change: test\/orders\.test\.js$/m);
+    expect(flaky(r, 'src/app.test.js'), 1, /^touched by the change: src\/app\.test\.js$/m);
+    r.put(filler(2), 'test("filler 2", () => {});\n');
+    expect(flaky(r, filler(2)), 1, /^touched by the change: test\/filler2\.test\.js$/m);
+    expect(flaky(r, filler(1), 'test/orders.test.js'), 1, /^touched by the change: test\/orders\.test\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: a file that is not a test file, or does not exist, exits 1 first', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    expect(flaky(r, 'src/feature/orders.js'), 1, /^not a test file: src\/feature\/orders\.js$/m);
+    expect(flaky(r, 'test/missing.test.js', 'test/orders.test.js'), 1, /^not a test file: test\/missing\.test\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: a file:/// URL, an absolute path and the end of one test path are normalized', () => {
+  const r = scopeRepo({ ...ORDERS, 'lib/filler.test.js': FILLER_TEXT, 'test/filler.test.js': FILLER_TEXT });
+  try {
+    editOrders(r);
+    const abs = path.join(realpathSync(r.dir), 'test', 'filler1.test.js');
+    for (const name of [pathToFileURL(abs).href, abs, 'filler1.test.js', './test/filler1.test.js']) {
+      const res = flaky(r, name);
+      expect(res, 0);
+      assert.deepEqual(outLines(res), ['rerun alone: 1 test files', 'test/filler1.test.js'], name);
+    }
+    expect(flaky(r, 'filler.test.js'), 1, /^not a test file: filler\.test\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('normalizeFailed: a folder whose name starts with ".." is below the root; a path outside the root is not', () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'suite-mark-norm-')));
+  try {
+    const testFiles = ['..cache/a.test.js'];
+    assert.equal(normalizeFailed(root, path.join(root, '..cache', 'a.test.js'), testFiles), '..cache/a.test.js');
+    assert.equal(normalizeFailed(root, path.join(path.dirname(root), 'a.test.js'), testFiles), null);
+    assert.equal(normalizeFailed(root, path.dirname(root), testFiles), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('flaky full: a changed file with no test adds no touched test', () => {
+  const r = scopeRepo({ ...ORDERS, 'NOTES.md': 'notes\n' });
+  try {
+    editOrders(r);
+    r.put('NOTES.md', 'notes 2\n');
+    expect(flaky(r, filler(1)), 0, /^rerun alone: 1 test files$/m);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: no --file, another suite or --report is a usage error', () => {
+  const r = scopeRepo();
+  try {
+    expect(run(r, 'flaky', 'full', '--base', 'main'), 2, /usage:/);
+    expect(run(r, 'flaky', 'e2e', '--base', 'main', '--file', filler(1)), 2, /usage:/);
+    expect(run(r, 'flaky', 'full', '--base', 'main', '--file', filler(1), '--report', REPORT), 2, /usage:/);
+    expect(run(r, 'check', 'full', '--report', REPORT, '--file', filler(1)), 2, /usage:/);
+  } finally { cleanup(r); }
+});
+
+test('reuse: a merge of the base that brought only .plans/ keeps the green mark; one that brought code does not', () => {
+  const r = repo();
+  try {
+    git(r.dir, 'add', 'src/app.js');
+    git(r.dir, 'commit', '-q', '-m', 'work');
+    green(r);
+    git(r.dir, 'checkout', '-q', 'main');
+    r.put('.plans/x.md', '# Plan\n');
+    git(r.dir, 'add', '.plans/x.md');
+    git(r.dir, 'commit', '-q', '-m', 'plan');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', '--no-edit', 'main');
+    expect(check(r), 0, /unchanged since/);
+    git(r.dir, 'checkout', '-q', 'main');
+    r.put('src/other.js', 'export const other = 2;\n');
+    git(r.dir, 'add', 'src/other.js');
+    git(r.dir, 'commit', '-q', '-m', 'other');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', '--no-edit', 'main');
+    expect(check(r), 1, /^changed: src\/other\.js$/m);
+  } finally { cleanup(r); }
 });

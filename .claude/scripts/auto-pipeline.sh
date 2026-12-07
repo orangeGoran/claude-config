@@ -65,7 +65,7 @@ ENV_FILES=('.env')
 # EDIT 4: extra allow rules for every run (install, services, migrations). A command
 # the plan's "How to verify" uses must be here or in .claude/settings.json, or the
 # headless run is BLOCKED. Never put push or PR rules here: the PR overlay below has them.
-RUN_EXTRA_ALLOW=('Bash(DASH_PORT=* node apps/dashboard/server.mjs*)' 'Bash(node .claude/scripts/suite-mark.mjs *)' 'Bash(bash .claude/scripts/workflow-complete-step.sh*)' 'Bash(command -v codex)' 'Bash(test -x ~/.local/bin/codex)' 'Bash(codex exec*)' 'Bash(codex login status*)' 'Bash(~/.local/bin/codex exec*)' 'Bash(~/.local/bin/codex login status*)' "Bash($HOME/.local/bin/codex exec*)" "Bash($HOME/.local/bin/codex login status*)" 'Bash(node scripts/test-cost.mjs*)' 'Read(~/.claude/skills/browser-usability-test/**)' 'Read(~/.claude/browser-usability-test/**)' 'Bash(node ~/.claude/skills/browser-usability-test/scripts/*)' 'Bash(QA_*=* node ~/.claude/skills/browser-usability-test/scripts/*)' "Bash(node $HOME/.claude/skills/browser-usability-test/scripts/*)" "Bash(QA_*=* node $HOME/.claude/skills/browser-usability-test/scripts/*)" 'Bash(curl -s -o /dev/null -w *)')
+RUN_EXTRA_ALLOW=('Bash(DASH_PORT=* node apps/dashboard/server.mjs*)' 'Bash(node .claude/scripts/suite-mark.mjs *)' 'Bash(node .claude/scripts/check-slot.mjs *)' 'Bash(bash .claude/scripts/workflow-complete-step.sh*)' 'Bash(command -v codex)' 'Bash(test -x ~/.local/bin/codex)' 'Bash(codex exec*)' 'Bash(codex login status*)' 'Bash(~/.local/bin/codex exec*)' 'Bash(~/.local/bin/codex login status*)' "Bash($HOME/.local/bin/codex exec*)" "Bash($HOME/.local/bin/codex login status*)" 'Bash(node scripts/test-cost.mjs*)' 'Read(~/.claude/skills/browser-usability-test/**)' 'Read(~/.claude/browser-usability-test/**)' 'Bash(node ~/.claude/skills/browser-usability-test/scripts/*)' 'Bash(QA_*=* node ~/.claude/skills/browser-usability-test/scripts/*)' "Bash(node $HOME/.claude/skills/browser-usability-test/scripts/*)" "Bash(QA_*=* node $HOME/.claude/skills/browser-usability-test/scripts/*)" 'Bash(curl -s -o /dev/null -w *)')
 # EDIT 5: the mode the dashboard preselects (verify | commit | pr).
 DEFAULT_MODE="pr"
 # EDIT 6: bare commands every run needs (for example a generator the browser test reads).
@@ -393,6 +393,8 @@ run_commands() {
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
   # the suite marks of the test, verify and ship steps
   echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
+  # the check slot of the full test rows (test, verify, ship)
+  echo "node .claude/scripts/check-slot.mjs full"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
     jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
       || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"

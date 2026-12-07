@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug,
-  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
   conductorSkips, upgradeLine, contractsLine,
 } from '../conductor.mjs';
 
@@ -161,8 +161,14 @@ test('introText: names the group, the projects and the commands', () => {
   // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
-  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300
-  assert.ok(big.length < 9800, String(big.length));
+  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
+  // a parent plan push rule adds at most 200 (#75)
+  assert.ok(big.length < 10000, String(big.length));
+});
+
+test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  for (const s of ['needs no validation log', 'Parent plan changed', 'never launch it']) assert.ok(t.includes(s), s);
 });
 
 test('introText: names the board command and the board column rule', () => {
@@ -262,7 +268,8 @@ test('leadIntroText: the project, the group, the Skill tool, the two plan sectio
 
 test('leadIntroText: the .plans/ limit, the ticket command with the group repos, and the Tickets created line', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme', repos: [{ project: 'acme-api', repo: 'example/acme-api' }, { project: 'acme-web', repo: 'example/acme-web' }] });
-  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE])
+  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE,
+    PARENT_LINE + ' .plans/<file>.md'])
     assert.ok(t.includes(s), s);
   const none = leadIntroText({ project: 'acme-api', group: 'acme' });
   assert.ok(none.includes('cannot create tickets') && !none.includes('gh issue create'), 'a group with no GitHub repo');
@@ -328,6 +335,29 @@ test('eventLine: a lead reply names its tickets before the reply text; the condu
     '09:05 acme-api lead chat failed (error_during_execution): no');
   const i = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   assert.ok(i.includes('tickets created') && i.includes('Run /skill-1-plan for: <owner/repo#n>'), 'the routing rule');
+});
+
+test('changedParents: the open parent plan paths of the Parent plan changed lines, once, at most 10 (#75)', () => {
+  const p = '.plans/20261129-172836-conductor-parent.md';
+  assert.deepEqual(changedParents('Plan: .plans/x.md\n' + PARENT_LINE + ' ' + p), [p]);
+  assert.deepEqual(changedParents('- **Parent plan changed:** `' + p + '` and ' + p), [p], 'a bold list item, backticks, a repeat');
+  assert.deepEqual(changedParents('parent plan changed: .plans/a-parent.md\nParent plan changed: .plans/b-parent.md'),
+    ['.plans/a-parent.md', '.plans/b-parent.md'], 'each line counts, in reply order');
+  assert.deepEqual(changedParents('Parent plan changed: .plans/done/a-parent.md'), [], 'a done plan cannot be pushed');
+  assert.deepEqual(changedParents('Plan: ' + p + '\nParent plan changed: none'), [], 'a path on another line does not count');
+  assert.deepEqual(changedParents(''), []);
+  assert.deepEqual(changedParents(null), []);
+  const many = PARENT_LINE + ' ' + Array.from({ length: 12 }, (_, i) => '.plans/p' + i + '.md').join(', ');
+  assert.equal(changedParents(many).length, 10);
+});
+
+test('eventLine: a lead reply names the parent plans it changed before the reply text (#75)', () => {
+  const l = eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'x'.repeat(300),
+    tickets: [{ ref: 'example/acme-web#12', project: 'acme-web' }], parents: ['.plans/a-parent.md', '.plans/b-parent.md'] });
+  assert.ok(l.startsWith('09:05 acme-api lead chat done (tickets created: example/acme-web#12 for acme-web)'
+    + ' (parent plans changed: .plans/a-parent.md, .plans/b-parent.md): '), l);
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'ok', parents: [] }),
+    '09:05 acme-api lead chat done: ok', 'an empty list adds nothing');
 });
 
 test('ownerDecisions and ownerQuestions: bullets, joined lines, fences, section ends, cuts', () => {
@@ -1890,13 +1920,17 @@ test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group 
   const w = await world('cd-ltk', { github: true });
   const l = leadOf(w);
   await w.on(true);
-  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: none\nTickets created: example/' + w.web + '#12, other/lib#3');
+  // the report lines come after 1200 characters: the event text keeps only the first 1000 (#75)
+  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: none\n' + 'x'.repeat(1200) + '\nTickets created: example/' + w.web + '#12, other/lib#3\n'
+    + PARENT_LINE + ' .plans/20261129-172836-big-parent.md');
   assert.equal((await l.send('Plan #41')).body.ok, true);
   const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
   assert.deepEqual(ev.tickets, [{ ref: 'example/' + w.web + '#12', project: w.web }, { ref: 'other/lib#3', project: null }]);
+  assert.deepEqual(ev.parents, ['.plans/20261129-172836-big-parent.md'], 'the parent plan line past the cut');
   // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
-  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web + ', other/lib#3 for no project of the group)')),
-    'the conductor gets the tickets');
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web
+    + ', other/lib#3 for no project of the group) (parent plans changed: .plans/20261129-172836-big-parent.md): ')),
+    'the conductor gets the tickets and the parent plan');
   const [first] = l.starts();
   const si = first.start.indexOf('--settings');
   assert.ok(si >= 0, 'a lead chat gets the hook settings: ' + JSON.stringify(first.start));
@@ -1966,6 +2000,7 @@ test('e2e: the lead reply comes back as an event to the conductor, and dash lead
   assert.equal(ev.ok, true);
   assert.equal(ev.subtype, 'success');
   assert.equal(ev.text, 'ok 1');
+  assert.equal('parents' in ev, false, 'no Parent plan changed line: no parents key (#75)');
   // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
   await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done: ok 1')), 'the conductor gets the reply');
   await l.idle();
@@ -3106,7 +3141,9 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
   writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
   assert.equal((await setStatus(port, w.g, 'over', 'active')).status, 409);
   const evil = { Origin: 'https://evil.example' };
-  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }]])
+  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }],
+    ['/api/sprint/deadline', { group: w.g, name: 'demo', deadline: dl }], ['/api/sprint/discard', { group: w.g, name: 'demo' }],
+    ['/api/sprint/note', { group: w.g, name: 'demo', ref: '#41', text: 'x' }], ['/api/sprint/ticket', { group: w.g, name: 'demo', ticket: '#73 x' }]])
     assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
   // a second dashboard confirms, and writes no event (only the watcher's dashboard does)
   const p2 = await freePort();

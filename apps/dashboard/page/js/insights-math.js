@@ -447,3 +447,18 @@ export function insReverts(rs) {
   out.rate = valid ? out.killed / valid : null;
   return out;
 }
+/**
+ * Gives the card text and tooltip of the token use of one plan (`usage` of planUsage() in insights.mjs):
+ * `{ text: '4M tok · $6.10', title }`, the cost only when one part has a cost; a run with `live` is the run so far.
+ * Gives null for no usage.
+ */
+export function insPlanUsage(u) {
+  if (!u || !(u.tokens > 0)) return null;
+  const part = (name, p, extra) => name + ': ' + insTok(p.tokens) + ' tokens' + (p.cost != null ? ', ' + insUsd(p.cost) : ', no cost data') + extra;
+  const lines = ['All sessions of this plan: ' + insTok(u.tokens) + ' tokens' + (u.cost != null ? ', ' + insUsd(u.cost) : '')];
+  if (u.run) lines.push(part(u.run.live ? 'Pipeline run so far' : 'Pipeline run', u.run, u.run.live ? ' (the session that runs now has its cost at its end)' : ''));
+  if (u.chat) lines.push(part('Plan chat', u.chat, ' (' + u.chat.turns + (u.chat.turns === 1 ? ' turn)' : ' turns)')));
+  if (u.cost != null && [u.run, u.chat].some((p) => p && p.cost == null)) lines.push('The cost counts only the parts with cost data.');
+  lines.push('Not counted: the "New plan" chat, Codex, and sessions outside the dashboard.');
+  return { text: insTok(u.tokens) + ' tok' + (u.cost != null ? ' · ' + insUsd(u.cost) : ''), title: lines.join('\n') };
+}

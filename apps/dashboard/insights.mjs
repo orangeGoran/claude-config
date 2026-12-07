@@ -14,7 +14,7 @@
 // Guide: docs/plans-dashboard.md, "Insights run log".
 import {
   readFileSync, readdirSync, statSync, existsSync, mkdirSync, appendFileSync, writeFileSync,
-  linkSync, unlinkSync, renameSync, realpathSync,
+  linkSync, unlinkSync, renameSync, realpathSync, openSync, readSync, closeSync,
 } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -225,6 +225,97 @@ export function runMinutes(key, file = LEDGER) {
   if (minutesRead.stamp !== stamp) minutesRead = { stamp, map: readLedger(file) };
   const m = minutesRead.map.get(key)?.minutes;
   return typeof m === 'number' && m >= 0 ? m : null;
+}
+
+// the token count of a tokens object: input, cache write, cache read and output together (insTokens() of the page)
+const tokSum = (t) => (t ? (Number(t.input) || 0) + (Number(t.cacheWrite) || 0) + (Number(t.cacheRead) || 0) + (Number(t.output) || 0) : 0);
+// adds a cost to a part: null stays null only while no line had a cost
+const addCost = (part, c) => { if (typeof c === 'number' && Number.isFinite(c)) part.cost = Math.round(((part.cost ?? 0) + c) * 10000) / 10000; };
+
+// the last read of both logs by planUsage(): read again only when the size or change time of one of them changes
+let usageRead = { stamp: null, map: new Map() };
+/**
+ * Gives the token use of all sessions of one plan, `key` ("project/slug"): the last pipeline run of the run log `runFile`
+ * and every turn of the plan's own chat (kind 'plan') in the chat usage log `chatFile`.
+ * Gives `{ tokens, cost, run: { tokens, cost } | null, chat: { tokens, cost, turns } | null }`, or null when neither log
+ * has data for the plan. `tokens` is the token count (input, cache write, cache read and output together); a `cost` is
+ * null when no line of it has a cost, and the total cost counts only the parts with a cost. A given `run`
+ * ({ tokens, cost }, of liveRunUsage() for a run that runs now) takes the place of the run of the run log.
+ */
+export function planUsage(key, { runFile = LEDGER, chatFile = CHAT_LEDGER, run } = {}) {
+  const stampOf = (f) => { try { const st = statSync(f); return st.size + ':' + st.mtimeMs; } catch { return '-'; } };
+  const stamp = runFile + ':' + stampOf(runFile) + '|' + chatFile + ':' + stampOf(chatFile);
+  if (usageRead.stamp !== stamp) {
+    const map = new Map();
+    for (const [k, line] of readLedger(runFile)) {
+      if (!line.tokens && typeof line.cost !== 'number') continue;
+      map.set(k, { run: { tokens: tokSum(line.tokens), cost: typeof line.cost === 'number' ? line.cost : null }, chat: null });
+    }
+    let text = '';
+    try { text = readFileSync(chatFile, 'utf8'); } catch {}
+    for (const raw of text.split('\n')) {
+      let o;
+      try { o = JSON.parse(raw); } catch { continue; }
+      if (!o || o.v !== 1 || o.kind !== 'plan' || !o.project || !o.slug || !o.tokens) continue;
+      const k = o.project + '/' + o.slug;
+      const e = map.get(k) || { run: null, chat: null };
+      e.chat ??= { tokens: 0, cost: null, turns: 0 };
+      e.chat.tokens += tokSum(o.tokens);
+      e.chat.turns += Number.isInteger(o.turns) && o.turns > 0 ? o.turns : 1;
+      addCost(e.chat, o.cost);
+      map.set(k, e);
+    }
+    usageRead = { stamp, map };
+  }
+  const saved = usageRead.map.get(key) || { run: null, chat: null };
+  const e = run === undefined ? saved : { run, chat: saved.chat };
+  if (!e.run && !e.chat) return null;
+  const out = { tokens: 0, cost: null, run: e.run, chat: e.chat };
+  for (const part of [e.run, e.chat]) if (part) { out.tokens += part.tokens; addCost(out, part.cost); }
+  return out;
+}
+
+// run log path -> { size, rest, done: { tokens, cost }, open: Map(message id -> tokens) }: what liveRunUsage() read
+const liveReads = new Map();
+/**
+ * Gives the tokens and the cost of the run log `file` of a run that runs now: `{ tokens, cost, live: true }`, or null
+ * when the log is missing or has no usage yet. A finished session counts the tokens and the cost of its result lines
+ * (all models, subagents too); the session that runs now counts the usage of its assistant messages so far (one per
+ * message id, its last line), with no cost. Each call reads only the bytes that came after the last call; a log that got
+ * shorter is read again from the start.
+ */
+export function liveRunUsage(file, cache = liveReads) {
+  let size;
+  try { size = statSync(file).size; } catch { cache.delete(file); return null; }
+  let st = cache.get(file);
+  if (!st || size < st.size) st = { size: 0, rest: '', done: { tokens: 0, cost: null }, open: new Map() };
+  if (size > st.size) {
+    const buf = Buffer.alloc(size - st.size);
+    const fd = openSync(file, 'r');
+    try { readSync(fd, buf, 0, buf.length, st.size); } finally { closeSync(fd); }
+    const lines = (st.rest + buf.toString('utf8')).split('\n');
+    st.rest = lines.pop();
+    for (const raw of lines) {
+      if (!raw.startsWith('{')) continue;
+      let o;
+      try { o = JSON.parse(raw); } catch { continue; }
+      if (o?.type === 'result') {
+        const u = sumModelUsage(o.model_usage_since_last_result);
+        if (u) { st.done.tokens += tokSum(u.tokens); if (u.hasCost) addCost(st.done, u.cost); }
+        else for (const t of st.open.values()) st.done.tokens += t;
+        st.open = new Map();
+      } else if (o?.type === 'assistant' && o.message?.usage) {
+        const u = o.message.usage;
+        st.open.set(o.message.id || 'line' + st.open.size, tokSum({ input: u.input_tokens, cacheWrite: u.cache_creation_input_tokens,
+          cacheRead: u.cache_read_input_tokens, output: u.output_tokens }));
+      }
+    }
+    st.size = size;
+  }
+  cache.set(file, st);
+  let tokens = st.done.tokens;
+  for (const t of st.open.values()) tokens += t;
+  return tokens > 0 || st.done.cost != null ? { tokens, cost: st.done.cost, live: true } : null;
 }
 
 /**

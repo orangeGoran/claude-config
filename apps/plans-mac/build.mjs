@@ -121,6 +121,19 @@ export const infoPlist = ({ url, version, hash }) => {
     + '</dict>\n</plist>\n';
 };
 
+const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+/**
+ * Tells Launch Services and Spotlight about the app at dest. installApp() puts the new app in place with a rename,
+ * and Spotlight does not index an app that a rename put in place: its entry still points to the old app that the
+ * install removed, so Spotlight says that the app is not found. Each step is best effort: a failure is ignored.
+ * The run option exists only so a test can see the commands.
+ */
+export const reindexApp = (dest, { run = execFileSync } = {}) => {
+  for (const [cmd, args] of [[LSREGISTER, ['-f', dest]], ['/usr/bin/mdimport', [dest]]]) {
+    try { run(cmd, args, { stdio: 'ignore', timeout: 30000 }); } catch {}
+  }
+};
+
 /**
  * Copies the built app to dest with a staged swap: the copy goes to dest.new, the old app moves to dest.old,
  * then dest.new becomes dest. When a step fails, the old app stays (or is put back) in place.
@@ -219,6 +232,7 @@ if (IS_MAIN) {
     try { installApp(APP, dest); }
     catch (e) { dropOut(); console.error('Could not install ' + dest + ': ' + e.message); process.exit(1); }
     dropOut();
+    reindexApp(dest);
     console.log('Installed ' + dest + ' (opens ' + url + ').');
     console.log('Quit ' + APP_NAME + ' (⌘Q) and open it again to use the new build, or click Build and install in its update bar next time.');
   }
