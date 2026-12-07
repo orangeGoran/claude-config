@@ -881,7 +881,7 @@ test('e2e: on, the wake-up of a stopped chat, and one batch for two events', asy
   await w.idle();
   const r = await w.on(true);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null } });
+  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null, leadAuto: false } });
   await w.end();
   await w.merge(3, 4);
   const users = await until(() => w.users().length === 2 && w.users(), 'the batch');
@@ -3061,7 +3061,7 @@ test('e2e: GET /api/board and POST /api/conductor board: bad group, bad column, 
   assert.equal((await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' }, headers: evil })).status, 403);
   assert.equal(readJson(path.join(groupDir(w.g), 'conductor.json'))?.board ?? null, null, 'the cross-site request saved nothing');
   const ok = await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' } });
-  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1' } } });
+  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1', leadAuto: false } } });
   assert.deepEqual((await call(port, '/api/board?group=' + w.g.toUpperCase())).body, { board: 'example/1', columns: [{ name: 'Backlog' }, { name: 'Ready' }, { name: 'Done' }] });
 });
 
