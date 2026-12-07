@@ -296,8 +296,13 @@ const foundIn = (task, ids) => [...new Set(task.updates.filter((u) => u.ids.some
 /** Builds the collector PR body, only from texts that checkCollect() passed and from the aliases. */
 export function collectBody({ hash, slug, round, task, result }) {
   const nF = result.features.length, nS = result.skipped.length, nQ = result.questions.length;
+  // name the features in the TLDR: a count alone tells the owner nothing
+  const shown = result.features.slice(0, 3).map((f) => `- ${flat(f.title)}`);
   const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR writes ${nF} ${nF === 1 ? 'feature' : 'features'} from the upgrade wave \`${hash}\` (round ${round}) into \`${TEMPLATES_REL}/\`, once each and in generic form. ${nS} ${nS === 1 ? 'update is' : 'updates are'} left out. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}`, '',
+    ...(nF ? [`Every project gets ${nF === 1 ? 'this template feature' : `these ${nF} template features`} at its next upgrade:`, '',
+      ...shown, ...(nF > 3 ? [`- and ${nF - 3} more (see Features)`] : []), ''] : ['No template feature in this round.', '']),
+    `**You decide:** ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'} ${nS} ${nS === 1 ? 'update is' : 'updates are'} left out.`, '',
+    `<sub>Upgrade wave \`${hash}\`, round ${round}, written into \`${TEMPLATES_REL}/\` once each and in generic form.</sub>`, '',
     'The projects are named by alias (`P1`, `P2`, …). The local run report maps each alias to its project and upgrade PR.', '',
     '## Features', '', '| Feature | Why | Template files | Found in |', '| --- | --- | --- | --- |',
     ...result.features.map((f) => `| ${cell(f.title)} | ${cell(f.why)} | ${f.files.map((p) => `\`${p}\``).join(', ')} | ${foundIn(task, f.ids).join(', ')} |`),
