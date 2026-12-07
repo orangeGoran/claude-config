@@ -1,0 +1,14 @@
+kind: performance
+audience: internal
+scope: dashboard
+summary: |
+  The watcher test file of the dashboard uses less CPU: 4 test projects that stayed
+  registered until the end of the file now leave the registry after their last test, so
+  the test watcher reads fewer PR lists on each tick. A new last test fails when a test
+  leaves a project behind. The real dashboard does not change.
+internal: |
+  `apps/dashboard/test/watcher.test.mjs`: the test "a restart keeps the state: …" removes
+  `api1`, `web1`, `api7` and `web7` with `unregister()` in a `finally`. The new last test
+  reads `pipeline-projects.json` of the main HOME with no fallback and expects
+  `projects: []`; it names each project a test left. New rule in `apps/dashboard/AGENTS.md`:
+  a server test removes the projects it registers.
