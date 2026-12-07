@@ -1414,7 +1414,8 @@
   .ck-mk-s { color:var(--dim); }
   /* the sprint table: one row per ticket in the sprint's order (the .instable look) */
   .ck-tt-wrap { overflow-x:auto; margin:10px 0 0; }
-  .ck-tt { border-collapse:collapse; width:100%; }
+  /* overflow-wrap:normal: the anywhere of .ck-sprint lets a nowrap cell (ref, repo, plan) size to almost nothing, and its text then runs over the next column */
+  .ck-tt { border-collapse:collapse; width:100%; overflow-wrap:normal; }
   .ck-tt th { text-align:left; color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
   .ck-tt td { padding:6px; vertical-align:top; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .ck-tt tr:last-child td { border-bottom:0; }

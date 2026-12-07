@@ -1,0 +1,22 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A pipeline run now starts verify and ship in a fresh session that reads a handoff file, not
+  in the long session of implement and test. The handoff pilot measured about half the tokens
+  for verify and ship this way. The owner can turn it off with AUTO_PIPELINE_FRESH_SESSIONS=0.
+  The pilot options and the pilot script are gone. Projects get the change with their
+  bootstrap upgrade.
+internal: |
+  Template `auto-pipeline.sh`: `start_session` runs a chain of up to three headless sessions
+  (implement + test, verify, document + ship). A session that ends at `TESTED` or `VERIFIED`
+  (modes commit and pr) with a new `handoff: written; <Verify|Document> starts in a new session`
+  Timeline line and the file `<slug>-handoff.md` is followed by a fresh session with
+  `--start-at=<phase> --handoff=<file>`; the launcher writes `fresh session for <phase> started`.
+  Only the last session is compacted. New functions `handoff_cuts`, `next_fresh_phase`,
+  `fresh_args`. The launch and the resume pass `--fresh-sessions` (the resume also `--handoff`
+  when the file exists); a fresh launch deletes an old handoff file. `AUTO_PIPELINE_FRESH_SESSIONS=0`
+  gives one session. Removed: `--pilot`, `--pilot-arm`, the pinned base, the `Session` line,
+  `skill-auto-pipeline --pilot-stop` (replaced by the **Fresh sessions** section),
+  `skill-5-ship` Step 3.6 (`ship: checks done`), the pilot page name of `skill-3-test`,
+  `scripts/handoff-pilot.mjs` and its test.

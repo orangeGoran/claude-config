@@ -406,6 +406,21 @@ test('the PR body shows the impact lists and the grouped questions with the reco
   assert.ok(!body.includes('Left out on purpose'), 'an empty list is left out');
   assert.match(body, /\*\*1\. Changelog form\*\*\nThe repo uses a PR body line today\.\n- \[x\] \*\*A \(recommended\):\*\* take the Changelog Gate check\n- \[ \] B: keep the PR body line\n\n\*\*Other checks\*\*\n\n- \[ \] Keep the acme lint rule\?\n\n## Verify/);
   assert.match(body, /2 questions for you below\./);
+  // the TLDR: verdict, what the owner notices (impact without a tldr), the question titles, the counts in small print
+  const tldr = body.split('## TLDR\n\n')[1].split('\n## ')[0];
+  assert.match(tldr, /^\*\*Safe to merge:\*\* no check of this repo fails because of the upgrade\.\n/);
+  assert.match(tldr, /\*\*What changes for you:\*\*\n\n- Follow-ups on an open PR are now pushed without asking\.\n- A changelog check runs on each PR\.\n/);
+  assert.match(tldr, /\*\*You decide:\*\* 2 questions for you below\.\n\n- Changelog form\n- Keep the acme lint rule\?\n/);
+  assert.match(tldr, /<sub>Template `abc`: 0 replaced, 1 merged, 0 kept, 0 new\. Details below\.<\/sub>/);
+  // a tldr list wins over the impact lists; an already failing check is named in the verdict; max 3 titles
+  const own = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], alreadyFailing: ['lanes'],
+    decisions: { ...decisions, tldr: ['You now answer follow-ups in the plan chat.'], questions: ['q1?', 'q2?', 'q3?', 'q4?'] } });
+  assert.match(own, /\*\*Safe to merge:\*\* no check of this repo fails because of the upgrade\. Already failing before it: `lanes`\./);
+  assert.match(own, /\*\*What changes for you:\*\*\n\n- You now answer follow-ups in the plan chat\.\n\n\*\*You decide/);
+  assert.match(own, /- q3\?\n- and 2 more\n/, 'the 4th question and the lanes check are counted, not listed');
+  // a missing owner value: not ready
+  const val = prBody({ hash: 'abc', slug: 'bootstrap-upgrade-abc', files: [], changed: [], alreadyFailing: [], decisions, pending: [{ key: 'k', part: 'p', question: 'q', example: 'e' }] });
+  assert.match(val, /\*\*Not ready to merge:\*\* the upgrade needs a value from you \(below\)\./);
   assert.match(body, /<details><summary>Per-file decisions<\/summary>[\s\S]*\| `AGENTS\.md` \| merge \|/);
   assert.ok(body.indexOf('## Questions for the owner') < body.indexOf('Per-file decisions'), 'the file table comes after the questions');
 });

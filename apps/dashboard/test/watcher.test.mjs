@@ -711,7 +711,8 @@ test('a server without the watcher lock rings the asks of its own chat; DASH_NO_
 });
 
 test('the served page of the main watcher server says the server rings asks and runs', async () => {
-  const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+  // the server fills SERVER_RINGS into the page script, served at /app.js
+  const page = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
   assert.ok(page.includes('const SERVER_RINGS = {"asks":true,"runs":true};'));
 });
 
@@ -720,7 +721,7 @@ test('a server that can ring but has its watcher off rings asks, not run outcome
   const off = await startServer(envFor(home, p1, q1, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog, DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(off);
   try {
-    const page = await (await fetch(`http://127.0.0.1:${p1}/`)).text();
+    const page = await (await fetch(`http://127.0.0.1:${p1}/app.js`)).text();
     assert.ok(page.includes('const SERVER_RINGS = {"asks":true,"runs":false};'));
   } finally { await stop(off); }
 });
@@ -1104,15 +1105,20 @@ test('a restart keeps the state: no repeated events or launches, and started pla
         out[n + ' ' + e.type] = (out[n + ' ' + e.type] || 0) + 1;
     return out;
   };
-  const before = await count();
-  await restartMain();
-  assert.equal((await plan('web1', 'waiting')).waits, null, 'an auto-launched plan shows no waits chip');
-  assert.equal((await plan('web7', 'skipped')).waits, null, 'a failed auto-start shows no chip');
-  await ticks(4);
-  await quiet();
-  assert.deepEqual(await count(), before);
-  assert.deepEqual(argsOf(path.join(tmp, 'web1')), ['--to-pr waiting.md']);
-  assert.equal(argsOf(path.join(tmp, 'web7')).length, 1);
+  try {
+    const before = await count();
+    await restartMain();
+    assert.equal((await plan('web1', 'waiting')).waits, null, 'an auto-launched plan shows no waits chip');
+    assert.equal((await plan('web7', 'skipped')).waits, null, 'a failed auto-start shows no chip');
+    await ticks(4);
+    await quiet();
+    assert.deepEqual(await count(), before);
+    assert.deepEqual(argsOf(path.join(tmp, 'web1')), ['--to-pr waiting.md']);
+    assert.equal(argsOf(path.join(tmp, 'web7')).length, 1);
+  } finally {
+    // the last test that reads them: the main watcher reads every registered project on each tick
+    unregister(['api1', 'web1', 'api7', 'web7']);
+  }
 });
 
 test("the dashboard's own repo is not pulled", async () => {
@@ -5652,4 +5658,12 @@ test('tick on demand: the file asks for ticks and has no timer sleeps left', () 
   assert.ok(!text.includes('sleep(' + 'TICK'), 'no sleep of a few ticks');
   const env = text.slice(text.indexOf('const envFor = '), text.indexOf('const startServer = '));
   assert.match(env, /DASH_TEST_TICK: '1'/, 'envFor() sets the hook');
+});
+
+// node:test runs the top-level tests of a file in file order, so this test runs last.
+// It reads the file with no fallback: registry() gives [] for a missing or broken file.
+test('the main HOME holds no project at the end: each test removes the projects it registers', () => {
+  const projects = JSON.parse(readFileSync(regFile(), 'utf8')).projects;
+  assert.ok(Array.isArray(projects), 'the registry has a projects list');
+  assert.deepEqual(projects.map((e) => e.name), [], 'a test left these projects in the main HOME');
 });

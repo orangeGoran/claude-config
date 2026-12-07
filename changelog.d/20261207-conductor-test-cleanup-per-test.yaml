@@ -1,0 +1,7 @@
+kind: performance
+audience: internal
+scope: dashboard-tests
+summary: |
+  The conductor server tests clean up after each test. Each test removes the test projects it added and ends their chats, so later tests no longer get slower. The file now runs in about 6 minutes in place of about 17, with less than a tenth of the CPU time.
+internal: |
+  `apps/dashboard/test/conductor.test.mjs` gets a top-level `afterEach()` that calls `cleanupTest()`: `register()` records each project of the running test, and the hook removes them from their registry, then ends the chat relays of those projects (conductor, lead and plan chats) through their sockets and waits up to 10 s until the sockets are gone. A new last test checks that every HOME of the file holds no project and no live relay. Cost table (`scripts/test-cost.mjs`, file alone, no other run): before 1031.6 s wall, 1172.3 s CPU, 120 pass; after about 344 s wall, about 90 s CPU. Two test-cost runs after the change each had a failed test (2, then 1) that the table does not name; four direct `node --test` runs, also one with the test-cost options and the detached start of test-cost, passed 121 of 121. Issue #74 names those tests.

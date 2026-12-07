@@ -179,6 +179,7 @@ test('the happy path with --no-push commits the template and the changelog entry
     assert.equal(body.split('\n')[0], `<!-- bootstrap-collect ${WAVE} -->`);
     assert.match(body, /\| A run lock \| two runs of one plan must not mix their files \| `core\/README\.md` \| P1, P2 \|/);
     assert.match(body, /- \[ \] Keep the lock timeout at 2 hours\?/);
+    assert.match(body, /## TLDR\n\nEvery project gets this template feature at its next upgrade:\n\n- A run lock\n\n\*\*You decide:\*\* 1 question for you below\./, 'the TLDR names the feature');
     assert.match(body, new RegExp(`auto-pipeline\\.sh --cleanup ${slug}`));
     assert.doesNotMatch(body, NIMBUS);
     const entry = t.g(t.repo, 'show', `${branch}:changelog.d/${day}-${slug}.yaml`);

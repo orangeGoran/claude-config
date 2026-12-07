@@ -21,7 +21,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | Path | What |
 | --- | --- |
 | `apps/dashboard/` | The dashboard server (server.mjs), the chat relay and the restart command; rules in `apps/dashboard/AGENTS.md` |
-| `apps/dashboard/page/` | The dashboard page (page.html, app.js, app.css) |
+| `apps/dashboard/page/` | The dashboard page (page.html, app.js, app.css) and its section modules (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |
 | `test/` | node --test tests of the skills (each app has its own test/ folder) |
@@ -115,7 +115,6 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Restart the dashboard service | `npm run restart` (the live chats keep running) |
 | Read a group's checklist from the CLI | `node apps/dashboard/dash.mjs ledger <group>` |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
-| Handoff pilot (snapshot, arms, guard, measure, compare, cleanup, night) | `node scripts/handoff-pilot.mjs <command>` (usage: the file header) |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, test files; default: the npm test files) |
 
