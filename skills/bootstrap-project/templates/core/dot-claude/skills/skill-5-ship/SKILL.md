@@ -127,7 +127,7 @@ The decision sheet was built before the merge. When this step resolved conflicts
 
 ## Step 3 — Checks
 
-Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop.
+Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop. For "Test (full)" and an unfiltered "Test (end to end)": start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: the row can wait for a check slot first.
 
 **Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below). A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). Read the whole output of each check, not only the last line:
 

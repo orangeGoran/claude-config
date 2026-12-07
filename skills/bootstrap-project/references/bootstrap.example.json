@@ -176,6 +176,7 @@
       "^package\\.json$",
       "^pnpm-lock\\.yaml$"
     ],
+    "shards": { "full": 1, "e2e": 1 },
     "services": [
       {
         "name": "the API on :3000",
