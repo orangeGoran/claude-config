@@ -6532,7 +6532,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6698,6 +6698,11 @@ test('the page: sprintBucket puts each ticket in one section', () => {
   assert.equal(t.sprintBucket(tk({ done: true, plans: [p('needs-you')] })), 'done');
   assert.equal(t.sprintBucket(tk({ plans: [p('running'), p('needs-you', 'acme-web')] })), 'you', 'needs you wins');
   assert.equal(t.sprintBucket(tk({ plans: [p('closed')] })), 'failed');
+  const pr = (state, project = 'acme-api') => ({ ...p('needs-you', project), pr: { number: 86, state, url: '#' } });
+  assert.equal(t.sprintBucket(tk({ plans: [pr('OPEN')] })), 'review', 'an open PR waits for the owner review');
+  assert.equal(t.sprintBucket(tk({ plans: [pr('OPEN'), p('needs-you', 'acme-web')] })), 'you', 'a plan with no PR still needs you');
+  const row = t.sprintRowHtml(tk({ projects: ['acme-api'], plans: [pr('OPEN')] }), 1, Date.now(), false);
+  assert.ok(row.includes('ck-tr-review') && row.includes('review PR') && row.includes('review and merge PR #86'), row);
   assert.equal(t.sprintBucket(tk()), 'plan');
   assert.equal(t.sprintBucket(tk({ projects: ['acme-api', 'acme-web'], plans: [p('running')] })), 'plan', 'a repo with no plan');
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('waiting', 'acme-web')] })), 'going');
