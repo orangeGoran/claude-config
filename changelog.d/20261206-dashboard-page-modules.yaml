@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard page script now loads from the server as browser modules (`/app.js` and the files of `/js/`), not inlined into the page.
+  Nothing changes for the user: the page, the buttons and the Insights numbers stay the same.
+  The first page section, the Insights sums, is its own module with its own tests.
+  After the pull, run `pgrep -fl chat-relay.mjs`, restart the dashboard with `npm run restart` only when the live chats run under the relay, then reload the page.
+internal: |
+  `page/page.html` loads `<script type="module" src="/app.js">`. `server.mjs` reads `app.js` (with the boot id, rings,
+  chat modes and lead slug filled in) and each `page/js/<name>.js` (name `^[a-z0-9-]+\.js$`) once at startup, and serves
+  them as GET rows of `ROUTES` with `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache`. The
+  same local-only and same-origin checks as `/` apply. The insights math moved from `app.js` to
+  `page/js/insights-math.js` (named exports; `app.js` imports what it uses); its unit tests moved to
+  `test/insights-math.test.mjs`. The side pane ✕ button is bound with `addEventListener` (`#logClose`), and
+  `scripts/docs-media.mjs` clicks ⚙ Settings → ⚙ Edit launchers in place of calling `openLauncherSetup()`, because a
+  module function is not a global. Page test harnesses read the shell plus `/app.js` (`pageText()`).

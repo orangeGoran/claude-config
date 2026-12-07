@@ -68,7 +68,7 @@
     aria-label="Divider between the page and the side pane" title="Drag to resize the side pane. Double-click: default width."></div>
   <header><h1 id="logtitle"></h1><span style="margin-left:auto"></span>
     <button id="backBtn" style="display:none">‹ Back</button>
-    <button onclick="closeLog()">✕ close</button></header>
+    <button id="logClose">✕ close</button></header>
   <div id="logbody"></div>
 </div>
 <div id="onb" role="dialog" aria-modal="true" aria-labelledby="onbtitle">
@@ -95,4 +95,4 @@
 <div id="toasts" role="status" aria-live="polite"><div id="toastList"></div><button id="toastPill" class="toastPill" hidden></button></div>
 <div id="tour"><div id="tourblock"></div><div id="tourhole"></div>
   <div id="tourpop" role="dialog" aria-live="polite"></div></div>
-<script><!--@JS--></script>
+<script type="module" src="/app.js"></script>
