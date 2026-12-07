@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ROUTE_METHODS, findRoute, routeProblems } from '../router.mjs';
+import { ROUTE_METHODS, findRoute, routeProblems, contextProblems } from '../router.mjs';
 
 const h = () => {};
 const row = (method, path) => ({ method, path, handler: h });
@@ -71,4 +71,25 @@ test('routeProblems: one problem for each bad row', () => {
 
 test('routeProblems: a path that is not a string is a problem', () => {
   assert.equal(routeProblems([{ method: 'GET', path: 42, handler: h }]).length, 1);
+});
+
+test('contextProblems: [] when every key is present, and null counts as present', () => {
+  assert.deepEqual(contextProblems({ a: 1, b: null }, ['a', 'b'], 'x'), []);
+});
+
+test('contextProblems: one text per missing key, in the order of needs', () => {
+  assert.deepEqual(contextProblems({ a: 1 }, ['a', 'b', 'c'], 'scout'), ['scout needs b', 'scout needs c']);
+});
+
+test('contextProblems: a context that is not an object gives one text', () => {
+  assert.deepEqual(contextProblems(null, ['a'], 'fleet'), ['fleet has no context']);
+  assert.deepEqual(contextProblems(undefined, ['a'], 'fleet'), ['fleet has no context']);
+});
+
+test('contextProblems: a key that needs names twice gives one text', () => {
+  assert.deepEqual(contextProblems({}, ['a', 'a'], 'x'), ['x needs a']);
+});
+
+test('contextProblems: 0 and empty text count as present', () => {
+  assert.deepEqual(contextProblems({ a: 0, b: '' }, ['a', 'b'], 'x'), []);
 });

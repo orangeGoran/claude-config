@@ -1,0 +1,11 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The conductor can now add a ticket to a proposed or active sprint by itself, with `dash sprint-add`, and tells the owner in its next message.
+  Before, it had to ask the owner to add a new ticket with ✎ Edit, and the ticket stayed out of the sprint until the owner did.
+  Only the owner still confirms, ends, removes or reorders sprint tickets.
+internal: |
+  New route POST /api/sprint/ticket (`sprintAddTicket()` in server.mjs) with `{ group, name, ticket, after }`; the pure helper `addSprintTicket()` in sprints.mjs inserts the line and numbers the tickets again.
+  `dash sprint-add <group> <name> <ref label @project…> [--after <ref>]` prints `added <ref> at <n>`. An active sprint gets the group event `sprint-ticket` (`ref`, `position`).
+  The conductor intro names the command; the intro hash makes a running conductor get it with its next message. The intro size budget in the test goes from 9,500 to 9,800.
