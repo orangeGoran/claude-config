@@ -2144,6 +2144,84 @@ test('refuses requests from other websites and from unknown host names', async (
     JSON.stringify({ project: 'demo', slug: 'demo-plan', status: 'todo', tags: [] })), 200);
 });
 
+// ---- the route table (server.mjs ROUTES, router.mjs findRoute()): one row per method and exact path ----
+const rtSend = (method, p, bodyText) => fetch(`http://127.0.0.1:${port}${p}`, {
+  method, headers: { 'Content-Type': 'application/json' }, body: bodyText,
+});
+const rtAnswer = async (r) => ({ status: r.status, body: await r.json() });
+
+test('route table: a GET-only row takes no POST, and an unknown path is 404 for each method', async () => {
+  assert.equal((await get('/api/scout')).status, 200);
+  // changed: a POST to a GET-only path was a 400 `bad request` (the body had no project and slug)
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/scout', '{}')), { status: 404, body: { error: 'not found' } });
+  // changed: an unknown POST path was a 400 `bad request`; this case fails on the old if-chain
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/nope', '{}')), { status: 404, body: { error: 'not found' } });
+  // changed: a JSON null body was a 500 (b.project of null); the body of an unknown path is not read now
+  assert.equal((await rtSend('POST', '/api/nope', 'null')).status, 404);
+  assert.deepEqual(await rtAnswer(await get('/api/nope')),{ status: 404, body: { error: 'not found' } });
+  // changed: a GET chat path with no row was a 400 `bad request` (the startsWith('/api/chat') block)
+  assert.equal((await get('/api/chat/nope')).status, 404);
+});
+
+test('route table: a * row takes any method and does not read the body', async () => {
+  const r = await rtSend('POST', '/api/state', '{}');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(await r.json()), 'POST /api/state gives the plan list');
+  assert.equal((await rtSend('POST', '/api/state', 'null')).status, 200);
+  assert.equal(await raw('HEAD', '/api/state', { Host: `127.0.0.1:${port}` }), 200);
+});
+
+test('route table: one path with a GET row and a POST row', async () => {
+  assert.equal((await get('/api/launch-gate')).status, 200);
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/launch-gate', JSON.stringify({ maxRuns: 0 }))),
+    { status: 400, body: { error: 'maxRuns must be 1 to 50' } });
+});
+
+test('route table: planPost() and chatPost() check the body before the handler', async () => {
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', JSON.stringify({ project: 'nope', slug: 'x' }))),
+    { status: 400, body: { error: 'bad request' } });
+  // a body that is not JSON: body() gives {}, so the planPost() check answers
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', 'not json')), { status: 400, body: { error: 'bad request' } });
+  // a JSON null body on a POST row: as before the table, b.project of null is a 500 (plan step 7 keeps it)
+  assert.equal((await rtSend('POST', '/api/archive', 'null')).status, 500);
+  // the chatKind() branch of chatPost(): an unknown group
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/chat/send', JSON.stringify({ group: 'nope', slug: 'conductor', text: 'hi' }))),
+    { status: 400, body: { error: 'bad request' } });
+});
+
+test('route table: the cross-site check stays before the route lookup', async () => {
+  const h = { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'text/plain' };
+  assert.equal(await raw('POST', '/api/nope', h, '{}'), 403);
+  assert.equal(await raw('POST', '/api/launchers', h, '{}'), 403);
+});
+
+// the rows that no other test calls over HTTP (the route inventory of the run report): a read gets a status code,
+// a row that writes gets a bad request that writes nothing
+test('route table: the rows with no other HTTP test answer through the table', async () => {
+  assert.equal((await get('/api/onboarding')).status, 200);
+  assert.equal((await get('/api/discover?project=nope')).status, 400);
+  assert.deepEqual(await rtAnswer(await get('/api/report?project=demo&slug=a%20b')), { status: 400, body: { error: 'bad request' } });
+  assert.equal((await get('/api/pr?project=demo&number=x')).status, 400);
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/vscode-project', JSON.stringify({ project: 'nope' }))),
+    { status: 400, body: { error: 'bad project' } });
+  assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/vscode', JSON.stringify({ project: 'nope', slug: 'x' }))),
+    { status: 400, body: { error: 'bad request' } });
+});
+
+test('route table: no handler reads the path (the if-chain is gone)', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(src, /url\.pathname ===/);
+  assert.match(src, /const ROUTES = \[/);
+  assert.match(src, /const routeErrs = routeProblems\(ROUTES\);\nif \(routeErrs\.length\) \{ console\.error\('Bad route table:\\n' \+ routeErrs\.join\('\\n'\)\); process\.exit\(1\); \}/,
+    'the server checks its own table at startup and exits 1 on a problem');
+  // the old chain picked push or discard in one line; each row now calls its own function (a swap would push on Discard)
+  const row = (p) => pageBlock(src, "path: '" + p + "'", '}) },');
+  assert.match(row('/api/local-push'), /await localPush\(proj, b\.slug, b\)/);
+  assert.doesNotMatch(row('/api/local-push'), /localDiscard/);
+  assert.match(row('/api/local-discard'), /await localDiscard\(proj, b\.slug, b\)/);
+  assert.doesNotMatch(row('/api/local-discard'), /localPush/);
+});
+
 // ---- Shipyard: GET /api/app and POST /api/app/build (the fake build program, FAKE_BUILD) ----
 const PLANS_MAC = path.join(path.dirname(SCRIPT), '..', 'plans-mac');
 const appBuildFile = (ext) => path.join(home, '.claude', 'pipeline-dashboard', 'app-build.' + ext);
@@ -3012,6 +3090,13 @@ test('Files of a run with no PR yet: the worktree against the base of auto-pipel
     const push = await post('/api/local-push', { project: 'noprdemo', slug, head: r.head, sig: r.sig });
     assert.equal(push.ok, false);
     assert.match(push.output, /no worktree with an open PR/);
+    // a head or a sig that is not 40 hex characters: 400 before any git command, on both rows
+    for (const p of ['/api/local-push', '/api/local-discard']) {
+      assert.deepEqual(await rtAnswer(await rtSend('POST', p, JSON.stringify({ project: 'noprdemo', slug, head: 'x', sig: r.sig }))),
+        { status: 400, body: { error: 'bad request' } }, p + ' bad head');
+      assert.deepEqual(await rtAnswer(await rtSend('POST', p, JSON.stringify({ project: 'noprdemo', slug, head: r.head, sig: 'y' }))),
+        { status: 400, body: { error: 'bad request' } }, p + ' bad sig');
+    }
   } finally { writeFileSync(reg, was); }
 });
 
@@ -4133,7 +4218,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const readUrl = fn('readUrl');
   assert.match(readUrl, /try \{ stored = localStorage\.getItem\('dash-page'\); \} catch \{\}/);
   assert.match(readUrl, /dashSearch = location\.search;\n  const q/, 'a Dashboard path sets dashSearch');
-  const api = pageBlock(server, "url.pathname === '/api/insights'", 'return res.end(body)');
+  const api = pageBlock(server, "path: '/api/insights'", 'return res.end(body)');
   assert.ok(api.indexOf('insightsBody()') >= 0 && api.indexOf('insightsBody()') < api.indexOf('res.writeHead'), 'the body is built before the headers');
   // the read error: the end-to-end test cannot force a throw (readLedger and planCounts catch their own), so the branch is checked here
   assert.match(api, /try \{ body = insightsBody\(\); \} catch \(e\) \{\n\s+console\.log\('insights: ' \+ redact\(String\(e\.message \|\| e\)\)\);\n\s+return json\(res, 500, \{ error: 'Cannot read the run log or the plan files\. See the server log\.' \}\);/,
@@ -5304,6 +5389,16 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.match(src, /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
   assert.match(src, /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
   assert.ok(!/const stripName = .*prChip\(/.test(src), 'run strip: no second PR chip');
+  // the run strip names the tickets of a plan and the time a finished run took
+  const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
+    '\nreturn { minutesText, ticketUrl };')();
+  assert.equal(helpers.minutesText(155.9), '2h 35m');
+  assert.equal(helpers.minutesText(46.2), '46m');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, 'https://github.com/demo/app/issues/'), 'https://github.com/demo/app/issues/57');
+  assert.equal(helpers.ticketUrl({ repo: 'demo/api', number: 9 }, ''), 'https://github.com/demo/api/issues/9');
+  assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, ''), '', 'no issues address: no link');
+  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\);/, 'run strip: tickets after the name');
+  assert.match(src, /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
   assert.match(src, /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
   assert.match(src, /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');
   assert.match(src, /\(p\.pr \? prNumChip\(p\.pr\) : ''\) \+\n\s*projPill\(p\.project\)/, 'palette row');
@@ -5998,6 +6093,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const leadBtns = [], bodyBtns = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
+    const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
     const boardBtn = { dataset: { board: 'example/1' }, on: null, addEventListener(type, fn) { this.on = fn; } };
     // the board form: each open keeps its group, its board and its save function
     const forms = [];
@@ -6005,7 +6101,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
       // the conductor bar under the chat tabs: its rounds picker and its board button
-      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
+      ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
       ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
@@ -6048,7 +6144,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, els, saved, boardBtn, forms, postAnswers, setLeads };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -6091,6 +6187,14 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   t.rounds.value = 'ask';
   await t.rounds.on();
   assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', maxRounds: null }]);
+  // the token limit field saves thousands as tokens; an empty field posts nothing
+  t.fresh.value = '300';
+  await t.fresh.on();
+  assert.deepEqual(t.posts.at(-1), ['/api/conductor', { group: 'acme', freshAtTokens: 300000 }]);
+  const n = t.posts.length;
+  t.fresh.value = '';
+  await t.fresh.on();
+  assert.equal(t.posts.length, n, 'an empty field saves nothing');
   // the board button opens the board form with the group and the current board; opening it posts nothing
   const before = t.posts.length;
   t.boardBtn.on();
@@ -6245,7 +6349,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, conductor });
   const on = { on: true, freshAtTokens: 200000, queued: 0, sending: 0, paused: false, live: false, busy: false, asks: false, context: null,
-    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 } };
+    maxRounds: null, ask: null, leads: [], go: [], rounds: { min: 1, max: 4 }, fresh: { min: 50000, max: 1000000 } };
 
   const a = t.checklistHtml(base({ ...on, ask: { at: new Date(2026, 11, 1, 9, 40).toISOString(), text: 'Push the plan <b>now</b>' } }));
   const you = a.indexOf('Needs you now'), asked = a.indexOf('The conductor asks you');
@@ -6289,6 +6393,9 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const opts = (h) => [...h.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(opts(t.ckCondBarHtml(on)), ['ask', '1', '2', '3', '4']);
   assert.deepEqual(opts(t.ckCondBarHtml({ ...on, rounds: { min: 2, max: 3 } })), ['ask', '2', '3'], 'the range comes from the server');
+  // the token limit field: thousands of tokens, its range from the server; no range, no field
+  assert.ok(t.ckCondBarHtml({ ...on, freshAtTokens: 300000 }).includes('<input type="number" id="ckFresh" min="50" max="1000" step="10" value="300"'));
+  assert.ok(!t.ckCondBarHtml({ ...on, fresh: undefined }).includes('ckFresh'));
 
   // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
   assert.ok(t.ckCondBarHtml({ ...on, board: 'example/1' }).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard" data-board="example/1">Change</button></div>'));
@@ -6336,7 +6443,8 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   assert.match(h, /<input type="checkbox" id="ckCond" checked aria-label="Conductor on: it gets the events of this group and starts by itself"><i aria-hidden="true"><\/i>on<\/label>/);
   assert.ok(h.includes('2 events wait'));
   assert.ok(h.includes('title="41000/200000 tokens: the conductor starts a fresh chat at the limit">context 21%</span>'), 'the context in percent, the numbers in the tooltip');
-  assert.ok(h.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Settings</summary><label class="ck-rounds">'), 'the rounds picker folds away');
+  assert.ok(h.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Settings</summary><label class="ck-rounds" title="On: the lead chats run in the permission mode Auto'), 'the Auto mode switch folds away');
+  assert.ok(h.indexOf('id="ckRounds"') > h.indexOf('<summary>Settings</summary>') && h.indexOf('id="ckRounds"') < h.lastIndexOf('</details>'), 'the rounds picker folds away');
   assert.ok(!h.includes('paused —') && !h.includes('asks you'));
   assert.ok(t.ckCondBarHtml({ ...on, paused: true }).includes('paused — send the conductor a message to go on'));
   assert.ok(t.ckCondBarHtml({ ...on, asks: true }).includes('<span class="chip bad">asks you</span>'));
@@ -6561,6 +6669,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
@@ -6721,7 +6830,14 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
   assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which is not active</span>'));
   const endedOther = t.sprintBoxHtml([sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
-  assert.ok(endedOther.includes('data-sopen="acme-api/p2">p2</a>') && !endedOther.includes('ck-bar'), 'an ended sprint with a live plan: only the warning');
+  // an ended sprint with a live plan: the warning, then a closed fold with its table and the copy buttons, but no Next card and no End or Edit
+  const [endedHead, endedFold = ''] = endedOther.split('<details class="ck-sp-more"');
+  assert.ok(endedHead.includes('data-sopen="acme-api/p2">p2</a>') && !endedHead.includes('ck-bar') && !endedHead.includes('ck-tt'), 'the warning comes first, the table only in the fold');
+  assert.ok(endedFold.startsWith(' data-ckfold="sprint:lang-demo"><summary>Show the sprint (4 tickets)</summary>'), 'the fold is closed by default and counts the tickets');
+  assert.ok(endedFold.includes('class="ck-bar"') && endedFold.includes('<table class="ck-tt">') && endedFold.includes('data-sprint-copy="img"') && endedFold.includes('data-sprint-copy="text"'));
+  assert.ok(!endedOther.includes('ck-tr-next') && !endedOther.includes('ck-nx') && !endedOther.includes('data-sprint-act'), 'no Next card, no End and no Edit on an ended sprint');
+  const endedEmpty = t.sprintBoxHtml([sprintItem({ status: 'ended', tickets: [], others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
+  assert.ok(endedEmpty.includes('data-sopen="acme-api/p2"') && !endedEmpty.includes('ck-sp-more'), 'no tickets: no fold');
   const also = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })], now);
   assert.ok(also.includes('<span class="chip warn">also in a</span>'));
   // no checkpoint with a time, or only the deadline (the header names it): no time line

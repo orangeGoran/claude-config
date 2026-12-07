@@ -31,12 +31,14 @@ test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md h
 });
 
 test('conductorSettings: defaults, kept values and bad values', () => {
-  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0, maxRounds: null, board: null };
+  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0, maxRounds: null, board: null, leadAuto: false };
   for (const raw of [undefined, null, {}, { on: 'yes' }, 'x']) assert.deepEqual(conductorSettings(raw), off, JSON.stringify(raw));
   assert.equal(conductorSettings({ gen: 3 }).gen, 3);
   assert.equal(conductorSettings({ gen: -1 }).gen, 0);
   assert.equal(conductorSettings({ gen: 1.5 }).gen, 0);
-  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0, maxRounds: null, board: null });
+  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0, maxRounds: null, board: null, leadAuto: false });
+  assert.equal(conductorSettings({ leadAuto: true }).leadAuto, true);
+  for (const v of ['true', 1, null]) assert.equal(conductorSettings({ leadAuto: v }).leadAuto, false, String(v));
   assert.equal(conductorSettings({ maxRounds: 1 }).maxRounds, 1);
   assert.equal(conductorSettings({ maxRounds: 2 }).maxRounds, 2);
   assert.equal(conductorSettings({ maxRounds: 4 }).maxRounds, 4);
@@ -76,6 +78,7 @@ test('eventLine: one line per event type', () => {
     [{ type: 'lead-reply', ok: true, subtype: 'success', text: 'Plan saved\nREADY' }, '14:00 acme-api lead chat done: Plan saved READY'],
     [{ type: 'lead-reply', ok: false, subtype: 'error_max_turns', text: 'stopped' }, '14:00 acme-api lead chat failed (error_max_turns): stopped'],
     [{ type: 'lead-asks', tool: 'Write' }, '14:00 acme-api lead chat asks you: Write'],
+    [{ type: 'lead-asks', tool: 'Bash', what: 'gh issue view 373' }, '14:00 acme-api lead chat asks you: Bash gh issue view 373'],
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
@@ -537,6 +540,7 @@ else process.stdout.write('{}');
 //   ctx.txt        the totalTokens of get_context_usage (default 1000)
 //   ask-tool       each turn asks one can_use_tool permission for Write, and ends only after its answer
 //   ask-twice      with ask-tool: after that answer, the turn asks a second permission (Edit)
+//   ask-bash       with ask-tool: the permission is for Bash (gh issue view 373), not for Write
 //   reply.txt      the text of each result (default `ok <n>`)
 //   slow-exit      at its start: a SIGTERM is logged ({ term: true }) and claude exits only 4 s later
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
@@ -584,7 +588,9 @@ const turnLines = () => {
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }] } });
   if (has('ask-tool')) {
     turn.ask = 'ask-' + sid + '-' + seq;
-    out({ type: 'control_request', request_id: turn.ask, request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'x.md' } } });
+    out({ type: 'control_request', request_id: turn.ask, request: has('ask-bash')
+      ? { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'gh issue view 373' } }
+      : { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'x.md' } } });
   }
   if (!waiting()) return endTurn(true);
   turn.timer = setInterval(() => { if (!waiting()) endTurn(true); }, 100);
@@ -934,7 +940,7 @@ test('e2e: on, the wake-up of a stopped chat, and one batch for two events', asy
   await w.idle();
   const r = await w.on(true);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null } });
+  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null, leadAuto: false } });
   await w.end();
   await w.merge(3, 4);
   const users = await settle(() => w.users().length === 2 && w.users(), 'the batch');
@@ -1844,6 +1850,47 @@ test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group 
   await w.on(false);
   await w.idle();
   await w.end();
+});
+
+test('e2e: Auto mode for lead chats, and Allow / Deny of a lead ask on its card', async () => {
+  const w = await world('cd-lauto');
+  const l = leadOf(w);
+  const set = (body) => call(port, '/api/conductor', { method: 'POST', body: { group: w.g, ...body } });
+  const bad = await set({ leadAuto: 'yes' });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(bad.body, { error: 'bad leadAuto' });
+  assert.equal((await w.cond()).leadAuto, false);
+  const on = await set({ leadAuto: true });
+  assert.equal(on.body.conductor.leadAuto, true);
+  // a Bash ask: the lead starts in Auto, the card gets the whole command with buttons, the event names the command
+  l.mark('ask-tool');
+  l.mark('ask-bash');
+  assert.equal((await l.send('Check #373')).body.ok, true);
+  const st = (await until(() => l.starts()[0], 'the lead chat starts')).start;
+  assert.equal(st[st.indexOf('--permission-mode') + 1], 'auto');
+  const lead = await until(async () => (await w.cond()).leads.find((x) => x.project === w.api && x.lead === 'lead' && x.waits.length), 'the lead ask on its card');
+  assert.equal(lead.waits.length, 1);
+  assert.deepEqual({ ...lead.waits[0], id: 'x' }, { id: 'x', tool: 'Bash', what: 'gh issue view 373', description: '', buttons: true });
+  const [ev] = await until(async () => { const e = await l.events('lead-asks'); return e.length && e; }, 'the lead-asks event');
+  assert.equal(ev.what, 'gh issue view 373');
+  const id = lead.waits[0].id;
+  assert.equal((await call(port, '/api/chat/answer', { method: 'POST', body: { lead: w.api, slug: 'lead', id, allow: true } })).body.ok, true);
+  await until(() => l.log().some((x) => x.answer === id), 'the answer reaches the lead');
+  await l.idle();
+  // a file tool shows its path with no buttons: Allow would approve content that the card does not show
+  l.mark('ask-bash', false);
+  assert.equal((await l.send('Write it')).body.ok, true);
+  const w2 = await until(async () => (await w.cond()).leads.find((x) => x.project === w.api && x.lead === 'lead' && x.waits.length), 'the Write ask on its card');
+  assert.equal(w2.waits[0].tool, 'Write');
+  assert.equal(w2.waits[0].buttons, false);
+  assert.equal((await call(port, '/api/chat/answer', { method: 'POST', body: { lead: w.api, slug: 'lead', id: w2.waits[0].id, allow: false } })).body.ok, true);
+  l.mark('ask-tool', false);
+  await l.idle();
+  // the switch off: the open lead chat goes back to Ask before edits now
+  await set({ leadAuto: false });
+  await until(() => l.log().some((x) => x.control === 'set_permission_mode' && x.mode === 'default'), 'the lead chat leaves Auto');
+  assert.equal((await l.chat()).mode, 'default');
+  await l.end();
 });
 
 test('e2e: the lead reply comes back as an event to the conductor, and dash lead prints it', async () => {
@@ -3162,7 +3209,7 @@ test('e2e: GET /api/board and POST /api/conductor board: bad group, bad column, 
   assert.equal((await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' }, headers: evil })).status, 403);
   assert.equal(readJson(path.join(groupDir(w.g), 'conductor.json'))?.board ?? null, null, 'the cross-site request saved nothing');
   const ok = await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' } });
-  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1' } } });
+  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1', leadAuto: false } } });
   assert.deepEqual((await call(port, '/api/board?group=' + w.g.toUpperCase())).body, { board: 'example/1', columns: [{ name: 'Backlog' }, { name: 'Ready' }, { name: 'Done' }] });
 });
 

@@ -27,7 +27,8 @@
       "lintCheck": "pnpm lint:check",
       "format": "",
       "typecheck": "pnpm typecheck",
-      "build": "pnpm build"
+      "build": "pnpm build",
+      "refresh": ""
     },
     "postEditLint": {
       "fix": "npx oxlint --fix",
@@ -151,7 +152,6 @@
     "step-gate": true,
     "post-edit-lint": true,
     "plans-parallel": true,
-    "pr-feedback": true,
     "run-skill": true,
     "contracts-jump": false
   },
@@ -169,6 +169,13 @@
     "defaultMode": "pr",
     "runAllow": [],
     "preflight": [],
+    "e2ePaths": [
+      "\\.(controller|dto|guard|repository|entity)\\.ts$",
+      "^src/migrations/",
+      "^test/",
+      "^package\\.json$",
+      "^pnpm-lock\\.yaml$"
+    ],
     "services": [
       {
         "name": "the API on :3000",

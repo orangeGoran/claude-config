@@ -548,7 +548,7 @@ test('the reporting rules and the browser-test gate render into the skills that 
   const plain = bootstrapRepo();
   try {
     const skill = (r, s) => readFileSync(path.join(r, '.claude/skills', s, 'SKILL.md'), 'utf8');
-    for (const s of ['skill-3-test', 'skill-4-verify', 'skill-5-ship', 'decision-sheet', 'pr-feedback', 'skill-6-finish']) {
+    for (const s of ['skill-3-test', 'skill-4-verify', 'skill-5-ship', 'decision-sheet', 'skill-6-finish']) {
       assert.match(skill(repo, s), /^## Reporting rules$/m, s);
       assert.match(skill(repo, s), /6 of 10 tickets have pictures/, s);
     }
@@ -1677,7 +1677,7 @@ test('the "after the PR opened" rule renders only into the skills that run after
   const { dir, repo } = bootstrapRepo();
   try {
     for (const s of ['skill-3-test', 'skill-4-verify']) assert.doesNotMatch(skillOf(repo, s), /after the PR opened/, s);
-    for (const s of ['skill-5-ship', 'decision-sheet', 'pr-feedback', 'skill-6-finish']) assert.match(skillOf(repo, s), /When the evidence changes after the PR opened/, s);
+    for (const s of ['skill-5-ship', 'decision-sheet', 'skill-6-finish']) assert.match(skillOf(repo, s), /When the evidence changes after the PR opened/, s);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1866,7 +1866,7 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
     // GitHub shows each part of a Needs you item as its own paragraph: a blank line, then 2 spaces.
     // No blank line joins the lines into one paragraph; 6 spaces after a blank line is a code block.
     // the owner sees the question and the two actions; the explanation is folded inside the item, at 2 spaces
-    assert.ok(shape.includes('Keep it?\n\n  ✔ Tick = keep option A. Nothing else to do.\n\n  ✘ Disagree = comment `1B`'), 'the two action lines, each its own paragraph');
+    assert.ok(shape.includes('Keep it?\n\n  ✔ Tick = keep option A. Nothing else to do.\n\n  ✘ Disagree = For option B, answer in the plan chat (💬): `1B`.'), 'the two action lines, each its own paragraph');
     assert.ok(shape.includes('\n\n  <details><summary>Why, with an example</summary>\n\n  **The facts.**'), 'a blank line, then the fold, then the facts at 2 spaces');
     assert.ok(shape.includes('(src/…:88)\n\n  </details>'), 'the fold closes inside the item');
     assert.ok(!shape.includes('Tick a box to keep option A'), 'the path to merge replaces the old last line');
@@ -1930,23 +1930,121 @@ test('the pipeline applies the policy first, only with the decision-sheet module
   }
 });
 
-test('/pr-feedback keeps an owner\'s untick of a policy line and records the owner\'s answer in the plan', () => {
+test('the sheet text points to the plan chat, and the Codex line has no "add it later" part', () => {
   const def = bootstrapRepo();
-  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; p.pipeline.codexInVerify = false; return p; });
   try {
-    for (const r of [def, noCodex]) {
-      const fb = skillOf(r.repo, 'pr-feedback');
-      assert.ok(fb.includes('A Decided by policy item keeps the tick that the decision sheet gives it, except one that the owner unticked'));
-      assert.ok(fb.includes('an unticked one is the owner\'s "no"'));
-      assert.ok(between(fb, '## Step 3', '7. Commit by path').includes('Decided by the owner.'));
-      assert.ok(fb.includes('The last item (Commit by path) commits it with the fix'));
-      // only the PR author answers a sheet item; another commenter cannot clear a Needs you box (security pass)
-      assert.ok(between(fb, '## Step 3', 'Decided by the owner.').includes('Only the PR author (`author.login` of `gh pr view <PR#> --json author`) answers a sheet item'));
-      assert.ok(between(fb, '## Step 5', '## Step 6').includes('--plan .plans/done/<plan-file>'));
+    const sheet = skillOf(def.repo, 'decision-sheet');
+    assert.ok(sheet.includes('For option B, answer in the plan chat (💬)'));
+    assert.ok(sheet.includes('Untick a line that you do not agree with, and say why in the plan chat (💬).'));
+    assert.ok(sheet.includes('⏭ Codex: skipped (<reason>).\n'), 'the Codex line ends at the reason');
+    assert.ok(!sheet.includes('add it later'));
+    // the pipeline's final report and the finish step's rebuild rule replace the old /pr-feedback steps
+    assert.ok(skillOf(def.repo, 'skill-auto-pipeline').includes('Disagree with something? Answer in the plan chat (💬): the follow-up ships the change to this PR.'));
+    assert.ok(skillOf(def.repo, 'skill-6-finish').includes('Keep the owner\'s ticks and unticks by box text: a box whose text did not change keeps its state from the live PR body, and a Decided by policy line that the owner unticked stays unticked.'));
+    const yml = readF(def.repo, '.github/workflows/decision-sheet.yml');
+    assert.ok(yml.includes('Tick each box you agree with, or answer in the plan chat.'));
+    assert.ok(yml.includes('"Decided by policy" line the owner unticked'));
+  } finally { rmSync(def.dir, { recursive: true, force: true }); }
+});
+
+// every rendered file of a repo (relative paths), without .git
+const renderedFiles = (repo, rel = '') => readdirSync(path.join(repo, rel), { withFileTypes: true })
+  .filter((d) => d.name !== '.git')
+  .flatMap((d) => (d.isDirectory() ? renderedFiles(repo, path.join(rel, d.name)) : [path.join(rel, d.name)]));
+
+test('no rendered file names pr-feedback, with every module on and with the sheet module off', () => {
+  const all = bootstrapRepo((p) => { p.modules['contracts-jump'] = true; return p; });
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    for (const r of [all, noSheet]) {
+      assert.ok(!existsSync(path.join(r.repo, '.claude/skills/pr-feedback/SKILL.md')));
+      // every file, the answers file too (the example has no pr-feedback key any more)
+      for (const f of renderedFiles(r.repo)) assert.ok(!readFileSync(path.join(r.repo, f), 'utf8').includes('pr-feedback'), f);
     }
-    assert.ok(readF(def.repo, '.github/workflows/decision-sheet.yml').includes('"Decided by policy" line the owner unticked'));
   } finally {
-    for (const r of [def, noCodex]) rmSync(r.dir, { recursive: true, force: true });
+    for (const r of [all, noSheet]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('a retired module name is accepted: true or false, and an unknown name still fails', () => {
+  assert.deepEqual(render.RETIRED_MODULES, { 'pr-feedback': ['.claude/skills/pr-feedback/SKILL.md'] });
+  assert.ok(!render.MODULES.includes('pr-feedback'));
+  for (const v of [true, false]) {
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    p.modules['pr-feedback'] = v;
+    assert.deepEqual(render.checkParams(p), [], String(v));
+  }
+  const bad = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+  bad.modules.nope = true;
+  assert.ok(render.checkParams(bad).some((e) => /modules\.nope is not a known module/.test(e)));
+});
+
+test('the render hash ignores a retired module key', () => {
+  const off = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+  off.modules['pr-feedback'] = false;
+  const none = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+  delete none.modules['pr-feedback'];
+  assert.equal(render.renderHash(off, null), render.renderHash(none, null));
+});
+
+test('a retired file is a retired orphan; --apply keeps the file and drops the retired key', () => {
+  const { dir, repo, stage } = bootstrapRepo();
+  try {
+    const answers = path.join(repo, '.claude/bootstrap.json');
+    const p = JSON.parse(readFileSync(answers, 'utf8'));
+    p.modules['pr-feedback'] = true;
+    writeFileSync(answers, JSON.stringify(p, null, 2) + '\n');
+    assert.equal(JSON.parse(readFileSync(answers, 'utf8')).modules['pr-feedback'], true);
+    const rel = '.claude/skills/pr-feedback/SKILL.md';
+    const file = path.join(repo, rel);
+    const rowOf = () => {
+      const r = node('render.mjs', ['.', '--upgrade', '--json', '--stage', stage], repo);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout).files.find((f) => f.path === rel);
+    };
+    assert.equal(rowOf(), undefined, 'no row without the file');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'an old skill of Ana Example\n');
+    const row = rowOf();
+    assert.equal(row.status, 'orphan');
+    assert.equal(row.retired, true);
+    assert.equal(row.note, 'the pr-feedback module was removed from the templates; the upgrade deletes this file');
+    // a dangling symlink in place of the file: the row is there, and its note says delete it by hand
+    rmSync(file);
+    symlinkSync('/nonexistent-target', file);
+    const linked = rowOf();
+    assert.equal(linked.retired, true);
+    assert.match(linked.note, /is a symlink or lies under one: delete it by hand/);
+    rmSync(file);
+    writeFileSync(file, 'an old skill of Ana Example\n');
+    const a = node('render.mjs', ['.', '--upgrade', '--apply', 'new', '--stage', stage], repo);
+    assert.equal(a.status, 0, a.stderr);
+    assert.ok(existsSync(file), 'render never deletes a file');
+    const after = JSON.parse(readFileSync(answers, 'utf8'));
+    assert.ok(!Object.hasOwn(after.modules, 'pr-feedback'));
+    assert.equal(after.modules.codex, true, 'the other module keys stay');
+    assert.equal(after.modules['contracts-jump'], false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the follow-up rule writes the owner answer into the plan and ships it, only with the sheet module', () => {
+  const def = bootstrapRepo();
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const want = ["from the owner's answer in the plan chat. Decided by the owner.", 'under `## Decisions taken for the owner`',
+      'replace it, so the newest answer wins', 'goes back to the option the PR ships after an earlier', 'Such a turn is not an answer-only turn'];
+    const rule = (r) => readF(r.repo, 'AGENTS.md').slice(readF(r.repo, 'AGENTS.md').indexOf('**Follow-ups on an open PR'));
+    const on = rule(def);
+    for (const w of want) assert.ok(on.includes(w), w);
+    const line = on.split('\n').find((l) => l.includes('Decided by the owner.'));
+    assert.ok(line.startsWith('  - An answer that picks another option'), line);
+    assert.ok(on.indexOf('Decided by the owner.') < on.indexOf('  - Commit by path.'), 'the answer line comes before the commit step');
+    const off = rule(noSheet);
+    for (const w of want) assert.ok(!off.includes(w), w);
+    assert.ok(!skillOf(noSheet.repo, 'skill-auto-pipeline').includes('Disagree with something?'), 'no sheet, no Disagree line');
+    for (const r of [on, off]) assert.ok(!r.includes('pr-feedback'));
+  } finally {
+    for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
   }
 });
 
@@ -2022,6 +2120,7 @@ const SUITE_MARK_ROWS = [
   '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
   '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
   '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
+  '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
   '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
 ];
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
@@ -2127,6 +2226,13 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
     for (const want of ['`node .claude/scripts/suite-mark.mjs check full --report <report>`', '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'does not exit 0', 'wrapped in `start` and `record`']) {
       assert.ok(runAll.includes(want), want);
     }
+    // after check e2e exits 1, covers e2e decides
+    const coversAt = runAll.indexOf('When `check e2e` exits 1, run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`');
+    assert.ok(coversAt > runAll.indexOf('check e2e --report <report>`'), runAll);
+    for (const want of ['Timeline line `Test (end to end): covers e2e exit <code> — <its output>`', 'Exit 0 → do not run "Test (end to end)" (the line ends with `— skipped`)',
+      'Exit 1 or 2 → run it, wrapped in `start` and `record` (suite `e2e`)']) {
+      assert.ok(runAll.slice(coversAt).includes(want), want);
+    }
     const item55 = between(pipe, '5. **Test gate.**', '6. **After the commit**');
     for (const want of ['check full --report <report>`: exit 0 → do not run it', 'suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(item55.includes(want), want);
     // the check comes before the record in each place
@@ -2162,10 +2268,150 @@ test('ship reuses a green suite after "Already up to date" when suite-mark check
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
     for (const want of ['after a merge that printed "Already up to date"', '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
       '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
-      'The lint and the type check still run.', 'a merge that brought commits, exit 1 or 2) → run the suite']) {
+      'The lint and the type check still run.']) {
       assert.ok(reuse.includes(want), want);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ship: one end-to-end flow (check e2e, then covers e2e) for both merge outcomes; the skipped row counts as skipped', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const ship = skillOf(repo, 'skill-5-ship');
+    const step3 = between(ship, '## Step 3 — Checks', '## Step 3.5');
+    const first = 'One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below).';
+    const second = 'A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below).';
+    assert.ok(step3.includes(`${first} ${second}`), 'the second exception follows the first');
+    const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
+    for (const want of ['after both merge outcomes', 'Exit 1 → run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`',
+      '`Test (end to end): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line', 'Any other exit → run it.',
+      'Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" always runs.']) {
+      assert.ok(reuse.includes(want), want);
+    }
+    // a retry (an existing <merge>) never reuses "Test (full)"
+    assert.ok(reuse.includes('after a merge that printed "Already up to date" (Step 2) and with no `<merge>`'), reuse);
+    assert.ok(reuse.includes('a retry never reuses "Test (full)"'), reuse);
+    // the BLOCKED stop for a changed file is only for "Already up to date" without a retry
+    assert.ok(step3.includes('- Unattended, after "Already up to date" with no `<merge>` (no retry): stop with `BLOCKED: a check changed <file> on an unchanged tree`'), step3);
+    // a merge that brought commits is no longer a reason to run the end-to-end suite
+    assert.ok(!reuse.includes('a merge that brought commits, exit 1 or 2'), reuse);
+    assert.ok(reuse.indexOf('check e2e --report') < reuse.indexOf('covers e2e --report'));
+    // the Verification table and the Checks: line rule
+    // inside the body block without the em dash (the block has none): the row is named by its end
+    assert.ok(between(ship, '### Verification', '### Code review').includes('`(suite-mark covers)`'));
+    assert.ok(ship.includes('The `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too.'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ship: after a merge that brought commits, the checks run in order from the merge commit, also on a retry', () => {
+  const withRefresh = bootstrapRepo((p) => { p.stack.commands.refresh = 'pnpm build:shared'; return p; });
+  const without = bootstrapRepo();
+  try {
+    const after = (r) => between(between(skillOf(r, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5'), '**After a merge that brought commits**', 'When a check changes a tracked file');
+    const a = after(withRefresh.repo);
+    for (const want of ['`git rev-list --merges origin/<base>..HEAD`', 'newest first', '`<sha>..HEAD`', '`git merge-base --is-ancestor <m>^2 origin/<base>`',
+      'The first one that exits 0 merged the base: note its hash as `<merge>`', 'A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`',
+      'Step 2 printed "Already up to date" and `<merge>` exists', 'the "Test (full)" reuse of the paragraph above does not apply',
+      'gets its follow-up commit only after the last check passed']) {
+      assert.ok(a.includes(want), want);
+    }
+    const order = ['The "Refresh (after a merge)" command', '"Type check", then the check-only lint', '"Test (one file)" for each file that both sides changed',
+      '`git merge-base <merge>^1 <merge>^2`', '`git diff --name-only <mb> <merge>^1`', '`git diff --name-only <mb> <merge>^2`', '- "Test (full)".', '- "Test (end to end)", when the plan\'s checks include it: the end-to-end flow'];
+    let at = -1;
+    for (const want of order) {
+      const i = a.indexOf(want);
+      assert.ok(i > at, `out of order or missing: ${want}`);
+      at = i;
+    }
+    // without the answer: no refresh bullet, the rest stays
+    const b = after(without.repo);
+    assert.ok(!b.includes('Refresh (after a merge)'), b);
+    assert.ok(b.includes('"Type check", then the check-only lint'));
+    for (const r of [withRefresh.repo, without.repo]) assert.ok(!skillOf(r, 'skill-5-ship').includes('@@'), 'leftover @@');
+  } finally {
+    for (const r of [withRefresh, without]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('ship: the merge recipe picks the newest merge of the base, not a later merge of another branch', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ship-merge-test-'));
+  const g = (...args) => execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const put = (f, text) => { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), text); };
+  const commit = (f, text, msg) => { put(f, text); g('add', f); g('commit', '-q', '-m', msg); };
+  // the two commands of skill-5-ship Step 3, "After a merge that brought commits", taken from the template text, with main as the base
+  const after = between(readFileSync(path.join(SKILL, 'templates/core/dot-claude/skills/skill-5-ship/SKILL.md'), 'utf8'), '**After a merge that brought commits**', '\n\n');
+  const cmds = [...after.matchAll(/`(git (?:rev-list|merge-base) [^`]*)`/g)].map((x) => x[1]);
+  const list = cmds.find((c) => c.startsWith('git rev-list --merges'));
+  const isBase = cmds.find((c) => c.startsWith('git merge-base --is-ancestor'));
+  assert.equal(list, 'git rev-list --merges origin/<base>..HEAD', cmds.join('\n'));
+  assert.equal(isBase, 'git merge-base --is-ancestor <m>^2 origin/<base>', cmds.join('\n'));
+  const argv = (c, m) => c.replaceAll('origin/<base>', 'main').replaceAll('<m>', m ?? '').split(' ').slice(1);
+  const findMerge = () => {
+    for (const m of g(...argv(list)).split('\n').filter(Boolean)) {
+      if (spawnSync('git', argv(isBase, m), { cwd: dir }).status === 0) return m;
+    }
+    return null;
+  };
+  try {
+    g('init', '-q', '-b', 'main');
+    commit('src/app.js', 'export const app = 1;\n', 'base');
+    g('checkout', '-q', '-b', 'work');
+    commit('src/work.js', 'export const work = 1;\n', 'work');
+    assert.equal(findMerge(), null, 'no merge yet');
+    g('checkout', '-q', 'main');
+    commit('src/orders.controller.js', 'export const orders = 1;\n', 'base moves');
+    g('checkout', '-q', 'work');
+    g('merge', '-q', '--no-edit', 'main');
+    const baseMerge = g('rev-parse', 'HEAD');
+    // a later merge of another branch (not on the base)
+    g('checkout', '-q', '-b', 'side', 'main~1');
+    commit('src/side.js', 'export const side = 1;\n', 'side');
+    g('checkout', '-q', 'work');
+    g('merge', '-q', '--no-edit', 'side');
+    assert.notEqual(g('rev-parse', 'HEAD'), baseMerge);
+    assert.equal(g('rev-list', '--merges', '--max-count=1', 'main..HEAD'), g('rev-parse', 'HEAD'), 'the newest merge alone would be the side merge');
+    assert.equal(findMerge(), baseMerge);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stack.commands.refresh: a Commands row after Install, an allow rule, and "not available yet" when empty', () => {
+  const withRefresh = bootstrapRepo((p) => { p.stack.commands.refresh = 'pnpm build:shared'; return p; });
+  const without = bootstrapRepo();
+  try {
+    for (const f of ['AGENTS.md', 'README.md']) {
+      const lines = readF(withRefresh.repo, f).split('\n');
+      const i = lines.indexOf('| Refresh (after a merge) | `pnpm build:shared` |');
+      assert.ok(i > 0, f);
+      assert.match(lines[i - 1], /^\| Install \|/, f);
+      assert.ok(readF(without.repo, f).includes('| Refresh (after a merge) | not available yet |'), f);
+    }
+    // the example's `pnpm build` rule already covers `pnpm build:shared` (dedupeRules), so a refresh with no such neighbour shows its own rule
+    const allowOf = (r) => JSON.parse(readF(r, '.claude/settings.json')).permissions.allow;
+    assert.ok(allowOf(withRefresh.repo).includes('Bash(pnpm build*)'));
+    const own = bootstrapRepo((p) => { p.stack.commands.refresh = 'git submodule update --init --recursive'; return p; });
+    try {
+      assert.ok(allowOf(own.repo).includes('Bash(git submodule update --init --recursive*)'), allowOf(own.repo).join('\n'));
+    } finally { rmSync(own.dir, { recursive: true, force: true }); }
+    assert.ok(!allowOf(without.repo).some((x) => x.includes('submodule update --init --recursive')));
+  } finally {
+    for (const r of [withRefresh, without]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('checkParams: pipeline.e2ePaths is a list of valid, non-empty regular expressions; refresh is one bare command', () => {
+  const errsOf = (edit) => {
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    edit(p);
+    return render.checkParams(p);
+  };
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = 'x'; }).includes('pipeline.e2ePaths must be a list of texts'));
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = ['(']; }).includes('pipeline.e2ePaths: "(" is not a valid regular expression'));
+  assert.ok(errsOf((p) => { p.pipeline.e2ePaths = ['']; }).includes('pipeline.e2ePaths: an empty pattern matches every path'));
+  assert.deepEqual(errsOf((p) => { p.pipeline.e2ePaths = ['^src/']; }), []);
+  assert.deepEqual(errsOf((p) => { delete p.pipeline.e2ePaths; }), []);
+  assert.ok(errsOf((p) => { p.stack.commands.refresh = 'pnpm build && rm x'; }).some((e) => /command "pnpm build && rm x" has a shell operator/.test(e)));
+  assert.deepEqual(errsOf((p) => { p.stack.commands.refresh = 'pnpm build:shared'; }), []);
 });
 
 test('plan validation runs max 4 rounds with an early stop, with and without Codex', () => {
@@ -3041,31 +3287,6 @@ test('verify: a missing owner value is a tip, not a failed bootstrap-json check'
   }
 });
 
-test('the pr-feedback skill renders the bootstrap upgrade value step', () => {
-  const { dir, repo } = bootstrapRepo();
-  try {
-    const t = readFileSync(path.join(repo, '.claude/skills/pr-feedback/SKILL.md'), 'utf8');
-    assert.ok(t.includes('bootstrap-upgrade:value'));
-    assert.ok(t.includes("render.mjs . --set '<key>=<value>'"));
-    assert.ok(t.includes('author_association'));
-    assert.ok(!t.includes('@@'));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('the pr-feedback Step 3 items count 1 to n with and without the test-review module', () => {
-  const on = bootstrapRepo();
-  const off = bootstrapRepo((p) => { p.modules['test-review'] = false; return p; });
-  try {
-    const nums = (r) => [...between(skillOf(r.repo, 'pr-feedback'), '## Step 3', '## Step 4').matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
-    assert.deepEqual(nums(on), [1, 2, 3, 4, 5, 6, 7]);
-    assert.deepEqual(nums(off), [1, 2, 3, 4, 5, 6]);
-    assert.ok(skillOf(off.repo, 'pr-feedback').includes('6. Commit by path'));
-    assert.ok(!skillOf(off.repo, 'pr-feedback').includes('/test-review --fix'));
-  } finally {
-    for (const r of [on, off]) rmSync(r.dir, { recursive: true, force: true });
-  }
-});
-
 test('checkParams refuses a branch name that starts with "-", and --set writes nothing for one', () => {
   const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
   p.git.staging = '-foo';
@@ -3296,7 +3517,6 @@ test('follow-up rule: a web project with tickets and the sheet gets every closin
       'and `git push origin <branch>`, in the order of the steps below',
       '--body-file <file>',
       'This rule overrides',
-      'outside `/pr-feedback`',
       'it still runs the state check before its PR body edit',
       'two tabs',
       'no browser test: no screen changed',
@@ -3414,28 +3634,6 @@ test('follow-up rule: skill-5-ship and the after-PR rule keep ticked boxes and u
   }
 });
 
-test('follow-up rule: pr-feedback checks the PR state before its push and keeps ticked boxes', () => {
-  const { dir, repo } = bootstrapRepo();
-  try {
-    const skill = readFileSync(path.join(repo, '.claude/skills/pr-feedback/SKILL.md'), 'utf8');
-    const step6 = skill.slice(skill.indexOf('## Step 6'));
-    const item1 = step6.split('\n').find((l) => l.startsWith('1. '));
-    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') >= 0);
-    assert.ok(item1.indexOf('gh pr view <PR#> --json state --jq .state') < item1.indexOf('git push origin <headRefName>'));
-    assert.ok(item1.includes('a failed push → stop before item 2'));
-    assert.ok(item1.includes('not `OPEN`, or the command fails → stop, push nothing'));
-    assert.match(step6, /^2\. Read the live body again \(`gh pr view <PR#> --json body --jq \.body`\) and keep each tick/m);
-    assert.match(step6, /^3\. /m);
-    const step5 = skill.slice(skill.indexOf('## Step 5'), skill.indexOf('## Step 6'));
-    const bullets = step5.split('\n').filter((l) => l.startsWith('- '));
-    const keep = bullets.findIndex((l) => l.startsWith("- **Keep the owner's ticks:**"));
-    const exc = bullets.findIndex((l) => l.includes('Exception to the remove rule above'));
-    assert.ok(keep >= 0 && exc > keep, 'the exception comes after the ticks bullet');
-    assert.equal(exc, bullets.length - 1, 'the exception is the last bullet of Step 5');
-    assert.ok(bullets[exc].includes('Match such a box by its text without the note'));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('follow-up rule: skill-1-plan checks a sibling, live data and old data', () => {
   const web = bootstrapRepo(webUi);
   const plain = bootstrapRepo();
@@ -3551,19 +3749,15 @@ test('the PR body Summary is the changelog entry; without the changelog module i
     const sumAt = block.indexOf('<the `summary` text of the entry');
     assert.ok(sumAt >= 0 && sumAt < block.indexOf('**Developer note:**'), 'summary text before the developer note');
     assert.ok(!bodyBlock(skillOf(def.repo, 'skill-5-ship')).includes('@@'), 'no switch is left in the output');
-    assert.ok(skillOf(def.repo, 'pr-feedback').includes('Copy the changelog entry into `## Summary` again'));
     const off = bodyBlock(skillOf(noLog.repo, 'skill-5-ship'));
     assert.ok(off.includes('at most 2 sentences'));
     assert.ok(!off.includes('changelog-entry:'));
-    // noEntry "body": the Summary, the commit-mode body and the pr-feedback rewrite keep the line the gate reads
+    // noEntry "body": the Summary and the commit-mode body keep the line the gate reads
     const bodyEntry = bootstrapRepo((p) => { p.changelog.noEntry = 'body'; p.changelog.validateCmd = 'pnpm changelog:validate'; return p; });
     try {
       assert.ok(bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('the line `Changelog: none — <the reason of Step 3.5>`'));
       assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('No changelog entry: <the reason of Step 3.5>'));
       assert.ok(between(skillOf(bodyEntry.repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**').includes('`Changelog: none — <the reason'));
-      const pf = skillOf(bodyEntry.repo, 'pr-feedback');
-      assert.ok(pf.includes('keep that line as it is (the changelog gate reads it)'));
-      assert.ok(!pf.includes('no-changelog'));
       // a validateCmd turns CHANGELOG_SUMMARY off: the entry has no summary key, so the body copies none (test review B9)
       assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('<the `summary` text of the entry'));
     } finally { rmSync(bodyEntry.dir, { recursive: true, force: true }); }
@@ -3583,15 +3777,12 @@ test('without a browser test, the links line names only the tickets and the Done
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('without the sheet module, the body has a plain Needs you section and pr-feedback writes into the details block', () => {
+test('without the sheet module, the body has a plain Needs you section', () => {
   const { dir, repo } = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
     const block = bodyBlock(skillOf(repo, 'skill-5-ship'));
     assert.match(block, /^## Needs you$/m);
     assert.ok(!block.includes('decision-sheet:start'));
-    const pf = skillOf(repo, 'pr-feedback');
-    assert.ok(pf.includes('at the end of the `Checks and details` block'));
-    assert.ok(!between(pf, '## Step 5', '## Step 6').includes('## Open points'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -3606,19 +3797,9 @@ test('skill-5-ship Step 6.5 (board) does not edit the PR body', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pr-feedback rebuilds an older body and the Architecture tree; commit mode never claims a sheet', () => {
+test('commit mode never claims a sheet and writes the body in the skill-5-ship order', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const pf = skillOf(repo, 'pr-feedback');
-    for (const want of ['Build `## Architecture` again from', '**An older body**', 'the PR has the `no-changelog` label', 'replace each marked part in place', 'in the order of `skill-5-ship` Step 5']) {
-      assert.ok(pf.includes(want), want);
-    }
-    assert.ok(!pf.includes('Replace only the part between the two markers'));
-    // an older body's Browser test or Screens becomes the links line and one linked Done when line per row, and its image lines go (1A)
-    assert.ok(pf.includes('The old `## Browser test` becomes the links line (the last line of `## Summary`: the tickets and the report page) and one `### Done when` line per row'));
-    assert.ok(pf.includes('**A body with `## Screens`**'));
-    assert.ok(pf.includes('Build the `## Needs you` part again from the new sheet, so it gets the path to merge.'));
-    assert.ok(pf.includes('Drop the old image lines'));
     const commit = between(skillOf(repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**');
     assert.ok(commit.includes('never write that a sheet checked it'));
     assert.ok(commit.includes('in the order of `skill-5-ship` Step 5'));
@@ -3681,8 +3862,6 @@ test('the gate rows, the decision sheet and AGENTS.md read the links line and th
     assert.ok(step4.includes('Keep, for each ticket, the comment link and the result of each **Done when** row'));
     assert.ok(step4.includes('it copies no picture'));
     assert.ok(!step4.includes('Step 5 copies them into the PR body'));
-    // pr-feedback reads both marked parts, so an untick in part 2 is not missed (test review B6)
-    assert.ok(between(skillOf(repo, 'pr-feedback'), '## Step 1', '## Step 2').includes('every part between a `<!-- decision-sheet:start` marker and the next `<!-- decision-sheet:end -->` marker'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

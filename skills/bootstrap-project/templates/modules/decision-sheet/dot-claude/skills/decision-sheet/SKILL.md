@@ -1,7 +1,7 @@
 ---
 name: decision-sheet
 @@IF MOD_CODEX@@
-description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. Optionally runs the Codex implementation review first, and skips it when Codex is missing or out of quota. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
+description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. Optionally runs the Codex implementation review first, and skips it when Codex is missing or out of quota. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from a follow-up turn on an open PR, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
 @@IF CODEX_IN_VERIFY@@
 argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--test-review <report>] [--out <path>] [--no-codex] [--codex-report <path>] [--fix]"
 @@END@@
@@ -10,7 +10,7 @@ argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--t
 @@END@@
 @@END@@
 @@IFNOT MOD_CODEX@@
-description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from /pr-feedback, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
+description: Build the PR decision sheet, with the items that only a person can decide (Needs you, at most 5, in the owner's question format), the items that the decision policy or the plan decided (ticked), and one block of what machines already checked. The output is a checkbox block that /skill-5-ship --unattended puts in the PR body and that the "Decision Sheet" CI check reads. Use in /skill-auto-pipeline before ship, from a follow-up turn on an open PR, or when the owner asks for "the decision sheet" or "what do I need to decide on this branch".
 argument-hint: "[--base <ref>] [--plan <file>] [--report <pipeline report>] [--test-review <report>] [--out <path>]"
 @@END@@
 ---
@@ -90,7 +90,7 @@ Collect the items from the facts: each change of behavior for existing users, ea
 - A kind with the section **Decided by policy** → a ticked Decided by policy item (Step 5), with the rule of its row and the state of its action.
 - A bullet of `## Decisions taken for the owner` (not one that ends with `Decided by policy: <kind>.`), a decision of the `@@PLAN_CONTEXT@@` line "Decisions taken for this plan", and a change that the plan names, → a ticked `Decided in the plan: <choice>` item, one line each (the bullet's bold title, or its first sentence). More than 5 such notes → put them into one `<details><summary>Decided in the plan: <n> notes</summary>` block, with a blank line before and after the list.
 - One item per question title: a title that two Timeline lines name (for example after a resume) gives one item.
-- A plan line that ends with `Decided by the owner.` (written by `/pr-feedback`) replaces the item of the same title (a Decided by policy item, or a Needs you item from a `needs you:` line or `## Questions`): it is a `Decided in the plan` note.
+- A plan line that ends with `Decided by the owner.` (written by a follow-up turn, `AGENTS.md` Git, "Follow-ups on an open PR") replaces the item of the same title (a Decided by policy item, or a Needs you item from a `needs you:` line or `## Questions`): it is a `Decided in the plan` note.
 - A `product choice` with no ticket on the plan's `- **Tickets**:` line, or with no PO: the sheet item is the record; it ends with `action: done (no ticket or no PO; this sheet is the record)`.
 
 **More than 5 Needs you items → the PR is too big for a two-minute read.** Keep all of them (to hide one is worse), and set the status to 🔴 with "split suggested". Decided by policy items do not count.
@@ -100,7 +100,7 @@ Collect the items from the facts: each change of behavior for existing users, ea
 Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
 - The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. Keep it?`. A tick means "yes, keep option A".
-- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). First the two action lines, always visible, as in the Step 5 shape: "✔ Tick = keep option A. Nothing else to do." and "✘ Disagree = comment <n>B on the PR, then run /pr-feedback <PR#>. The run changes the code and pushes. Then tick the box." (with <n> the number of the item, and the code marks of the shape). Then the explanation, folded: the line `<details><summary>Why, with an example</summary>`, a blank line, then in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. The `<details>` and `</details>` lines are indented 2 spaces too, so the fold stays inside its item.
+- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). First the two action lines, always visible, as in the Step 5 shape: "✔ Tick = keep option A. Nothing else to do." and "✘ Disagree = For option B, answer in the plan chat (💬): <n>B. The follow-up changes the code and pushes. Then tick the box." (with <n> the number of the item, and the code marks of the shape). Then the explanation, folded: the line `<details><summary>Why, with an example</summary>`, a blank line, then in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. The `<details>` and `</details>` lines are indented 2 spaces too, so the fold stays inside its item.
 - One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
 - Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
@@ -122,7 +122,7 @@ The `Status:` line says the result and the goal in plain words, so the owner see
 
 Under it, after a blank line, the **path to merge**: the line `Your path to merge:`, then a numbered list (never a checkbox: the CI check counts each box) with only the steps that are left:
 
-1. With Needs you items: `Answer the <n> question(s) below. A tick keeps option A (the recommended one).` With an unticked policy line: `Comment why on each line that you unticked (in Checks and details), then run /pr-feedback <PR#>.`
+1. With Needs you items: `Answer the <n> question(s) below. A tick keeps option A (the recommended one).` With an unticked policy line: `Say why in the plan chat (💬) for each line that you unticked (in Checks and details).`
 2. With 1.: `The "Decision Sheet" check turns green by itself after your last tick.`
 3. `Merge. After merge: see "After merge" below.` (`skill-5-ship` Step 5 writes the real steps there.)
 
@@ -130,7 +130,7 @@ With nothing left, the list has one step, `Merge. After merge: see "After merge"
 
 ## Step 5: Write the sheet
 
-Write `--out` with the Write tool, in exactly this shape. The markers and the checkbox format are a contract: the "Decision Sheet" CI check and `/pr-feedback` read them.
+Write `--out` with the Write tool, in exactly this shape. The markers and the checkbox format are a contract: the "Decision Sheet" CI check and the follow-up turns read them.
 
 ```markdown
 <!-- decision-sheet:start v1 -->
@@ -146,7 +146,7 @@ Your path to merge:
 
   ✔ Tick = keep option A. Nothing else to do.
 
-  ✘ Disagree = comment `1B` on the PR, then run `/pr-feedback <PR#>`. The run changes the code and pushes. Then tick the box.
+  ✘ Disagree = For option B, answer in the plan chat (💬): `1B`. The follow-up changes the code and pushes. Then tick the box.
 
   <details><summary>Why, with an example</summary>
 
@@ -171,7 +171,7 @@ Your path to merge:
 - [x] 3. Deferred finding F3 (src/…:40): <gist>. Rule: fix it in one more round. action: open (fix in one more round)
 - [x] 4. Product choice: <what>. Rule: ship A, ask the PO on the ticket. action: open (comment on #<n>)
 
-Untick a line that you do not agree with, comment why, then run `/pr-feedback <PR#>`.
+Untick a line that you do not agree with, and say why in the plan chat (💬).
 
 ## Checked by machines
 ✅ Local gates: <each check that ran, with its counts>
@@ -189,7 +189,7 @@ Untick a line that you do not agree with, comment why, then run `/pr-feedback <P
 @@END@@
 @@END@@
 @@IF MOD_CODEX@@
-⏭ Codex: skipped (<reason>). Run `/pr-feedback <PR#> --codex` to add it later.
+⏭ Codex: skipped (<reason>).
 @@IF CODEX_IN_VERIFY@@
 (or, when Codex ran: `✅ Codex: <n> findings fixed (<file:line> — <one-line gist>, …), <n> open`, or `✅ Codex: ran in verify, <n> fixed, <n> open`)
 @@END@@
@@ -211,7 +211,7 @@ Untick a line that you do not agree with, comment why, then run `/pr-feedback <P
 - The "Browser test" line is ✅ only when the test ran, has no open finding, and the PR body links its report page. A required test that did not run, or open findings, make it 🔴 with the real counts: open findings are a `deferred finding` item; a test that did not run is a `no rule` Needs you item. When the plan says `None — <reason>`, write `⏭ Browser test: none — <reason>`.
 @@END@@
 @@END@@
-- Numbers start at 1 each time you build the sheet again, and run across both sections (Needs you first). `/pr-feedback` matches boxes by their text, not their number.
+- Numbers start at 1 each time you build the sheet again, and run across both sections (Needs you first). A rebuild and a follow-up turn match boxes by their text, not their number.
 - When the old sheet (Step 1) has an unticked Decided by policy line of the same kind and the same subject (the text before "Rule:"), keep the new line unticked, also when its action text changed: the owner said "no".
 
 Then tell the owner in 3 lines: the status, the number of Needs you items and of Decided by policy items, and the path.

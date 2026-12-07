@@ -133,7 +133,7 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
      - Right before the full command, run `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base>`. Do not edit a file while it runs.
 @@END@@
      - Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record full --report <report>`. Timeline `suite mark: full recorded (<n> files)` or `suite mark: full not recorded (<reason>)`. A failed run records nothing.
-   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree). A "Test (full)" or "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check full --report <report>` (for "Test (full)") or `node .claude/scripts/suite-mark.mjs check e2e --report <report>` (for "Test (end to end)") does not exit 0; exit 0 → Timeline `<row>: skipped — <its output>`. When it runs, it is wrapped in `start` and `record` as in the regression gate (suite `full` or `e2e`).
+   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands (except a "Test (full)" command that the regression gate already ran on the same tree). A "Test (full)" or "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check full --report <report>` (for "Test (full)") or `node .claude/scripts/suite-mark.mjs check e2e --report <report>` (for "Test (end to end)") does not exit 0 (for "Test (end to end)", when `check e2e` exits 1, the `covers e2e` rule below decides before it runs); exit 0 → Timeline `<row>: skipped — <its output>`. When it runs, it is wrapped in `start` and `record` as in the regression gate (suite `full` or `e2e`). When `check e2e` exits 1, run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>` and write the Timeline line `Test (end to end): covers e2e exit <code> — <its output>`. Exit 0 → do not run "Test (end to end)" (the line ends with `— skipped`). Exit 1 or 2 → run it, wrapped in `start` and `record` (suite `e2e`).
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
    - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see that section). It is not an open item and not a "deferred" item.
 @@IF MOD_DECISION_SHEET@@
@@ -362,9 +362,7 @@ After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/
 @@IF MOD_DECISION_SHEET@@
 
 Needs you: <n> items (the sheet in the PR body). 0 means: look at the screens and merge.
-@@END@@
-@@IF MOD_PR_FEEDBACK@@
 
-Disagree with something? Comment on the PR, then run `/pr-feedback <PR#>`.
+Disagree with something? Answer in the plan chat (💬): the follow-up ships the change to this PR.
 @@END@@
 ```

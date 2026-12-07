@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: .plans/20261205-210714-dashboard-split-parent.md
+- **Tickets**: #60
+- **Sprint**: dashboard-split
 
 ## Goal
 
