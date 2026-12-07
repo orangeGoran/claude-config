@@ -2214,6 +2214,26 @@ test('route table: one path with a GET row and a POST row', async () => {
     { status: 400, body: { error: 'maxRuns must be 1 to 50' } });
 });
 
+test('start order: POST /api/start-order saves the order and /api/state gives each plan its place', async () => {
+  const f = path.join(home, '.claude', 'pipeline-dashboard', 'start-order.json');
+  try {
+    assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/start-order', JSON.stringify({ order: 'x/y' }))),
+      { status: 400, body: { error: 'order must be a list of <project>/<slug>' } });
+    assert.equal((await rtSend('POST', '/api/start-order', JSON.stringify({ order: ['../x', 'a/b'] }))).status, 400);
+    assert.equal((await rtSend('POST', '/api/start-order', JSON.stringify({ order: ['a/b', 'a/b'] }))).status, 400);
+    assert.ok(!existsSync(f), 'a bad order writes no file');
+    const p = await onlyPlan();
+    const order = ['other-proj/first-plan', p.key];
+    assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/start-order', JSON.stringify({ order }))),
+      { status: 200, body: { ok: true, order } });
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { order });
+    const after = await onlyPlan();
+    assert.equal(after.startRank, 1);
+    // the watcher is off here: no plan is known to be ready, so nothing holds the plan
+    assert.equal(after.startAfter, null);
+  } finally { rmSync(f, { force: true }); }
+});
+
 test('route table: planPost() and chatPost() check the body before the handler', async () => {
   assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', JSON.stringify({ project: 'nope', slug: 'x' }))),
     { status: 400, body: { error: 'bad request' } });
@@ -5061,10 +5081,11 @@ test('the page: serverRings() skips the page notification only where the server 
   assert.match(src, /alertUser\('The agent asks for permission', alertBody\(p\), p\.key, 'chat', 'warn', p\);/);
 });
 
-test('the page: the run strip shows starting plans first, then the plans in the launch line by their place', () => {
+test('the page: the run strip shows starting plans first, then the owner\'s start order, then the line by place', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const launching = .*$/m)].join('\n');
+  const body = [pick(/^const startRank = .*$/m), pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
+    pick(/^ {2}const launching = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
   const goWaits = new Function(pick(/^const goWaits = .*$/m) + '\nreturn goWaits;')();
@@ -5075,8 +5096,11 @@ test('the page: the run strip shows starting plans first, then the plans in the 
     { key: 'demo/two', launch: { state: 'queued', position: 2 } },
     { key: 'demo/go', launch: { state: 'starting' } },
   ];
-  const launching = new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, inPick);
-  assert.deepEqual(launching.map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
+  const run = (list) => new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, list);
+  assert.deepEqual(run(inPick).map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
+  // the owner's order (startRank) wins over the place in the line; a plan with no rank comes after the ranked ones
+  const ranked = inPick.map((p) => ({ ...p, startRank: { 'demo/three': 0, 'demo/one': 1 }[p.key] ?? null }));
+  assert.deepEqual(run(ranked).map((p) => p.key), ['demo/go', 'demo/three', 'demo/one', 'demo/two']);
 });
 
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {
@@ -5341,7 +5365,7 @@ test('the page: the first paint and Back reveal and scroll to the open plan', ()
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
   assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\]\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
   assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
   assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
