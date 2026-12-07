@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the sprints moved out of `server.mjs` into its own file `apps/dashboard/routes/sprints.mjs`.
+  Nothing changes for the user: the checklist, `dash` and the watcher get the same answers.
+  After the pull, restart the dashboard with `npm run restart` (the live chats keep running).
+internal: |
+  `routes/sprints.mjs` exports `SPRINTS_NEEDS` and `sprintsRoutes(ctx)`. It holds the sprint files, the "Waits for"
+  notes, the checkpoint state, the eight `/api/sprint…` rows and the watcher sprint step. `server.mjs` builds
+  `const sprints = sprintsRoutes(CTX)`, spreads `sprints.routes` into `ROUTES`, and calls `sprints.load`,
+  `sprints.active`, `sprints.state` and `sprints.tick` from the ledger, the board overlap, the lead chat sprint hold
+  and the watcher. `CTX` has eleven new keys for it (`LEDGER_DIR`, `CONDUCTOR_IO`, `groupChatProj`, `groupProjects`,
+  `groupState`, `STALE_RUN_MS`, `conductorSoon`, `fileState`, `openFolderInVsCode`, `canNotify`, `mutedNow`).

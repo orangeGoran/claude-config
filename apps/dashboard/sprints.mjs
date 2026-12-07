@@ -1,4 +1,4 @@
-// Pure helpers of the sprints (server.mjs, section "sprints").
+// Pure helpers of the sprints (routes/sprints.mjs).
 // No imports and no side effects: the server gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Sprints".
 
