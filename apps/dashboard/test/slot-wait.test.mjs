@@ -96,7 +96,9 @@ test('slotReason: a held plan is ⏸ held by you before every other reason', () 
 test('slotReason: in line — start order, chat, last check, launch.reason, fallback', () => {
   assert.equal(slotReason(row({ launch: queued({ reason: 'waits for its chat' }), slotWhy: GATE, startAfter: 'hold-web/first-plan' })),
     'waits for first-plan (start order)');
-  assert.equal(slotReason(row({ launch: queued({ reason: 'waits for its chat' }), slotWhy: GATE })), 'waits for its chat');
+  // the busy chat comes from the row's chat fields, not from the text of launch.reason
+  assert.equal(slotReason(row({ launch: queued({ reason: 'runs 3/3' }), chatting: true, slotWhy: GATE })), 'waits for its chat');
+  assert.equal(slotReason(row({ launch: queued({ reason: 'runs 3/3' }), chatWaits: 2, slotWhy: GATE })), 'waits for its chat');
   assert.equal(slotReason(row({ launch: queued({ reason: 'runs 3/3' }), slotWhy: GATE })), 'last check: ' + GATE);
   assert.equal(slotReason(row({ launch: queued({ reason: 'runs 3/3' }) })), 'runs 3/3');
   assert.equal(slotReason(row({ launch: queued() })), 'starts at the next check');

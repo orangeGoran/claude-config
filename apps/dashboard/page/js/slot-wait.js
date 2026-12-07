@@ -35,8 +35,8 @@ export function slotWaiting(p) {
 export function slotReason(p) {
   if (p.hold) return '⏸ held by you';
   if (inLine(p)) {
-    const reason = p.launch.reason;
-    return orderWhy(p) || (reason === 'waits for its chat' ? reason : '') || lastCheck(p) || reason || 'starts at the next check';
+    // the chat fields of the row (chatting, chatWaits) are the same facts that the line reads for its 'wait'
+    return orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || p.launch.reason || 'starts at the next check';
   }
   if (goWaits(p)) return (p.go && p.go.held) || orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
   return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
