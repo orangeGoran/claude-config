@@ -6444,6 +6444,7 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   assert.ok(h.includes('2 events wait'));
   assert.ok(h.includes('title="41000/200000 tokens: the conductor starts a fresh chat at the limit">context 21%</span>'), 'the context in percent, the numbers in the tooltip');
   assert.ok(h.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Settings</summary><label class="ck-rounds" title="On: the lead chats run in the permission mode Auto'), 'the Auto mode switch folds away');
+    assert.ok(h.includes('<input type="checkbox" id="ckLeadAuto"> Auto mode for lead chats</label>'), 'the lead Auto switch is in the fold, off by default');
   assert.ok(h.indexOf('id="ckRounds"') > h.indexOf('<summary>Settings</summary>') && h.indexOf('id="ckRounds"') < h.lastIndexOf('</details>'), 'the rounds picker folds away');
   assert.ok(!h.includes('paused —') && !h.includes('asks you'));
   assert.ok(t.ckCondBarHtml({ ...on, paused: true }).includes('paused — send the conductor a message to go on'));
