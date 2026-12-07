@@ -1,0 +1,482 @@
+// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the eight
+// /api/sprint… rows and the watcher sprint step.
+// The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
+// Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ../sprints.mjs
+// The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
+// (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
+// the checkpoints (sprintTick).
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import path from 'node:path';
+import {
+  safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
+  checkpointChanges, sprintOverlaps, sprintRefKey, SPRINT_NOTE_MAX,
+} from '../sprints.mjs';
+import { safeGroup, planRows } from '../groups.mjs';
+import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
+import { redact } from '../watch.mjs';
+
+/** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'LEDGER_DIR', 'CONDUCTOR_IO', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac'];
+
+/**
+ * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
+ * Gives an object with these keys:
+ * - `routes`: the eight rows of /api/sprint… for `ROUTES`.
+ * - `load(group)`: every sprint file of the group (loadSprints()).
+ * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
+ * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
+ * - `tick(group, st, cache)`: the watcher sprint step.
+ * - `propose`, `setStatus`, `deadline`, `addTicket`, `discard`, `note`, `open`: the handlers of the POST rows; each takes
+ *   the request body and gives `{ code, body }`.
+ */
+export function sprintsRoutes(ctx) {
+  /** The largest sprint file that the server reads. */
+  const SPRINT_MAX = 64 * 1024;
+  /** The number of ended sprints that the checklist shows (the newest). */
+  const ENDED_SHOWN = 5;
+  /** Gives the folder of the sprint files of `group`. */
+  const sprintsDir = (group) => path.join(ctx.LEDGER_DIR, group, 'sprints');
+  /** Gives the path of the sprint file `name` of `group`. */
+  const sprintFile = (group, name) => path.join(sprintsDir(group), name + '.md');
+  /** Gives the path of the checkpoint state of `group`: `{ <sprint>: { reached: { <id>: at }, missed: { <id>: at } } }`. */
+  const sprintStateFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-state.json');
+
+  /**
+   * Gives one error per `@<project>` of the sprint `tickets` that is not in `members` (a Set of the group's project
+   * names): `@<project> is not a project of the group`, each project once.
+   */
+  const sprintProjectErrors = (tickets, members) => {
+    const bad = new Set();
+    for (const t of tickets || []) for (const p of t.projects || []) if (!members.has(p)) bad.add(p);
+    return [...bad].map((p) => '@' + p + ' is not a project of the group');
+  };
+
+  /**
+   * Reads every sprint file of `group` (no count limit). First puts back each `<name>.md` that an interrupted
+   * writeIfUnchanged() left as `<name>.md.note-old`. Gives `[{ name, path, file, text, stamp, sprint }]` sorted by name:
+   * `stamp` is the stat taken before the read, `sprint` the parseSprint() result, plus one error per `@<project>` of a
+   * ticket that is no project of the group. A file over 64 KB, or one that cannot be read, gives the empty parseSprint('')
+   * shape with that one error.
+   */
+  const loadSprints = (group) => {
+    if (!safeGroup(group)) return [];
+    const dir = sprintsDir(group);
+    let names = [];
+    try { names = readdirSync(dir); } catch { return []; }
+    for (const n of names) {
+      if (!n.endsWith('.md.note-old')) continue;
+      try { noteRecover(ctx.CONDUCTOR_IO, path.join(dir, n.slice(0, -'.note-old'.length))); } catch {}
+    }
+    try { names = readdirSync(dir); } catch { return []; }
+    const members = new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name));
+    const out = [];
+    for (const n of names.sort()) {
+      if (!n.endsWith('.md') || !safeSprintName(n.slice(0, -3))) continue;
+      const f = path.join(dir, n), name = n.slice(0, -3);
+      const stamp = ctx.CONDUCTOR_IO.stat(f);
+      const broken = (err) => ({ ...parseSprint(''), errors: [err] });
+      let text = '', sprint;
+      if (!stamp) continue;
+      if (stamp.size > SPRINT_MAX) sprint = broken('the sprint file is larger than 64 KB');
+      else {
+        try { text = readFileSync(f, 'utf8'); sprint = parseSprint(text); }
+        catch (e) { sprint = broken('cannot read the sprint file: ' + ((e && e.code) || 'unknown')); }
+        sprint.errors.push(...sprintProjectErrors(sprint.tickets, members));
+      }
+      out.push({ name, path: ctx.tilde(f), file: f, text, stamp, sprint });
+    }
+    return out;
+  };
+  /**
+   * Gives loadSprints(`group`), read once per watcher tick: `cache` is the tick's Map (watchTick()); with no `cache`
+   * it reads the files now.
+   */
+  const sprintsOnce = (group, cache) => {
+    if (!cache) return loadSprints(group);
+    const k = 'sprints:' + group;
+    if (!cache.has(k)) cache.set(k, loadSprints(group));
+    return cache.get(k);
+  };
+  /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
+  const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+  /** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
+  const sprintNotesFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-notes.json');
+  /** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
+  const loadSprintNotes = (group) => {
+    const s = ctx.loadJson(sprintNotesFile(group), {});
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  };
+  /**
+   * Sets the "Waits for" note of one ticket of a sprint (POST /api/sprint/note, dash sprint-note): the body is
+   * `{ group, name, ref, text }`; an empty `text` removes the note. The sprint must be proposed or active and list the
+   * ticket; the text is one line of at most SPRINT_NOTE_MAX characters. Gives `{ code, body }`.
+   * Example: `{ group: 'acme', name: 'lang-demo', ref: '#42', text: 'merge after #41' }` shows "merge after #41" in the row of #42.
+   */
+  const sprintNote = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const key = sprintRefKey(b.ref);
+    if (!key) return no(400, 'bad ref');
+    const text = typeof b.text === 'string' ? b.text.trim() : null;
+    if (text == null || text.length > SPRINT_NOTE_MAX || /[\r\n]/.test(text)) return no(400, 'bad text: one line of at most ' + SPRINT_NOTE_MAX + ' characters');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    if (s.sprint.status !== 'proposed' && s.sprint.status !== 'active') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+    if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
+    const all = loadSprintNotes(group);
+    const mine = { ...(all[name] || {}) };
+    if (text) mine[key] = { text, at: new Date().toISOString() };
+    else delete mine[key];
+    const next = { ...all, [name]: mine };
+    if (!Object.keys(mine).length) delete next[name];
+    const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+    mkdirSync(path.dirname(f), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+    return { code: 200, body: { ok: true, cleared: !text } };
+  };
+  /** Gives the saved checkpoint state of `group` (an object; a missing or bad file gives {}). */
+  const loadSprintState = (group) => {
+    const s = ctx.loadJson(sprintStateFile(group), {});
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  };
+
+  /**
+   * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
+   * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
+   * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
+   * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
+   * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
+   * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
+   */
+  const sprintsState = (group, st, { all = false } = {}) => {
+    const now = Date.now();
+    const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
+    const saved = loadSprintState(group), notes = loadSprintNotes(group);
+    const files = loadSprints(group);
+    const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+      .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+    // a done plan of an ended sprint is history, not a warning: only the plans that can still run count
+    const open = (r) => !r.archived && r.step !== 'done';
+    const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
+    const list = files.map((s) => {
+      const v = sprintView(s.name, s.sprint, rows, saved[s.name], now);
+      const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
+      return {
+        ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
+        tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
+        others: s.sprint.status === 'active' ? [] : othersOf(s.name),
+        // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
+        endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
+      };
+    });
+    const have = new Set(files.map((s) => s.name));
+    for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
+      list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
+        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
+    const rank = (s) => (s.status === 'active' ? 0 : s.status === 'proposed' ? 1 : s.status === 'ended' ? 3 : 2);
+    const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 3 ? b.mtime - a.mtime : 0)
+      || (rank(a) === 0 ? (a.priority ?? 100) - (b.priority ?? 100) : 0) || byName(a, b));
+    const ended = list.filter((s) => s.status === 'ended');
+    const cut = all ? list : [...list.filter((s) => s.status !== 'ended'), ...ended.slice(0, ENDED_SHOWN)];
+    return cut.map(({ mtime, ...s }) => s);
+  };
+
+  /**
+   * Proposes the sprint of the body `b` of POST /api/sprint (D5, D6): builds the file with sprintText(), checks it with
+   * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). An active
+   * or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
+   */
+  const sprintPropose = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const now = Date.now();
+    const dl = typeof b.deadline === 'string' ? parseTime(b.deadline) : null;
+    if (dl == null || dl <= now) return no(400, 'bad deadline');
+    if (Array.isArray(b.checkpoints)) for (const c of b.checkpoints) {
+      const m = typeof c === 'string' && c.trim().match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\b/);
+      if (m && !(parseTime(m[1]) > now)) return no(400, 'bad checkpoints');
+    }
+    const f = sprintFile(group, name);
+    mkdirSync(path.dirname(f), { recursive: true });
+    noteRecover(ctx.CONDUCTOR_IO, f);
+    const others = loadSprints(group).filter((s) => s.name !== name);
+    const stamp = ctx.CONDUCTOR_IO.stat(f);
+    let old = null;
+    if (stamp) {
+      old = parseSprint(ctx.CONDUCTOR_IO.read(f));
+      if (!old.status) return no(409, 'sprint ' + name + ' has no good Status line: the owner edits it with ✎ Edit');
+      if (old.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + old.status + ': the owner edits it with ✎ Edit');
+    }
+    let priority = b.priority;
+    if (priority == null) {
+      if (old && old.priority) priority = old.priority;
+      else {
+        const ps = others.filter((s) => s.sprint.status === 'active' || s.sprint.status === 'proposed').map((s) => s.sprint.priority || 0);
+        priority = ps.length ? Math.min(99, Math.max(...ps) + 1) : 1;
+      }
+    }
+    const text = sprintText({ ...b, name, priority });
+    if (typeof text !== 'string') return no(400, text.error);
+    const parsed = parseSprint(text);
+    // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
+    parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
+    if (parsed.errors.length) return no(400, parsed.errors[0]);
+    if (stamp) {
+      if (!writeIfUnchanged(ctx.CONDUCTOR_IO, f, stamp, text)) return no(409, 'sprint changed, try again');
+    } else {
+      try { writeFileSync(f, text, { flag: 'wx' }); }
+      catch (e) { if (e && e.code === 'EEXIST') return no(409, 'sprint changed, try again'); throw e; }
+    }
+    const live = others.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+      .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
+    return { code: 200, body: { ok: true, path: ctx.tilde(f), priority, replaced: !!stamp, overlaps: sprintOverlaps(name, parsed.tickets, live) } };
+  };
+
+  /**
+   * Sets the status of a sprint for the owner's Confirm (`active`) or End (`ended`) in the checklist (D7). Confirm needs a
+   * proposed sprint with no errors whose deadline and checkpoint times are in the future. Only the Status line changes
+   * (writeIfUnchanged()). The event `sprint-confirmed` or `sprint-ended` goes to the group only in the dashboard that
+   * holds the watcher lock (D8). Returns `{ code, body }`.
+   */
+  const sprintStatus = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const to = b.status;
+    if (to !== 'active' && to !== 'ended') return no(400, 'bad status');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    const cur = s.sprint.status;
+    if (to === 'active') {
+      if (cur !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed sprint can be confirmed');
+      if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
+      const now = Date.now();
+      if (!(s.sprint.deadline > now)) return no(409, 'the deadline has passed: edit it first');
+      const late = s.sprint.checkpoints.find((c) => c.at != null && c.at <= now);
+      if (late) return no(409, 'checkpoint ' + late.text + ' has passed: edit it first');
+    } else if (cur !== 'proposed' && cur !== 'active') {
+      return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint can end');
+    }
+    const text = setSprintStatus(s.text, to);
+    if (text == null || !writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    if (ctx.holdsLock()) {
+      try {
+        ctx.addEvents(ctx.groupChatProj(group), [{ type: to === 'active' ? 'sprint-confirmed' : 'sprint-ended', sprint: name }]);
+        ctx.conductorSoon(group);
+      } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+    }
+    return { code: 200, body: { ok: true, status: to } };
+  };
+
+  /**
+   * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
+   * `{ group, name, deadline }` with a future `YYYY-MM-DD HH:MM`. Only the Deadline line changes (writeIfUnchanged()); a
+   * deadline before a checkpoint time is refused with that error of the file. The new deadline is a new checkpoint, so a
+   * missed old deadline no longer counts. The event `sprint-deadline` goes to the group only in the dashboard that holds
+   * the watcher lock. Returns `{ code, body }`; a good answer is `{ ok, from, to }`.
+   * Example: `{ group: 'acme', name: 'demo', deadline: '2026-12-05 20:00' }` gives `{ ok: true, from: '2026-12-05 14:00', to: '2026-12-05 20:00' }`.
+   */
+  const sprintDeadline = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const to = typeof b.deadline === 'string' ? b.deadline.trim() : '';
+    const at = parseTime(to);
+    if (at == null) return no(400, 'bad deadline: YYYY-MM-DD HH:MM');
+    if (!(at > Date.now())) return no(400, 'bad deadline: the time has passed');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    const cur = s.sprint.status;
+    if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+    const text = setSprintHeader(s.text, 'Deadline', to);
+    if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
+    const parsed = parseSprint(text);
+    parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
+    if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+    if (!writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    const from = s.sprint.deadlineText;
+    if (cur === 'active' && ctx.holdsLock()) {
+      try {
+        ctx.addEvents(ctx.groupChatProj(group), [{ type: 'sprint-deadline', sprint: name, from, to }]);
+        ctx.conductorSoon(group);
+      } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+    }
+    return { code: 200, body: { ok: true, from, to } };
+  };
+
+  /**
+   * Adds one ticket to a proposed or active sprint (POST /api/sprint/ticket, dash sprint-add): the body is
+   * `{ group, name, ticket, after }`, with `ticket` as a ticket line (`#73 label @project`) and `after` an optional ref
+   * of the sprint. Only the Tickets section changes (addSprintTicket(), writeIfUnchanged()). The owner keeps removing
+   * and reordering tickets with ✎ Edit. The event `sprint-ticket` goes to the group only in the dashboard that holds the
+   * watcher lock, for an active sprint. Returns `{ code, body }`; a good answer is `{ ok, ref, position }`.
+   * Example: `{ group: 'acme', name: 'demo', ticket: '#73 Slots @acme-web', after: '#58' }` gives `{ ok: true, ref: '#73', position: 3 }`.
+   */
+  const sprintAddTicket = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    if (typeof b.ticket !== 'string') return no(400, 'bad ticket');
+    if (b.after != null && typeof b.after !== 'string') return no(400, 'bad after');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    const cur = s.sprint.status;
+    if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new ticket');
+    const text = addSprintTicket(s.text, b.ticket, b.after || '');
+    if (typeof text !== 'string') return no(text.error === 'bad ticket' ? 400 : 409, text.error);
+    const parsed = parseSprint(text);
+    parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
+    if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+    if (!writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    const ref = b.ticket.trim().split(/\s+/)[0];
+    const position = parsed.tickets.findIndex((t) => t.ref === ref) + 1;
+    if (cur === 'active' && ctx.holdsLock()) {
+      try {
+        ctx.addEvents(ctx.groupChatProj(group), [{ type: 'sprint-ticket', sprint: name, ref, position }]);
+        ctx.conductorSoon(group);
+      } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+    }
+    return { code: 200, body: { ok: true, ref, position } };
+  };
+
+  /**
+   * Removes the file of a proposed sprint for the owner's Discard in the checklist (POST /api/sprint/discard), with its
+   * "Waits for" notes: the body is `{ group, name }`. An active or ended sprint is never removed (409: end it). A file that
+   * changed after the read gives 409. The event `sprint-discarded` goes to the group only in the dashboard that holds the
+   * watcher lock. Returns `{ code, body }`.
+   */
+  const sprintDiscard = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
+    const now = ctx.CONDUCTOR_IO.stat(s.file);
+    if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
+    try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+    const all = loadSprintNotes(group);
+    if (all[name]) {
+      const { [name]: _gone, ...next } = all;
+      const f = sprintNotesFile(group), tmp = f + '.tmp.' + process.pid;
+      writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+      renameSync(tmp, f);
+    }
+    if (ctx.holdsLock()) {
+      try {
+        ctx.addEvents(ctx.groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
+        ctx.conductorSoon(group);
+      } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+    }
+    return { code: 200, body: { ok: true } };
+  };
+
+  /** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
+  const sprintOpen = (b) => {
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return { code: 400, body: { error: 'bad group' } };
+    if (!safeSprintName(b.name)) return { code: 400, body: { error: 'bad name' } };
+    const f = sprintFile(group, b.name);
+    noteRecover(ctx.CONDUCTOR_IO, f);
+    if (ctx.fileState(f) !== 'file') return { code: 404, body: { error: 'sprint not found' } };
+    ctx.openFolderInVsCode(f);
+    return { code: 200, body: { ok: true, path: ctx.tilde(f) } };
+  };
+
+  /**
+   * The watcher's sprint step for `group` (D9): drops the saved state of sprints whose file is gone or ended (also with
+   * no active sprint), then, when `st` (the parsed /api/state body) is set, gives each checkpoint of each active sprint
+   * its first `sprint-checkpoint` (reached) and `sprint-checkpoint-missed` (time passed, not reached) event. The state is
+   * saved first, then the events go to the group, then one notification per event (the step 7 rule). `cache` is the
+   * tick's Map, so the sprint files are read once per tick.
+   */
+  const sprintTick = async (group, st, cache) => {
+    const saved = loadSprintState(group);
+    const list = sprintsOnce(group, cache);
+    const byName = new Map(list.map((s) => [s.name, s]));
+    const next = { ...saved };
+    let changed = false;
+    for (const k of Object.keys(next)) {
+      const s = byName.get(k);
+      // a file that is only out of sight for a moment (a stat error, or a write of another dashboard between its
+      // rename and its link) keeps its state: a drop would give its reached checkpoints a second event
+      const gone = !s && safeSprintName(k) && ctx.fileState(sprintFile(group, k)) === 'none' && ctx.fileState(sprintFile(group, k) + '.note-old') === 'none';
+      if (gone || !safeSprintName(k) || (s && s.sprint.status === 'ended')) { delete next[k]; changed = true; }
+    }
+    const events = [];
+    const act = list.filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+    if (st && act.length) {
+      const now = Date.now();
+      const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
+      for (const s of act) {
+        const r = checkpointChanges(sprintView(s.name, s.sprint, rows, next[s.name], now), next[s.name] || { reached: {}, missed: {} }, now);
+        if (r.events.length) { next[s.name] = r.state; events.push(...r.events); }
+      }
+    }
+    if (!changed && !events.length) return;
+    ctx.fence();
+    const f = sprintStateFile(group), tmp = f + '.tmp.' + process.pid;
+    mkdirSync(path.dirname(f), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+    if (!events.length) return;
+    ctx.addEvents(ctx.groupChatProj(group), events);
+    // the notification rings for the group while one of its projects is not muted (a group's 🔔 mutes all of them),
+    // as the triage notification does; the event log and the conductor get the events either way
+    const voice = ctx.canNotify() ? ctx.allProjects().find((p) => p.group === group && !ctx.mutedNow(p.name)) : null;
+    for (const e of events)
+      ctx.notifyMac(voice, { title: group + ' · sprint ' + e.sprint, subtitle: e.checkpoint,
+        message: e.type === 'sprint-checkpoint' ? 'Checkpoint reached.' : 'Checkpoint missed: the conductor applies the cut rule.' },
+      '?checklist=' + encodeURIComponent(group) + '&sprint=' + encodeURIComponent(e.sprint) + '&cp=' + encodeURIComponent(e.id));
+  };
+
+  /** Gives the handler of a POST row: it runs `fn` on the request body and sends its `{ code, body }`. */
+  const post = (fn) => async ({ res, b }) => {
+    const r = fn(b);
+    return ctx.json(res, r.code, r.body);
+  };
+  const routes = [
+    // one sprint with its text and its view (dash sprint)
+    { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {
+      const group = (url.searchParams.get('group') || '').toLowerCase(), name = url.searchParams.get('name') || '';
+      if (!ctx.groupChatProj(group)) return ctx.json(res, 400, { error: 'bad group' });
+      if (!safeSprintName(name)) return ctx.json(res, 400, { error: 'bad name' });
+      let st;
+      try { st = await ctx.groupState(group); } catch { return ctx.json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+      const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
+      if (!s) return ctx.json(res, 404, { error: 'sprint not found' });
+      // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
+      const size = ctx.CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
+      return ctx.json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : ctx.CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
+    } },
+    // the sprints (docs/plans-dashboard.md, "Sprints"): dash propose-sprint, the checklist's Confirm / End and ✎ Edit
+    { method: 'POST', path: '/api/sprint', handler: post(sprintPropose) },
+    { method: 'POST', path: '/api/sprint/status', handler: post(sprintStatus) },
+    { method: 'POST', path: '/api/sprint/deadline', handler: post(sprintDeadline) },
+    { method: 'POST', path: '/api/sprint/ticket', handler: post(sprintAddTicket) },
+    { method: 'POST', path: '/api/sprint/discard', handler: post(sprintDiscard) },
+    { method: 'POST', path: '/api/sprint/note', handler: post(sprintNote) },
+    { method: 'POST', path: '/api/sprint/open', handler: post(sprintOpen) },
+  ];
+  return {
+    routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick,
+    propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, addTicket: sprintAddTicket,
+    discard: sprintDiscard, note: sprintNote, open: sprintOpen,
+  };
+}

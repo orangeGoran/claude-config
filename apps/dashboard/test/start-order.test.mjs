@@ -42,8 +42,12 @@ test('moveNext moves a key past its screen neighbour', () => {
   const keys = ['p/a', 'p/b', 'p/c', 'p/d'];
   assert.deepEqual(moveNext(keys, 'p/c', 'p/b', 'up'), ['p/a', 'p/c', 'p/b', 'p/d']);
   assert.deepEqual(moveNext(keys, 'p/a', 'p/b', 'down'), ['p/b', 'p/a', 'p/c', 'p/d']);
-  // the neighbour on the screen is p/a (p/b is hidden by the picker): p/b keeps its place
-  assert.deepEqual(moveNext(keys, 'p/c', 'p/a', 'up'), ['p/c', 'p/a', 'p/b', 'p/d']);
+  // under a project pick only the shown keys change places, among their own places: hidden keys keep theirs
+  assert.deepEqual(moveNext(keys, 'p/d', 'p/b', 'up', ['p/b', 'p/d']), ['p/a', 'p/d', 'p/c', 'p/b']);
+  assert.deepEqual(moveNext(keys, 'p/b', 'p/d', 'down', ['p/b', 'p/d']), ['p/a', 'p/d', 'p/c', 'p/b']);
+  assert.deepEqual(moveNext(keys, 'p/d', 'p/a', 'up', ['p/a', 'p/c', 'p/d']), ['p/d', 'p/b', 'p/a', 'p/c']);
+  // a hidden key cannot be moved or be the target
+  assert.deepEqual(moveNext(keys, 'p/c', 'p/b', 'up', ['p/b', 'p/d']), keys);
   assert.deepEqual(moveNext(keys, 'p/x', 'p/a', 'up'), keys);
   assert.deepEqual(moveNext(keys, 'p/a', 'p/a', 'up'), keys);
   assert.notEqual(moveNext(keys, 'p/a', 'p/a', 'up'), keys);
