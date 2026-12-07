@@ -124,11 +124,14 @@ export function eventLine(e) {
       t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')';
       break;
     case 'lead-reply': {
-      // the tickets that the lead created come before the reply text, so a long reply never hides them
+      // the tickets that the lead created and the parent plans it changed come before the reply text,
+      // so a long reply never hides them
       const made = (Array.isArray(x.tickets) ? x.tickets : []).slice(0, TICKETS_MAX)
         .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
+      const parents = (Array.isArray(x.parents) ? x.parents : []).slice(0, TICKETS_MAX).map(val);
       t = p + ' ' + leadName(x) + (x.ok ? ' chat done' : ' chat failed (' + val(x.subtype) + ')')
-        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '') + ': ' + val(x.text);
+        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '')
+        + (parents.length ? ' (parent plans changed: ' + parents.join(', ') + ')' : '') + ': ' + val(x.text);
       break;
     }
     case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool) + (x.what ? ' ' + val(x.what) : ''); break;
@@ -349,6 +352,24 @@ export function createdTickets(text) {
     if (!refs.includes(ref)) refs.push(ref);
   }
   return refs.slice(0, TICKETS_MAX);
+}
+
+const PARENT_PATH_RE = /\.plans\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\.md\b/g;
+
+/**
+ * Gives the open parent plans that the lead reply `text` names on its `Parent plan changed:` lines (any case, also as
+ * a list item or in bold): each `.plans/<file>.md` path once, in reply order, at most TICKETS_MAX. A `.plans/done/`
+ * path does not count (dash push reads only `.plans/<slug>.md`). The lead-reply event carries them, so a long reply
+ * cut to its start never hides them (#75). Example: `Parent plan changed: .plans/20261129-172836-conductor-parent.md`
+ * → ['.plans/20261129-172836-conductor-parent.md'].
+ */
+export function changedParents(text) {
+  const out = [];
+  for (const l of String(text || '').split('\n')) {
+    if (!/^[\s*_>+-]*parent plan changed\b/i.test(l.replace(/\*\*/g, ''))) continue;
+    for (const m of l.matchAll(PARENT_PATH_RE)) if (!out.includes(m[0])) out.push(m[0]);
+  }
+  return out.slice(0, TICKETS_MAX);
 }
 
 // a top-level list item at column 0: `- `, `* `, `+ ` or `1. ` / `1) `; group 1 is its marker with the space

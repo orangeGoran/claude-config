@@ -4377,7 +4377,7 @@ test('dash push: commits only the plan and its logs on the base branch and pushe
     r.edit('fresh', goPlan() + '\nchanged\n');
     d = dashRun('push', 'gop', 'fresh');
     assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 1 file\)\n$/, d.stderr);
-    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): add fresh plan\nfrom elsewhere');
+    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): update fresh plan\nfrom elsewhere', 'an edit of a pushed plan');
     // dash launch pushes a validated plan that is not on origin
     assert.equal((await launchGo('gop', 'later')).status, 200);
     assert.equal(onOrigin('.plans/later.md'), git(r.root, 'hash-object', '.plans/later.md'));
@@ -5406,8 +5406,16 @@ test('dash push: a parent plan needs no validation log; dash launch refuses it',
     const edit = await pushGo('gp12', ['big-parent']);
     assert.equal(edit.status, 200, JSON.stringify(edit.body));
     assert.deepEqual(edit.body.pushed, ['big-parent'], JSON.stringify(edit.body));
-    assert.deepEqual(r.shown(), ['docs(plans): add big-parent plan', '.plans/big-parent.md']);
+    // the plan is on origin already, so the commit says update, not add
+    assert.deepEqual(r.shown(), ['docs(plans): update big-parent plan', '.plans/big-parent.md']);
     assert.equal(git(r.origin, 'rev-parse', 'main:.plans/big-parent.md'), git(r.root, 'hash-object', '--', '.plans/big-parent.md'));
+    // (c1) a new parent plan and an edit of a pushed one in one push: add and update
+    writeFileSync(path.join(r.root, '.plans', 'next-parent.md'), PARENT);
+    writeFileSync(path.join(r.root, '.plans', 'big-parent.md'), PARENT + '- Two: not written yet\n- Three: not written yet\n');
+    const mixed = await pushGo('gp12', ['next-parent', 'big-parent']);
+    assert.deepEqual(mixed.body.pushed, ['next-parent', 'big-parent'], JSON.stringify(mixed.body));
+    assert.deepEqual(r.shown(), ['docs(plans): add and update 2 plans', '.plans/big-parent.md', '.plans/next-parent.md']);
+    assert.equal(git(r.origin, 'log', '-1', '--format=%b', 'main'), 'next-parent\nbig-parent', 'one line per slug');
     // (c2) a go record of the parent plan from before #75, unchanged since: the go list says why it never starts
     mkdirSync(goDir('gp12'), { recursive: true });
     writeFileSync(path.join(goDir('gp12'), 'big-parent.json'), JSON.stringify({ at: new Date().toISOString(),

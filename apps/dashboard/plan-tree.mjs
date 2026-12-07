@@ -4,17 +4,31 @@
 
 const PARENT_RE = /^\s*[-*]\s*\*\*Parent\*\*:\s*(.+?)\s*$/;
 const FILE_RE = /^`?(?:\.plans\/(?:done\/)?)?([\w.-]+)\.md\b/;
+const FENCE_RE = /^\s*(```|~~~)/;
+
+/**
+ * Gives the fence state after one line of a header reader. `fence` is '' outside a fence, else the mark
+ * that opened it (``` or ~~~). A ``` or ~~~ line (also indented) opens a fence, and only a line with the
+ * same mark closes it. Returns undefined when the line is no fence line, so the caller reads it.
+ */
+function fenceAfter(line, fence) {
+  const f = line.match(FENCE_RE);
+  if (!f) return undefined;
+  if (!fence) return f[1];
+  return fence === f[1] ? '' : fence;
+}
 
 /**
  * Reads the `- **Parent**: .plans/<slug>.md` line of a plan header and gives the parent slug.
- * The header is the text before the first line that starts with `## `. Lines inside ``` fences do not count.
+ * The header is the text before the first line that starts with `## `. Lines inside ``` or ~~~ fences do not count.
  * Only the first such line counts. Backticks, a `.plans/` or `.plans/done/` path and text after the
  * file name (for example ` (phase 3)`) are accepted. Returns null when there is no line or no file name.
  */
 export function planParent(content) {
-  let fence = false;
+  let fence = '';
   for (const line of String(content || '').split('\n')) {
-    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    const next = fenceAfter(line, fence);
+    if (next !== undefined) { fence = next; continue; }
     if (fence) continue;
     if (line.startsWith('## ')) break;
     const m = line.match(PARENT_RE);
@@ -27,18 +41,19 @@ export function planParent(content) {
 
 /**
  * Tells if a plan is a parent plan: its header has a line that starts with `> **Master plan.**`.
- * The header is the text before the first line that starts with `## `. Lines inside ``` fences (also
- * indented fences) do not count, so a child plan that quotes the marker in its body or in a code block is
- * not a parent. Input that is not a string gives false. dash push, dash launch and the watcher's start check
- * use it as a gate (#75).
+ * The header is the text before the first line that starts with `## `. Lines inside ``` or ~~~ fences
+ * (also indented fences) do not count, so a child plan that quotes the marker in its body or in a code block
+ * is not a parent. Input that is not a string gives false. dash push, dash launch and the watcher's start
+ * check use it as a gate (#75).
  * It is narrower than `isParentPlan()` of insights.mjs on purpose: that rule also takes a title that only
  * says "parent plan", and would let a child plan skip the validation log.
  */
 export function hasMasterMarker(content) {
   if (typeof content !== 'string') return false;
-  let fence = false;
+  let fence = '';
   for (const line of content.split('\n')) {
-    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    const next = fenceAfter(line, fence);
+    if (next !== undefined) { fence = next; continue; }
     if (fence) continue;
     if (line.startsWith('## ')) break;
     if (MASTER_RE.test(line)) return true;

@@ -54,6 +54,18 @@ test('hasMasterMarker: false with no marker in the header, or for input that is 
   assert.equal(hasMasterMarker({ toString: () => '> **Master plan.**' }), false, 'a non-string object');
 });
 
+test('header readers: a ~~~ fence hides its lines, and only the same mark closes a fence', () => {
+  const quoted = (body) => '# Plan\n\n' + body + '\n\n## Goal\n';
+  assert.equal(hasMasterMarker(quoted('~~~md\n> **Master plan.** quoted\n~~~')), false, 'inside a ~~~ fence');
+  assert.equal(hasMasterMarker(quoted('  ~~~\n> **Master plan.** quoted\n  ~~~')), false, 'inside an indented ~~~ fence');
+  assert.equal(planParent(quoted('~~~\n- **Parent**: .plans/' + P + '.md\n~~~')), null, 'planParent: inside a ~~~ fence');
+  // a ``` line inside a ~~~ fence does not close it, and a ~~~ line inside a ``` fence does not close that one
+  assert.equal(hasMasterMarker(quoted('~~~\n```\n> **Master plan.** quoted\n~~~')), false, '``` inside ~~~');
+  assert.equal(hasMasterMarker(quoted('```\n~~~\n> **Master plan.** quoted\n```')), false, '~~~ inside ```');
+  assert.equal(planParent(quoted('```\n~~~\n```\n- **Parent**: .plans/' + P + '.md')), P, 'after the ``` fence closes');
+  assert.equal(hasMasterMarker(quoted('~~~\nexample\n~~~\n> **Master plan.** real')), true, 'after the ~~~ fence closes');
+});
+
 test('kidCounts: counts direct children, done = archived', () => {
   const rows = kidCounts([
     { slug: 'top' },

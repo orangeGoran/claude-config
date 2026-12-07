@@ -54,7 +54,7 @@ import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, changedParents, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -5895,11 +5895,13 @@ const chatOnLine = (ch, j) => {
         const a = loadChat(proj, slug);
         if (a.lastResultKey !== rk) {
           const text = String(j.result || '');
+          // the parent plans that the lead changed, read from the whole reply: the event keeps only its start (#75)
+          const parents = changedParents(text);
           // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
             pending: leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...leadTickets(proj.group, text) }) });
+              ...leadTickets(proj.group, text), ...(parents.length ? { parents } : {}) }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -7145,6 +7147,7 @@ const conductorPush = async (b) => {
     }
     // each file once: a file of two named plans goes with the first
     const seen = new Set(), pushed = [], skipped = [], paths = [];
+    let updated = 0;
     for (const p of plans) {
       const own = p.files.filter((f) => !seen.has(f));
       own.forEach((f) => seen.add(f));
@@ -7153,12 +7156,15 @@ const conductorPush = async (b) => {
       if (same) { skipped.push(p.slug); continue; }
       pushed.push(p.slug);
       paths.push(...own);
+      // a plan file that origin/<base> has already is an update (for example a lead's edit of a parent plan)
+      if ((await gitIn(root, ['cat-file', '-e', originRef + ':' + p.files[0]])).ok) updated++;
     }
     if (!pushed.length) return { code: 200, body: { ok: true, commit: null, pushed, skipped, files: 0, base } };
     const staged = await gitIn(root, ['diff', '--cached', '--name-only', '--', ...paths]);
     if (!staged.ok) { log('add', 'git diff --cached failed'); return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.'); }
     if (staged.out) return no(409, staged.out.split('\n')[0] + ' is staged by hand: push the plans by hand');
-    const msg = pushed.length === 1 ? ['-m', 'docs(plans): add ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): add ' + pushed.length + ' plans', '-m', pushed.join('\n')];
+    const verb = !updated ? 'add' : updated === pushed.length ? 'update' : 'add and update';
+    const msg = pushed.length === 1 ? ['-m', 'docs(plans): ' + verb + ' ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): ' + verb + ' ' + pushed.length + ' plans', '-m', pushed.join('\n')];
     const add = await gitIn(root, ['add', '--', ...paths]);
     const commit = add.ok ? await gitIn(root, ['commit', '--only', ...msg, '--', ...paths]) : null;
     if (!add.ok || !commit.ok) {

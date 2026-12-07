@@ -1478,7 +1478,7 @@ test('the rendered AGENTS.md names the dash push exception of the conductor next
   const { dir, repo } = bootstrapRepo();
   try {
     const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
-    assert.match(agents, /from an automated run\. The exception is `dash push` of the plans dashboard's conductor: one commit with only files below `\.plans\/`, of a validated plan with no questions for the owner\./);
+    assert.match(agents, /from an automated run\. The exception is `dash push` of the plans dashboard's conductor: one commit with only files below `\.plans\/`, of a validated plan, or a parent plan, with no questions for the owner\./);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
