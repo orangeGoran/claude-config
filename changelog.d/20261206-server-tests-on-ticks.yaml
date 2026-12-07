@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-tests
+summary: |
+  The conductor server tests no longer wait for a watcher timer. Each test asks the test server for its watcher ticks, so a busy machine does not make a tick come late and a test fail. The file passes with 14 busy processes. Its wall time is longer than before, because each asked tick reads the PR list of every test project one after another.
+internal: |
+  `apps/dashboard/test/conductor.test.mjs` starts its servers with `DASH_TEST_TICK=1` and asks for ticks with `POST /api/test/tick`, through the helpers `tick()`, `ticks()`, `settle()`, `quiet()` and `restartMain()` (the same as `watcher.test.mjs`). The 15 s watcher test now asks for exactly one tick per copy. A source-check test fails on a sleep or a limit counted in timer ticks. The real-time sleeps of the conductor rules stay (3 quiet seconds of `chatIdleNow()`, 3.5 s of `conductorSoon()`, the relay replay after a restart). Cost table (`scripts/test-cost.mjs`): before 906 s wall, 1355 s CPU, 2 failures; after 1614 s wall, 1375 s CPU, 0 failures (with 14 busy processes: 1501 s wall, 1494 s CPU, 0 failures), on a machine with other runs. An asked tick grows to about 17 s late in the file, because `readUpdatedPrs()` starts one fake `gh` per registered project. Three stale assertions of the lead tests (`sent` in place of `sent to lead`, and the line index of the lead-2 message) are fixed.
