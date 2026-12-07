@@ -1650,12 +1650,15 @@ test('the diet texts: one lint and drift check after the loop, a third stop rule
     assert.match(t2, /argument-hint: "<plan file> \[--unattended\]"/);
     assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3), when one exists'));
     const pipe = skillOf(def.repo, 'skill-auto-pipeline');
-    assert.ok(pipe.includes('this run counts for it'));
-    // the regression gate comes before "Run every command", which skips a "Test (full)" the gate ran
+    // one full unit-suite run per run: the plan's "Test (full)" is met by the final run
+    assert.ok(pipe.includes('Timeline line `Test (full): met by the final unit-suite run`'));
+    assert.ok(!pipe.includes('this run counts for it'));
+    // the regression gate comes before "Run every command", which leaves "Test (full)" to the final run
     const gate = pipe.indexOf('If its review loop (with the lint run after it) or its test review changed a file');
     const runAll = pipe.indexOf('Run every command in the plan');
     assert.ok(gate >= 0 && runAll > gate, `${gate} ${runAll}`);
-    assert.ok(pipe.includes('(except a "Test (full)" command that the regression gate already ran on the same tree)'));
+    assert.ok(pipe.includes('as bare commands, except "Test (full)": the Final run of `## Unit-suite runs`'));
+    assert.ok(!pipe.includes('the regression gate already ran on the same tree'));
     // the verify audit lint row uses the lint run after the loop; the test red flag; the hand-off text
     assert.ok(v.includes('use the output of the lint run after the Step 1 loop'));
     assert.ok(t3.includes('A partial run reported as the full run'));
@@ -2121,6 +2124,8 @@ const SUITE_MARK_ROWS = [
   '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
   '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
   '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+  '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
+  '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
   '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
 ];
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
@@ -2233,7 +2238,7 @@ test('the skill texts start an unfiltered suite row in the background, because i
     assert.match(between(t3, 'If that row is "not available yet", run "Test (full)" once', 'say so in the summary'), /run_in_background: true/);
     const agents = readF(repo, 'AGENTS.md');
     for (const s of ['the check-slot row', '.claude/scripts/check-slot.mjs', 'start it in the background (Bash `run_in_background: true`, `timeout: 7200000`)']) assert.ok(agents.includes(s), s);
-    // a count per skill: skill-2-implement (Step 3 item 3, Step 4 item 4) and skill-auto-pipeline (Phase 3, item 5.5) have it twice
+    // a count per skill: skill-2-implement (Step 3 item 3, Step 4 item 4) and skill-auto-pipeline (the Final run of ## Unit-suite runs, Phase 3) have it twice
     const want = { 'skill-2-implement': 2, 'skill-auto-pipeline': 2, 'skill-5-ship': 1, 'skill-6-finish': 1 };
     for (const [s, n] of Object.entries(want)) assert.equal(skillOf(repo, s).split(SLOT_WAIT).length - 1, n, s);
     assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('the caller runs that command in the background'));
@@ -2283,8 +2288,17 @@ test('the suite-mark start lines take --version-file only with a version bump; n
       for (const l of without) assert.ok(l.includes('--base origin/<base>`') && !l.includes('--version-file'), l);
       for (const r of [def.repo, noBump.repo]) assert.ok(!skillOf(r, s).includes('@@'), `${s} has a leftover @@`);
     }
-    // the gate and item 5.5 both have a start line
-    assert.equal(startOf(def.repo, 'skill-auto-pipeline').length, 2);
+    // one start full line (the Final run of ## Unit-suite runs) and one start e2e line (the plan's verify commands)
+    for (const r of [def.repo, noBump.repo]) {
+      const lines = startOf(r, 'skill-auto-pipeline');
+      assert.equal(lines.length, 2, lines.join('\n'));
+      assert.equal(lines.filter((l) => l.includes('suite-mark.mjs start full')).length, 1);
+      assert.equal(lines.filter((l) => l.includes('suite-mark.mjs start e2e')).length, 1);
+      // scope and flaky take the version file only with a version bump
+      const scoped = skillOf(r, 'skill-auto-pipeline').split('\n').filter((l) => /suite-mark\.mjs (scope|flaky) full/.test(l) && l.trim().startsWith('`'));
+      assert.equal(scoped.length, 2, scoped.join('\n'));
+      for (const l of scoped) assert.equal(l.includes('--version-file package.json'), r === def.repo, l);
+    }
   } finally {
     for (const r of [def, noBump]) rmSync(r.dir, { recursive: true, force: true });
   }
@@ -2300,15 +2314,30 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
       assert.ok(pipe.includes('its `suite mark` lines into the Timeline'));
     }
     const pipe = skillOf(def.repo, 'skill-auto-pipeline');
-    const gate = between(pipe, 'is the regression gate', 'Run every command in the plan');
-    for (const want of ['First run `node .claude/scripts/suite-mark.mjs check full --report <report>`', 'Exit 0 → do not run it; Timeline `regression gate: skipped — <its output>`',
-      'Exit 1 or 2 → run it once', '`node .claude/scripts/suite-mark.mjs record full --report <report>`', 'suite mark: full recorded (<n> files)']) {
-      assert.ok(gate.includes(want), want);
+    // the regression gate is the Scoped gate of ## Unit-suite runs; it has no start or record line of its own
+    const gate = between(pipe, 'run the regression gate', 'Run every command in the plan');
+    assert.ok(gate.includes('the Scoped gate of `## Unit-suite runs`, with `<gate>` = `regression gate`'), gate);
+    for (const bad of ['suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(!gate.includes(bad), bad);
+    // the Scoped gate: check full first, then scope full, then "Test (one file)", then the fallback to the Final run
+    const units = between(pipe, '\n## Unit-suite runs\n', '\n## Phases\n');
+    const scoped = between(units, '- **Scoped gate**', '- **Final run**');
+    let at = -1;
+    for (const want of ['`node .claude/scripts/suite-mark.mjs check full --report <report>`', 'Exit 0 → no run; Timeline `<gate>: skipped — <its output>`',
+      '`node .claude/scripts/suite-mark.mjs scope full --base origin/<base>', 'run "Test (one file)" with the printed test files',
+      'Exit 1 or 2 of `scope full`, or "Test (one file)" "not available yet" → the full run of the **Final run** below']) {
+      const i = scoped.indexOf(want);
+      assert.ok(i > at, `out of order or missing: ${want}`);
+      at = i;
     }
-    const runAll = between(pipe, 'Run every command in the plan', '\n');
-    for (const want of ['`node .claude/scripts/suite-mark.mjs check full --report <report>`', '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'does not exit 0', 'wrapped in `start` and `record`']) {
+    // the plan-verification bullet runs over several lines (the start e2e line has its version-file variants)
+    const runAll = between(pipe, 'Run every command in the plan', '\n   - Copy its review order');
+    for (const want of ['`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'does not exit 0', 'wrapped in suite marks',
+      '`node .claude/scripts/suite-mark.mjs start e2e --report <report> --base origin/<base>', '`node .claude/scripts/suite-mark.mjs record e2e --report <report>`',
+      'no `check full`, no `record full` and no Flaky rule for the end-to-end suite']) {
       assert.ok(runAll.includes(want), want);
     }
+    assert.ok(!runAll.includes('suite-mark.mjs check full'), 'the plan-verification bullet leaves "Test (full)" to the final run');
+    assert.ok(!runAll.includes('as in the regression gate'), runAll);
     // after check e2e exits 1, covers e2e decides
     const coversAt = runAll.indexOf('When `check e2e` exits 1, run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`');
     assert.ok(coversAt > runAll.indexOf('check e2e --report <report>`'), runAll);
@@ -2317,11 +2346,90 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
       assert.ok(runAll.slice(coversAt).includes(want), want);
     }
     const item55 = between(pipe, '5. **Test gate.**', '6. **After the commit**');
-    for (const want of ['check full --report <report>`: exit 0 → do not run it', 'suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(item55.includes(want), want);
-    // the check comes before the record in each place
-    assert.ok(gate.indexOf('check full') < gate.indexOf('record full'));
+    assert.ok(item55.includes('the Scoped gate of `## Unit-suite runs`, with `<gate>` = `test gate`'), item55);
+    for (const bad of ['suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(!item55.includes(bad), bad);
+    // the Final run: check full, start full, record full, in that order
+    const final = between(units, '- **Final run**', '- **Flaky rule**');
+    assert.ok(final.indexOf('check full') < final.indexOf('start full') && final.indexOf('start full') < final.indexOf('record full'), final);
     // without the sheet module there is no item 5.5
     assert.ok(!skillOf(noSheet.repo, 'skill-auto-pipeline').includes('Test gate'));
+  } finally {
+    for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('one full unit-suite run per pipeline run: the Unit-suite runs section, its callers, and finish merges only on a conflict', () => {
+  const def = bootstrapRepo();
+  const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    for (const r of [def.repo, noSheet.repo]) {
+      const pipe = skillOf(r, 'skill-auto-pipeline');
+      // the section appears once, before ## Phases
+      assert.equal(pipe.split('\n## Unit-suite runs\n').length, 2);
+      assert.ok(pipe.indexOf('\n## Unit-suite runs\n') < pipe.indexOf('\n## Phases\n'));
+      assert.ok(!pipe.includes('one full run as evidence'), 'Phases item 2 names the scoped gate');
+      assert.ok(pipe.includes('runs the scoped fix loop and the scoped gate of `## Unit-suite runs` as evidence (a full run only when that gate falls back to it)'));
+      const units = between(pipe, '\n## Unit-suite runs\n', '\n## Phases\n');
+      const scoped = between(units, '- **Scoped gate**', '- **Final run**');
+      for (const want of ['when fewer files ran than were given, run one call per file', '(the final run covers them)', 'a scoped run records no mark']) assert.ok(scoped.includes(want), want);
+      // a path with no test gets no run in the gate: only exit 1 or 2 of scope full falls back to the full run
+      assert.ok(scoped.includes('they get no run here'));
+      const flaky = between(units, '- **Flaky rule**', '- **Fix round**');
+      let at = -1;
+      for (const want of ['the failed-test count of the summary', 'SIGSEGV', 'suite-mark.mjs flaky full --base origin/<base>', '--file <f1> --file <f2>', 'Timeline line `flaky: <file>`', 'suite-mark.mjs record full']) {
+        const i = flaky.indexOf(want);
+        assert.ok(i > at, `out of order or missing: ${want}`);
+        at = i;
+      }
+      assert.ok(flaky.includes('`/skill-3-test` Step 3 item 2a decides, as today (its pass records nothing)'));
+      const fix = units.slice(units.indexOf('- **Fix round**'));
+      for (const want of ['the type check and the check-only lint (or "Lint") for the touched files', '`fix(<scope>): fix the final unit-suite run`', 'Still failing → the stop state of the caller']) {
+        assert.ok(fix.includes(want), want);
+      }
+      // the stop-at-verify mode and the commit mode run the Final run; item 6 runs it before git status --porcelain
+      assert.ok(between(pipe, '## If `--stop-after=verify`', '## If `--stop-after=commit`').includes('First, do the Final run of `## Unit-suite runs`'));
+      const item6 = between(pipe, '6. **Commit**', '**commit mode:**');
+      assert.ok(item6.indexOf('do the Final run of `## Unit-suite runs`') >= 0 && item6.indexOf('do the Final run') < item6.indexOf('1. `git status --porcelain`'), item6);
+      assert.ok(item6.includes('In `--stop-after=commit` mode only'));
+      // the commit rules name the final-run fix commit
+      assert.ok(pipe.includes('except the merge commit when `<base>` moved and one fix commit of the Final run'));
+    }
+    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    assert.ok(pipe.includes('(the test step, the regression gate, the decision-sheet test gate, finish Part 1)'));
+    assert.ok(pipe.includes('item 7.6 can add one fix commit, one merge commit and one checks commit, and one fix commit of the Final run'));
+    assert.ok(pipe.includes('In finish Part 4, the same commit comes before the body.'));
+    const plain = skillOf(noSheet.repo, 'skill-auto-pipeline');
+    assert.ok(plain.includes('- **Scoped gate** (the test step, the regression gate):'));
+    for (const bad of ['finish Part', 'Test gate']) assert.ok(!plain.includes(bad), bad);
+    // skill-2-implement names the final run for "Test (full)"
+    const t2 = skillOf(def.repo, 'skill-2-implement');
+    assert.ok(t2.includes('skip that run too: the pipeline\'s final unit-suite run runs "Test (full)")'));
+    assert.ok(t2.includes('the pipeline\'s final unit-suite run runs "Test (full)" on the final tree, and `/skill-3-test` Step 3 runs "Test (end to end)"'));
+    assert.ok(!/`\/skill-3-test` Step 3 runs (it|them)\b/.test(t2), 'no sentence says that skill-3-test Step 3 runs "Test (full)"');
+    // skill-6-finish: Merge only on conflict before the merge item; the Final run before the body; the scoped gate in Part 1
+    const fin = skillOf(def.repo, 'skill-6-finish');
+    const part3 = between(fin, '## Part 3: Merge the base', '## Part 4');
+    assert.equal(fin.split('**Merge only on conflict**').length, 2);
+    let pos = -1;
+    for (const want of ['**Merge only on conflict**', '`gh pr view <PR#> --json mergeable --jq .mergeable`', '`CONFLICTING`', '`MERGEABLE`', 'finish part 3: done (not merged: mergeable', '`UNKNOWN`', '1. Read `.claude/skills/skill-5-ship/SKILL.md`']) {
+      const i = part3.indexOf(want);
+      assert.ok(i > pos, `out of order or missing: ${want}`);
+      pos = i;
+    }
+    // what each answer does, not only the order of the words
+    assert.ok(part3.includes('`CONFLICTING` → items 1 to 7 below.'), 'CONFLICTING merges');
+    assert.ok(part3.includes('`MERGEABLE` → no merge and no checks: write `- base: not merged (mergeable)`'), 'MERGEABLE does not merge');
+    assert.ok(part3.includes('Any other answer (`UNKNOWN`, empty) or a failed call → items 1 to 7 below'), 'UNKNOWN or a failed call merges');
+    const part4 = fin.slice(fin.indexOf('## Part 4'));
+    const finalAt = part4.indexOf('**The final run.**');
+    assert.ok(finalAt >= 0 && finalAt < part4.indexOf('--body-file'), 'the Final run comes before the body');
+    assert.ok(part4.indexOf('--json state') < part4.indexOf('git push'));
+    for (const want of ['with its Fix round', 'finish part 4: committed', 'fix the final unit-suite run']) assert.ok(part4.includes(want), want);
+    assert.ok(between(fin, '## Part 1', '## Part 2').includes('run the Scoped gate of `.claude/skills/skill-auto-pipeline/SKILL.md`, section `## Unit-suite runs`'));
+    const descLine = fin.split('\n').find((l) => l.startsWith('description: '));
+    assert.ok(descLine.includes('merges the base branch when the PR has a conflict'));
+    assert.doesNotMatch(fin, /—/);
+    assert.match(readF(def.repo, 'AGENTS.md'), /merges `[^`]+` when the PR has a conflict, tests again and pushes/);
   } finally {
     for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
   }
@@ -2340,16 +2448,28 @@ test('skill-3-test wraps each full command in start and record, and records noth
     }
     assert.ok(step3.indexOf('suite-mark.mjs start') < step3.indexOf('suite-mark.mjs record'));
     assert.ok(t.includes('Without `--report`, run no `suite-mark` command.'));
+    // with --report, the unit suite runs the Scoped gate of the pipeline; without it, "Test (full)" as before
+    for (const want of ['run its Scoped gate with `<gate>` = `test step`, in place of "Test (full)"', 'section `## Unit-suite runs`',
+      'test step: no scoped tests — <line 1>; no test: <list> (the final run covers them)', '"Test (end to end)", and a run without `--report`, stay as written in this item.']) {
+      assert.ok(step3.includes(want), want);
+    }
+    assert.ok(step3.includes('Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)"'));
+    // item 2: the node --test failure markers; item 2a: the Flaky rule first
+    assert.ok(step3.includes('`not ok` lines and the `# fail <n>` line (`node --test`)'));
+    assert.ok(step3.includes('2a. With `--report`, the Flaky rule of `skill-auto-pipeline` `## Unit-suite runs` runs first'));
+    assert.ok(t.includes('a rerun alone under the Flaky rule, is not a partial run'));
+    assert.ok(t.includes('Step 3 runs the evidence gate.') && !t.includes('Step 3 runs the full suites.'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('ship reuses a green suite after "Already up to date" when suite-mark check exits 0; lint and the type check still run', () => {
+test('ship: "Test (full)" is the Final run after both merge outcomes and in a retry; suite-mark check exits 0 reuses it; lint and the type check still run', () => {
   const { dir, repo } = bootstrapRepo();
   try {
     const step3 = between(skillOf(repo, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5');
-    assert.ok(step3.includes('One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge'));
+    assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" is the Final run of `skill-auto-pipeline` `## Unit-suite runs`: it reuses a green run that `suite-mark.mjs check full` reports unchanged, after either merge outcome and in a retry, and reruns flaky files alone (below).'));
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
-    for (const want of ['after a merge that printed "Already up to date"', '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
+    for (const want of ['after both merge outcomes and in a retry, "Test (full)" is the Final run', 'do its Final run (with its Flaky rule and its Fix round)',
+      '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
       '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
       'The lint and the type check still run.']) {
       assert.ok(reuse.includes(want), want);
@@ -2362,18 +2482,24 @@ test('ship: one end-to-end flow (check e2e, then covers e2e) for both merge outc
   try {
     const ship = skillOf(repo, 'skill-5-ship');
     const step3 = between(ship, '## Step 3 — Checks', '## Step 3.5');
-    const first = 'One exception: a suite that `suite-mark.mjs check` reports unchanged after an "Already up to date" merge (below).';
+    const first = 'and reruns flaky files alone (below).';
     const second = 'A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below).';
     assert.ok(step3.includes(`${first} ${second}`), 'the second exception follows the first');
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
     for (const want of ['after both merge outcomes', 'Exit 1 → run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>`',
       '`Test (end to end): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line', 'Any other exit → run it.',
-      'Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" always runs.']) {
+      'Any other case (interactive, or an exit the flow above does not skip) → run the suite as above; after a merge that brought commits, "Test (full)" is the Final run too.']) {
       assert.ok(reuse.includes(want), want);
     }
-    // a retry (an existing <merge>) never reuses "Test (full)"
-    assert.ok(reuse.includes('after a merge that printed "Already up to date" (Step 2) and with no `<merge>`'), reuse);
-    assert.ok(reuse.includes('a retry never reuses "Test (full)"'), reuse);
+    // one rule for "Test (full)": the Final run, also in a retry
+    for (const gone of ['"Test (full)" always runs', 'a retry never reuses "Test (full)"', 'the "Test (full)" reuse of the paragraph above does not apply']) {
+      assert.ok(!step3.includes(gone), gone);
+    }
+    // the flaky pass exception follows the flaky rule; the stop rules name the Fix round
+    assert.ok(step3.includes('A "flaky" test is a failure that you report, not a pass. Unattended with `--report`, a test file that the Flaky rule of the Final run ran again alone and that passed counts as a pass; name it in the Verification row.'));
+    assert.ok(step3.includes('A failing check → stop, except a failed Final run (unattended with `--report`), which gets its Fix round and its fix commit (`fix the final unit-suite run`) before the push.'));
+    assert.ok(step3.includes('Each failure is a stop, as above, except a failed Final run (unattended with `--report`), which gets its Fix round and its fix commit before the push.'));
+    assert.ok(between(ship, '### Verification', '### Code review').includes('the `Test (full)` row may end with `(flaky: <file>, …)`'));
     // the BLOCKED stop for a changed file is only for "Already up to date" without a retry
     assert.ok(step3.includes('- Unattended, after "Already up to date" with no `<merge>` (no retry): stop with `BLOCKED: a check changed <file> on an unchanged tree`'), step3);
     // a merge that brought commits is no longer a reason to run the end-to-end suite
@@ -2395,12 +2521,12 @@ test('ship: after a merge that brought commits, the checks run in order from the
     assert.ok(!a.includes('<sha>'), 'no pinned base of a pilot run');
     for (const want of ['`git rev-list --merges origin/<base>..HEAD`', 'newest first', '`git merge-base --is-ancestor <m>^2 origin/<base>`',
       'The first one that exits 0 merged the base: note its hash as `<merge>`', 'A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`',
-      'Step 2 printed "Already up to date" and `<merge>` exists', 'the "Test (full)" reuse of the paragraph above does not apply',
+      'Step 2 printed "Already up to date" and `<merge>` exists', 'so the retry runs them again; a check that changes a tracked file is handled as after a merge',
       'gets its follow-up commit only after the last check passed']) {
       assert.ok(a.includes(want), want);
     }
     const order = ['The "Refresh (after a merge)" command', '"Type check", then the check-only lint', '"Test (one file)" for each file that both sides changed',
-      '`git merge-base <merge>^1 <merge>^2`', '`git diff --name-only <mb> <merge>^1`', '`git diff --name-only <mb> <merge>^2`', '- "Test (full)".', '- "Test (end to end)", when the plan\'s checks include it: the end-to-end flow'];
+      '`git merge-base <merge>^1 <merge>^2`', '`git diff --name-only <mb> <merge>^1`', '`git diff --name-only <mb> <merge>^2`', '- The Final run (unattended with `--report`), else "Test (full)".', '- "Test (end to end)", when the plan\'s checks include it: the end-to-end flow'];
     let at = -1;
     for (const want of order) {
       const i = a.indexOf(want);
