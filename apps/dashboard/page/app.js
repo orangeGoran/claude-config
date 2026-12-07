@@ -883,9 +883,12 @@ function renderList() {
     .filter((x) => x.u && (!sq || (x.sp.name + ' bootstrap upgrade').toLowerCase().includes(sq)));
   const upsOf = (g) => ups.filter((x) => x.u.group === g);
   const uLive = upsOf('live'), uBad = upsOf('bad'), uReady = upsOf('ok');
+  // the lead chats that write a plan now (state `planning`): no plan file yet, so no plan row
+  const planning = state.filter((s) => scopeHas(projScope, s.name, state)).flatMap((s) => (s.planning || []).map((l) => ({ ...l, project: s.name, issuesUrl: s.issuesUrl })))
+    .filter((l) => !sq || (l.project + ' ' + l.lead + ' ' + l.text).toLowerCase().includes(sq));
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
     sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+  rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
   // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
@@ -941,6 +944,19 @@ function renderList() {
       '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
+  // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning
+  const planRow = (l) => {
+    const tk = (l.tickets || []).map((t) => {
+      const url = ticketUrl(t, l.issuesUrl);
+      return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + '>' + esc((t.repo ? t.repo.split('/')[1] : '') + '#' + t.number) + '</span>';
+    }).join('');
+    return '<div class="rp" data-plead="' + escA(l.project) + '" data-pslot="' + escA(l.lead) + '" title="Open the ' + escA(l.project + ' ' + l.lead) + ' chat">' +
+      '<span class="dot ' + (l.asks ? 'warn' : 'live') + '"></span><div class="t"><div class="n">' + projPill(l.project) + esc(l.lead) + tk + '</div>' +
+      (l.text ? '<div class="rst" title="' + escA(l.text) + '">' + esc(l.text) + '</div>' : '') +
+      '<div class="rline">' + (l.asks ? '<span class="rph">asks you</span>' : '') + '<span class="rtime"' + (l.at ? ' data-since="' + escA(l.at) +
+      '" title="' + escA('Planning since ' + new Date(l.at).toLocaleString()) + '"' : '') + '>' + esc(runningFor(l.at)) + '</span></div></div></div>';
+  };
+  sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
     : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
@@ -949,6 +965,13 @@ function renderList() {
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
   rs.innerHTML = sh;
+  // a planning row opens its lead chat beside the checklist of the project's group
+  rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
+    const sp = state.find((x) => x.name === el.dataset.plead);
+    ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
+    ckChatGroup = sp && sp.group;
+    showChecklist(sp && sp.group);
+  }));
   rs.querySelectorAll('[data-upgo]').forEach((el) =>
     el.addEventListener('click', () => {
       if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
@@ -974,7 +997,9 @@ function renderList() {
     el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
   rs.querySelectorAll('[data-url]').forEach((el) =>
     el.addEventListener('click', (e) => {
-      e.stopPropagation(); openRunLink(find(el.closest('[data-go]').dataset.go), el.dataset.url);
+      // a planning row has no plan: its ticket chips open the ticket
+      const row = el.closest('[data-go]');
+      e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
     }));
   rs.querySelectorAll('[data-rep]').forEach((el) =>
     el.addEventListener('click', (e) => {
@@ -2358,6 +2383,19 @@ function chatMenuUse(n) {
   byId('cmenu').hidden = true;
   inp.focus();
 }
+/** Tells if the caret at position `at` of a textarea is on its first or its last screen line (wrapped lines count). It copies the text into a hidden box of the same width and font and compares the tops of marks. */
+function chatCaretRow(inp, at) {
+  const cs = getComputedStyle(inp), d = document.createElement('div');
+  for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent', 'tabSize', 'wordBreak']) d.style[p] = cs[p];
+  const w = inp.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  Object.assign(d.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', boxSizing: 'content-box', padding: '0', border: '0', width: w + 'px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+  const s = document.createElement('span'), c = document.createElement('span'), e = document.createElement('span');
+  d.append(s, inp.value.slice(0, at), c, inp.value.slice(at), e);
+  document.body.appendChild(d);
+  const r = { first: c.offsetTop === s.offsetTop, last: c.offsetTop === e.offsetTop };
+  d.remove();
+  return r;
+}
 function chatKey(e) {
   const M = byId('cmenu');
   if (!M.hidden && chatMenuItems.length) {
@@ -2379,6 +2417,8 @@ function chatKey(e) {
     const up = e.key === 'ArrowUp';
     // only on the first line (up) or the last line (down), so the arrows still move inside a long message
     if (a !== b || (up ? v.lastIndexOf(nl, a - 1) !== -1 : v.indexOf(nl, b) !== -1)) return;
+    const row = chatCaretRow(inp, a);   // a long line wraps: the caret can be on its 2nd screen line with no newline before it
+    if (up ? !row.first : !row.last) return;
     if (up && chatHistAt === -1) {
       const said = Object.values(ch.items || {}).filter((it) => it.k === 'you' && it.text.trim())
         .sort((x, y) => x.i - y.i).map((it) => it.text.trim());
@@ -7205,6 +7245,20 @@ const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip b
  * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
  * time), else what the state waits for, dimmed. `next` marks the row of the Next card. All text is escaped.
  */
+/**
+ * Gives the HTML of the ref of the sprint ticket `t` (`{ ref, repo, number, projects }`): a link to its GitHub issue, or the
+ * escaped ref when the address is not known. The link shows only #n (the Repo column names the repo; the full ref is the
+ * tooltip). A full ref links by its repo; a bare #n by the issues address of the ticket's first project. Example:
+ * `example/acme-web#42` gives `<a href="https://github.com/example/acme-web/issues/42" … title="example/acme-web#42">#42</a>`.
+ */
+function sprintRefHtml(t) {
+  const ref = String(t.ref || ''), m = ref.match(/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/);
+  if (!m) return esc(ref);
+  const sp = state.find((x) => x.name === (t.projects || [])[0]);
+  const url = ticketUrl({ repo: m[1] || null, number: +m[2] }, sp && sp.issuesUrl);
+  if (!url) return esc(ref);
+  return '<a href="' + escA(url) + '" target="_blank" rel="noopener" title="' + escA(ref) + '">#' + m[2] + '</a>';
+}
 function sprintRowHtml(t, n, now, next) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
@@ -7229,7 +7283,7 @@ function sprintRowHtml(t, n, now, next) {
     : auto ? '<span class="dim">' + auto + '</span>' : '';
   return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
     '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
-    '<td class="ck-tk-ref">' + esc(t.ref) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
+    '<td class="ck-tk-ref">' + sprintRefHtml(t) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
     '<td class="ck-tk-plan">' + plan + '</td><td class="ck-tk-st"><span class="' + cls + '">' + esc(state) + '</span></td><td class="ck-tk-w">' + waits + '</td></tr>';
 }
 /**

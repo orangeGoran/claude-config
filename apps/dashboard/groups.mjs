@@ -228,3 +228,21 @@ export function groupSummary(chain) {
 export function ledgerTemplate(group) {
   return '# Ledger: ' + group + '\n\nGoals, holds and notes of this group. The dashboard computes the tickets, plans and PRs by itself.\n\n## Goals\n\n## Holds\n\n## Notes\n';
 }
+
+/** A plan request keeps at most this many characters of the request text. */
+export const PLAN_REQUEST_MAX = 300;
+
+/**
+ * Gives the plan request that a lead chat works on after it gets the message `text` (the "Planning now" group of the
+ * run strip). A message that runs /skill-1-plan gives `{ text, tickets, at }`: `text` is the words after the command
+ * (at most PLAN_REQUEST_MAX characters), `tickets` the `#n` and `owner/repo#n` parts of it (as parseTickets gives
+ * them), `at` the ISO time `now`. Any other message into the open session (`open` true: an answer while the plan is
+ * written) keeps `prev`. Any other message that starts a new session gives null.
+ */
+export function leadPlanRequest(text, prev, open, now = new Date()) {
+  const m = String(text || '').match(/\/skill-1-plan\b\s*([\s\S]*)$/);
+  if (!m) return open && prev && typeof prev === 'object' ? prev : null;
+  const words = m[1].replace(/\s+/g, ' ').trim().slice(0, PLAN_REQUEST_MAX);
+  const refs = words.match(/(?:[\w.-]+\/[\w.-]+)?#\d{1,7}\b/g) || [];
+  return { text: words, tickets: parseTickets('- **Tickets**: ' + refs.join(' ')), at: now.toISOString() };
+}

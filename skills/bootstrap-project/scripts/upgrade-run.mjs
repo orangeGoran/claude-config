@@ -58,6 +58,8 @@ const DECISIONS = ['merge', 'keep', 'replace'];
 const PLACEHOLDER = /@@[A-Z][A-Z0-9_ ]*@@/;
 const PR_TITLE = 'chore(claude): upgrade the bootstrap-project scaffolding';
 const EXCERPT_MAX = 8000;
+// the most items of one TLDR list (what changes for you, the questions)
+const TLDR_MAX = 3;
 
 /** Runs a program and gives `{ status, stdout, stderr }`. It never throws. */
 export function run(cmd, args, cwd, opts = {}) {
@@ -313,6 +315,7 @@ export function checkDecisions(runDir, changed) {
   return {
     files: d.files.map((f) => ({ path: f.path, decision: f.decision, added: list(f.added).map(String), kept: list(f.kept).map(String), dropped: list(f.dropped).map(String) })),
     impact: { changes: list(impact.changes).map(String), added: list(impact.added).map(String), leftOut: list(impact.leftOut).map(String), fixed: list(impact.fixed).map(String) },
+    tldr: list(d.tldr).map(String).filter((x) => x.trim()).slice(0, TLDR_MAX),
     // repoPath: only a changed path (the collector reads it as the file that has the feature); excerpt: at most EXCERPT_MAX characters
     templateUpdates: list(d.templateUpdates).filter((t) => t && typeof t === 'object').map((t) => ({
       path: String(t.path ?? ''), feature: String(t.feature ?? ''), why: String(t.why ?? ''),
@@ -544,9 +547,19 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
     ...(oldPrs === null && replaces && replaces.hash !== hash ? [`This PR replaces upgrade PR #${replaces.number} (template hash \`${replaces.hash}\`): close #${replaces.number} without a merge.`] : []),
   ];
   const nQ = grouped.length + checks.length;
-  const L = [bodyMark(hash), '', '## TLDR', '',
-    `This PR upgrades the bootstrap-project scaffolding to the template hash \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new${retired.length ? `, ${retired.length} deleted (module removed from the templates)` : ''}. ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}${pending.length ? ` ${pending.length === 1 ? '1 value' : `${pending.length} values`} for you to give below.` : ''}`, '',
-    ...(broken.length ? [`**${broken.length === 1 ? 'A check of this repo fails' : `${broken.length} checks of this repo fail`} after the upgrade** and did not fail before it: do not merge until ${broken.length === 1 ? 'it passes' : 'they pass'}.`, ''] : []),
+  // the TLDR is for an owner who reads nothing else: the verdict, what they will notice, what they decide
+  const ticks = (ids) => ids.map((i) => `\`${i}\``).join(', ');
+  const verdict = broken.length
+    ? `**${broken.length === 1 ? 'A check of this repo fails' : `${broken.length} checks of this repo fail`} after the upgrade** and did not fail before it: do not merge until ${broken.length === 1 ? 'it passes' : 'they pass'}.`
+    : pending.length ? `**Not ready to merge:** the upgrade needs ${pending.length === 1 ? 'a value' : `${pending.length} values`} from you (below).`
+      : `**Safe to merge:** no check of this repo fails because of the upgrade.${alreadyFailing.length ? ` Already failing before it: ${ticks(alreadyFailing)}.` : ''}`;
+  const notice = (decisions.tldr || []).length ? decisions.tldr : [...(impact.changes || []), ...(impact.added || [])];
+  const titles = [...grouped.map((q) => q.title), ...checks].map(flat);
+  const L = [bodyMark(hash), '', '## TLDR', '', verdict, '',
+    ...(notice.length ? ['**What changes for you:**', '', ...notice.slice(0, TLDR_MAX).map((x) => `- ${flat(x)}`), ''] : []),
+    `**You decide:** ${nQ ? `${nQ} ${nQ === 1 ? 'question' : 'questions'} for you below.` : 'No question for you.'}${pending.length ? ` ${pending.length === 1 ? '1 value' : `${pending.length} values`} for you to give below.` : ''}`, '',
+    ...(titles.length ? [...titles.slice(0, TLDR_MAX).map((x) => `- ${x}`), ...(titles.length > TLDR_MAX ? [`- and ${titles.length - TLDR_MAX} more`] : []), ''] : []),
+    `<sub>Template \`${hash}\`: ${count('replace')} replaced, ${count('merge')} merged, ${count('keep')} kept, ${newFiles.length} new${retired.length ? `, ${retired.length} deleted (module removed from the templates)` : ''}. Details below.</sub>`, '',
     ...(oldPrs && oldPrs.length ? [`It replaces the older upgrade ${oldPrs.length === 1 ? 'PR' : 'PRs'} ${oldPrs.map((p) => `#${p.number} (\`${p.hash}\`)`).join(', ')}: the run closes ${oldPrs.length === 1 ? 'it' : 'them'} without a merge when it opens this PR.`, ''] : [])];
   if (broken.length) {
     L.push('## ❌ Checks that fail after the upgrade', '');

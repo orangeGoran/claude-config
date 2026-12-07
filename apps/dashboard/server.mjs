@@ -40,7 +40,7 @@ import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
@@ -565,14 +565,24 @@ const worktreeOf = (proj, slug) => {
   const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
   return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
 };
-const pipelineLive = (proj, slug) =>
-  new Promise((resolve) => {
-    // "[s]kill" matches the run but not another pgrep for the same plan: two checks at
-    // the same moment (the page's poll and a chat send) would otherwise find each other
-    execFile('pgrep', ['-f', `[s]kill-auto-pipeline ${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.md`], (err) =>
-      // the chat panel's own claude runs there too, and chatting is not running the plan
-      resolve(!err || (!chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug)))));
-  });
+// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
+// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+let psRead = null;
+const processLines = () => psRead || (psRead = new Promise((resolve) =>
+  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
+    psRead = null;
+    resolve(err ? null : String(out).split('\n'));
+  })));
+/**
+ * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
+ * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ */
+const pipelineLive = async (proj, slug) => {
+  const mark = 'skill-auto-pipeline ' + slug + '.md';
+  if ((await processLines())?.some((l) => l.includes(mark))) return true;
+  // the chat panel's own claude runs there too, and chatting is not running the plan
+  return !chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+};
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
 const loadRuns = (proj) => loadJson(proj.runsFile);
@@ -764,10 +774,12 @@ const listPlans = async (proj) => {
   return kidCounts([...active, ...archived]);
 };
 
-const fullState = async () => {
+/** Gives the project list of GET /api/state. With `keep`, only the projects for which keep(proj) is true. */
+const fullState = async (keep = () => true) => {
   const out = [];
   for (const entry of loadRegistry()) {
     const proj = resolveProject(entry);
+    if (!keep(proj)) continue;
     const health = projectHealth(proj.root, entry);
     const boot = health.checks.find((c) => c.id === 'bootstrap');
     out.push({
@@ -790,6 +802,8 @@ const fullState = async () => {
       // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
       chats: projectChatsOf(proj),
       hasPlanSkill: hasPlanSkill(proj),
+      // the lead chats that write a plan now (the "Planning now" group of the run strip)
+      planning: leadPlanning(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -838,6 +852,25 @@ const buildStateBody = () => {
     }
   })();
   return b.promise;
+};
+// One shared build per group, with the same rules as buildStateBody (stateGen, STATE_CACHE_MS, a failed build is not kept).
+const groupBuilds = new Map();
+/**
+ * Gives the state of the projects of `group` only, as a new array for each call (the JSON form of /api/state).
+ * GET /api/ledger and GET /api/sprint need one group: a build of all projects reads every plan of every project.
+ */
+const groupState = async (group) => {
+  let b = groupBuilds.get(group);
+  if (!b || b.gen !== stateGen || performance.now() - b.at >= STATE_CACHE_MS) {
+    const nb = { gen: stateGen, at: performance.now() };
+    nb.promise = fullState((p) => p.group === group).then((st) => JSON.stringify(st), (e) => {
+      if (groupBuilds.get(group) === nb) groupBuilds.delete(group);
+      throw e;
+    });
+    groupBuilds.set(group, nb);
+    b = nb;
+  }
+  return JSON.parse(await b.promise);
 };
 
 // One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
@@ -1756,7 +1789,7 @@ const fileState = (f) => {
 const ledgerState = async (group) => {
   if (!safeGroup(group)) return null;
   let st;
-  try { st = JSON.parse((await buildStateBody()).body); } catch (e) {
+  try { st = await groupState(group); } catch (e) {
     console.error('ledger: cannot build the state:', e);
     return { failed: true };
   }
@@ -6365,6 +6398,9 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
       q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
       saveChat(proj, slug, { ...la, introHash: introHash(intro) });
     }
+    // the plan request of the slot, for the "Planning now" group of the run strip (leadPlanning)
+    const lb = loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
+    if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) saveChat(proj, slug, { ...lb, planReq });
   }
   const content = [];
   // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
@@ -6983,6 +7019,22 @@ const leadFlush = () => {
 const leadSlotBusy = new Set();
 // a lead chat that works: a turn, a permission card, or a background task (agent or shell) that still runs (bgTrack)
 const leadWorking = (ch) => !!(ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size));
+/**
+ * Gives the lead chats of the project `proj` that write a plan now: each slot that is working and whose last
+ * /skill-1-plan request (`planReq` of its chat file, leadPlanRequest()) is still its work. Each item is
+ * `{ lead, text, tickets, at, asks }` (`asks`: it waits for a permission answer). A project with no group gives [].
+ */
+const leadPlanning = (proj) => {
+  const lp = proj.group ? leadChatProj(proj.name) : null;
+  if (!lp) return [];
+  return LEAD_SLUGS.flatMap((slug) => {
+    const ch = chats.get(lp.name + '/' + slug);
+    if (!leadWorking(ch)) return [];
+    const r = loadChat(lp, slug).planReq;
+    return r && typeof r === 'object' ? [{ lead: slug, text: String(r.text || ''), tickets: Array.isArray(r.tickets) ? r.tickets : [],
+      at: r.at || null, asks: ch.waits.size > 0 }] : [];
+  });
+};
 /**
  * Tells why the lead chat slot `slug` of the lead chat project `lp` is not free for new work (plan 3f D2): `starting`
  * (a send holds it), `closing`, `working`, `unread` (its last reply has no `readAt`: `dash lead` did not read it; this
@@ -7936,7 +7988,7 @@ const ROUTES = [
     if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
     if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
     let st;
-    try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+    try { st = await groupState(group); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
     const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
     if (!s) return json(res, 404, { error: 'sprint not found' });
     // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
