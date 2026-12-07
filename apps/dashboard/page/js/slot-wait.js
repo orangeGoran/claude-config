@@ -1,0 +1,56 @@
+// The plans that are ready to run but wait for a run slot: the run-strip group "🚦 Ready, waiting for a run slot"
+// and its reason text (docs/plans-dashboard.md, "Launch queue"). Pure: page/app.js imports it, test/slot-wait.test.mjs tests it.
+
+// all `Waits for:` lines of the plan are met (a non-empty list)
+const waitsMet = (p) => Array.isArray(p.waits) && p.waits.length > 0 && p.waits.every((w) => w.met);
+const inLine = (p) => !!p.launch && p.launch.state === 'queued';
+const goWaits = (p) => !!p.go && !p.launch && !p.run;
+const chatBusy = (p) => !!(p.chatting || p.chatWaits);
+// a plan that waits for a plan before it in the owner's start order says so first
+const orderWhy = (p) => p.startAfter ? 'waits for ' + String(p.startAfter).split('/').pop().replace(/\.md$/, '') + ' (start order)' : '';
+const lastCheck = (p) => p.slotWhy ? 'last check: ' + p.slotWhy : '';
+
+/**
+ * Tells if a plan row belongs in the group "🚦 Ready, waiting for a run slot".
+ * False for a plan that is archived, live, starting, failed to start, or of a project with no pipeline.
+ * Else true for a held plan with no run and no worktree, a plan in the launch line, a conductor go plan
+ * that has not started, and a plan whose `Waits for:` lines are all met, that has not started, and that is not proposed or parked.
+ */
+export function slotWaiting(p) {
+  if (!p || p.archived || p.live || !p.hasPipeline) return false;
+  const st = p.launch && p.launch.state;
+  if (st === 'starting' || st === 'failed') return false;
+  if (p.hold && !p.run && !p.worktree) return true;
+  if (inLine(p) || goWaits(p)) return true;
+  return waitsMet(p) && !p.run && !p.launch && !p.worktree && !p.go && p.status !== 'proposed' && p.status !== 'parked';
+}
+
+/**
+ * Gives the reason why a waiting plan has not started.
+ * A held plan: "⏸ held by you". A plan in line: its start order, its busy chat, the last gate check
+ * ("last check: <slotWhy>"), its `launch.reason`, else "starts at the next check".
+ * A go plan: its `go.held`, its start order, its busy chat, the last gate check, else "starts at the next watcher check".
+ * A plan with met `Waits for:` lines: its busy chat, the last gate check, else "starts at the next watcher check".
+ */
+export function slotReason(p) {
+  if (p.hold) return '⏸ held by you';
+  if (inLine(p)) {
+    const reason = p.launch.reason;
+    return orderWhy(p) || (reason === 'waits for its chat' ? reason : '') || lastCheck(p) || reason || 'starts at the next check';
+  }
+  if (goWaits(p)) return (p.go && p.go.held) || orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
+  return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
+}
+
+/**
+ * Gives the row text of a waiting plan: the way it waits, then its reason.
+ * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/14)".
+ * A held plan that waits in no other way gives "⏸ held by you".
+ */
+export function slotLabel(p) {
+  const why = slotReason(p);
+  if (inLine(p)) return '🚦 in line #' + (p.launch.position || '?') + ' — ' + why;
+  if (goWaits(p)) return '🚦 queued by the conductor — ' + why;
+  if (waitsMet(p)) return '🚦 Waits for met — ' + why;
+  return why;
+}

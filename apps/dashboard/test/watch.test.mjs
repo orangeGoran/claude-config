@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
 import * as textM from '../page/js/text.js';
+import { slotReason } from '../page/js/slot-wait.js';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -173,6 +174,7 @@ test('canAutoLaunch: true only when all conditions hold', () => {
     'a permission question': [{ ...plan, chatWaits: 1 }, met, {}, 0],
     parked: [{ ...plan, status: 'parked' }, met, {}, 0],
     proposed: [{ ...plan, status: 'proposed' }, met, {}, 0],
+    held: [{ ...plan, hold: '2026-12-07T12:00:00Z' }, met, {}, 0],
     'at the limit': [plan, met, {}, 4],
   };
   for (const [why, [p, w, l, r]] of Object.entries(no)) assert.equal(canAutoLaunch(p, w, l, r, 4), false, why);
@@ -256,7 +258,7 @@ const autoChips = (() => {
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
-  return new Function('chatChip', 'prChip', body + '\nreturn autoChips;')(() => '', () => '');
+  return new Function('chatChip', 'prChip', 'slotReason', body + '\nreturn autoChips;')(() => '', () => '', slotReason);
 })();
 const chipPlan = (extra = {}) => ({ waits: [{ text: 'api PR #7 merged', met: false, error: null }], run: null, live: false, launch: null, ...extra });
 
@@ -335,6 +337,20 @@ test('the page: a plan in the launch line shows 🚦 in line #n with the reason 
   assert.match(html, /<span class="chip warn" title="CPU load &lt;15\.2&gt;\/14">🚦 in line #2<\/span>/);
   assert.match(autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 1, reason: null } })), /title="starts at the next check">🚦 in line #1</);
   assert.doesNotMatch(autoChips(chipPlan({ waits: null, live: true, launch: { state: 'queued', position: 1 } })), /in line/, 'a live run wins');
+});
+
+test('the page: a plan in line uses the fresh gate text, else the fallback', () => {
+  assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3, CPU load 4.1/14)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
+    /title="last check: all run slots are in use \(run slots 3\/3, CPU load 4\.1\/14\)">🚦 in line #1</);
+  assert.match(autoChips(chipPlan({ waits: null, go: { at: null, held: null } })), /title="Launched by the conductor: starts at the next watcher check">🚦 queued</);
+});
+
+test('the page: a held plan shows the ⏸ held chip; a plan that is not held does not', () => {
+  const held = autoChips(chipPlan({ waits: null, hold: '2026-12-07T12:00:00Z', launch: { state: 'queued', position: 1, reason: null } }));
+  assert.match(held, /<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held<\/span>/);
+  assert.match(held, /title="⏸ held by you">🚦 in line #1</);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /⏸ held/);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, hold: null })), /⏸ held/);
 });
 
 test('capLines: keeps the last max lines', () => {

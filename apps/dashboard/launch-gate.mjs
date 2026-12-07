@@ -31,6 +31,20 @@ export function gateCheck({ running, maxRuns, load, cores, memFree, minFreePct, 
 }
 
 /**
+ * Gives the full text of a closed gate, for the row of a plan that waits for a run slot.
+ * Returns null when `g` is null or the gate is open. The lead is "all run slots are in use" when
+ * `running >= maxRuns`, else `g.reason`. The memory part shows only when `memFree` is a number.
+ * Example: `{ open: false, reason: 'runs 3/3', running: 3, maxRuns: 3, load: 4.12, cores: 14, memFree: 42 }`
+ * → `all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)`.
+ */
+export function gateText(g) {
+  if (!g || g.open) return null;
+  const lead = g.running >= g.maxRuns ? 'all run slots are in use' : g.reason;
+  const mem = typeof g.memFree === 'number' ? `, memory ${g.memFree}% free` : '';
+  return `${lead} (run slots ${g.running}/${g.maxRuns}, CPU load ${Number(g.load).toFixed(1)}/${g.cores}${mem})`;
+}
+
+/**
  * Gives the items of the launch line in start order. It keeps only the items with a valid shape
  * (`id` of 16 hex characters, `project` and `slug` of letters, digits, `.`, `_` or `-`, `at` a date),
  * and sorts them by `at`, then by project, then by slug.
@@ -54,7 +68,8 @@ export function queueOrder(items) {
  *   (`plan.reportAt >= item.startedAt`): that start happened, also when its run ended and its worktree is gone.
  * - `'wait'`: the item keeps its place. It was marked as started less than `pendingMs` ago,
  *   its chat (`chat`: `{ busy, bg, waits }`) is busy, has background tasks or asks for a permission,
- *   or it was marked and its launcher process is still alive (`launcherAlive`).
+ *   or it was marked and its launcher process is still alive (`launcherAlive`),
+ *   or the owner holds it (`plan.hold`) and it is not marked.
  * - `'retry'`: it was marked more than `pendingMs` ago and no launcher runs: put it back in line.
  * - `'start'`: start it now.
  * A parked plan and a plan with an old report and no worktree start, as ▶ Launch starts them.
@@ -63,6 +78,7 @@ export function itemAction(item, plan, chat, now, pendingMs, launcherAlive) {
   if (!plan || plan.archived || plan.status === 'proposed' || plan.live || plan.worktree || plan.running === true) return 'drop';
   const marked = item && item.startedAt != null;
   if (marked && plan.run && plan.reportAt != null && plan.reportAt >= item.startedAt) return 'drop';
+  if (!marked && plan.hold) return 'wait';
   if (marked && now - item.startedAt < pendingMs) return 'wait';
   if (chat && (chat.busy || chat.bg || chat.waits)) return 'wait';
   if (marked && launcherAlive) return 'wait';

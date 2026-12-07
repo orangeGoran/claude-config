@@ -38,7 +38,7 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
-import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
+import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason, gateText } from './launch-gate.mjs';
 import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
@@ -114,16 +114,26 @@ Environment
                       The queue is off when the watcher is off
   DASH_LAUNCH_GAP_MS=<n>
                       the least time between two starts, in ms (default 30000)
+  DASH_GATE_FRESH_MS=<n>
+                      how long the last gate check is the reason of a plan that
+                      waits for a run slot, in ms (default two times the longer of
+                      DASH_WATCH_MS and DASH_QUEUE_MS); older: the page shows no
+                      full gate text (a plan in line shows the short reason)
   DASH_LOAD_FILE=<f>  test hook: a JSON file { load, cores, memFree } that the
                       launch gate reads instead of the real CPU load and memory
   DASH_TEST_TICK=1    test hook: the watcher tick and the queue check run no timer
-                      (▶ Launch, a check during a check and the gap retry still check
-                      the line); POST /api/test/tick runs one watcher tick and one
+                      (▶ Launch, ▶ Release, a check during a check and the gap retry
+                      still check the line); POST /api/test/tick runs one watcher tick and one
                       queue check
   DASH_TEST_QUEUE_DELAY_MS=<n>
                       test hook (only with DASH_TEST_TICK=1): each queue check, after
                       it started the plans of the line, logs launch queue: test delay
                       and waits n ms (only when n > 0)
+  DASH_TEST_GATE_DELAY_MS=<n>
+                      test hook (only with DASH_TEST_TICK=1): after a gate check that
+                      found the gate open, the watcher's auto-start and the queue check
+                      log launch gate: test delay and wait n ms before the start
+                      (only when n > 0)
   DASH_CHAT_CHECK_MS=<n>
                       how often an open chat checks its transcript for changes made
                       outside this dashboard, in ms (default 2000; 0 turns it off)
@@ -727,6 +737,10 @@ const listPlans = async (proj) => {
         run, live,
         worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
         status: meta[slug]?.status || null,
+        // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
+        hold: meta[slug]?.hold || null,
+        // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
+        slotWhy: live || !lastGate || Date.now() - lastGate.at > GATE_FRESH_MS ? null : gateText(lastGate),
         tags: meta[slug]?.tags || [],
         ...planSessions(proj, slug),
         asked: existsSync(chatFile(proj, slug)),
@@ -3395,6 +3409,8 @@ const envMs = (name, def) => {
 };
 const QUEUE_MS = envMs('DASH_QUEUE_MS', 30000);      // how often the lock holder starts a plan from the line
 const GAP_MS = envMs('DASH_LAUNCH_GAP_MS', 30000);   // the least time between two starts
+// how long the last gate check is the reason of a waiting plan (`slotWhy`); `|| 0` keeps a bad DASH_WATCH_MS from giving NaN
+const GATE_FRESH_MS = envMs('DASH_GATE_FRESH_MS', 2 * Math.max(WATCH_MS || 0, QUEUE_MS));
 const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
 const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
 /** True when the launch queue runs: only together with the watcher (D2). */
@@ -4406,7 +4422,9 @@ const watchProject = async (proj, projects, cache) => {
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
         if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
-      if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
+      // the owner may also have held the plan (⏸ Hold) during the awaits
+      const m = loadMeta(proj)[p.slug];
+      if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
       if (!existsSync(path.join(proj.plansDir, p.file))) return true;
       return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
         || existsSync(itemFile(proj.name, p.slug));   // in the launch line: the line owns it (D10)
@@ -4431,6 +4449,7 @@ const watchProject = async (proj, projects, cache) => {
       const r = await withStartLock(async () => {
         const gate = await gateNow(projects);
         if (!gate.open) { cache.set('launch-gate-closed', true); return 'stop'; }
+        await testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         await goCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
@@ -4499,6 +4518,9 @@ const refreshOrder = async (projects) => {
     for (const q of queueOn() ? readQueue() : []) {
       const key = q.project + '/' + q.slug, ch = chats.get(key);
       waiting.add(key);
+      // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
+      const qp = projects.find((p) => p.name === q.project);
+      if (qp && loadMeta(qp)[q.slug]?.hold) continue;
       if (!(ch && (ch.busy || ch.bg.size || ch.waits.size))) ready.add(key);
     }
     for (const proj of projects) {
@@ -4776,8 +4798,16 @@ const gateNow = async (projects) => {
   const m = await machineNow();
   const maxRuns = loadGate();
   const g = gateCheck({ running, maxRuns, ...m, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: GAP_MS, now: Date.now() });
-  lastGate = { ...g, running, maxRuns, ...m, lastStartAt };
+  lastGate = { ...g, running, maxRuns, ...m, lastStartAt, at: Date.now() };
   return { ...lastGate, rowsBy };
+};
+/**
+ * Test hook (only with DASH_TEST_TICK=1): waits DASH_TEST_GATE_DELAY_MS after a gate check that found the gate open,
+ * before the start. A test can then change the plan (for example ⏸ Hold) between the gate check and the start.
+ */
+const testGateDelay = async () => {
+  const delay = TEST_TICK ? +process.env.DASH_TEST_GATE_DELAY_MS : 0;
+  if (delay > 0) { console.log('launch gate: test delay'); await new Promise((r) => setTimeout(r, delay)); }
 };
 // One start at a time in this server: the queue timer and the watcher's step 6 run their checks and their start in it (D8).
 let startChain = Promise.resolve();
@@ -4818,6 +4848,18 @@ const startFromLine = async (projects) => {
     if (gone) queueDrop(item, gone, false); else q.push(item);
   }
   if (!q.length) return null;
+  // only held items that are not marked: none can start, so no gate check (one listPlans() per project) runs
+  // for a line that the owner holds. A held item that itemAction() may drop (proposed, a worktree, a run report,
+  // a starting or live run) goes on to the check below, so the shortcut never keeps an item that must leave the line
+  let heldOnly = true;
+  for (const it of q) {
+    const proj = projects.find((p) => p.name === it.project);
+    const m = proj && loadMeta(proj)[it.slug];
+    if (it.startedAt != null || !m?.hold || m.status === 'proposed' || existsSync(worktreeOf(proj, it.slug))
+      || existsSync(path.join(proj.autoRunsDir, it.slug + '.md'))
+      || launches.get(it.project + '/' + it.slug)?.state === 'starting' || await pipelineLive(proj, it.slug)) { heldOnly = false; break; }
+  }
+  if (heldOnly) return null;
   const gate = await gateNow(projects);
   if (!gate.open) {
     // only the gap holds the gate: check again when the gap ends. The gap and the queue timer are both 30 s,
@@ -4827,6 +4869,7 @@ const startFromLine = async (projects) => {
       setTimeout(queueTick, rest + 100).unref();
     return null;
   }
+  await testGateDelay();
   const alive = new Map();
   for (const it of q) {
     if (it.startedAt != null && Date.now() - it.startedAt >= PENDING_MS && !alive.has(it.slug))
@@ -4858,6 +4901,7 @@ const startFromLine = async (projects) => {
     if (loadLast() !== gate.lastStartAt) return null;                        // a start in any server during the awaits
     if (launches.get(key)?.state === 'starting') continue;                   // a resume of this plan runs now
     if (prUpdateHeld(proj, item.slug)) continue;                             // a PR update holds the plan: it waits its place
+    if (loadMeta(proj)[item.slug]?.hold) continue;                           // the owner holds the plan: it keeps its place
     if (!existsSync(path.join(proj.plansDir, item.slug + '.md'))) return null;
     const c2 = chats.get(key);
     if (existsSync(worktreeOf(proj, item.slug)) || loadMeta(proj)[item.slug]?.status === 'proposed'
@@ -7005,7 +7049,9 @@ const goList = async (proj) => {
     let text = '';
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const st = meta[slug]?.status;
-    const held = st === 'parked' || st === 'proposed' ? st
+    // the owner's ⏸ Hold wins over every other reason: only ▶ Release lets the plan start
+    const held = meta[slug]?.hold ? 'held by you'
+      : st === 'parked' || st === 'proposed' ? st
       // the watcher starts no plan with a run report or a worktree (notNow, canAutoLaunch)
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
@@ -7827,6 +7873,9 @@ const ROUTES = [
     if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => safeName(i.slug)))
       return json(res, 400, { error: 'no valid plans' });
     if (b.items.some((i) => prUpdateHeld(proj, i.slug))) return json(res, 409, PR_UPDATE_BUSY);
+    // the owner holds a plan of the batch (⏸ Hold): nothing starts it until ▶ Release
+    const meta = loadMeta(proj), held = b.items.find((i) => meta[i.slug]?.hold);
+    if (held) return json(res, 409, { ok: false, output: 'The plan ' + held.slug + ' is held: click ▶ Release first.' });
     // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
     if (!queueOn()) { noteStart(); launchPipeline(proj, b.items); return json(res, 200, { ok: true }); }
     // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
@@ -8060,11 +8109,48 @@ const ROUTES = [
   { method: 'POST', path: '/api/meta', handler: planPost(async ({ res, b, proj }) => {
     const m = loadMeta(proj);
     m[b.slug] = {
+      // a status or tag edit keeps the owner's ⏸ Hold
+      ...(m[b.slug]?.hold ? { hold: m[b.slug].hold } : {}),
       status: typeof b.status === 'string' && b.status ? b.status.slice(0, 40) : null,
       tags: Array.isArray(b.tags) ? b.tags.map((t) => String(t).slice(0, 30)).slice(0, 12) : [],
     };
     saveMeta(proj, m);
     return json(res, 200, { ok: true });
+  }) },
+  /**
+   * ⏸ Hold and ▶ Release of a plan (docs/plans-dashboard.md, "Launch queue"). Body `{ project, slug, hold: boolean }`.
+   * Hold writes `hold: <ISO time>` in the plan's plan-meta.json entry (an existing hold keeps its time); Release removes
+   * the key (an entry with no other key is removed). A held plan is not started by the watcher or by the launch line,
+   * and ▶ Launch refuses it. Answers `{ ok: true, hold: <ISO time or null> }`; 400 for a bad body or a project with
+   * no pipeline, 404 when the plan file does not exist. A release checks the launch line at once.
+   */
+  { method: 'POST', path: '/api/hold', handler: planPost(async ({ res, b, proj }) => {
+    if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });
+    if (typeof b.hold !== 'boolean') return json(res, 400, { error: 'bad request' });
+    if (!existsSync(path.join(proj.plansDir, b.slug + '.md'))) return json(res, 404, { error: 'no plan' });
+    const m = loadMeta(proj), cur = m[b.slug];
+    let value = null, changed = false;
+    if (b.hold) {
+      value = cur?.hold || new Date().toISOString();
+      if (!cur?.hold) { m[b.slug] = { ...(cur || {}), hold: value }; changed = true; }
+    } else if (cur && 'hold' in cur) {
+      const { hold, ...rest } = cur;
+      if (Object.keys(rest).length) m[b.slug] = rest; else delete m[b.slug];
+      changed = true;
+    }
+    if (changed) saveMeta(proj, m);
+    // a held plan does not hold the plans after it in the start order from now on, not only after the next
+    // watcher tick (refreshOrder)
+    if (b.hold) startReady.delete(proj.name + '/' + b.slug);
+    invalidateState();
+    if (!b.hold && queueOn()) {
+      // a released go plan holds the plans after it in the start order again before the line check below,
+      // else a plan in line after it could start first (the watcher starts the go plan only at its next tick)
+      try { await refreshOrder(allProjects()); } catch {}
+      // a released plan in line does not wait a full interval
+      queueTick();
+    }
+    return json(res, 200, { ok: true, hold: value });
   }) },
   { method: 'POST', path: '/api/resume', handler: planPost(async ({ res, b, proj }) => {
     if (!proj.hasPipeline) return json(res, 400, { error: 'not a pipeline project' });

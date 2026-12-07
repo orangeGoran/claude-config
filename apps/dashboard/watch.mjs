@@ -105,14 +105,14 @@ export function runningCount(plans, now, staleMs) {
  * Tells if the watcher can start a plan now. True only when every condition of `waits` is met,
  * the watcher did not start the plan before, the plan has no run, no launch, no worktree,
  * no busy chat and no open permission question, its status is not parked or proposed,
- * and fewer than `limit` plans of the project run.
+ * the owner does not hold it (`plan.hold`), and fewer than `limit` plans of the project run.
  */
 export function canAutoLaunch(plan, waits, launched, running, limit) {
   return Array.isArray(waits) && waits.length > 0 && waits.every((w) => w.met === true)
     && !(launched || {})[plan.slug]
     && plan.run == null && plan.live === false && plan.launch == null
     && plan.worktree === false && plan.chatting === false && (plan.chatWaits || 0) === 0
-    && plan.status !== 'parked' && plan.status !== 'proposed'
+    && plan.status !== 'parked' && plan.status !== 'proposed' && !plan.hold
     && running < limit;
 }
 
