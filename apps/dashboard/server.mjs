@@ -40,7 +40,7 @@ import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
@@ -790,6 +790,8 @@ const fullState = async () => {
       // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
       chats: projectChatsOf(proj),
       hasPlanSkill: hasPlanSkill(proj),
+      // the lead chats that write a plan now (the "Planning now" group of the run strip)
+      planning: leadPlanning(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -6365,6 +6367,9 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
       q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
       saveChat(proj, slug, { ...la, introHash: introHash(intro) });
     }
+    // the plan request of the slot, for the "Planning now" group of the run strip (leadPlanning)
+    const lb = loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
+    if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) saveChat(proj, slug, { ...lb, planReq });
   }
   const content = [];
   // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
@@ -6983,6 +6988,22 @@ const leadFlush = () => {
 const leadSlotBusy = new Set();
 // a lead chat that works: a turn, a permission card, or a background task (agent or shell) that still runs (bgTrack)
 const leadWorking = (ch) => !!(ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size));
+/**
+ * Gives the lead chats of the project `proj` that write a plan now: each slot that is working and whose last
+ * /skill-1-plan request (`planReq` of its chat file, leadPlanRequest()) is still its work. Each item is
+ * `{ lead, text, tickets, at, asks }` (`asks`: it waits for a permission answer). A project with no group gives [].
+ */
+const leadPlanning = (proj) => {
+  const lp = proj.group ? leadChatProj(proj.name) : null;
+  if (!lp) return [];
+  return LEAD_SLUGS.flatMap((slug) => {
+    const ch = chats.get(lp.name + '/' + slug);
+    if (!leadWorking(ch)) return [];
+    const r = loadChat(lp, slug).planReq;
+    return r && typeof r === 'object' ? [{ lead: slug, text: String(r.text || ''), tickets: Array.isArray(r.tickets) ? r.tickets : [],
+      at: r.at || null, asks: ch.waits.size > 0 }] : [];
+  });
+};
 /**
  * Tells why the lead chat slot `slug` of the lead chat project `lp` is not free for new work (plan 3f D2): `starting`
  * (a send holds it), `closing`, `working`, `unread` (its last reply has no `readAt`: `dash lead` did not read it; this

@@ -878,9 +878,12 @@ function renderList() {
     .filter((x) => x.u && (!sq || (x.sp.name + ' bootstrap upgrade').toLowerCase().includes(sq)));
   const upsOf = (g) => ups.filter((x) => x.u.group === g);
   const uLive = upsOf('live'), uBad = upsOf('bad'), uReady = upsOf('ok');
+  // the lead chats that write a plan now (state `planning`): no plan file yet, so no plan row
+  const planning = state.filter((s) => scopeHas(projScope, s.name, state)).flatMap((s) => (s.planning || []).map((l) => ({ ...l, project: s.name, issuesUrl: s.issuesUrl })))
+    .filter((l) => !sq || (l.project + ' ' + l.lead + ' ' + l.text).toLowerCase().includes(sq));
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
     sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+  rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
   // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
@@ -936,6 +939,19 @@ function renderList() {
       '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
+  // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning
+  const planRow = (l) => {
+    const tk = (l.tickets || []).map((t) => {
+      const url = ticketUrl(t, l.issuesUrl);
+      return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + '>' + esc((t.repo ? t.repo.split('/')[1] : '') + '#' + t.number) + '</span>';
+    }).join('');
+    return '<div class="rp" data-plead="' + escA(l.project) + '" data-pslot="' + escA(l.lead) + '" title="Open the ' + escA(l.project + ' ' + l.lead) + ' chat">' +
+      '<span class="dot ' + (l.asks ? 'warn' : 'live') + '"></span><div class="t"><div class="n">' + projPill(l.project) + esc(l.lead) + tk + '</div>' +
+      (l.text ? '<div class="rst" title="' + escA(l.text) + '">' + esc(l.text) + '</div>' : '') +
+      '<div class="rline">' + (l.asks ? '<span class="rph">asks you</span>' : '') + '<span class="rtime"' + (l.at ? ' data-since="' + escA(l.at) +
+      '" title="' + escA('Planning since ' + new Date(l.at).toLocaleString()) + '"' : '') + '>' + esc(runningFor(l.at)) + '</span></div></div></div>';
+  };
+  sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
     : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
@@ -944,6 +960,13 @@ function renderList() {
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
   rs.innerHTML = sh;
+  // a planning row opens its lead chat beside the checklist of the project's group
+  rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
+    const sp = state.find((x) => x.name === el.dataset.plead);
+    ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
+    ckChatGroup = sp && sp.group;
+    showChecklist(sp && sp.group);
+  }));
   rs.querySelectorAll('[data-upgo]').forEach((el) =>
     el.addEventListener('click', () => {
       if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
@@ -969,7 +992,9 @@ function renderList() {
     el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
   rs.querySelectorAll('[data-url]').forEach((el) =>
     el.addEventListener('click', (e) => {
-      e.stopPropagation(); openRunLink(find(el.closest('[data-go]').dataset.go), el.dataset.url);
+      // a planning row has no plan: its ticket chips open the ticket
+      const row = el.closest('[data-go]');
+      e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
     }));
   rs.querySelectorAll('[data-rep]').forEach((el) =>
     el.addEventListener('click', (e) => {
