@@ -252,7 +252,7 @@ const autoChips = (() => {
   const body = [
     'const esc = ' + textM.esc + ';', pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
-    pick(/^const inLine = .*$/m), pick(/^const lineWhy = .*$/m),
+    pick(/^const inLine = .*$/m), pick(/^const orderWhy = .*$/m), pick(/^const lineWhy = .*$/m),
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
