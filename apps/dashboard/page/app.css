@@ -1677,8 +1677,12 @@
   .pali.on, .pali:hover { background:var(--sel); }
   .pali.none { cursor:default; color:var(--dim); } .pali.none:hover { background:none; }
   /* the Archive button of a chat row in the 💬 Chats list: shown on the hovered or picked row */
-  .pali .palarch { margin-left:auto; flex-shrink:0; font-size:calc(11.5px * var(--fs)); padding:2px 8px; visibility:hidden; }
-  .pali:hover .palarch, .pali.on .palarch { visibility:visible; }
+  .pali .palarch { margin-left:auto; flex-shrink:0; font-size:calc(11.5px * var(--fs)); padding:2px 8px; opacity:.45; }
+  .pali:hover .palarch, .pali.on .palarch { opacity:1; }
+  /* drag a chat row onto Archived or Chats */
+  .pali[draggable="true"] { cursor:grab; }
+  #pall.dragging .pali.dropon, #pall.dragging .palsec.dropon { outline:2px dashed var(--accent); outline-offset:-2px; }
+  .paldrop { margin:6px 10px; padding:12px; text-align:center; border:1px dashed var(--line); border-radius:8px; }
   #stabs[hidden], #palette[hidden] { display:none; }
   /* panel frame like VS Code: the header and the gaps have the darker --chrome color, and each panel (the plan list,
      the page, the board, the chat) is a rounded card with a thin border. The dividers (.csplit) are the gaps */

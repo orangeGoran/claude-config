@@ -6260,8 +6260,55 @@ function closeSearch(back) {
   // the hidden box must not keep the focus: Esc and the typed keys go to the page again
   else if (document.activeElement === byId('palq')) byId('palq').blur();
 }
+// the key of the chat row that is being dragged; the list does not draw again during a drag
+let palDrag = null;
+/** Gives true (Archived), false (Chats) or null for the drop target el of a chat drag: a section head or a chat row. */
+function palDropArchived(el) {
+  const sec = el.closest('[data-sec]');
+  if (sec) return sec.dataset.sec === 'Archived' ? true : sec.dataset.sec === 'Chats' ? false : null;
+  const row = el.closest('[data-key]');
+  const p = row && find(row.dataset.key);
+  return p && p.kind === 'chat' ? !!p.archived : null;
+}
+/** Wires the drag and drop of the chat rows of list L: a chat dropped on Archived is archived, one dropped on Chats is unarchived. */
+function paletteDragWire(L) {
+  const clear = () => L.querySelectorAll('.dropon').forEach((x) => x.classList.remove('dropon'));
+  L.querySelectorAll('[data-key][draggable]').forEach((el) => {
+    el.addEventListener('dragstart', (e) => {
+      palDrag = el.dataset.key;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', palDrag);
+      L.classList.add('dragging');
+      // the other section may be empty: a drop zone stands in for it
+      const to = find(palDrag)?.archived ? 'Chats' : 'Archived';
+      if (!L.querySelector('[data-sec="' + to + '"]'))
+        L.insertAdjacentHTML('beforeend', '<div class="palsec paldrop" data-sec="' + to + '">' +
+          (to === 'Archived' ? '📦 Drop here to archive' : '↩ Drop here to unarchive') + '</div>');
+    });
+    el.addEventListener('dragend', () => {
+      palDrag = null; L.classList.remove('dragging'); clear();
+      L.querySelectorAll('.paldrop').forEach((x) => x.remove());
+      if (paletteOpen()) { byId('palq').focus(); paletteDraw(true); }
+    });
+  });
+  L.ondragover = (e) => {
+    if (!palDrag) return;
+    const want = palDropArchived(e.target);
+    if (want === null || want === !!find(palDrag)?.archived) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    clear(); (e.target.closest('[data-sec]') || e.target.closest('[data-key]')).classList.add('dropon');
+  };
+  L.ondragleave = (e) => { if (!L.contains(e.relatedTarget)) clear(); };
+  L.ondrop = (e) => {
+    const key = palDrag, want = key ? palDropArchived(e.target) : null;
+    if (want === null || want === !!find(key)?.archived) return;
+    e.preventDefault();
+    paletteArchive(key);
+  };
+}
 /** Fills the palette list from the query. With keep, the picked row stays picked when it is still in the list. */
 function paletteDraw(keep) {
+  if (palDrag) return;
   const inp = byId('palq'), L = byId('pall');
   const onlyChats = paletteMode === 'chat';
   const acts = onlyChats ? [] : PALETTE_ACTIONS.filter((a) => !a.when || a.when());
@@ -6290,9 +6337,11 @@ function paletteDraw(keep) {
   const firstOf = new Map(secs.map((x) => [x.rows[0], x]));
   L.innerHTML = paletteRows.map((r, n) => {
     const sec = firstOf.get(r);
-    const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
+    const hd = sec ? '<div class="palsec" role="presentation" data-sec="' + escA(sec.title) + '">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
-    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
+    // a chat row can be dragged onto Archived (or back onto Chats)
+    const drag = r.kind === 'plan' && find(r.key)?.kind === 'chat' ? ' draggable="true" data-key="' + escA(r.key) + '"' : '';
+    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + drag + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'new') {
       const q = inp.value.trim();
       return hd + head + '<span class="palk">New</span><b>＋ ' + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
@@ -6304,11 +6353,17 @@ function paletteDraw(keep) {
     return hd + head + paletteRowHtml(find(r.key)) + '</div>';
   }).join('');
   inp.setAttribute('aria-activedescendant', 'pali-' + palettePick);
-  L.querySelectorAll('[data-n]').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); }));
+  // a row opens on mousedown (the box keeps the focus); a draggable chat row opens on click, so a drag can start
+  L.querySelectorAll('[data-n]').forEach((el) => {
+    if (el.draggable) el.addEventListener('click', () => paletteUse(+el.dataset.n));
+    else el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); });
+  });
   // the Archive button of a chat row: the row must not open
-  L.querySelectorAll('[data-palarch]').forEach((el) => el.addEventListener('mousedown', (e) => {
-    e.preventDefault(); e.stopPropagation(); paletteArchive(el.dataset.palarch);
-  }));
+  L.querySelectorAll('[data-palarch]').forEach((el) => {
+    el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    el.addEventListener('click', (e) => { e.stopPropagation(); paletteArchive(el.dataset.palarch); });
+  });
+  paletteDragWire(L);
   const on = L.querySelector('.on');
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
