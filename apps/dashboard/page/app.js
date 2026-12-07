@@ -2378,6 +2378,19 @@ function chatMenuUse(n) {
   byId('cmenu').hidden = true;
   inp.focus();
 }
+/** Tells if the caret at position `at` of a textarea is on its first or its last screen line (wrapped lines count). It copies the text into a hidden box of the same width and font and compares the tops of marks. */
+function chatCaretRow(inp, at) {
+  const cs = getComputedStyle(inp), d = document.createElement('div');
+  for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent', 'tabSize', 'wordBreak']) d.style[p] = cs[p];
+  const w = inp.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  Object.assign(d.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', boxSizing: 'content-box', padding: '0', border: '0', width: w + 'px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+  const s = document.createElement('span'), c = document.createElement('span'), e = document.createElement('span');
+  d.append(s, inp.value.slice(0, at), c, inp.value.slice(at), e);
+  document.body.appendChild(d);
+  const r = { first: c.offsetTop === s.offsetTop, last: c.offsetTop === e.offsetTop };
+  d.remove();
+  return r;
+}
 function chatKey(e) {
   const M = byId('cmenu');
   if (!M.hidden && chatMenuItems.length) {
@@ -2399,6 +2412,8 @@ function chatKey(e) {
     const up = e.key === 'ArrowUp';
     // only on the first line (up) or the last line (down), so the arrows still move inside a long message
     if (a !== b || (up ? v.lastIndexOf(nl, a - 1) !== -1 : v.indexOf(nl, b) !== -1)) return;
+    const row = chatCaretRow(inp, a);   // a long line wraps: the caret can be on its 2nd screen line with no newline before it
+    if (up ? !row.first : !row.last) return;
     if (up && chatHistAt === -1) {
       const said = Object.values(ch.items || {}).filter((it) => it.k === 'you' && it.text.trim())
         .sort((x, y) => x.i - y.i).map((it) => it.text.trim());

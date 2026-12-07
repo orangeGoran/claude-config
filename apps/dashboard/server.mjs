@@ -565,14 +565,24 @@ const worktreeOf = (proj, slug) => {
   const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
   return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
 };
-const pipelineLive = (proj, slug) =>
-  new Promise((resolve) => {
-    // "[s]kill" matches the run but not another pgrep for the same plan: two checks at
-    // the same moment (the page's poll and a chat send) would otherwise find each other
-    execFile('pgrep', ['-f', `[s]kill-auto-pipeline ${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.md`], (err) =>
-      // the chat panel's own claude runs there too, and chatting is not running the plan
-      resolve(!err || (!chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug)))));
-  });
+// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
+// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+let psRead = null;
+const processLines = () => psRead || (psRead = new Promise((resolve) =>
+  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
+    psRead = null;
+    resolve(err ? null : String(out).split('\n'));
+  })));
+/**
+ * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
+ * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ */
+const pipelineLive = async (proj, slug) => {
+  const mark = 'skill-auto-pipeline ' + slug + '.md';
+  if ((await processLines())?.some((l) => l.includes(mark))) return true;
+  // the chat panel's own claude runs there too, and chatting is not running the plan
+  return !chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+};
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
 const loadRuns = (proj) => loadJson(proj.runsFile);
@@ -764,10 +774,12 @@ const listPlans = async (proj) => {
   return kidCounts([...active, ...archived]);
 };
 
-const fullState = async () => {
+/** Gives the project list of GET /api/state. With `keep`, only the projects for which keep(proj) is true. */
+const fullState = async (keep = () => true) => {
   const out = [];
   for (const entry of loadRegistry()) {
     const proj = resolveProject(entry);
+    if (!keep(proj)) continue;
     const health = projectHealth(proj.root, entry);
     const boot = health.checks.find((c) => c.id === 'bootstrap');
     out.push({
@@ -840,6 +852,25 @@ const buildStateBody = () => {
     }
   })();
   return b.promise;
+};
+// One shared build per group, with the same rules as buildStateBody (stateGen, STATE_CACHE_MS, a failed build is not kept).
+const groupBuilds = new Map();
+/**
+ * Gives the state of the projects of `group` only, as a new array for each call (the JSON form of /api/state).
+ * GET /api/ledger and GET /api/sprint need one group: a build of all projects reads every plan of every project.
+ */
+const groupState = async (group) => {
+  let b = groupBuilds.get(group);
+  if (!b || b.gen !== stateGen || performance.now() - b.at >= STATE_CACHE_MS) {
+    const nb = { gen: stateGen, at: performance.now() };
+    nb.promise = fullState((p) => p.group === group).then((st) => JSON.stringify(st), (e) => {
+      if (groupBuilds.get(group) === nb) groupBuilds.delete(group);
+      throw e;
+    });
+    groupBuilds.set(group, nb);
+    b = nb;
+  }
+  return JSON.parse(await b.promise);
 };
 
 // One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
@@ -1758,7 +1789,7 @@ const fileState = (f) => {
 const ledgerState = async (group) => {
   if (!safeGroup(group)) return null;
   let st;
-  try { st = JSON.parse((await buildStateBody()).body); } catch (e) {
+  try { st = await groupState(group); } catch (e) {
     console.error('ledger: cannot build the state:', e);
     return { failed: true };
   }
@@ -7921,7 +7952,7 @@ const ROUTES = [
     if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
     if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
     let st;
-    try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+    try { st = await groupState(group); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
     const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
     if (!s) return json(res, 404, { error: 'sprint not found' });
     // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it

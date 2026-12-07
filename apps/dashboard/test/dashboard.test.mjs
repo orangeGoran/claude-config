@@ -3571,16 +3571,16 @@ test('/api/state: one build for requests that come together, a result cache, and
     const cacheHome = path.join(box, 'home'), cacheRepo = path.join(box, 'repo'), cachePlans = path.join(cacheRepo, '.plans');
     mkdirSync(path.join(cacheHome, '.claude'), { recursive: true });
     mkdirSync(cachePlans, { recursive: true });
-    // a pipeline project: each build awaits pipelineLive(), a pgrep child process
+    // a pipeline project: each build awaits pipelineLive(), a ps child process
     mkdirSync(path.join(cacheRepo, '.claude', 'scripts'), { recursive: true });
     writeFileSync(path.join(cacheRepo, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     writeFileSync(path.join(cachePlans, 'cache-plan.md'), '# Plan: Cache plan\n');
     writeFileSync(path.join(cacheHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
       projects: [{ name: 'cache', client: 'Test', root: cacheRepo, plansDir: cachePlans, launchers: [] }],
     }));
-    // a slow pgrep: each build waits 0.5 s, so the parallel requests always come while the first build runs
+    // a slow ps: each build waits 0.5 s, so the parallel requests always come while the first build runs (ps -p still answers)
     mkdirSync(path.join(box, 'bin'));
-    writeFileSync(path.join(box, 'bin', 'pgrep'), '#!/bin/sh\nsleep 0.5\nexit 1\n', { mode: 0o755 });
+    writeFileSync(path.join(box, 'bin', 'ps'), '#!/bin/sh\ncase "$1" in -axww) sleep 0.5; exit 0;; esac\nexec /bin/ps "$@"\n', { mode: 0o755 });
     mkdirSync(path.join(box, 'gh'));
     const cachePort = await freePort(), cacheQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
@@ -3625,6 +3625,63 @@ test('/api/state: one build for requests that come together, a result cache, and
     assert.equal(+fresh.n, +five[0].n + 1);
     assert.ok(slugs(fresh).includes('cache-two'));
     assert.equal(JSON.parse(fresh.body)[0].plans.find((p) => p.slug === 'cache-plan').status, 'in review');
+  } finally {
+    await stop(child);
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+test('/api/ledger builds only its group, and a state build reads the process list once for all plans', async () => {
+  const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-group-')));
+  let child;
+  try {
+    const gHome = path.join(box, 'home'), psLog = path.join(box, 'ps.log');
+    mkdirSync(path.join(gHome, '.claude'), { recursive: true });
+    // two pipeline projects: alpha (group alpha, three active plans) and bravo (group bravo)
+    const repo = (name) => {
+      const root = path.join(box, name), plans = path.join(root, '.plans');
+      mkdirSync(plans, { recursive: true });
+      mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+      writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      return { name, client: 'Test', group: name, root, plansDir: plans, launchers: [] };
+    };
+    const alpha = repo('alpha'), bravo = repo('bravo');
+    for (const s of ['a-one', 'a-two', 'a-three']) writeFileSync(path.join(alpha.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    // a folder named like a plan: reading bravo's plans fails, so a build that reads bravo fails
+    mkdirSync(path.join(bravo.plansDir, 'broken.md'));
+    writeFileSync(path.join(gHome, '.claude', 'pipeline-projects.json'), JSON.stringify({ projects: [alpha, bravo] }));
+    // ps writes one log line for each process-list read; ps -p still answers
+    mkdirSync(path.join(box, 'bin'));
+    writeFileSync(path.join(box, 'bin', 'ps'), '#!/bin/sh\ncase "$1" in -axww) echo read >> "$PS_LOG"; exit 0;; esac\nexec /bin/ps "$@"\n', { mode: 0o755 });
+    mkdirSync(path.join(box, 'gh'));
+    const gPort = await freePort(), gQaPort = await freePort();
+    child = spawn(process.execPath, [SCRIPT], {
+      env: { ...process.env, HOME: gHome, DASH_PORT: String(gPort), QA_REPORTS_PORT: String(gQaPort),
+             DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
+             DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: '0', PS_LOG: psLog,
+             PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,
+             FAKE_GH_DIR: path.join(box, 'gh') },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let err = '';
+    child.stderr.on('data', (c) => (err += c));
+    const at = (p) => fetch(`http://127.0.0.1:${gPort}${p}`);
+    let up = false;
+    for (const deadline = Date.now() + 15000; Date.now() < deadline && child.exitCode == null; await sleep(100)) {
+      try { if ((await at('/api/usage')).ok) { up = true; break; } } catch {}
+    }
+    assert.ok(up, 'the server answers: ' + err);
+    const reads = () => (existsSync(psLog) ? readFileSync(psLog, 'utf8').split('\n').filter(Boolean).length : 0);
+
+    // the alpha ledger does not read bravo: it answers, while the full state fails on bravo's broken plan
+    const before = reads();
+    const r = await at('/api/ledger?group=alpha');
+    assert.equal(r.status, 200, 'the alpha ledger does not build bravo: ' + err);
+    const d = await r.json();
+    assert.deepEqual(d.projects.map((p) => p.name), ['alpha']);
+    assert.equal(reads() - before, 1, 'the three alpha plans share one process-list read');
+    assert.equal((await at('/api/ledger?group=bravo')).status, 500);
+    assert.equal((await at('/api/state')).status, 500, 'a full build reads bravo');
   } finally {
     await stop(child);
     rmSync(box, { recursive: true, force: true });
@@ -4357,14 +4414,15 @@ test('two state builds that overlap: an archived plan that names its branch stil
     git(oRepo, 'worktree', 'add', '-q', '-b', 'feature/x', path.join(oRepo, '.claude', 'worktrees', 'feat-x'));
     // feat-y: no plan names its branch, so it always shows; it tells the test that the worktree list is loaded
     git(oRepo, 'worktree', 'add', '-q', '-b', 'feature/y', path.join(oRepo, '.claude', 'worktrees', 'feat-y'));
-    // an active plan (its row awaits pgrep) and an archived plan that names feature/x
+    // an active plan (its row awaits ps) and an archived plan that names feature/x
     writeFileSync(path.join(oPlans, 'live-plan.md'), '# Plan: Live plan\n');
     writeFileSync(path.join(oPlans, 'done', 'old-x.md'), '# Plan: Old x\n\n- **Branch**: feature/x\n');
     writeFileSync(path.join(oHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
       projects: [{ name: 'overlap', client: 'Test', root: oRepo, plansDir: oPlans, launchers: [] }],
     }));
     mkdirSync(path.join(box, 'bin'));
-    writeFileSync(path.join(box, 'bin', 'pgrep'), '#!/bin/sh\nsleep 0.5\nexit 1\n', { mode: 0o755 });
+    // a slow process list (the live-run check of each build); ps -p still answers
+    writeFileSync(path.join(box, 'bin', 'ps'), '#!/bin/sh\ncase "$1" in -axww) sleep 0.5; exit 0;; esac\nexec /bin/ps "$@"\n', { mode: 0o755 });
     mkdirSync(path.join(box, 'gh'));
     const oPort = await freePort(), oQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
@@ -4385,7 +4443,7 @@ test('two state builds that overlap: an archived plan that names its branch stil
       if (seen.includes('feature/y')) break;
     }
     assert.deepEqual(seen, ['feature/y'], 'the worktree list is loaded and feat-x shows as its plan: ' + err);
-    // build 1 waits for pgrep; build 2 starts while build 1 runs, and starts a new branch map
+    // build 1 waits for ps; build 2 starts while build 1 runs, and starts a new branch map
     const first = at('/api/state');
     await sleep(150);
     const second = at('/api/state');
