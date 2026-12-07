@@ -38,6 +38,10 @@ An unattended pipeline run runs a full test suite again only when a file that co
 - Plan 2 Q1 A: a new answer `pipeline.e2ePaths`, a list of regular expressions; no answer or an empty list = today's behaviour (the suite always runs).
 - Plan 2 Q2 A: a new answer `stack.commands.refresh`, one bare command; empty = no refresh step.
 
+## Decisions taken by the owner (2026-12-07, through the conductor)
+
+- 2A: ticket #73 and plan 5 (unit-suite re-runs). Goal: at most about 2 full unit-suite runs per pipeline run. A new project answer (like `pipeline.e2ePaths`) says which changed paths need the full unit suite; a project without it keeps today's behaviour. No speed work on the test files in this plan (#69, #57, #58 cover it).
+
 ## Plans
 
 1. **Suite marks** — `.plans/done/20261201-163115-suite-marks.md`. A new core script `.claude/scripts/suite-mark.mjs` records the content of the changed files after a green full run and checks them before the next one. The test step wraps each full command in `start` and `record`; the verify regression gate, the plan's verification commands, the decision-sheet test gate and ship (after an "Already up to date" merge) skip a suite whose files did not change. No new project answer.
@@ -47,6 +51,9 @@ An unattended pipeline run runs a full test suite again only when a file that co
 
 4. **Handoff default** — `.plans/20261206-151536-handoff-default.md` (ticket #55; waits for plan 2's merge). Verify and ship start in a fresh session with `--start-at` and `--handoff` (arm B of the pilot); the test step writes the handoff file, verify updates it. The same plan removes the pilot-only parts (see Decisions 2026-12-06). It runs after plan 2: both change the `skill-4-verify` and `skill-5-ship` templates.
 
+5. **Unit-suite re-runs** — `.plans/20261207-093511-unit-suite-reruns.md` (ticket #73, sprint pipeline-speed; waits for plan 4's merge). Run d614df24 (#55) spent about 4.5 of 5 h waiting for full test runs: plans 1 and 2 skip only the end-to-end suite and an "Already up to date" ship. A new answer `pipeline.fullPaths` (list of regular expressions, empty = today's behaviour) and `suite-mark.mjs covers full`: verify, ship and finish run the scoped tests of the changed and merged files in place of "Test (full)" when no file changed since the last green unit run matches the list; `check full` exit 0 reuses the green run also after a merge that brought commits. Goal: at most about 2 full unit-suite runs per run.
+
 ## Open decisions
 
 - Plan 4, optional later test: Codex gets the decisions of the handoff file, so it stops raising items that the plan decided.
+- Plan 5, not in its scope: a full run that fails only in files the change does not read, where those files pass alone, runs the whole suite again today (2 of the 6 full runs of d614df24). A later plan can rerun only the failed files.

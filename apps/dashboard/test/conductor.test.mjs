@@ -161,8 +161,8 @@ test('introText: names the group, the projects and the commands', () => {
   // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
-  // 1,000 (plan 3f D10)
-  assert.ok(big.length < 9100, String(big.length));
+  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400
+  assert.ok(big.length < 9500, String(big.length));
 });
 
 test('introText: names the board command and the board column rule', () => {
@@ -185,7 +185,8 @@ test('validBoard and conductorSettings: the board of a group', () => {
 test('introText: names the sprint commands and the sprint rules', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
-    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"'])
+    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"',
+    'Plan groups:', 'one /skill-1-plan request per plan group and repo', '(all tickets of the group)', 'never spans two checkpoints or cut levels'])
     assert.ok(t.includes(s), s);
 });
 

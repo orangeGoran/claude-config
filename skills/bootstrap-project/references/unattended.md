@@ -27,6 +27,7 @@
    - `added`: new behaviour that runs from now on (a new check, a new gate, a new file that CI reads).
    - `leftOut`: template features you left out on purpose, each with the reason.
    - `fixed`: problems you found in the merge and fixed yourself, with the cause (a file over its size limit, a command that no allow rule matches) and what still works for the owner afterwards. Fix a clear defect; never turn it into a question. A command fix uses the repo's own package manager (`pnpm exec`, `npm exec`), never `npx`, which can download another version.
+   - `tldr`: the 1–3 items of `changes` and `added` that the owner will notice most in daily work, rewritten as "You now …" or "Runs now …". The PR starts with them. Example: "You now answer PR follow-ups in the plan chat (💬); the /pr-feedback skill is gone." Never a file count, a hash or a file name alone.
 8. `questions`: only what step 4 does not decide, for example the template makes a repo check fail, or two merged files disagree. Join related items into one question; max 6 questions. Each has a short `title`, `facts` (1–2 sentences: what happens today and why a decision is needed, with one concrete example from this repo: a real file, plan or command) and 2 `options`; each option says what happens in that example. Option A is your recommendation (`"recommended": true`); it follows the template unless the template breaks a project fact. Never stop to ask.
 9. Write `decisions.json` last, in this shape:
 
@@ -34,6 +35,7 @@
 {
   "files": [{ "path": "<the changed path>", "decision": "merge", "added": ["<feature that moved in>"], "kept": ["<project text kept>"], "dropped": ["<template text left out>"] }],
   "impact": { "changes": ["<what changes or can break>"], "added": ["<new behaviour>"], "leftOut": ["<feature left out, and why>"], "fixed": ["<problem fixed, and its cause>"] },
+  "tldr": ["<what the owner will notice most, max 3>"],
   "templateUpdates": [{ "path": "<template path>", "feature": "<what>", "why": "<why every project needs it>", "repoPath": "<the changed path that has it>", "excerpt": "<its lines, max 80>" }],
   "questions": [{ "title": "<short title>", "facts": "<today, and why a decision is needed>", "options": [{ "text": "<the template way>", "recommended": true }, { "text": "<the other way>" }] }]
 }
