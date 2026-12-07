@@ -47,7 +47,7 @@ import {
 } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
-import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
@@ -4386,6 +4386,8 @@ const watchProject = async (proj, projects, cache) => {
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
+      // a parent plan never starts by itself: dash push takes it with no validation log (#75)
+      if (hasMasterMarker(nowText)) return true;
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
       if (isGo(p.slug)) {
         // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
@@ -6951,7 +6953,9 @@ const goList = async (proj) => {
     let text = '';
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const st = meta[slug]?.status;
-    const held = st === 'parked' || st === 'proposed' ? st
+    // the watcher starts no parent plan (notNow, #75): a go record of one never starts
+    const held = hasMasterMarker(text) ? 'a parent plan: launch its child plans'
+      : st === 'parked' || st === 'proposed' ? st
       // the watcher starts no plan with a run report or a worktree (notNow, canAutoLaunch)
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
@@ -6982,7 +6986,8 @@ const pushPlan = async (proj, slug) => {
 
 /**
  * Writes a go record for the plan `b.slug` of the project `b.project` (POST /api/conductor/launch, D1–D5): the
- * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2.
+ * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2; a parent
+ * plan (hasMasterMarker()) is always refused first with `409 a parent plan is never launched: launch its child plans` (#75).
  * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
  */
 const conductorLaunch = async (b) => {
@@ -6995,6 +7000,7 @@ const conductorLaunch = async (b) => {
   if (!safeName(slug) || !existsSync(file)) return no(404, 'plan not found');
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
+  if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
   const sprintWhy = sprintHold(proj.group, text, proj.name);
@@ -7073,7 +7079,8 @@ const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/
  * Commits the plan files of `b.slugs` of the project `b.project` in its main checkout and pushes the commit to
  * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
  * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
- * A plan whose files are all on origin/<base> already is skipped. Refuses with the 400/404/409 answers of D4, and
+ * A plan whose files are all on origin/<base> already is skipped. A parent plan (header line `> **Master plan.**`,
+ * hasMasterMarker()) needs no validation log (#75). Refuses with the 400/404/409 answers of D4, and
  * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
  * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
  * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
@@ -7132,7 +7139,8 @@ const conductorPush = async (b) => {
       const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
       if (!t.ok) return no(404, 'plan not found: ' + slug);
       if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
-      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out)) return no(409, 'validate the plan first: ' + slug);
+      // a parent plan holds no steps and is never started: it needs no validation log (#75)
+      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out) && !hasMasterMarker(t.out)) return no(409, 'validate the plan first: ' + slug);
       plans.push({ slug, files });
     }
     // each file once: a file of two named plans goes with the first

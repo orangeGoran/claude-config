@@ -25,6 +25,28 @@ export function planParent(content) {
   return null;
 }
 
+/**
+ * Tells if a plan is a parent plan: its header has a line that starts with `> **Master plan.**`.
+ * The header is the text before the first line that starts with `## `. Lines inside ``` fences (also
+ * indented fences) do not count, so a child plan that quotes the marker in its body or in a code block is
+ * not a parent. Input that is not a string gives false. dash push, dash launch and the watcher's start check
+ * use it as a gate (#75).
+ * It is narrower than `isParentPlan()` of insights.mjs on purpose: that rule also takes a title that only
+ * says "parent plan", and would let a child plan skip the validation log.
+ */
+export function hasMasterMarker(content) {
+  if (typeof content !== 'string') return false;
+  let fence = false;
+  for (const line of content.split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    if (MASTER_RE.test(line)) return true;
+  }
+  return false;
+}
+
+// no g flag: test() keeps no lastIndex, so hasMasterMarker() can test one line after another
 const MASTER_RE = /^> \*\*Master plan\.\*\*/m;
 const ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 const TODO_RE = /\bnot (?:written|planned) yet\b/i;

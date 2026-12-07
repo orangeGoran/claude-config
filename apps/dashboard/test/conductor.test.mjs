@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug,
-  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
   conductorSkips, upgradeLine, contractsLine,
 } from '../conductor.mjs';
 
@@ -161,8 +161,14 @@ test('introText: names the group, the projects and the commands', () => {
   // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
-  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300
-  assert.ok(big.length < 9800, String(big.length));
+  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
+  // a parent plan push rule adds at most 200 (#75)
+  assert.ok(big.length < 10000, String(big.length));
+});
+
+test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  for (const s of ['needs no validation log', 'Parent plan changed', 'never launch it']) assert.ok(t.includes(s), s);
 });
 
 test('introText: names the board command and the board column rule', () => {
@@ -262,7 +268,8 @@ test('leadIntroText: the project, the group, the Skill tool, the two plan sectio
 
 test('leadIntroText: the .plans/ limit, the ticket command with the group repos, and the Tickets created line', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme', repos: [{ project: 'acme-api', repo: 'example/acme-api' }, { project: 'acme-web', repo: 'example/acme-web' }] });
-  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE])
+  for (const s of ['only plan files below .plans/', 'gh issue create --repo <owner/repo>', 'example/acme-api (acme-api), example/acme-web (acme-web)', TICKETS_LINE,
+    PARENT_LINE + ' .plans/<file>.md'])
     assert.ok(t.includes(s), s);
   const none = leadIntroText({ project: 'acme-api', group: 'acme' });
   assert.ok(none.includes('cannot create tickets') && !none.includes('gh issue create'), 'a group with no GitHub repo');

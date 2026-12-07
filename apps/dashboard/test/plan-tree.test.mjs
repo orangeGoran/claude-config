@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { planParent, planTodo, kidCounts } from '../plan-tree.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
 
 const P = '20260101-000000-demo-parent';
 const head = (line) => '# Plan: Demo\n\n- **Base**: main\n' + line + '\n\n## Goal\n\nText.\n';
@@ -35,6 +35,23 @@ test('planParent: null when there is no good line in the header', () => {
 
 test('planParent: only the first line counts', () => {
   assert.equal(planParent(head('- **Parent**: .plans/a-parent.md\n- **Parent**: .plans/b-parent.md')), 'a-parent');
+});
+
+test('hasMasterMarker: true for the marker line in the header, also with CRLF line ends (#75)', () => {
+  const real = '# Plan: Big — parent plan\n\n> **Master plan.** No steps.\n\n## Goal\n';
+  assert.equal(hasMasterMarker(head('> **Master plan.** This file holds no implementation steps.')), true);
+  assert.equal(hasMasterMarker(real), true, 'the real parent layout');
+  assert.equal(hasMasterMarker(real.replace(/\n/g, '\r\n')), true, 'CRLF');
+});
+
+test('hasMasterMarker: false with no marker in the header, or for input that is not a string (#75)', () => {
+  assert.equal(hasMasterMarker(head('')), false);
+  assert.equal(hasMasterMarker('# Plan\n\n## Goal\n\n> **Master plan.** quoted\n'), false, 'after the first ## heading');
+  assert.equal(hasMasterMarker('# Plan\n\n```md\n> **Master plan.** quoted\n```\n\n## Goal\n'), false, 'inside a fence');
+  assert.equal(hasMasterMarker('# Plan\n\n  ```md\n> **Master plan.** quoted\n  ```\n\n## Goal\n'), false, 'inside an indented fence');
+  assert.equal(hasMasterMarker('# Plan: Big — parent plan\n\n- **Base**: main\n\n## Goal\n'), false, 'a title that only says parent plan');
+  assert.equal(hasMasterMarker(null), false);
+  assert.equal(hasMasterMarker({ toString: () => '> **Master plan.**' }), false, 'a non-string object');
 });
 
 test('kidCounts: counts direct children, done = archived', () => {
