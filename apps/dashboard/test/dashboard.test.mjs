@@ -14,13 +14,13 @@ import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG } from '../conductor.mjs';
-import { prImageTarget } from '../pr-images.mjs';
+import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
 import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 import * as insM from '../page/js/insights-math.js';
+import * as textM from '../page/js/text.js';
+import * as mdM from '../page/js/markdown.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -376,35 +376,14 @@ test('the tab icon is the Shipyard icon, cut to its square, and the header has n
   assert.match(page, /<div class="hdl"><h1 id="home" class="pagetabs"><a /, 'no icon before the page switch: Mac apps show none there, and the tab has it');
 });
 
-test('an answer still arriving shows as Markdown, with no raw marks', async () => {
-  const page = await pageText();
-  const line = (start) => page.slice(page.indexOf(start), page.indexOf('\n', page.indexOf(start)));
-  const render = new Function(line('const BT =') + '\n' + line('const esc =') + '\nconst CUR_ISSUES = "";\nlet CUR_PR_IMG = null;\n' +
-    page.slice(page.indexOf('function inline('), page.indexOf('// --- rendering ---')) + 'return mdLive;')();
-  const BT = '`', FENCE = BT.repeat(3);
-  for (const [partial, html] of [
-    ['## Title\nSome text', '<h2>Title</h2>\n<p>Some text</p>'],
-    ['Done\n##', '<p>Done</p>'],
-    ['Done\n- ', '<p>Done</p>'],
-    ['A **bold wor', '<p>A <b>bold wor</b></p>'],
-    ['A **bold wor*', '<p>A <b>bold wor</b></p>'],
-    ['A **', '<p>A</p>'],
-    ['Run ' + BT + 'npm te', '<p>Run <code>npm te</code></p>'],
-    ['Say ' + BT + '**' + BT + ' now', '<p>Say <code>**</code> now</p>'],
-    [FENCE + 'js\nconst a = 1', '<pre><code>const a = 1\n</code></pre>'],
-    // a mermaid block keeps its code in a .mmd box, where the page draws it
-    [FENCE + 'mermaid\nerDiagram\n  a ||--o{ b : has\n' + FENCE, '<div class="mmd"><pre><code>erDiagram\n  a ||--o{ b : has\n</code></pre></div>'],
-    ['| a | b |\n|---|-', '<table><tr><th>a</th><th>b</th></tr></table>'],
-    ['**done** and ' + BT + 'ok' + BT, '<p><b>done</b> and <code>ok</code></p>'],
-  ]) assert.equal(render(partial).trim(), html, partial);
-});
-
 // the page's pure functions between two marker lines, run outside the page
 const pageBlock = (page, from, to) => {
   const a = page.indexOf(from), b = page.indexOf(to, a);
   assert.ok(a >= 0 && b > a, `the page has ${from} … ${to}`);
   return page.slice(a, b);
 };
+// the real BT and esc of the page (page/js/text.js), as source text for a harness that builds a new Function
+const TEXT_SRC = { BT: 'const BT = ' + JSON.stringify(textM.BT) + ';', esc: 'const esc = ' + textM.esc + ';' };
 
 test('session tabs: open, close, number, step, prune, load and the closed stack', async () => {
   const page = await pageText();
@@ -1022,6 +1001,23 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
 });
 
+test('the page: an event message of a conductor chat gets its own colour (isEventMsg)', async () => {
+  const page = await pageText();
+  const pick = (re) => { const m = page.match(re); assert.ok(m, 'found ' + re); return m[0]; };
+  const t = new Function(pick(/^const EVENTS_HEAD = .*$/m) + '\n' + pick(/^const isEventMsg = .*$/m) + '\nreturn { isEventMsg };')();
+  const ev = batchText([{ at: Date.UTC(2026, 11, 7, 14), type: 'pr-merged', project: 'acme-api', pr: 7, title: 'Title 7' }]).text;
+  assert.ok(ev.startsWith(EVENTS_HEAD), ev);
+  const group = { group: 'acme', slug: 'conductor' };
+  assert.equal(t.isEventMsg(group, ev), true, 'an event batch of the conductor');
+  assert.equal(t.isEventMsg(group, 'You are the conductor of acme.\n\n' + ev), true, 'the intro of a fresh session with its events');
+  assert.equal(t.isEventMsg(group, 'what is the status?'), false, 'a message of the owner');
+  assert.equal(t.isEventMsg(group, 'look at the ' + ev), false, 'the head in the middle of a line is not an event message');
+  assert.equal(t.isEventMsg({ lead: 'acme-api', slug: 'lead' }, ev), false, 'a lead chat gets no event messages');
+  assert.equal(t.isEventMsg({ project: 'acme-api', slug: 'chat-1' }, ev), false);
+  assert.equal(t.isEventMsg(group, undefined), false, 'a message with only images');
+  assert.match(page, /\(isEventMsg\(c\.p, it\.text\) \? '<div class="amsg you event"/, 'the "you" bubble takes the event class');
+});
+
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
   const page = await pageText();
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
@@ -1043,7 +1039,7 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.newKeyOf(k({ ctrlKey: true, code: 'KeyM' }), true), false);
   assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), true), false, 'Ctrl+Alt+N is not ⌃N');
   assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), false), false, 'Ctrl+Alt+N is not Alt+N');
-  // submitKeyOf: ⌘Enter on macOS, Ctrl+Enter elsewhere, never while an input method builds a word
+  // submitKeyOf: Enter (and ⌘Enter on macOS, Ctrl+Enter elsewhere), never Shift+Enter or while an input method builds a word
   const e = (o) => ({ key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...o });
   assert.equal(t.submitKeyOf(e({ metaKey: true }), true), true);
   assert.equal(t.submitKeyOf(e({ ctrlKey: true }), true), false);
@@ -1051,7 +1047,11 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.submitKeyOf(e({ metaKey: true, shiftKey: true }), true), false);
   assert.equal(t.submitKeyOf(e({ ctrlKey: true }), false), true);
   assert.equal(t.submitKeyOf(e({ metaKey: true }), false), false);
-  assert.equal(t.submitKeyOf(e({}), true), false, 'a plain Enter is a new line');
+  assert.equal(t.submitKeyOf(e({}), true), true, 'a plain Enter starts');
+  assert.equal(t.submitKeyOf(e({}), false), true);
+  assert.equal(t.submitKeyOf(e({ shiftKey: true }), true), false, 'Shift+Enter is a new line');
+  assert.equal(t.submitKeyOf(e({ isComposing: true }), true), false);
+  assert.equal(t.submitKeyOf(e({ altKey: true }), true), false);
   // waitForItem: one refresh is not trusted
   let n = 0;
   assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => n >= 3, async () => {}), true);
@@ -2226,6 +2226,26 @@ test('route table: one path with a GET row and a POST row', async () => {
     { status: 400, body: { error: 'maxRuns must be 1 to 50' } });
 });
 
+test('start order: POST /api/start-order saves the order and /api/state gives each plan its place', async () => {
+  const f = path.join(home, '.claude', 'pipeline-dashboard', 'start-order.json');
+  try {
+    assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/start-order', JSON.stringify({ order: 'x/y' }))),
+      { status: 400, body: { error: 'order must be a list of <project>/<slug>' } });
+    assert.equal((await rtSend('POST', '/api/start-order', JSON.stringify({ order: ['../x', 'a/b'] }))).status, 400);
+    assert.equal((await rtSend('POST', '/api/start-order', JSON.stringify({ order: ['a/b', 'a/b'] }))).status, 400);
+    assert.ok(!existsSync(f), 'a bad order writes no file');
+    const p = await onlyPlan();
+    const order = ['other-proj/first-plan', p.key];
+    assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/start-order', JSON.stringify({ order }))),
+      { status: 200, body: { ok: true, order } });
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { order });
+    const after = await onlyPlan();
+    assert.equal(after.startRank, 1);
+    // the watcher is off here: no plan is known to be ready, so nothing holds the plan
+    assert.equal(after.startAfter, null);
+  } finally { rmSync(f, { force: true }); }
+});
+
 test('route table: planPost() and chatPost() check the body before the handler', async () => {
   assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/archive', JSON.stringify({ project: 'nope', slug: 'x' }))),
     { status: 400, body: { error: 'bad request' } });
@@ -2301,6 +2321,7 @@ test('GET /api/app gives the boot id, the hash of the shell source and no build;
   assert.ok(page.includes('const SERVER_RINGS = {"asks":false,"runs":false};'));
   // the slug of lead chat slot 1 comes from conductor.mjs (plan 3f D6)
   assert.ok(page.includes('const LEAD_SLUG = ' + JSON.stringify(LEAD_SLUG) + ';'), 'the page has the server LEAD_SLUG');
+  assert.ok(page.includes('const EVENTS_HEAD = ' + JSON.stringify(EVENTS_HEAD) + ';'), 'the page has the server EVENTS_HEAD');
   await stop(server);
   server = await start();
   const b = await appState();
@@ -4529,7 +4550,7 @@ test('GET and POST /api/fleet with the watcher off: a baseline, pause, refusals 
 test('the Fleet drawer: buttons by state, the picker filter, escaped text, one reload timer, and its ways in', async () => {
   const page = await pageText();
   // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
-  const code = pageBlock(page, 'const esc = ', '\n') + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
+  const code = TEXT_SRC.esc + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
     pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
     pageBlock(page, "const FLEET_TITLE = '", "byId('fleetBtn').addEventListener") + 'return renderFleet;';
   const drawer = (answer, projScope) => {
@@ -4759,7 +4780,7 @@ test('the page: openUpgradeReport fetches the report of its kind and names it in
 const collectChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  return new Function([pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+  return new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m),
     pick(/^function bootstrapCollectChip\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapCollectChip;')();
 })();
 
@@ -4793,7 +4814,7 @@ test('the page: the collect chip shows the pending wave, the run, its PR and a f
 const upgradeChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+  const body = [TEXT_SRC.esc, pick(/^const escA = .*$/m),
     pick(/^function bootstrapUpgradeChip\(project, sp\) \{[\s\S]*?\n\}$/m),
     pick(/^function bootstrapRunChip\(project, sp, run\) \{[\s\S]*?\n\}$/m),
     pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n');
@@ -4803,7 +4824,7 @@ const upgradeChip = (() => {
 const runButtons = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  return new Function([pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+  return new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m),
     pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapRunButtons;')();
 })();
 
@@ -4877,9 +4898,9 @@ test('the page: a sent slash command with args on new lines leaves the live area
 test("the page: the chat's session tabs", () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
-  const e = src.match(/^const esc = .*$/m), ea = src.match(/^const escA = .*$/m);
-  assert.ok(m && e && ea, 'app.js has chatTabsHtml, esc and escA');
-  const chatTabsHtml = new Function(e[0] + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
+  const ea = src.match(/^const escA = .*$/m);
+  assert.ok(m && ea, 'app.js has chatTabsHtml and escA');
+  const chatTabsHtml = new Function(TEXT_SRC.esc + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
   const run = { id: 'ses-mine', kind: 'run', at: 0, last: '' }, copy = { id: 'ses-copy', kind: 'copy', at: 0, last: '<b>x</b>' };
   assert.equal(chatTabsHtml([run], 'ses-mine', false), '', 'one open tab: the row stays hidden');
   assert.equal((chatTabsHtml([run], 'ses-gone', false).match(/class="ctab/g) || []).length, 1, 'the way back to the run');
@@ -5072,10 +5093,11 @@ test('the page: serverRings() skips the page notification only where the server 
   assert.match(src, /alertUser\('The agent asks for permission', alertBody\(p\), p\.key, 'chat', 'warn', p\);/);
 });
 
-test('the page: the run strip shows starting plans first, then the plans in the launch line by their place', () => {
+test('the page: the run strip shows starting plans first, then the owner\'s start order, then the line by place', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const launching = .*$/m)].join('\n');
+  const body = [pick(/^const startRank = .*$/m), pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
+    pick(/^ {2}const launching = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
   const goWaits = new Function(pick(/^const goWaits = .*$/m) + '\nreturn goWaits;')();
@@ -5086,8 +5108,11 @@ test('the page: the run strip shows starting plans first, then the plans in the 
     { key: 'demo/two', launch: { state: 'queued', position: 2 } },
     { key: 'demo/go', launch: { state: 'starting' } },
   ];
-  const launching = new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, inPick);
-  assert.deepEqual(launching.map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
+  const run = (list) => new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, list);
+  assert.deepEqual(run(inPick).map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
+  // the owner's order (startRank) wins over the place in the line; a plan with no rank comes after the ranked ones
+  const ranked = inPick.map((p) => ({ ...p, startRank: { 'demo/three': 0, 'demo/one': 1 }[p.key] ?? null }));
+  assert.deepEqual(run(ranked).map((p) => p.key), ['demo/go', 'demo/three', 'demo/one', 'demo/two']);
 });
 
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {
@@ -5145,7 +5170,7 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
 test('the page: the tab label takes a PR number that is a number', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), pick(/^const tabTitle = .*$/m), pick(/^function tabLabelHtml\(p\) \{[\s\S]*?\n\}$/m)].join('\n');
+  const body = [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const tabTitle = .*$/m), pick(/^function tabLabelHtml\(p\) \{[\s\S]*?\n\}$/m)].join('\n');
   const label = new Function('projPill', 'tabStatus', body + '\nreturn tabLabelHtml;')(
     (name) => '<span class="ppill">' + name + '</span>', () => ['live', 'working']);
   const html = label({ project: 'acme', title: 'Fix <b> login', slug: '20260101-000000-fix', pr: { number: 873 } });
@@ -5161,7 +5186,7 @@ test('the page: the tab label takes a PR number that is a number', () => {
 test('the page: the big PR number starts the palette, sidebar, run-strip and worktree rows', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const esc = .*$/m), pick(/^const prStateWord = .*$/m), pick(/^const prNumChip = \(pr\) => \{[\s\S]*?\n\};$/m)].join('\n');
+  const body = [TEXT_SRC.esc, pick(/^const prStateWord = .*$/m), pick(/^const prNumChip = \(pr\) => \{[\s\S]*?\n\};$/m)].join('\n');
   const chip = new Function(body + '\nreturn prNumChip;')();
   assert.equal(chip({ number: 900, state: 'OPEN', isDraft: true }), '<span class="chip palpr">#900 <small>draft</small></span>');
   assert.equal(chip({ number: 7, state: 'OPEN' }), '<span class="chip palpr ok">#7 <small>open</small></span>');
@@ -5352,7 +5377,7 @@ test('the page: the first paint and Back reveal and scroll to the open plan', ()
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
   assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\]\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
   assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
   assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
@@ -5547,68 +5572,61 @@ test('the page: renderChecklist paints only the newest answer and never a remove
 });
 
 test('the page: a value in an attribute is escaped with escA(), so a quote in a project name or a tag cannot end it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const dir = path.join(path.dirname(SCRIPT), 'page');
+  // the renderer lives in page/js/, so each module of the page is scanned too
+  const files = [['app.js', path.join(dir, 'app.js')],
+    ...readdirSync(path.join(dir, 'js')).filter((f) => f.endsWith('.js')).map((f) => ['js/' + f, path.join(dir, 'js', f)])];
   // esc() keeps the quote: name="' + esc(x) + '" breaks when x has a "
-  const bad = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\s[\w-]+="' \+ esc\(|="\$\{esc\(/.test(l));
-  assert.deepEqual(bad.map(([n]) => 'app.js:' + n), []);
-});
-
-test('the page: a link in Markdown cannot leave its href (a PR title that the conductor repeats)', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
-  const inline = new Function([pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "const CUR_ISSUES = '';", 'let CUR_PR_IMG = null;', inlineFn].join('\n') + '\nreturn inline;')();
-  // the text of a merge event line, as a conductor answer or a ledger note can repeat it:
-  // a quote ends the address, so the rest stays text outside the tag
-  for (const s of ['- 14:00 acme-api PR #7 merged: https://x"onmouseover=alert(1)//', '[open](https://x"onmouseover=alert(1))',
-    '[x](https://a.example/" onmouseover="y)', 'see https://a.example/"onmouseover=y', "see https://a.example/'onmouseover=y"]) {
-    const h = inline(s);
-    assert.doesNotMatch(h, /href="[^"]*"onmouseover/, s);
-    assert.doesNotMatch(h, /<a [^>]*onmouseover/, s);
-    assert.doesNotMatch(h, /href="[^"']*'/, s);
-  }
-  assert.match(inline('see https://x"onmouseover=y'), /<a href="https:\/\/x" target="_blank">https:\/\/x<\/a>"onmouseover=y/);
-  // a plain link stays a link
-  assert.equal(inline('see https://example.test/pull/7'), 'see <a href="https://example.test/pull/7" target="_blank">https://example.test/pull/7</a>');
-  assert.equal(inline('[PR 7](https://example.test/pull/7)'), '<a href="https://example.test/pull/7" target="_blank">PR 7</a>');
+  const bad = files.flatMap(([name, file]) => readFileSync(file, 'utf8').split('\n').map((l, i) => [name + ':' + (i + 1), l]))
+    .filter(([, l]) => /\s[\w-]+="' \+ esc\(|="\$\{esc\(/.test(l));
+  assert.deepEqual(bad.map(([n]) => n), []);
 });
 
 test('the page: a bare #123 in the conductor chat links to the repo named before it, and a lead chat to its project', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('// breaks: a single newline'));
   const WEB = 'https://github.com/example/acme-web/issues/', API = 'https://github.com/example/acme-api/issues/';
-  const t = new Function('state', 'plans', 'wts', [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
-    "const projLook = (n) => ({ short: n.replace('acme-', '') });", inlineFn, pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
-    'return { inline, chatIssues, set: (v) => { CUR_ISSUES = v; } };'].join('\n'))(
-    [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
-    [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], []);
-  const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
-  t.set(t.chatIssues({ group: 'acme' }));
-  assert.equal(t.inline('Web #1035 (item 3) and #1027 (item 9).'), 'Web ' + link(WEB, 1035) + ' (item 3) and ' + link(WEB, 1027) + ' (item 9).');
-  assert.equal(t.inline('Api #336 (item 2) and #338.'), 'Api ' + link(API, 336) + ' (item 2) and ' + link(API, 338) + '.');
-  assert.equal(t.inline('acme-web #5, then api #6'), 'acme-web ' + link(WEB, 5) + ', then api ' + link(API, 6), 'the last name before the number wins');
-  assert.equal(t.inline('see #77'), 'see <a href="https://github.com/example/acme-api/pull/77" target="_blank">#77</a>', 'no name: the one local PR with that number');
-  assert.equal(t.inline('see #12'), 'see #12', 'no name and no local PR: no guessed link');
-  assert.equal(t.inline('webhook #12'), 'webhook #12', 'a name inside another word does not count');
-  assert.equal(t.chatIssues({ group: 'one' })(4, 'x'), 'https://github.com/example/solo/issues/4', 'a group with one repo needs no name');
-  assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' }), API, 'a lead chat uses its project');
-  assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
-  assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
-  assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
+  try {
+    const t = new Function('state', 'plans', 'wts', 'inline', 'mdState', [
+      "const projLook = (n) => ({ short: n.replace('acme-', '') });", pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
+      'return { inline, chatIssues, set: (v) => { mdState.issues = v; } };'].join('\n'))(
+      [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
+      [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], [], mdM.inline, mdM.mdState);
+    const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
+    t.set(t.chatIssues({ group: 'acme' }));
+    assert.equal(t.inline('Web #1035 (item 3) and #1027 (item 9).'), 'Web ' + link(WEB, 1035) + ' (item 3) and ' + link(WEB, 1027) + ' (item 9).');
+    assert.equal(t.inline('Api #336 (item 2) and #338.'), 'Api ' + link(API, 336) + ' (item 2) and ' + link(API, 338) + '.');
+    assert.equal(t.inline('acme-web #5, then api #6'), 'acme-web ' + link(WEB, 5) + ', then api ' + link(API, 6), 'the last name before the number wins');
+    assert.equal(t.inline('see #77'), 'see <a href="https://github.com/example/acme-api/pull/77" target="_blank">#77</a>', 'no name: the one local PR with that number');
+    assert.equal(t.inline('see #12'), 'see #12', 'no name and no local PR: no guessed link');
+    assert.equal(t.inline('webhook #12'), 'webhook #12', 'a name inside another word does not count');
+    // a kept link still shows its text to the name search: a name in a link text or a bare address counts
+    assert.equal(t.inline('[acme-web PR](https://example.test/a) and #8'),
+      '<a href="https://example.test/a" target="_blank">acme-web PR</a> and ' + link(WEB, 8), 'a name in a link text counts');
+    assert.equal(t.inline('https://github.com/example/acme-web/pull/5 and #9'),
+      '<a href="https://github.com/example/acme-web/pull/5" target="_blank">https://github.com/example/acme-web/pull/5</a> and ' + link(WEB, 9),
+      'a name in a bare address counts');
+    assert.equal(t.chatIssues({ group: 'one' })(4, 'x'), 'https://github.com/example/solo/issues/4', 'a group with one repo needs no name');
+    assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' }), API, 'a lead chat uses its project');
+    assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
+    assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
+    assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = mdState\.issues; mdState\.issues = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
+  } finally { mdM.mdState.issues = ''; mdM.mdState.prImg = null; }
 });
 
-// the PR body functions of the page, cut out and run with a fake localStorage
+// the PR body functions of the page, cut out and run with a fake localStorage and the renderer module
 const prPage = (store = {}) => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
-    pageBlock(src, 'function inline(', '// --- rendering ---'),
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
+  const body = [TEXT_SRC.BT, TEXT_SRC.esc,
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
     pageBlock(src, '// --- pr body sections ---', '// --- end pr body sections ---')].join('\n');
   const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
-  return new Function('localStorage', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml, prLabelNotes,' +
-    ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { CUR_PR_IMG = v; }, setIssues: (v) => { CUR_ISSUES = v; } };')(ls);
+  return new Function('localStorage', 'inline', 'md', 'prImgSrc', 'mdState', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml, prLabelNotes,' +
+    ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { mdState.prImg = v; }, setIssues: (v) => { mdState.issues = v; } };')(
+    ls, mdM.inline, mdM.md, mdM.prImgSrc, mdM.mdState);
 };
 const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
 const PR_ASSET = 'https://github.com/user-attachments/assets/' + PR_ID;
@@ -5627,65 +5645,6 @@ const NEW_PR_BODY = [
   '<!-- decision-sheet:start v1 part=2 -->', '## Decided by policy', '- [x] 1. Decided in the plan: filter resets on page change.',
   '<!-- decision-sheet:end -->', '', '</details>',
 ].join('\n');
-
-test('the page: the PR picture allow rule is the same as the server rule (prImgSrc and prImageTarget)', () => {
-  const t = prPage();
-  for (const [src, repo] of PR_IMAGE_CASES) {
-    t.setIssues('');
-    t.setPr({ project: 'acme-web', number: 40, repo });
-    const page = t.prImgSrc(src), server = prImageTarget(src, repo);
-    assert.equal(page !== '', server !== null, src.slice(0, 120) + ' / ' + repo);
-    if (server) assert.equal(page, '/api/pr-image?project=acme-web&amp;number=40&amp;src=' + encodeURIComponent(src));
-  }
-  t.setPr(null);
-  assert.equal(t.prImgSrc(PR_ASSET), '', 'no PR drawn, no picture');
-});
-
-test('the page: inline() shows PR pictures, keeps them out of later steps and changes nothing outside a PR', () => {
-  const t = prPage();
-  const line = '![Before: the list](' + PR_ASSET + ')';
-  const outside = t.inline(line);
-  t.setIssues('https://github.com/acme/web/issues/');
-  t.setPr({ project: 'acme-web', number: 40, repo: 'acme/web' });
-  const h = t.inline(line);
-  assert.equal((h.match(/<img /g) || []).length, 1);
-  assert.match(h, /^<img class="primg" loading="lazy" src="\/api\/pr-image\?project=acme-web&amp;number=40&amp;src=https%3A%2F%2Fgithub\.com%2Fuser-attachments%2Fassets%2F0b6c2f1e-1111-4a2b-9c3d-000000000001" alt="Before: the list" data-orig="https:\/\/github\.com\/user-attachments\/assets\/0b6c2f1e-1111-4a2b-9c3d-000000000001">$/);
-  assert.doesNotMatch(h, /<a/);
-  assert.equal(t.inline('![x](https://evil.example/a.png)'), '<a href="https://evil.example/a.png" target="_blank">x</a>');
-  const q = t.inline('![a "q" #31](' + PR_ASSET + ')');
-  assert.match(q, /alt="a &quot;q&quot; #31"/);
-  assert.doesNotMatch(q, /<a/);
-  // in code it stays code; code in the alt text is plain text
-  assert.equal(t.inline('`' + line + '`'), '<code>' + line + '</code>');
-  const c = t.inline('![see `a`](' + PR_ASSET + ')');
-  assert.match(c, /alt="see a"/);
-  assert.doesNotMatch(c, /\u0000/);
-  t.setPr(null); t.setIssues('');
-  assert.equal(t.inline(line), outside);
-  assert.equal(outside, '!<a href="' + PR_ASSET + '" target="_blank">Before: the list</a>');
-});
-
-test('the page: a fence or a kept part never lands in an attribute, and a text brings no marks of its own', () => {
-  const t = prPage();
-  t.setPr({ project: 'acme-web', number: 40, repo: 'acme/web' });
-  const evil = '" onmouseover=x a="';
-  for (const src of [
-    '[t](https://a' + FENCE3 + '\n' + evil + '\n' + FENCE3 + ')',                         // a fence inside a link address
-    '![t](' + PR_ASSET + FENCE3 + '\n' + evil + '\n' + FENCE3 + ')',                     // inside a picture address
-    '![a' + FENCE3 + '\n' + evil + '\n' + FENCE3 + '](' + PR_ASSET + ')',                 // inside the alt text
-    'see https://a' + FENCE3 + '\n' + evil + '\n' + FENCE3,                               // after a bare address
-    '[t](https://a\u00010\u0001)\n\n' + FENCE3 + '\n' + evil + '\n' + FENCE3,             // the text's own fence mark
-    '[t](https://a\u00000\u0000) `' + evil + '`',                                         // the text's own kept-part mark
-  ]) {
-    const h = t.md(src, true);
-    assert.doesNotMatch(h, /<(a|img) [^>]*onmouseover/, JSON.stringify(src));
-    assert.doesNotMatch(h, /(href|src|alt|data-orig)="[^"]*<(pre|code)/, JSON.stringify(src));
-    assert.doesNotMatch(h, /[\u0000\u0001]/, JSON.stringify(src));
-  }
-  // a mark with an index that does not exist: no throw
-  assert.doesNotThrow(() => t.inline('![x\u00009\u0000](' + PR_ASSET + ')'));
-  t.setPr(null);
-});
 
 test('the page: prSections splits the evidence-first body, and an older body keeps the old layout', () => {
   const t = prPage();
@@ -5824,7 +5783,7 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   const js = await r.text();
   assert.ok(js.includes('window.dashboard = {'));
-  for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
+  for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
   // the chat modes are the list of server.mjs, not an empty or other list
   const src = /^const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(SCRIPT, 'utf8'));
@@ -5846,6 +5805,20 @@ test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'insights-math.js'), 'utf8'));
+});
+
+test('page modules: the markdown and text modules are served', async () => {
+  for (const f of ['markdown.js', 'text.js']) {
+    const r = await get('/js/' + f);
+    assert.equal(r.status, 200, f);
+    assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8', f);
+    assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', f), 'utf8'), f + ' is the file on disk');
+  }
+  // app.js imports both, and the served markdown.js imports text.js relative to itself (/js/text.js)
+  const app = await (await get('/app.js')).text();
+  assert.ok(app.includes("from './js/text.js';") && app.includes("from './js/markdown.js';"), 'app.js imports both modules');
+  const served = await (await get('/js/markdown.js')).text();
+  assert.ok(served.includes("from './text.js';"), 'markdown.js imports ./text.js');
 });
 
 test('page modules: every relative import of app.js and of page/js/ is served', async () => {
@@ -6204,14 +6177,15 @@ test('the page: chatWho, chatQs, chatMetaKey, chatNoPlan and hasChat name a lead
 test('the page: checklistHtml shows the owner ask, the lead chats, the rounds picker and the go list', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
-    pick(/^function md\(src, breaks\) \{[\s\S]*?\n\}$/m), inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  const t = new Function('projPill', body + '\nreturn { checklistHtml, ckCondBarHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const t = new Function('projPill', 'inline', 'md', 'mdState', body + '\nreturn { checklistHtml, ckCondBarHtml };')(
+    (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.md, mdM.mdState);
   const base = (conductor) => ({ group: 'acme', projects: [{ name: 'acme-api' }, { name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, conductor });
   const on = { on: true, freshAtTokens: 200000, queued: 0, sending: 0, paused: false, live: false, busy: false, asks: false, context: null,
@@ -6292,14 +6266,15 @@ test('the page: every chat request names its chat through chatWho, chatQs or cha
 test('the page: ckCondBarHtml shows the conductor bar with its state, its switch, its counts and its fold; the checklist has no conductor box', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
-    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    'const md = (s) => inline(s);', pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  const t = new Function('projPill', body + '\nreturn { checklistHtml, ckCondBarHtml };')((name) => '<span class="ppill">' + name + '</span>');
+  const t = new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckCondBarHtml };')(
+    (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
   const base = (conductor, group = 'acme') => ({ group, projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...(conductor ? { conductor } : {}) });
   const on = { on: true, freshAtTokens: 200000, queued: 2, sending: 0, paused: false, live: false, busy: false, asks: false, context: { used: 41000, max: 1000000 } };
@@ -6322,26 +6297,25 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   assert.ok(!x.includes('<b>x</b>') && x.includes('&lt;b&gt;x&lt;/b&gt;'));
 });
 
-test('the page: checklistHtml shows what needs you first, escapes every value, links tickets and PRs, and keeps CUR_ISSUES', () => {
+test('the page: checklistHtml shows what needs you first, escapes every value, links tickets and PRs, and keeps mdState.issues', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
-  assert.ok(inlineFn.startsWith('function inline('), 'app.js has inline()');
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
-    "let CUR_ISSUES = 'https://github.com/example/other/issues/';",
-    'let CUR_PR_IMG = null;',
+    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
     'const seenIssues = [];',
-    'const md = (s) => { seenIssues.push(CUR_ISSUES); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
-    inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^const CK_QSTATE = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    'const md = (s) => { seenIssues.push(mdState.issues); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
+    pick(/^const CK_CHIP = .*$/m), pick(/^const CK_QSTATE = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick),
     pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  const t = new Function('projPill', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => CUR_ISSUES };')(
-    (name) => '<span class="ppill">' + name + '</span>');
+  const t = new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => mdState.issues };')(
+    (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
   const OTHER = 'https://github.com/example/other/issues/';
+  mdM.mdState.issues = OTHER;
+  try {
   const goal = (over = {}) => ({
     group: 'acme-product',
     projects: [{ name: 'acme-api', short: '', color: '' }, { name: 'acme-web', short: '', color: '' }],
@@ -6447,7 +6421,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const err = t.checklistHtml(goal({ ledger: { path: '~/x', exists: true, text: '', truncated: false, error: 'Cannot read the ledger: <EACCES>' } }));
   assert.ok(err.includes('Cannot read the ledger: &lt;EACCES&gt;'));
   assert.match(t.checklistHtml(goal({ ledger: { path: '~/x', exists: true, text: '## Goals\n\nA\n', truncated: true } })), /larger than 256 KB/);
-  assert.equal(t.cur(), OTHER, 'CUR_ISSUES is back after each call');
+  assert.equal(t.cur(), OTHER, 'mdState.issues is back after each call');
   // the Contracts jump box is at the end of the Now view, only when the answer has watched paths
   assert.ok(!h.includes('Contracts jump'), 'no contracts: no box');
   const j = t.checklistHtml(goal({ contracts: [{ project: 'acme-web', path: 'contracts', branch: 'main', pin: 'a'.repeat(40), tip: 'b'.repeat(40),
@@ -6466,18 +6440,19 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
   assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
     'no plan and no triage ticket: no box');
-  // the PO questions run last: each render calls md() once, and the CUR_ISSUES check above counts those calls
+  // the PO questions run last: each render calls md() once, and the mdState.issues check above counts those calls
   poQuestions();
   // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
   assert.match(css, /\.ckv \.bad, #grperr, #boarderr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
   assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
+  } finally { mdM.mdState.issues = ''; }
 });
 
 test('the page: jumpCardHtml shows each state, keeps the unticked boxes and escapes every value', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+  const body = [TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m)].join('\n');
   const t = new Function('projPill', body + '\nreturn { jumpCardHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const pin = 'a'.repeat(40), tip = 'b'.repeat(40);
@@ -6562,14 +6537,15 @@ const sprintItem = (over = {}) => ({
 const sprintPage = () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const inlineFn = src.slice(src.indexOf('function inline('), src.indexOf('function md('));
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    pick(/^const BT = .*$/m), pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), "let CUR_ISSUES = '';", 'let CUR_PR_IMG = null;',
-    'const md = (s) => inline(s);', inlineFn, pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    'const md = (s) => inline(s);', pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')((name) => '<span class="ppill">' + name + '</span>');
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+    (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
@@ -7011,7 +6987,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const t = new Function('projPill', [pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
+  const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
     pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
     'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
   assert.equal(t.ckOpenAttr('goals', false), '');
@@ -7046,7 +7022,7 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
 test('the page: ledgerBody, groupNameFor and the group bar', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const t = new Function([pick(/^const esc = .*$/m), pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
+  const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
     pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pick(/^const groupFold = [\s\S]*?;$/m),
     pick(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pick(/^const FOLD_SVG = [\s\S]*?;$/m), pick(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
     pick(/^function groupBarHtml\(group, info, on, fold = 'open', repos = 0\) \{[\s\S]*?\n\}$/m),

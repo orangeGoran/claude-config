@@ -1,0 +1,7 @@
+kind: performance
+audience: internal
+scope: skills
+summary: |
+  /merge-parent now runs its fixed steps in one script: checks, fetch, merge, version, commit, PR-state check, changelog check and push. The agent only resolves real conflicts and writes the commit message of that merge, so a clean merge needs no LLM steps.
+internal: |
+  New skills/merge-parent/merge-parent.mjs: `node merge-parent.mjs [<parent>]` merges and, when clean, commits and pushes; exit 2 leaves the merge open with the conflict list, and `--finish -m "<message>"` commits and pushes after the agent's resolution. Exit 1 is a stop with a printed reason. It imports the version rule from apps/dashboard/pr-update.mjs (the dashboard's PR update), so a version-only conflict needs no agent. Tests: test/merge-parent-script.test.mjs (throwaway repos, fake gh); test/merge-parent-skill.test.mjs now checks the new skill text.

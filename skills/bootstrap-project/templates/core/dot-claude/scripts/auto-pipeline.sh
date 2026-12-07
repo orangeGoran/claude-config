@@ -395,6 +395,8 @@ run_commands() {
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
   # the suite marks of the test, verify and ship steps
   echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
+  # the check slot of the full test rows (test, verify, ship)
+  echo "node .claude/scripts/check-slot.mjs full"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
     jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
       || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"

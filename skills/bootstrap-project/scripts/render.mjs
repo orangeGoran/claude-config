@@ -173,6 +173,28 @@ export function checkParams(p) {
     // a line break ends a command too (a CI `run:` line, a settings.json rule)
     if (c && /[;&|<>`$"'\\\n\r]/.test(String(c).replace(/<[a-z-]+>/g, ''))) errs.push(`command "${c}" has a shell operator, a quote or a "$"; give one bare command`);
   }
+  // check-slot.mjs: the suite commands may hold <workers>, <shard> and <shards>, the other commands none of them
+  const SLOT_MARKS = ['<workers>', '<shard>', '<shards>'];
+  const SLOT_KEYS = { full: 'test', e2e: 'testE2e' };
+  const sc = p.stack?.commands || {};
+  for (const [k, c] of Object.entries(sc)) {
+    if (typeof c !== 'string') continue;
+    const marks = c.match(/<[a-z-]+>/g) || [];
+    if (Object.values(SLOT_KEYS).includes(k)) {
+      if (marks.some((m) => !SLOT_MARKS.includes(m))) errs.push(`stack.commands.${k} may use only the marks <workers>, <shard>, <shards>`);
+      if (c.includes('check-slot.mjs')) errs.push(`stack.commands.${k} may not call check-slot.mjs`);
+    } else if (marks.some((m) => SLOT_MARKS.includes(m))) errs.push(`stack.commands.${k} may not use <workers>, <shard> or <shards> (only test and testE2e)`);
+  }
+  const shards = p.pipeline?.shards;
+  if (shards !== undefined) {
+    if (!shards || typeof shards !== 'object' || Array.isArray(shards)) errs.push('pipeline.shards must be an object');
+    else for (const [suite, n] of Object.entries(shards)) {
+      if (!Object.hasOwn(SLOT_KEYS, suite)) { errs.push(`pipeline.shards.${suite} is not a suite (full, e2e)`); continue; }
+      if (!Number.isInteger(n) || n < 1 || n > 16) { errs.push(`pipeline.shards.${suite} must be a whole number from 1 to 16`); continue; }
+      const key = SLOT_KEYS[suite];
+      if (n > 1 && !String(sc[key] ?? '').includes('<shard>')) errs.push(`pipeline.shards.${suite} is ${n}, but stack.commands.${key} has no <shard> mark`);
+    }
+  }
   if (p.firstPlanTs !== undefined && !/^\d{8}-\d{6}$/.test(p.firstPlanTs)) errs.push('firstPlanTs must look like 20261111-150200');
   const services = p.pipeline?.services;
   if (services !== undefined && !Array.isArray(services)) errs.push('pipeline.services must be a list');
@@ -472,6 +494,8 @@ const CODEX_ALLOW = ['Bash(command -v codex)', 'Bash(test -x ~/.local/bin/codex)
 const CODEX_RUN_ALLOW = [...CODEX_ALLOW, 'Bash($HOME/.local/bin/codex exec*)', 'Bash($HOME/.local/bin/codex login status*)'];
 // the suite-mark commands of a run: in the shared allow list and in the run overlay
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
+// the "Test (full)" and "Test (end to end)" rows run through the check slot: in the shared allow list and in the run overlay
+const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -594,16 +618,23 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage and suite-mark scripts: fixed rows, not project commands
+  // the core run-usage, suite-mark and check-slot scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
     '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
     '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
     '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
-    '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |'];
+    '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
+    '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];
+  // the two suite rows run their command in a machine-wide check slot; the note shows the real command
+  const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
+  const cell = (k, v) => {
+    if (!str(v)) return NA;
+    return slotSuite[k] ? `${code(`node .claude/scripts/check-slot.mjs ${slotSuite[k]}`)} (runs ${code(str(v))} in a check slot)` : code(str(v));
+  };
   const commandsMd = '| What | Command |\n| --- | --- |\n' +
-    [...commandRows.map(([k, v]) => `| ${k} | ${str(v) ? code(str(v)) : NA} |`), ...usageRows, ...extraRows].join('\n');
+    [...commandRows.map(([k, v]) => `| ${k} | ${cell(k, v)} |`), ...usageRows, ...extraRows].join('\n');
 
   // allow rules: one prefix rule per real command
   const allowCmds = [...new Set([st.installCmd, ...Object.values(cmd)].map((c) => str(c)).filter(Boolean)
@@ -627,6 +658,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(gh issue view*)', 'Bash(gh issue list*)', 'Bash(gh run view*)',
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
     SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
+    CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),
@@ -659,6 +691,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   const runExtra = [...(installWords ? [`Bash(${installWords}*)`] : []), ...arr(p.pipeline?.runAllow)];
   // the suite marks of a run (skill-3-test, skill-auto-pipeline, skill-5-ship); the launch preflight checks it
   runExtra.push(SUITE_MARK_RULE);
+  // the check slot of the "Test (full)" and "Test (end to end)" rows; the launch preflight checks it
+  runExtra.push(CHECK_SLOT_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
   if (moduleOn(p, 'codex')) runExtra.push(...CODEX_RUN_ALLOW);
 

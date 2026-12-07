@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
+import * as textM from '../page/js/text.js';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -249,7 +250,7 @@ const autoChips = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [
-    pick(/^const esc = .*$/m), pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
+    'const esc = ' + textM.esc + ';', pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
     pick(/^const inLine = .*$/m), pick(/^const lineWhy = .*$/m),
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
@@ -281,7 +282,7 @@ const drawer = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [
-    pick(/^const esc = .*$/m), pick(/^const escA = .*$/m),
+    'const esc = ' + textM.esc + ';', pick(/^const escA = .*$/m),
     pick(/^function laneRowHtml\([\s\S]*?\n\}$/m), pick(/^function laneCardHtml\([\s\S]*?\n\}$/m),
   ].join('\n');
   return new Function('find', 'inline', 'noLinks', 'projLook', body + '\nreturn { laneRowHtml, laneCardHtml };')(

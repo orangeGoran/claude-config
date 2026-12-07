@@ -39,6 +39,7 @@ import { olderVersions } from '../../scripts/page-versions.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
+import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import { parseSprintLine, slotOrder, sprintOverlaps, plansSprintTicket, parseRef } from './sprints.mjs';
@@ -50,7 +51,7 @@ import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
+  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
   leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
@@ -694,6 +695,8 @@ const listPlans = async (proj) => {
   // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
   const goBy = new Map();
   if (proj.group && proj.hasPipeline) try { for (const g of await goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
+  // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
+  const order = loadOrder();
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
@@ -730,6 +733,8 @@ const listPlans = async (proj) => {
         pr: prOf(slug),
         prUpdate: prUpdateOf(slug, prOf(slug)),
         go: live ? null : goBy.get(slug) || null,
+        startRank: live || rankOf(order, key) === Infinity ? null : rankOf(order, key),
+        startAfter: live ? null : firstBlocker(order, startReady, key),
       };
     }),
   );
@@ -2952,6 +2957,13 @@ const STATE_CACHE_MS = (() => {
 const QUEUE_DIR = path.join(CENTRAL, 'launch-queue');
 const GATE_FILE = path.join(CENTRAL, 'launch-gate.json');
 const LAST_FILE = path.join(CENTRAL, 'launch-last.json');
+// the start order (docs/plans-dashboard.md, "Start order"): the owner's order of the waiting plans, all projects
+const ORDER_FILE = path.join(CENTRAL, 'start-order.json');
+/** Reads the owner's start order: `<project>/<slug>` keys, first to start first; [] when none. */
+const loadOrder = () => cleanOrder((loadJson(ORDER_FILE, null) || {}).order);
+// the keys of the start order that could start at the last watcher tick (a go plan with no hold, a plan in line
+// whose chat is free): a plan waits while one of them is before it in the order
+let startReady = new Set();
 // an env value that is not a finite number >= 0 gives the default
 const envMs = (name, def) => {
   const raw = String(process.env[name] ?? '').trim();
@@ -3979,9 +3991,13 @@ const watchProject = async (proj, projects, cache) => {
     // the run slots go to the plans of the active sprints of the group first (D11), then to the rest in today's order
     const sprintsNow = proj.group ? sprints.active(proj.group, cache).map((s) => ({ name: s.name, priority: s.sprint.priority, tickets: s.sprint.tickets })) : [];
     const keysOf = (p) => (p.tickets || []).map((t) => ticketKey(t, proj.issuesUrl, proj.name).key);
-    for (const p of slotOrder(plans, sprintsNow, keysOf)) {
+    // the owner's start order wins over the sprints (docs/plans-dashboard.md, "Start order")
+    const order = loadOrder();
+    for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
+      // a plan before it in the start order can start: that plan goes first
+      if (firstBlocker(order, startReady, proj.name + '/' + p.slug)) continue;
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed')) continue;
@@ -4003,6 +4019,7 @@ const watchProject = async (proj, projects, cache) => {
         saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
         noteStart();
         launchPipeline(proj, [{ slug: p.slug, mode }]);
+        startReady.delete(proj.name + '/' + p.slug);
         events.push({ type: 'auto-launch', slug: p.slug, mode, ...(isGo(p.slug) ? { by: 'conductor' } : {}) });
         startedNow.add(p.slug);
         return 'started';
@@ -4047,6 +4064,34 @@ const watchProject = async (proj, projects, cache) => {
     if (queued || Object.keys(next.prStops).length) { next.prBases = {}; next.prUpdates = {}; next.prStops = {}; saveWatch(proj, next); }
   } else if (queued) await updateQueuedPrs(proj, next, bySlug);
 };
+/**
+ * Reads the start order, drops the keys of plans that no longer wait to start (they started, or left the line or
+ * their go), and sets startReady. A list that cannot be read keeps the order as it is. Returns the order.
+ */
+const refreshOrder = async (projects) => {
+  const order = loadOrder();
+  const waiting = new Set(), ready = new Set();
+  if (!order.length) { startReady = ready; return order; }
+  try {
+    for (const q of queueOn() ? readQueue() : []) {
+      const key = q.project + '/' + q.slug, ch = chats.get(key);
+      waiting.add(key);
+      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size))) ready.add(key);
+    }
+    for (const proj of projects) {
+      if (!proj.group || !proj.hasPipeline) continue;
+      for (const g of await goList(proj)) {
+        waiting.add(proj.name + '/' + g.slug);
+        if (!g.held) ready.add(proj.name + '/' + g.slug);
+      }
+    }
+  } catch { return order; }
+  // read again with no await before the write: an order that the owner saved during the reads is kept
+  const now = loadOrder(), kept = pruneOrder(now, waiting);
+  if (kept.length !== now.length) try { writeJsonFile(ORDER_FILE, { order: kept }); } catch {}
+  startReady = new Set(kept.filter((k) => ready.has(k)));
+  return kept;
+};
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
@@ -4080,7 +4125,11 @@ const watchTick = async () => {
       }
     }));
     const cache = new Map();
-    for (const p of projects) {
+    // the projects with the first plans of the start order go first: one start per tick goes to the first plan
+    const order = await refreshOrder(projects);
+    const firstOf = (p) => order.findIndex((k) => k.startsWith(p.name + '/'));
+    const rankP = (p) => (firstOf(p) < 0 ? Infinity : firstOf(p));
+    for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || a.i - b.i).map((o) => o.x)) {
       try { await watchProject(p, projects, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
     }
@@ -4223,7 +4272,8 @@ const readQueue = () => {
       if (o) items.push(o); else noteBadItem(path.join(dir, f));
     }
   }
-  return queueOrder(items);
+  // the owner's start order first, then the order of the launches
+  return byOrder(queueOrder(items), (q) => q.project + '/' + q.slug, loadOrder());
 };
 /** The cap of runs at the same time on the computer: an integer 1–50 from launch-gate.json, else 6. */
 const loadGate = () => {
@@ -4359,8 +4409,11 @@ const startFromLine = async (projects) => {
     if (it.startedAt != null && Date.now() - it.startedAt >= PENDING_MS && !alive.has(it.slug))
       alive.set(it.slug, await launcherAlive(it.slug));
   }
+  const order = loadOrder();
   for (const item of q) {
     const key = item.project + '/' + item.slug;
+    // a plan before it in the start order can start (also a go plan of the watcher): that plan goes first
+    if (firstBlocker(order, startReady, key)) continue;
     const proj = projects.find((p) => p.name === item.project);
     const gone = lineGone(projects, item);
     if (gone) { queueDrop(item, gone, false); continue; }
@@ -4395,6 +4448,7 @@ const startFromLine = async (projects) => {
       return null;
     }
     removeItem(item.project, item.slug, cur.id);
+    startReady.delete(key);
     invalidateState();
     return key;
   }
@@ -7094,12 +7148,14 @@ const PAGE = fill(fill(fill(uiFile('page.html'),
   '<!--@CSS-->', uiFile('app.css')),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI);
-const APP_JS = fill(fill(fill(fill(uiFile('app.js'),
+const APP_JS = fill(fill(fill(fill(fill(uiFile('app.js'),
   '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
   "/*@BOOT*/''", JSON.stringify(BOOT)),
   '/*@RINGS*/{}', JSON.stringify(RINGS)),
   // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
-  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
+  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG)),
+  // the start of an event message (conductor.mjs EVENTS_HEAD): the page colours those messages in a conductor chat
+  "/*@EVENTS_HEAD*/'Events since '", JSON.stringify(EVENTS_HEAD));
 // the section modules of page/js/ by file name; only plain names, so a path never reaches outside the folder
 const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js')).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).sort()
   .map((f) => [f, uiFile(path.join('js', f))]));
@@ -7364,6 +7420,18 @@ const ROUTES = [
       return json(res, 500, { error: 'launch queue error' });
     }
     return json(res, 200, { ok: true, maxRuns: n });
+  } },
+  { method: 'POST', path: '/api/start-order', handler: async ({ res, b }) => {
+    // the owner's order of the waiting plans, all projects (docs/plans-dashboard.md, "Start order")
+    if (!Array.isArray(b.order)) return json(res, 400, { error: 'order must be a list of <project>/<slug>' });
+    const order = cleanOrder(b.order);
+    if (order.length !== b.order.length) return json(res, 400, { error: 'order must be a list of <project>/<slug>, each one time' });
+    try { writeJsonFile(ORDER_FILE, { order }); } catch (e) {
+      console.log('start order: ' + redact(e.message || e));
+      return json(res, 500, { error: 'start order error' });
+    }
+    invalidateState();
+    return json(res, 200, { ok: true, order });
   } },
   { method: 'POST', path: '/api/unqueue', handler: async ({ res, b, proj }) => {
     if (!proj || !safeName(b.slug)) return json(res, 400, { error: 'bad request' });

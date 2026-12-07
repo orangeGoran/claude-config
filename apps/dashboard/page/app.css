@@ -258,6 +258,17 @@
   .runstrip .rp .rst { margin-top:3px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  /* the start order of Starting: the note under the caption, and a row in a drag (docs/plans-dashboard.md, "Start order") */
+  .runstrip .ordtag { margin-left:8px; display:inline-flex; align-items:center; gap:2px; text-transform:none; letter-spacing:0; font-weight:500; color:var(--dim); }
+  .runstrip .ordx { border:0; background:none; color:var(--dim); cursor:pointer; padding:0 4px; font:inherit; line-height:1; border-radius:4px; }
+  .runstrip .ordx:hover, .runstrip .ordx:focus-visible { color:var(--fg); background:color-mix(in srgb, var(--fg) 10%, transparent); }
+  .runstrip .rp[draggable="true"] { cursor:grab; position:relative; }
+  .runstrip .rp .ordb { position:absolute; bottom:6px; right:8px; display:flex; gap:4px; padding-left:6px; background:var(--pcard); opacity:0; pointer-events:none; }
+  .runstrip .rp:hover .ordb { background:color-mix(in srgb, var(--fg) 6%, var(--pcard)); }
+  .runstrip .rp:hover .ordb, .runstrip .rp:focus-within .ordb { opacity:1; pointer-events:auto; }
+  .runstrip .rp.dragging { opacity:.4; }
+  .runstrip .rp.dropt { box-shadow:inset 0 2px 0 var(--accent); }
+  .runstrip .rp.dropb { box-shadow:inset 0 -2px 0 var(--accent); }
   .runstrip .rp .acts .rtime { align-self:center; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
   .runstrip .rp .n .tkt { margin-left:6px; cursor:pointer; }
   /* a live row's second line: phase steps, phase name, running time (right), log */
@@ -358,7 +369,8 @@
   .mdc a { color:var(--link); }
   .mdc blockquote { border-left:3px solid var(--accent); margin:8px 0; padding:2px 14px; color:var(--dim); }
   .mdc table { border-collapse:collapse; margin:10px 0; display:block; overflow-x:auto; }
-  .mdc th, .mdc td { border:1px solid var(--line); padding:5px 11px; font-size:calc(13px * var(--fs)); text-align:left; }
+  /* break-word, not the message's anywhere: anywhere lets a column shrink to one letter ("PR #21" in five lines); a long word now widens the table, which scrolls */
+  .mdc th, .mdc td { border:1px solid var(--line); padding:5px 11px; font-size:calc(13px * var(--fs)); text-align:left; vertical-align:top; overflow-wrap:break-word; }
   .mdc th { background:var(--thbg); }
   .mdc hr { border:0; border-top:1px solid var(--line); margin:16px 0; }
   .plink { cursor:pointer; color:var(--link); }
@@ -810,6 +822,9 @@
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
   .amsg.you { max-width:92%; background:color-mix(in srgb, var(--accent) 16%, var(--card)); white-space:pre-wrap; }
   .amsg.agent { background:var(--card); border:1px solid var(--line); }
+  /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
+  .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
+  .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
   .amsg.agent > :first-child { margin-top:0; } .amsg.agent > :last-child { margin-bottom:0; }
   .ctool pre, .cnote pre, .cwait pre { white-space:pre-wrap; overflow-wrap:anywhere; }
   /* code in an answer keeps its lines (diagrams, tables) and scrolls sideways, as in VS Code */

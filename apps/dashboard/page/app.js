@@ -4,6 +4,9 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
   insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
   INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
+import { BT, esc } from './js/text.js';
+import { mdState, inline, md, mdLive } from './js/markdown.js';
+import { moveNext } from './js/start-order.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -30,16 +33,15 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 // so an old saved "needs-validation" or "done" is not shown
 const STATUSES = ['proposed', 'in-refinement', 'ready', 'waiting-on-external', 'parked'];
 const TAG_SUGGESTIONS = ['small', 'big', 'db-migration', 'frontend-needed', 'ai', 'risky', 'tech-debt'];
-const BT = String.fromCharCode(96); // backtick, kept out of this template literal
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
 let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKey = null, logKind = 'log', planCache = {};
+// the key of the Starting row in a drag, and a render that waits for the drag's end (the drag code after renderList)
+let startDrag = null, stripStale = false;
 // the boot id of the server that served this page; Shipyard reloads the page when the server's boot differs
 const PAGE_BOOT = /*@BOOT*/'';
 // the events the server rings on the Mac itself ({ asks, runs }); the page then skips its own notification of them
 const SERVER_RINGS = /*@RINGS*/{};
-let CUR_ISSUES = '';
-let CUR_PR_IMG = null; // { project, number, repo } while drawPr() renders a PR body: inline() then shows its pictures
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
 let collapsedProjects;
@@ -74,7 +76,6 @@ const modeOf = (p) => {
   return p.run && known(p.run.mode) ? p.run.mode : known(last) ? last
     : (ms.find((m) => m.default) || ms[0] || {}).id;
 };
-const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const byId = (i) => document.getElementById(i);
 /**
  * Wraps fetch so that the button that started a request shows a spinner and takes no more clicks until the request answers.
@@ -399,151 +400,23 @@ const outOf = (p) => p.run ? p.run.outcome : null;
 const waitsForAnswer = (p) => /^NEEDS DECISION/.test(String((p.run && p.run.status) || ''));
 const OUT_CLASS = { 'needs-you': 'ok', failed: 'bad', running: 'warn' };
 
-// --- tiny markdown renderer (headings, lists, tables, fences, links, #issues) ---
-function inline(s) {
-  // \u0000 marks the parts kept below (and md() marks fences with \u0001): a text never brings its own
-  s = esc((s || '').replace(/\u0000/g, ''));
-  const codeRe = new RegExp(BT + '([^' + BT + ']+)' + BT, 'g');
-  const parts = []; // protect inline code from further replacement
-  s = s.replace(codeRe, (m, c) => { parts.push('<code>' + c + '</code>'); return '\u0000' + (parts.length - 1) + '\u0000'; });
-  // esc() leaves " as it is: a link target escapes it, so a URL from a PR title or an agent cannot leave href="…"
-  const href = (u) => u.replace(/"/g, '&quot;');
-  // a PR body picture: inline through /api/pr-image when the allow rule passes, else a link with its alt text.
-  // The result is kept like inline code, so the bold, link and #123 steps never change it.
-  // an address (and the alt text, an attribute too) ends at a mark, so a kept part or a fence never lands in an attribute
-  if (CUR_PR_IMG) s = s.replace(/!\[([^\]\u0001]*)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, alt, u) => {
-    const raw = u.replace(/&amp;/g, '&');
-    const src = prImgSrc(raw);
-    const altText = alt.replace(/\u0000(\d+)\u0000/g, (x, i) => parts[+i].replace(/^<code>|<\/code>$/g, ''));
-    parts.push(src
-      ? '<img class="primg" loading="lazy" src="' + src + '" alt="' + altText.replace(/"/g, '&quot;') + '" data-orig="' + href(u) + '">'
-      : '<a href="' + href(u) + '" target="_blank">' + (altText || u) + '</a>');
-    return '\u0000' + (parts.length - 1) + '\u0000';
-  });
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
-  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<"'\u0000\u0001]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
-  // CUR_ISSUES is the issues address of one repo, or a function (number, text before it) that gives the address or ''
-  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g, (m, pre, n, off, all) => {
-    const u = typeof CUR_ISSUES === 'function' ? CUR_ISSUES(+n, all.slice(0, off)) : CUR_ISSUES + n;
-    return u ? pre + '<a href="' + href(u) + '" target="_blank">#' + n + '</a>' : m;
-  });
-  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
-}
-/**
- * Gives the same-origin address of a PR body picture (`/api/pr-image?...`, with `&amp;` for the HTML attribute),
- * or '' when no PR is drawn or the address is outside the allow rule. The rule is the twin of prImageTarget()
- * in apps/dashboard/pr-images.mjs: user-attachments of GitHub, or a file of the PR's own repo (CUR_PR_IMG.repo).
- */
-function prImgSrc(url) {
-  if (!CUR_PR_IMG || typeof url !== 'string' || url.length > 2048 || url.indexOf('\\') >= 0) return '';
-  let u;
-  try { u = new URL(url); } catch { return ''; }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
-  const m = url.match(/^https:\/\/[^/?#]+(\/[^?#]*)?([?#][\s\S]*)?$/i);
-  if (!m || !m[1]) return '';
-  const rest = m[2] || '', segs = [];
-  for (const raw of m[1].slice(1).split('/')) {
-    if (!raw) return '';
-    let s;
-    try { s = decodeURIComponent(raw); } catch { return ''; }
-    if (!/^[\w.-]+$/.test(s) || s === '.' || s === '..') return '';
-    segs.push(s);
-  }
-  const own = String(CUR_PR_IMG.repo || '').split('/');
-  const ownOk = own.length === 2 && own[0] && own[1] && segs.length > 1 &&
-    segs[0].toLowerCase() === own[0].toLowerCase() && segs[1].toLowerCase() === own[1].toLowerCase();
-  let ok = false;
-  if (u.hostname === 'github.com' && segs[0] === 'user-attachments')
-    ok = segs.length === 3 && segs[1] === 'assets' && /^[0-9a-f-]{36}$/.test(segs[2]) && !rest;
-  else if (u.hostname === 'github.com')
-    ok = ownOk && segs.length >= 5 && (segs[2] === 'raw' || segs[2] === 'blob') && (!rest || rest === '?raw=true');
-  else if (u.hostname === 'raw.githubusercontent.com') ok = ownOk && segs.length >= 4 && !rest;
-  return ok ? '/api/pr-image?project=' + encodeURIComponent(CUR_PR_IMG.project) + '&amp;number=' + encodeURIComponent(CUR_PR_IMG.number) +
-    '&amp;src=' + encodeURIComponent(url) : '';
-}
-// breaks: a single newline is a line break, as GitHub shows PR and issue text. In this mode a line
-// `<details><summary>…</summary>` opens a fold and a line `</details>` closes it, as on GitHub.
-function md(src, breaks) {
-  src = (src || '').replace(/[\u0000\u0001]/g, '');   // the marks of the fences and kept parts are never text
-  const fences = [];
-  // four backslashes: this page is a template literal, and the regex needs \s, not s
-  const fenceRe = new RegExp(BT + BT + BT + '([^\\n]*)\\n([\\s\\S]*?)' + BT + BT + BT, 'g');
-  src = src.replace(fenceRe, (m, lang, code) => {
-    // a mermaid block keeps its code here; drawMermaid puts the drawing above it
-    fences.push(lang.trim().toLowerCase() === 'mermaid'
-      ? '<div class="mmd"><pre><code>' + esc(code) + '</code></pre></div>'
-      : '<pre><code>' + esc(code) + '</code></pre>');
-    return '\u0001' + (fences.length - 1) + '\u0001';
-  });
-  const out = []; let list = null, para = [], tbl = null, folds = 0;
-  const flushPara = () => {
-    if (para.length) out.push('<p>' + (breaks ? para.map(inline).join('<br>') : inline(para.join(' '))) + '</p>');
-    para = [];
-  };
-  const flushList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
-  const flushTbl = () => {
-    if (!tbl) return;
-    const rows = tbl.filter((r) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(r));
-    out.push('<table>' + rows.map((r, i) => {
-      const cells = r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
-      const tag = i === 0 ? 'th' : 'td';
-      return '<tr>' + cells.map((c) => '<' + tag + '>' + inline(c.trim()) + '</' + tag + '>').join('') + '</tr>';
-    }).join('') + '</table>');
-    tbl = null;
-  };
-  for (const raw of src.split('\n')) {
-    const line = raw.replace(/\s+$/, '');
-    let m;
-    if (/^\s*\|/.test(line)) { flushPara(); flushList(); (tbl = tbl || []).push(line); continue; }
-    flushTbl();
-    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
-      flushPara(); flushList();
-      out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>');
-    } else if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) { flushPara(); flushList(); out.push('<hr>');
-    } else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) {
-      flushPara(); if (list !== 'ul') { flushList(); out.push('<ul>'); list = 'ul'; }
-      out.push('<li>' + inline(m[1]) + '</li>');
-    } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
-      flushPara(); if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; }
-      out.push('<li>' + inline(m[1]) + '</li>');
-    } else if (breaks && (m = line.match(/^\s*<details>\s*<summary>(.*?)<\/summary>$/))) {
-      flushPara(); flushList(); out.push('<details class="mdfold"><summary>' + inline(m[1]) + '</summary>'); folds++;
-    } else if (breaks && folds && /^\s*<\/details>$/.test(line)) { flushPara(); flushList(); out.push('</details>'); folds--;
-    } else if ((m = line.match(/^>\s?(.*)$/))) {
-      flushPara(); flushList(); out.push('<blockquote>' + inline(m[1]) + '</blockquote>');
-    } else if (!line.trim()) { flushPara(); flushList();
-    } else if (/^\u0001\d+\u0001$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim());
-    } else { para.push(line.trim()); }
-  }
-  flushPara(); flushList(); flushTbl();
-  while (folds-- > 0) out.push('</details>');
-  return out.join('\n').replace(/\u0001(\d+)\u0001/g, (m, i) => fences[+i]);
-}
-// an answer still arriving: finish the marks it left open, so # or ** never show on the way
-function mdLive(src) {
-  const fence = BT + BT + BT;
-  if ((src.split(fence).length - 1) % 2) return md(src + '\n' + fence);
-  const cut = src.lastIndexOf('\n') + 1;
-  let last = src.slice(cut);
-  // only a mark so far: its text has not come yet
-  if (new RegExp('^\\s*(#{1,4}|-{1,2}|\\*{1,2}|>|\\d+[.)]?|' + BT + '{1,2})\\s*$').test(last)) return md(src.slice(0, cut));
-  // a closing fence with no newline after it yet is not an open inline code mark
-  if (!last.trim().startsWith(fence) && (last.split(BT).length - 1) % 2) last += BT;
-  const stars = () => (last.replace(new RegExp(BT + '[^' + BT + ']*' + BT, 'g'), '').split('**').length - 1) % 2;
-  if (stars()) { last = last.replace(/\*+$/, ''); if (stars()) last += '**'; }
-  return md(src.slice(0, cut) + last);
-}
-
 // --- rendering ---
 const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
 // in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
 const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
-const lineWhy = (p) => (p.launch && p.launch.reason) || 'starts at the next check';
+// a plan that waits for a plan before it in the owner's start order says so first
+const orderWhy = (p) => p.startAfter ? 'waits for ' + p.startAfter.split('/').pop().replace(/\.md$/, '') + ' (start order)' : '';
+const lineWhy = (p) => orderWhy(p) || (p.launch && p.launch.reason) || 'starts at the next check';
 // a dash launch of the conductor (a go record) that the watcher has not started yet
 const goWaits = (p) => !p.live && !p.launch && !p.run && !!p.go;
-const goWhy = (p) => (p.go && p.go.held) || 'starts at the next watcher check';
+const goWhy = (p) => (p.go && p.go.held) || orderWhy(p) || 'starts at the next watcher check';
+// a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
+const waitsStart = (p) => inLine(p) || goWaits(p);
+const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
+// the waiting plans of all projects in start order: the owner's order, then the place in the line
+const startKeys = () => plans.filter(waitsStart)
+  .sort((a, b) => startRank(a) - startRank(b) || (a.launch?.position || 0) - (b.launch?.position || 0)).map((p) => p.key);
 const dotClass = (p) => p.live ? 'live'
   : starting(p) || inLine(p) || goWaits(p) ? 'warn' : notStarted(p) ? 'bad'
   : !p.run ? '' : OUT_CLASS[outOf(p)];
@@ -872,7 +745,9 @@ function renderList() {
   const ready = inPick.filter(isReady);
   // starting plans first, then the plans in the launch line by their place in it
   const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
-  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort((a, b) => linePos(a) - linePos(b));
+  // the waiting plans in the owner's start order, then the rest by their place in the line
+  const startSort = (a, b) => (starting(b) ? 1 : 0) - (starting(a) ? 1 : 0) || startRank(a) - startRank(b) || linePos(a) - linePos(b);
+  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort(startSort);
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -906,8 +781,9 @@ function renderList() {
     (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   // each group is one section, so its caption sticks at the top while its rows scroll, as a project name does
   // `extra`: the bootstrap upgrade rows of the group (upRow), after its plans
-  const stripGroup = (cls, cap, list, row, extra = []) => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
-    ' · ' + (list.length + extra.length) + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
+  // `note`: HTML at the end of the caption line (the start order tag of Starting)
+  const stripGroup = (cls, cap, list, row, extra = [], note = '') => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
+    ' · ' + (list.length + extra.length) + note + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
   // one upgrade row, built like a plan row (stripRow): PR chip, project pill and name (the slug of its chat),
   // the run status under it, then its buttons. A click opens the chat of the run (its Claude session), or its report.
   const upRow = ({ sp, u }) => {
@@ -959,55 +835,100 @@ function renderList() {
   };
   sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
-    : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
+  // ↑ ↓ on each waiting row move it past the waiting row next to it on the screen (docs/plans-dashboard.md, "Start order")
+  const sWait = sLaunching.filter(waitsStart);
+  const ordBtns = (p) => {
+    const i = sWait.indexOf(p);
+    if (i < 0 || sWait.length < 2) return '';
+    const b = (dir, to, label) => '<button class="mini ordbtn" data-ord="' + escA(p.key) + '" data-to="' + escA(to.key) + '" data-dir="' + dir +
+      '" title="' + escA('Start ' + (dir === 'up' ? 'before ' : 'after ') + to.slug) + '" aria-label="' + escA('Move ' + p.slug + ' ' + dir) + '">' + label + '</button>';
+    // the buttons show on hover and on keyboard focus only (CSS .ordb), so they take no line of the row
+    return '<span class="ordb">' + (i > 0 ? b('up', sWait[i - 1], '↑') : '') + (i < sWait.length - 1 ? b('down', sWait[i + 1], '↓') : '') + '</span>';
+  };
+  // the caption tag says that the owner's order is in use; its ✕ clears it (docs/plans-dashboard.md, "Start order")
+  const ordered = sWait.some((p) => p.startRank != null);
+  const ordNote = ordered && sWait.length > 1 ? ' <span class="ordtag" title="Your start order: the top plan starts first. Drag a row to change it.">↕ your order' +
+    '<button class="ordx" data-ordclear="1" title="Clear your order: the plans start in the line and conductor order again" aria-label="Clear your start order">✕</button></span>' : '';
+  // the place of a plan in the order of all projects, so a project pick or a search does not change the numbers
+  const allKeys = ordered ? startKeys() : [];
+  const startText = (p) => {
+    const n = ordered && waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '';
+    return n + (inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
+      : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…');
+  };
+  // a waiting row can be dragged (data-drag-start); the drag code after renderList moves it
+  const startRow = (p) => {
+    const html = stripRow(p, 'warn', startText(p), '');
+    if (!waitsStart(p) || sWait.length < 2) return html;
+    // the ↑ ↓ buttons go at the end of the row (outside its text column), the row gets the drag attributes
+    return html.replace('<div class="rp" ', '<div class="rp" draggable="true" title="Drag to change the start order" data-drag-start="' + escA(p.key) + '" ')
+      .replace(/<\/div><\/div>$/, '</div>' + ordBtns(p) + '</div>');
+  };
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, startRow, [], ordNote);
   sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
-  rs.innerHTML = sh;
-  // a planning row opens its lead chat beside the checklist of the project's group
-  rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
-    const sp = state.find((x) => x.name === el.dataset.plead);
-    ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
-    ckChatGroup = sp && sp.group;
-    showChecklist(sp && sp.group);
-  }));
-  rs.querySelectorAll('[data-upgo]').forEach((el) =>
-    el.addEventListener('click', () => {
-      if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
-      else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+  // a drag in the Starting list keeps its rows: the next render after the drag draws the strip
+  if (startDrag) stripStale = true;
+  else {
+    rs.innerHTML = sh;
+    // a planning row opens its lead chat beside the checklist of the project's group
+    rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
+      const sp = state.find((x) => x.name === el.dataset.plead);
+      ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
+      ckChatGroup = sp && sp.group;
+      showChecklist(sp && sp.group);
     }));
-  rs.querySelectorAll('[data-bsreport]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
-  rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
-    el.addEventListener('click', async (e) => {
-      e.stopPropagation(); el.textContent = 'starting…';
-      await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
-    }));
-  rs.querySelectorAll('[data-go]').forEach((el) => {
-    if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
-    el.addEventListener('click', () => {
-      // the clicked row is in view: the list does not scroll to the plan's row in its project section
-      selected = el.dataset.go; revealInSide(selected); renderList(); renderDetail(true);
+    rs.querySelectorAll('[data-upgo]').forEach((el) =>
+      el.addEventListener('click', () => {
+        if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
+        else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+      }));
+    rs.querySelectorAll('[data-bsreport]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
+    rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation(); el.textContent = 'starting…';
+        await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
+      }));
+    rs.querySelectorAll('[data-go]').forEach((el) => {
+      if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
+      el.addEventListener('click', () => {
+        // the clicked row is in view: the list does not scroll to the plan's row in its project section
+        selected = el.dataset.go; revealInSide(selected); renderList(); renderDetail(true);
+      });
     });
-  });
-  rs.querySelectorAll('[data-why]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); showLaunchError(find(el.dataset.why)); }));
-  rs.querySelectorAll('[data-log]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
-  rs.querySelectorAll('[data-url]').forEach((el) =>
-    el.addEventListener('click', (e) => {
-      // a planning row has no plan: its ticket chips open the ticket
-      const row = el.closest('[data-go]');
-      e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
-    }));
-  rs.querySelectorAll('[data-rep]').forEach((el) =>
-    el.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const p = find(el.dataset.rep);
-      openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
-    }));
+    rs.querySelectorAll('[data-ordclear]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const r = await post('/api/start-order', { order: [] });
+        if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not cleared.'));
+      }));
+    rs.querySelectorAll('[data-ord]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        // the whole order of all projects: the rows that the picker or the search hides keep their places
+        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir) });
+        if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
+      }));
+    rs.querySelectorAll('[data-why]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); showLaunchError(find(el.dataset.why)); }));
+    rs.querySelectorAll('[data-log]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
+    rs.querySelectorAll('[data-url]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        // a planning row has no plan: its ticket chips open the ticket
+        const row = el.closest('[data-go]');
+        e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
+      }));
+    rs.querySelectorAll('[data-rep]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = find(el.dataset.rep);
+        openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
+      }));
+  }
   const hd = byId('hdrun');
   // the header counters count the upgrade runs of the pick too (not narrowed by the search box)
   const upAll = (g) => state.filter((s) => scopeHas(projScope, s.name, state) && (upgradeStripOf(s) || {}).group === g).length;
@@ -1276,7 +1197,7 @@ async function renderDetail(loadPlan) {
   drawSessionTabs();
   paintMergedCard(p);
   markDetailProject(p.project);
-  CUR_ISSUES = p.issuesUrl || '';
+  mdState.issues = p.issuesUrl || '';
   let tab = prTab[p.key] || 'plan';
   // the Ask tab is now the chat panel: an old ?tab=ask link opens it beside the diff
   if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
@@ -1664,6 +1585,10 @@ const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
 /** The slug of lead chat slot 1: the server fills it from conductor.mjs LEAD_SLUG (plan 3f D6). */
 const LEAD_SLUG = /*@LEAD_SLUG*/'lead';
+/** The start of an event message: the server fills it from conductor.mjs EVENTS_HEAD. */
+const EVENTS_HEAD = /*@EVENTS_HEAD*/'Events since ';
+/** Tells if the "you" message `text` of chat `p` is an event message of the dashboard: a conductor chat, and the text (or the part after the intro of a fresh session) starts with EVENTS_HEAD. */
+const isEventMsg = (p, text) => !!(p && p.group && typeof text === 'string' && (text.startsWith(EVENTS_HEAD) || text.includes('\n\n' + EVENTS_HEAD)));
 /** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
 const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
@@ -2121,7 +2046,7 @@ const selChip = (label, text) => text
   ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
   : '<span class="cchip">⧉ ' + esc(label) + '</span>';
 /**
- * Gives the CUR_ISSUES value of the chat `p`: its own issues address, the issues address of a lead chat's project,
+ * Gives the mdState.issues value of the chat `p`: its own issues address, the issues address of a lead chat's project,
  * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
  * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
  * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
@@ -2147,13 +2072,13 @@ function chatIssues(p) {
   };
 }
 function chatItemHtml(it, c) {
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
-  try { return chatItemBody(it, c); } finally { CUR_ISSUES = keep; }
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
+  try { return chatItemBody(it, c); } finally { mdState.issues = keep; }
 }
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
-    '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
+    (isEventMsg(c.p, it.text) ? '<div class="amsg you event" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
@@ -2221,7 +2146,7 @@ function paintLive() {
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
   const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c.p);
+  const keep = mdState.issues; mdState.issues = chatIssues(c.p);
   try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
     (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
@@ -2233,7 +2158,7 @@ function paintLive() {
     (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
     (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
       : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
 }
 function paintWaits(waits) {
@@ -2241,7 +2166,7 @@ function paintWaits(waits) {
   const sig = waits.map((w) => w.id).join();
   if (W.dataset.sig === sig) return;
   W.dataset.sig = sig;
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
   try {
   W.innerHTML = waits.map((w) => w.ask ? askHtml(w) : '<div class="cwait" data-w="' + escA(w.id) + '">' +
     (w.plan ? '<b>The agent has a plan and asks to start:</b><div class="mdc cplan">' + md(w.detail) + '</div>'
@@ -2252,7 +2177,7 @@ function paintWaits(waits) {
       (w.edits && !w.plan ? '<button data-a="3" title="The agent edits files in this folder without asking until the chat closes. The mode picker shows Edit automatically.">Allow all edits in this chat</button>' : '') +
       '<button data-a="0">' + (w.plan ? 'Keep planning' : 'Deny') + '</button>' +
       '<span class="dim">' + (w.plan ? '' : 'To say what to do instead, type it below and click Deny.') + '</span></div></div>').join('');
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
   W.querySelectorAll('.cask').forEach((Q) => {
     const multi = Q.dataset.multi === '1', other = Q.querySelector('.cother');
     Q.querySelectorAll('.copt').forEach((o) => o.addEventListener('click', () => {
@@ -3070,8 +2995,8 @@ function drawPr(p) {
   // GitHub task lists: each box writes the description back, like ticking it on github.com.
   // The boxes are numbered in the order of the description, as the server counts them.
   const { render, count } = prTaskRender(open);
-  // the PR's own repo, for the pictures of its body (not CUR_ISSUES, which other renderers swap for a moment)
-  CUR_PR_IMG = { project: p.project, number: d.number,
+  // the PR's own repo, for the pictures of its body (not mdState.issues, which other renderers swap for a moment)
+  mdState.prImg = { project: p.project, number: d.number,
     repo: ((p.issuesUrl || '').match(/github\.com\/([^/]+\/[^/]+)\/issues\/$/) || [])[1] || '' };
   try {
     if (secs) {
@@ -3083,7 +3008,7 @@ function drawPr(p) {
       if (byId('prdec')) byId('prdec').innerHTML = dec;
       byId('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
     }
-  } finally { CUR_PR_IMG = null; }
+  } finally { mdState.prImg = null; }
   // a section fold choice is saved per title for every PR; the event at insert time repeats the value and saves nothing
   v.querySelectorAll('details.prsec[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
     const t = el.dataset.sec;
@@ -6022,6 +5947,39 @@ function moveSession(d) {
   keepTab(selected);
   sessionTabs = tabsMove(sessionTabs, selected, shown[j], d > 0); saveTabs(); drawSessionTabs();
 }
+// drag a waiting row of the Starting list onto another one to start it before (upper half) or after (lower half) it
+const dropBelow = (el, e) => { const r = el.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+const clearDropMarks = () => byId('runstrip').querySelectorAll('.dropt, .dropb').forEach((el) => el.classList.remove('dropt', 'dropb'));
+byId('runstrip').addEventListener('dragstart', (e) => {
+  const t = e.target.closest && e.target.closest('[data-drag-start]');
+  if (!t) return;
+  startDrag = t.dataset.dragStart;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', startDrag);
+  t.classList.add('dragging');
+});
+byId('runstrip').addEventListener('dragover', (e) => {
+  const t = startDrag && e.target.closest('[data-drag-start]');
+  clearDropMarks();
+  if (!t || t.dataset.dragStart === startDrag) return;
+  e.preventDefault();
+  t.classList.add(dropBelow(t, e) ? 'dropb' : 'dropt');
+});
+byId('runstrip').addEventListener('drop', async (e) => {
+  const t = startDrag && e.target.closest('[data-drag-start]');
+  if (!t) return;
+  e.preventDefault();
+  const key = startDrag, dir = dropBelow(t, e) ? 'down' : 'up';
+  // the whole order of all projects: the rows that the picker or the search hides keep their places
+  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir) });
+  if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
+});
+byId('runstrip').addEventListener('dragend', () => {
+  startDrag = null;
+  byId('runstrip').querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
+  clearDropMarks();
+  if (stripStale) { stripStale = false; renderList(); }
+});
 // drag a tab onto another tab to move it there: the left half of a tab puts it before, the right half after
 let dragTab = null;
 const dropSide = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX > r.left + r.width / 2; };
@@ -6577,9 +6535,9 @@ const boardCard = (p, col) => {
   const d = slugDate(p.slug);
   const when = d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
   // #123 in a title links to the card's own repo, not to the repo of the plan open in the panel
-  const keep = CUR_ISSUES; CUR_ISSUES = p.issuesUrl || '';
+  const keep = mdState.issues; mdState.issues = p.issuesUrl || '';
   const title = inline(p.title);
-  CUR_ISSUES = keep;
+  mdState.issues = keep;
   // an article, not a button: it holds links and the queue box (a button may not hold controls)
   return '<article class="bcard ' + dotClass(p) + (p.key === selected ? ' sel' : '') + '" data-go="' + escA(p.key) + '" tabindex="0"' +
     ' aria-label="' + escA(p.title + ', ' + p.project) + '"' + (p.key === selected ? ' aria-current="true"' : '') + '>' +
@@ -7824,11 +7782,11 @@ function ckAskHtml(text, since) {
 /**
  * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
  * the checklist, `{ project, slug }`, or null for the conductor chat.
- * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
+ * It changes nothing outside itself: mdState.issues is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
 function checklistHtml(d, ckChat) {
-  const keep = CUR_ISSUES; CUR_ISSUES = '';
+  const keep = mdState.issues; mdState.issues = '';
   try {
     const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
     const C = d.chain || { tickets: [], untracked: [] };
@@ -8004,7 +7962,7 @@ function checklistHtml(d, ckChat) {
       '<p class="hint">Answers from these logins count, also when GitHub does not show them as members of the repo.</p></details>';
     const vw =(v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
     return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
 }
 // the kind of item that "Needs you now" shows (answer, confirm, merge, review, triage or all), for the open page only
 let ckYouTab = 'all';
@@ -8385,9 +8343,13 @@ function newKeyOf(e, isMac) {
   if (e.code !== 'KeyN' || e.metaKey || e.shiftKey) return false;
   return isMac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
 }
-/** Gives true for the key that starts the sheet's chat: ⌘Enter on macOS, Ctrl+Enter elsewhere; never while an input method builds a word. */
+/**
+ * Gives true for the key that starts the sheet's chat: Enter, as in the chat box (Shift+Enter makes a new line).
+ * ⌘Enter on macOS and Ctrl+Enter elsewhere also start. Never while an input method builds a word.
+ */
 function submitKeyOf(e, isMac) {
   if (e.key !== 'Enter' || e.altKey || e.shiftKey || e.isComposing) return false;
+  if (!e.metaKey && !e.ctrlKey) return true;
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 /**
@@ -8444,7 +8406,7 @@ function openNewSession(choice, text) {
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
     '<p class="bad" id="newerr" hidden></p>' +
-    '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
+    '<div class="newf-acts"><span class="hint dim">Enter starts, Shift+Enter new line</span>' +
     '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
@@ -8505,7 +8467,7 @@ function paintSheetImgs() {
     byId('newtext').focus();
   }));
 }
-/** Starts the project chat of the sheet; a second click or ⌘Enter while a start runs does nothing. */
+/** Starts the project chat of the sheet; a second click or Enter while a start runs does nothing. */
 async function sheetStart(type) {
   if (sheetBusy) return;
   const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;

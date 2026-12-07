@@ -1,0 +1,163 @@
+// End-to-end tests of skills/merge-parent/merge-parent.mjs on throwaway git repos: a bare origin, a clone on a
+// branch, and a fake `gh` on PATH (no PR, or an OPEN / MERGED PR with a base). No network, no real gh.
+//   node --test test/merge-parent-script.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('../skills/merge-parent/merge-parent.mjs', import.meta.url));
+const ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example',
+  GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+
+/** Makes origin (bare), a `main` with package.json 1.4.0, and a clone. `pr`: null (no PR) or `{ state, base }`. */
+function setup({ pr = null, versionFile = "'package.json'" } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'merge-parent-'));
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  const ghText = pr
+    ? `#!/bin/sh\ncase "$*" in *"--jq .state"*) echo ${pr.state};; *) echo '{"number":7,"baseRefName":"${pr.base}","labels":[],"state":"${pr.state}"}';; esac\n`
+    : '#!/bin/sh\necho \'no pull requests found for branch "x"\' >&2\nexit 1\n';
+  writeFileSync(path.join(bin, 'gh'), ghText);
+  chmodSync(path.join(bin, 'gh'), 0o755);
+  const env = { ...process.env, ...ENV, PATH: bin + ':' + process.env.PATH };
+  const sh = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, 'git ' + args.join(' ') + ': ' + r.stderr);
+    return r.stdout.trim();
+  };
+  const origin = path.join(dir, 'origin.git'), work = path.join(dir, 'work');
+  sh(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  sh(dir, 'clone', '--quiet', origin, work);
+  const put = (f, t) => { mkdirSync(path.dirname(path.join(work, f)), { recursive: true }); writeFileSync(path.join(work, f), t); };
+  put('package.json', '{\n  "name": "demo",\n  "version": "1.4.0"\n}\n');
+  put('.claude/scripts/changelog-validate.mjs', `const VERSION_FILE = ${versionFile};\nconsole.log('Changelog check: PASS');\n`);
+  put('a.txt', 'one\ntwo\nthree\n');
+  sh(work, 'add', '-A');
+  sh(work, 'commit', '--quiet', '-m', 'init');
+  sh(work, 'push', '--quiet', '-u', 'origin', 'main');
+  sh(work, 'checkout', '--quiet', '-b', 'auto/demo');
+  const runScript = (...args) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: work, env, encoding: 'utf8' });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  /** Commits a change on main through a second clone and pushes it, as another merged PR would. */
+  const onMain = (f, t, msg = 'main change') => {
+    const other = path.join(dir, 'other');
+    rmSync(other, { recursive: true, force: true });
+    sh(dir, 'clone', '--quiet', '-b', 'main', origin, other);
+    writeFileSync(path.join(other, f), t);
+    sh(other, 'commit', '--quiet', '-am', msg);
+    sh(other, 'push', '--quiet', 'origin', 'main');
+  };
+  return { dir, work, put, sh, runScript, onMain, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const pkg = (v) => `{\n  "name": "demo",\n  "version": "${v}"\n}\n`;
+
+test('a clean merge with a version step is committed and pushed with the next version', () => {
+  const t = setup();
+  try {
+    t.put('package.json', pkg('1.5.0'));
+    t.put('b.txt', 'branch file\n');
+    t.sh(t.work, 'add', '-A');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'feat: branch');
+    t.onMain('package.json', pkg('1.5.0'));
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.match(r.out, /version: 1\.5\.0 -> 1\.6\.0/);
+    assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.6.0');
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD'), t.sh(t.work, 'rev-parse', 'origin/auto/demo'), 'the merge is on origin');
+    assert.equal(t.sh(t.work, 'rev-list', '--parents', '-n1', 'HEAD').split(' ').length, 3, 'a merge commit');
+  } finally { t.done(); }
+});
+
+test('a real conflict leaves the merge open (exit 2); --finish with a message commits and pushes', () => {
+  const t = setup({ pr: { state: 'OPEN', base: 'main' } });
+  try {
+    t.put('a.txt', 'one\nbranch\nthree\n');
+    t.sh(t.work, 'commit', '--quiet', '-am', 'branch edit');
+    t.sh(t.work, 'push', '--quiet', '-u', 'origin', 'auto/demo');
+    t.onMain('a.txt', 'one\nmain\nthree\n');
+    const r = t.runScript();
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /Update: main → auto\/demo \(PR #7, OPEN\)/, 'the parent comes from the PR base');
+    assert.match(r.out, /Conflicts \(1\)[\s\S]*a\.txt/);
+    const early = t.runScript('--finish', '-m', 'x');
+    assert.equal(early.code, 1);
+    assert.match(early.out, /conflict markers are left in: a\.txt/);
+    t.put('a.txt', 'one\nmain\nbranch\nthree\n');
+    const f = t.runScript('--finish', '-m', 'chore: merge main, keep both lines');
+    assert.equal(f.code, 0, f.out);
+    assert.equal(t.sh(t.work, 'log', '-1', '--format=%s'), 'chore: merge main, keep both lines');
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD'), t.sh(t.work, 'rev-parse', 'origin/auto/demo'));
+  } finally { t.done(); }
+});
+
+test('a merged PR stops the push; the merge commit stays local', () => {
+  const t = setup({ pr: { state: 'MERGED', base: 'main' } });
+  try {
+    t.put('b.txt', 'x\n');
+    t.sh(t.work, 'add', '-A');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'b');
+    t.onMain('a.txt', 'changed\n');
+    const r = t.runScript();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /PR #7 is MERGED: no push/);
+    assert.equal(spawnSync('git', ['ls-remote', '--heads', 'origin', 'auto/demo'], { cwd: t.work, encoding: 'utf8' }).stdout, '');
+  } finally { t.done(); }
+});
+
+test('uncommitted changes stop before any fetch or merge', () => {
+  const t = setup();
+  try {
+    t.put('a.txt', 'dirty\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /uncommitted changes/);
+    assert.equal(spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: t.work }).status, 1);
+  } finally { t.done(); }
+});
+
+test('already up to date: nothing to merge, the unpushed branch commits are pushed', () => {
+  const t = setup();
+  try {
+    t.put('b.txt', 'x\n');
+    t.sh(t.work, 'add', '-A');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'b');
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Already up to date with main/);
+    assert.match(r.out, /RESULT: pushed/);
+  } finally { t.done(); }
+});
+
+test('a version-only conflict is solved by the version rule, with no agent', () => {
+  const t = setup();
+  try {
+    t.put('package.json', pkg('1.4.1'));
+    t.sh(t.work, 'commit', '--quiet', '-am', 'fix: branch');
+    t.onMain('package.json', pkg('1.5.0'));
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Only the version lines conflicted/);
+    assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.5.1');
+  } finally { t.done(); }
+});
+
+test('a changelog x line that is not a version or missing-entry line stops the push', () => {
+  const t = setup();
+  try {
+    t.put('.claude/scripts/changelog-validate.mjs', "const VERSION_FILE = 'package.json';\nconsole.log('Changelog check: FAIL\\n  x changelog.d/a.yaml does not parse');\n");
+    t.sh(t.work, 'commit', '--quiet', '-am', 'broken entry');
+    t.onMain('a.txt', 'changed\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /x changelog\.d\/a\.yaml does not parse/);
+    assert.match(r.out, /blocks the push/);
+    assert.equal(spawnSync('git', ['ls-remote', '--heads', 'origin', 'auto/demo'], { cwd: t.work, encoding: 'utf8' }).stdout, '');
+  } finally { t.done(); }
+});

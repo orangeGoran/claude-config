@@ -172,6 +172,19 @@ Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts
 - The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
 - A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit) and `launch-last.json` (the time of the last start).
 
+## Start order
+
+You set which waiting plan starts first. When two or more plans wait in **⏳ Starting** (🚦 in line, or queued by the conductor), drag a row onto another row: the upper half puts it before that row, the lower half after it. The **↑** and **↓** buttons of a row show on hover and on keyboard focus, and do the same. Each change saves the order of all the waiting plans of all projects.
+- While your order is in use, the caption shows **↕ your order** and each waiting row shows its place in the order of all projects (`1.`, `2.`, …). A project pick or a search hides rows, but does not change the numbers.
+- The **✕** of the caption tag clears your order: the plans start in the line order and the conductor order again. It stops and removes no plan.
+- With a project pick or a search, a move puts the row just before or after the row you drop it on; the hidden rows keep their places.
+- The order is one list for the computer, in `~/.claude/pipeline-dashboard/start-order.json`. It wins over the launch order of the line and over the sprint order.
+- A plan waits while a plan before it in the order can start: a plan in line whose chat does not work, or a go of the conductor with no hold reason. The row then says `waits for <plan> (start order)`. A held plan (for example "has Waits for lines") does not hold the plans after it.
+- Example: #77, #73 and #515 wait. You drag #73 onto the upper half of #77. At the next check that finds the gate open, #73 starts; #77 and #515 say "waits for 20261207-093511-unit-suite-reruns (start order)" until then.
+- A plan that you did not order (a new go, a new launch) starts after the ordered plans.
+- A plan that starts, or leaves the line or its go, leaves the order at the next watcher check.
+- A plan that you put first and that does not start holds the plans after it: move it down with ↓.
+
 ## Board
 
 **▦ Board** in the header's **⋯** menu shows every plan of the projects you picked in the [project picker](#project-picker) on one board, one column per stage. The sidebar hides while the board is open: the board has its own search box, filters and **▶ Launch queued**. Click a card to open its plan in a panel on the right; the board stays in view, the next card click switches the panel, and **✕ Close plan** or Esc closes it. **✕ Board** in the header leaves the board. The link is `?view=board` (with `&sel=<plan>` while a plan is open).

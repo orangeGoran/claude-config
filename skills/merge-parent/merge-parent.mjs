@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+// merge-parent.mjs: the fixed steps of /merge-parent, with no LLM. Run it in the branch's checkout.
+//
+//   node merge-parent.mjs [<parent>]              check, fetch, merge the parent; a clean merge is committed and pushed
+//   node merge-parent.mjs --finish [-m <message>] after the conflicts are resolved: check, commit, push
+//
+// Exit codes: 0 done (pushed, or nothing to push), 2 conflicts left for the agent (the merge stays open),
+// 1 stop (the reason is printed; the merge stays as it is, never aborted).
+// The last line is `RESULT: <pushed|up-to-date|conflicts|stopped>`. The version rules are the ones of the
+// dashboard's PR update (apps/dashboard/pr-update.mjs); this script imports them through its real path.
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import {
+  targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion,
+} from '../../apps/dashboard/pr-update.mjs';
+
+const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock'];
+const MARKER = /^(<{7}( |$)|={7}$|>{7}( |$))/m;
+
+/** Runs a command with no shell. Returns `{ ok, code, out, err }`, with `out` and `err` trimmed at the end. */
+function run(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  return { ok: r.status === 0, code: r.status, out: (r.stdout || '').replace(/\s+$/, ''), err: (r.stderr || r.error?.message || '').replace(/\s+$/, '') };
+}
+const git = (...args) => run('git', args);
+const say = (s) => console.log(s);
+
+class Stop extends Error {}
+/** Ends the run with exit code 1 and a reason. The working tree stays as it is. */
+function stop(reason) { throw new Stop(reason); }
+function must(r, what) {
+  if (!r.ok) stop(what + ' failed: ' + (r.err || r.out).split('\n').slice(-3).join(' '));
+  return r.out;
+}
+
+/** The path of the run's state file in the git folder (not in the working tree). */
+const statePath = () => must(git('rev-parse', '--git-path', 'merge-parent.json'), 'git rev-parse');
+
+/** Reads the open PR of this branch. Returns null when the branch has no PR; stops on any other gh error. */
+function readPr() {
+  const r = run('gh', ['pr', 'view', '--json', 'number,baseRefName,labels,state']);
+  if (!r.ok) {
+    if (/no (open )?pull requests? found/i.test(r.err)) return null;
+    stop('gh pr view failed: ' + r.err.split('\n').slice(-2).join(' '));
+  }
+  const j = JSON.parse(r.out);
+  return { number: j.number, base: j.baseRefName, state: j.state, labels: (j.labels || []).map((l) => l.name) };
+}
+
+/** Reads the version of a JSON version file at `ref`: a string, undefined (no file or no field) or null (no parse). */
+function versionAt(ref, file) {
+  const r = git('show', ref + ':' + file);
+  if (!r.ok) return undefined;
+  let j;
+  try { j = JSON.parse(r.out); } catch { return null; }
+  return j && typeof j === 'object' && j.version !== undefined ? String(j.version) : undefined;
+}
+
+/**
+ * Finds the version fields from the project's changelog-validate.mjs at `ref` (Step 2a of the skill).
+ * Returns versionFields() (`{ none: true }` when the project raises no version), or stops for an unsafe path.
+ */
+function fieldsAt(ref) {
+  const r = git('show', ref + ':.claude/scripts/changelog-validate.mjs');
+  if (!r.ok && !/does not exist|exists on disk, but not in/.test(r.err)) stop('git show of changelog-validate.mjs failed: ' + r.err);
+  const vf = versionFileOf(r.ok ? r.out : null);
+  const fields = versionFields(vf);
+  if (!fields) stop(vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
+    : 'the version file ' + vf + ' is not a package.json: set the version by hand');
+  return fields;
+}
+
+/**
+ * Gives the version decision for a merge of `parentRef` into `headRef` (Step 3a): `{ write: <v> }`, `{ write: null }`
+ * (nothing to write) or `{ error }`. `why` tells the report what happened.
+ */
+function versionPlan(fields, headRef, parentRef) {
+  if (fields.none) return { write: null, why: 'no version file' };
+  const mb = must(git('merge-base', headRef, parentRef), 'git merge-base');
+  const v = { mergeBase: versionAt(mb, fields.file), head: versionAt(headRef, fields.file), base: versionAt(parentRef, fields.file) };
+  const t = targetVersion(v);
+  const vals = `merge base ${v.mergeBase ?? 'none'}, branch ${v.head ?? 'none'}, parent ${v.base ?? 'none'}`;
+  if (t.error) return { error: t.error + ' (' + vals + ')' };
+  if (t.version) return { write: t.version, why: `${v.head} -> ${t.version} (the branch's ${t.kind} step on top of the parent; ${vals})` };
+  // keep: the side that moved; never an invented value
+  const keep = v.head === undefined || v.head === v.mergeBase ? v.base : v.head;
+  return { write: keep ?? null, keep: true, why: keep ? 'kept ' + keep + ' (' + vals + ')' : 'none on either side' };
+}
+
+/** Writes the version into the version file and the lock fields that exist. Returns the files it changed. */
+function writeVersion(fields, plan) {
+  const wrote = [];
+  if (!plan.write) return wrote;
+  for (const [file, keys] of [[fields.file, [[]]], [fields.lock, fields.lockKeys]]) {
+    if (!existsSync(file)) {
+      if (file === fields.lock || plan.keep) continue;
+      stop('cannot read ' + file + ' after the merge');
+    }
+    const text = readFileSync(file, 'utf8');
+    const has = hasVersion(text, keys);
+    if (has === null) stop(file + ' does not parse as JSON after the merge');
+    if (!has) { if (file === fields.lock || plan.keep) continue; stop(file + ' has no version field after the merge'); }
+    const nt = setVersion(text, plan.write, keys);
+    if (nt === null) stop('cannot write the version in ' + file + ' without a change of its format');
+    if (nt !== text) { writeFileSync(file, nt); wrote.push(file); }
+  }
+  return wrote;
+}
+
+/** Finds the changelog check command (Step 5 item 3). Returns `{ cmd, args }`, `{ shell }` or null. */
+function changelogCommand(parent, labels) {
+  if (existsSync('.claude/scripts/changelog-validate.mjs')) {
+    const args = ['.claude/scripts/changelog-validate.mjs', '--base', 'origin/' + parent];
+    if (labels.includes('no-changelog')) args.push('--skip-required');
+    return { cmd: process.execPath, args, label: 'node ' + args.join(' ') };
+  }
+  const fromDoc = (file, test) => {
+    if (!existsSync(file)) return null;
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!test(line)) continue;
+      const m = line.match(/`([^`]+)`/);
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const shell = fromDoc('changelog.d/AGENTS.md', (l) => /must print .?PASS/.test(l))
+    || fromDoc('AGENTS.md', (l) => /^\|[^|]*changelog[^|]*\|/i.test(l));
+  return shell ? { shell, label: shell } : null;
+}
+
+/** Sorts the `x` lines of a changelog check: missing entry, version line, other. */
+function changelogLines(out) {
+  const xs = out.split('\n').map((l) => l.trim()).filter((l) => /^(x|✗) /.test(l)).map((l) => l.slice(2));
+  return {
+    pass: /\bPASS\b/.test(out) && !xs.length,
+    missing: xs.filter((l) => /adds no file under/.test(l)),
+    version: xs.filter((l) => /the version is still|is not one step|has no version/.test(l)),
+    other: xs.filter((l) => !/adds no file under|the version is still|is not one step|has no version/.test(l)),
+    any: xs.length,
+  };
+}
+
+/**
+ * The PR-state check, the changelog check and the push (Step 5 items 2 to 5). `versionCase` is 'keep', 'step' or
+ * 'none' (no merge in this run: the unpushed merges decide).
+ */
+function publish({ branch, parent, pr, versionCase }) {
+  const hasRemote = !!git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch).out;
+  const ahead = hasRemote ? +must(git('rev-list', '--count', 'origin/' + branch + '..HEAD'), 'git rev-list') : 1;
+  if (!ahead) { say('Nothing to push: origin/' + branch + ' has every commit.'); return 'up-to-date'; }
+  if (pr) {
+    const st = run('gh', ['pr', 'view', String(pr.number), '--json', 'state', '--jq', '.state']);
+    if (!st.ok) stop('cannot read the PR state: ' + st.err);
+    if (st.out !== 'OPEN') stop(`PR #${pr.number} is ${st.out}: no push, a push would make the deleted branch again`);
+  }
+  const c = changelogCommand(parent, pr ? pr.labels : []);
+  if (!c) say('changelog check: not available');
+  else {
+    const r = c.shell ? run(c.shell, [], { shell: true }) : run(c.cmd, c.args);
+    const res = changelogLines(r.out);
+    say('changelog check (' + c.label + '): ' + (res.pass ? 'PASS' : res.any ? 'FAIL' : 'no result'));
+    for (const l of [...res.missing, ...res.version, ...res.other]) say('  x ' + l);
+    if (!res.pass) {
+      if (!res.any) stop('the changelog check printed neither PASS nor an x line:\n' + (r.out + '\n' + r.err).trim());
+      if (res.other.length) stop('the changelog check has a line that blocks the push (see above)');
+      if (res.version.length) {
+        const vc = versionCase === 'none' ? unpushedMergeCase(branch) : versionCase;
+        if (vc === 'step') stop('the version line is wrong after the version step: no push');
+        say('  (the version line is expected: the branch has not raised its version yet; its ship step does that)');
+      }
+      if (res.missing.length) say('  (the missing entry is the branch\'s own gap, not the merge\'s)');
+    }
+  }
+  const up = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}').ok;
+  const p = up ? git('push', 'origin', branch) : git('push', '-u', 'origin', branch);
+  if (!p.ok) {
+    git('fetch', '--quiet', 'origin', '+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
+    const mine = git('log', '--oneline', 'origin/' + branch + '..HEAD').out;
+    const theirs = git('log', '--oneline', 'HEAD..origin/' + branch).out;
+    stop('git push refused (the remote branch moved?). Never force.\nlocal only:\n' + mine + '\nremote only:\n' + theirs
+      + '\n' + p.err.split('\n').slice(-3).join('\n'));
+  }
+  say('Pushed ' + must(git('rev-parse', '--short', 'HEAD'), 'git rev-parse') + ' to origin/' + branch + '.');
+  return 'pushed';
+}
+
+/** For the up-to-date path: 'step' when an unpushed merge of the parent made a version step, else 'keep'. */
+function unpushedMergeCase(branch) {
+  const merges = git('log', '--merges', '--format=%H', 'HEAD', '--not', '--remotes=origin').out.split('\n').filter(Boolean);
+  for (const m of merges) {
+    const fields = fieldsAt(m + '^2');
+    if (fields.none) continue;
+    const plan = versionPlan(fields, m + '^1', m + '^2');
+    if (plan.error) stop('the unpushed merge ' + m.slice(0, 7) + ' of ' + branch + ': ' + plan.error);
+    if (!plan.keep && plan.write) return 'step';
+  }
+  return 'keep';
+}
+
+/** Lists the files of the open merge that still have conflict markers. */
+function filesWithMarkers() {
+  const files = new Set([
+    ...git('diff', '--name-only', '--diff-filter=U').out.split('\n'),
+    ...git('diff', '--name-only', 'HEAD').out.split('\n'),
+  ].filter(Boolean));
+  return [...files].filter((f) => existsSync(f) && MARKER.test(readFileSync(f, 'utf8')));
+}
+
+function start(argParent) {
+  const branch = git('branch', '--show-current').out;
+  if (!branch) stop('HEAD is detached: check out the branch first');
+  if (git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok) stop('a merge is already in progress: resolve it and run with --finish, or run git merge --abort');
+  const gd = must(git('rev-parse', '--git-dir'), 'git rev-parse');
+  if (existsSync(path.join(gd, 'rebase-merge')) || existsSync(path.join(gd, 'rebase-apply'))) stop('a rebase is in progress');
+  const dirty = git('status', '--porcelain', '--untracked-files=no').out;
+  if (dirty) stop('the working tree has uncommitted changes. Commit or discard them first (no stash):\n' + dirty);
+
+  const pr = readPr();
+  let parent = argParent ? argParent.replace(/^origin\//, '') : pr?.base;
+  if (!parent) {
+    if (git('ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/develop').ok) parent = 'develop';
+    else parent = must(run('gh', ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']), 'gh repo view');
+  }
+  if (parent === branch) stop('the branch is the parent itself (' + parent + ')');
+  say('Update: ' + parent + ' → ' + branch + (pr ? ` (PR #${pr.number}, ${pr.state})` : ' (no PR)'));
+
+  const hasRemote = !!git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch).out;
+  const refspecs = ['+refs/heads/' + parent + ':refs/remotes/origin/' + parent];
+  if (hasRemote) refspecs.push('+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
+  must(git('fetch', '--quiet', 'origin', ...refspecs), 'git fetch');
+  if (hasRemote && +git('rev-list', '--count', 'HEAD..origin/' + branch).out > 0) {
+    const ff = git('merge', '--ff-only', 'origin/' + branch);
+    if (!ff.ok) stop('the remote branch moved and cannot fast-forward. The user decides.\nlocal only:\n'
+      + git('log', '--oneline', 'origin/' + branch + '..HEAD').out + '\nremote only:\n' + git('log', '--oneline', 'HEAD..origin/' + branch).out);
+    say('Fast-forwarded to origin/' + branch + '.');
+  }
+  const incoming = +must(git('rev-list', '--count', 'HEAD..origin/' + parent), 'git rev-list');
+  if (!incoming) {
+    say('Already up to date with ' + parent + '.');
+    return publish({ branch, parent, pr, versionCase: 'none' });
+  }
+  say(`Incoming: ${incoming} commits from ${parent}:\n` + git('diff', '--stat', 'HEAD...origin/' + parent).out);
+
+  const fields = fieldsAt('origin/' + parent);
+  const m = git('-c', 'merge.conflictStyle=merge', 'merge', '--no-ff', '--no-commit', 'origin/' + parent);
+  if (!m.ok && !git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok) stop('git merge failed: ' + (m.err || m.out));
+  const U = git('diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
+  writeFileSync(statePath(), JSON.stringify({ branch, parent, pr, incoming }) + '\n');
+
+  if (U.length) {
+    const files = U.map((p) => ({ path: p, text: existsSync(p) ? readFileSync(p, 'utf8') : null }));
+    if (fields.none || classifyConflicts(files, fields) !== 'version') {
+      say('Conflicts (' + U.length + '), the merge stays open:');
+      for (const f of U) say('  ' + f + (LOCKFILES.includes(path.basename(f)) ? '  (lockfile: take the parent\'s, then install)' : '')
+        + (!fields.none && f === fields.file ? '  (version file: version line takes the parent\'s value; --finish sets it)' : ''));
+      say('Resolve them, run the scoped checks, then: node ' + process.argv[1] + ' --finish -m "<message>"');
+      return 'conflicts';
+    }
+    for (const f of files) writeFileSync(f.path, conflictSides(f.text).ours);   // only version lines differ
+    say('Only the version lines conflicted: the version rule sets them.');
+  }
+  return commitAndPublish({ branch, parent, pr, fields, message: null });
+}
+
+function commitAndPublish({ branch, parent, pr, fields, message }) {
+  const plan = versionPlan(fields, 'HEAD', 'MERGE_HEAD');
+  if (plan.error) stop('version: ' + plan.error + '. Set `version` by hand, then run --finish; the merge stays open');
+  const wrote = writeVersion(fields, plan);
+  say('version: ' + plan.why + (wrote.length ? ' (wrote ' + wrote.join(', ') + ')' : ''));
+  const left = filesWithMarkers();
+  if (left.length) stop('conflict markers are left in: ' + left.join(', '));
+  // the tree was clean before the merge, so every tracked change is the merge's; new files the agent added itself
+  must(git('add', '-u'), 'git add');
+  if (git('diff', '--name-only', '--diff-filter=U').out) stop('git still lists unmerged files: ' + git('diff', '--name-only', '--diff-filter=U').out);
+  must(message ? git('commit', '-m', message) : git('commit', '--no-edit'), 'git commit');
+  try { rmSync(statePath(), { force: true }); } catch {}
+  say('Committed the merge as ' + must(git('rev-parse', '--short', 'HEAD'), 'git rev-parse') + ': ' + git('log', '-1', '--format=%s').out);
+  return publish({ branch, parent, pr, versionCase: plan.write && !plan.keep ? 'step' : 'keep' });
+}
+
+function finish(message) {
+  if (!git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok) stop('no merge is in progress: run without --finish to start one');
+  const sp = statePath();
+  if (!existsSync(sp)) stop('no state of a /merge-parent run: commit this merge by hand');
+  const s = JSON.parse(readFileSync(sp, 'utf8'));
+  if (git('branch', '--show-current').out !== s.branch) stop('the branch is not ' + s.branch);
+  return commitAndPublish({ ...s, fields: fieldsAt('MERGE_HEAD'), message });
+}
+
+const argv = process.argv.slice(2);
+let result;
+try {
+  if (argv[0] === '--finish') {
+    const i = argv.indexOf('-m');
+    result = finish(i >= 0 ? argv[i + 1] : null);
+  } else result = start(argv.find((a) => !a.startsWith('-')));
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+  say('STOP: ' + e.message);
+  result = 'stopped';
+}
+say('RESULT: ' + result);
+process.exitCode = result === 'stopped' ? 1 : result === 'conflicts' ? 2 : 0;

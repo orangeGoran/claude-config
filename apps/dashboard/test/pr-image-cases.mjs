@@ -1,6 +1,6 @@
 // The allow-rule cases of the PR pictures: [src, repo, expected], with expected null (a link) or the target.
-// Both prImageTarget() (pr-images.mjs) and the page twin prImgSrc() (page/app.js) run over this table:
-// pr-images.test.mjs checks the server rule, dashboard.test.mjs checks that the page rule gives the same answer.
+// Both prImageTarget() (pr-images.mjs) and the page twin prImgSrc() (page/js/markdown.js) run over this table:
+// pr-images.test.mjs checks the server rule, markdown.test.mjs checks that the page rule gives the same answer.
 // Made-up data only: repo acme/web, a made-up asset id.
 
 const ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
