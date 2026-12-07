@@ -68,7 +68,7 @@ Every failure in this skill (a scoped loop or the evidence gate) gets one layer 
 
 ### 2a — Unit tests
 
-1. Run the scoped command (AGENTS.md, **Commands**, "Test (one file)") with the test files in scope. If that row is "not available yet", run "Test (full)" once and treat it as the scoped run; say so in the summary.
+1. Run the scoped command (AGENTS.md, **Commands**, "Test (one file)") with the test files in scope. If that row is "not available yet", run "Test (full)" once and treat it as the scoped run; start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: the row can wait for a check slot first; say so in the summary.
 2. All pass → 2b.
 3. A failure → read every failure from the output of that run (do not run it again to find them). Read the test and the code it tests. Sort it by layer (the table above) and do the action of that layer. Run the same command again.
 
@@ -95,7 +95,7 @@ Run it when the plan's **Tests** section has an **AI output** subsection that is
 1. Run the "Lint" and "Format" commands on the changed files (a command that fixes files is fine in this step). When the Commands table has a "Lint (check only)" row, run it after the fix: its exit code is the result.
 2. **Judge by the exit code and the error count, never by the tail of the output.** A long output can bury an error under many warnings. Search it with the Grep tool for the error marker of the linter. Exit 0 → go on.
 3. Lint errors (not only warnings) → read them from that output, fix the code (never the lint config), and run the lint command again.
-4. **After any lint fix, run the scoped tests of 2a and 2b again once.** A lint fix can break a test. A failure → back to that loop. Step 3 runs the full suites.
+4. **After any lint fix, run the scoped tests of 2a and 2b again once.** A lint fix can break a test. A failure → back to that loop. Step 3 runs the evidence gate.
 
 ## Step 2.5 — Browser test
 
@@ -137,15 +137,16 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 
 **No claim without a fresh run.**
 
-1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **Tests** section lists end-to-end tests, the plan's **How to verify** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such. Start each full command in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: a foreground call stops at its 10-minute limit, and a full suite can take longer.
+1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **Tests** section lists end-to-end tests, the plan's **How to verify** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such. Start each full command in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: a foreground call stops at its 10-minute limit, and a full suite can take longer. The row waits for a free check slot first; its line `[check-slot] all <n> check slots are in use … waiting…` is not a failure, and the wait counts toward the 2-hour limit.
+   **Unit suite in a pipeline run** (only when `--report` is given): read `.claude/skills/skill-auto-pipeline/SKILL.md`, section `## Unit-suite runs`, and run its Scoped gate with `<gate>` = `test step`, in place of "Test (full)". The pipeline's Final run runs "Test (full)" once at the end, on the final tree. A Scoped gate with 0 test files runs nothing and writes `test step: no scoped tests — <line 1>; no test: <list> (the final run covers them)`. When the gate falls back to a full run, that run keeps the suite-mark rules below. "Test (end to end)", and a run without `--report`, stay as written in this item.
    **Suite marks** (only when `--report` is given):
    - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base>` (`full` for "Test (full)", `e2e` for "Test (end to end)").
    - Do not edit a file while a full command runs.
    - Right after the command passed (its whole output read, 0 failed), run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`. Exit 0 → summary line `suite mark: <suite> recorded (<n> files)`. Exit 2 → summary line `suite mark: <suite> not recorded (<its output>)`; the run goes on (a later gate then runs the suite, because `check` exits 2).
    - A failed run, and a pass only through the item 2a retry of infra failures, record nothing: never run `record` after them; write `suite mark: <suite> not recorded (failed run)` or `suite mark: <suite> not recorded (passed through a retry)`. Their pending mark stays until the next `start` replaces it; no mark of the suite exists (the `start` deleted it), so a later `check` exits 2. A fix after a pass changes the tree; item 2a then runs the full commands again, each with its own `start` and `record`.
-2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest).
-   2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
-3. Read the result counts per command: passed, failed, skipped. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0.
+2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest), `✖` lines, `not ok` lines and the `# fail <n>` line (`node --test`).
+   2a. With `--report`, the Flaky rule of `skill-auto-pipeline` `## Unit-suite runs` runs first for a failed "Test (full)"; this item decides only when that rule did not make the run green. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
+3. Read the result counts per command: passed, failed, skipped. With shards (`[check-slot] shard <i>/<n>` lines), add the counts of each shard; the last line names the failed shards. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0 (this applies to a command that ran; a Scoped gate with 0 test files runs no command).
 4. Only then report. A skipped test is not a pass. Results from an earlier run do not count.
 5. When all tests pass, run `bash .claude/scripts/workflow-complete-step.sh <plan-basename> test` (`<plan-basename>` without `.md`).
 
@@ -154,11 +155,11 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 - "The tests should pass" or "probably pass" without a run.
 - A result from an earlier run instead of a fresh one.
 - A lint or test verdict from the last lines of a long output.
-- "All tests pass" when some were skipped, or when a scoped run ran 0 tests or every file.
+- "All tests pass" when some were skipped, or when a scoped run ran 0 tests or every file (a Scoped gate with 0 test files runs no command, and says so).
 - Only the unit tests ran, but the scope also needs the end-to-end tests.
 - An existing test was changed to make it pass, and the plan does not change that behavior.
 - A test that would still pass if the feature were not built.
-- A partial run reported as the full run (a retry under item 2a is not a partial run; it adds to the full run).
+- A partial run reported as the full run (a retry under item 2a, or a rerun alone under the Flaky rule, is not a partial run; it adds to the full run).
 
 ## Step 4 — Summary
 

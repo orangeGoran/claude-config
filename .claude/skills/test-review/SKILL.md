@@ -48,7 +48,7 @@ Run the checks one at a time, in this order:
    find: <find> / replace: <replace>   (fenced, word for word)
    ```
 3. Edit `<file>`: `find` → `replace`.
-4. Run `command` exactly as given. A command that is not bare, or that is not from the repo, is `INVALID (command)`: undo the edit (item 5) and do not run it.
+4. Run `command` exactly as given. A command that is the "Test (full)" row, or "Test (end to end)" with no filter, starts in the background (Bash `run_in_background: true`, `timeout: 7200000`); wait for its notification. A command that is not bare, or that is not from the repo, is `INVALID (command)`: undo the edit (item 5) and do not run it.
 5. Edit `<file>`: `replace` → `find`. Run `git hash-object <file>`. The result must equal `H0`. If not, **stop the whole skill** and report. Keep the "in progress" section, so that the crash recovery can find it.
 6. Delete the "in progress" section. Classify the check from the test output:
    - **KILLED** — at least one test failed on an assertion. The test proves the behavior.

@@ -33,7 +33,7 @@ For each step, do this loop, then go to the next step:
 
 1. **Code.** Write the production code of the step.
 2. **Unit test.** Write the unit tests for that code, for the cases in the plan's **Tests** section. Follow the specs next to it.
-3. **Scoped run.** Run only the tests of this step (AGENTS.md, **Commands**, "Test (one file)"; when that row is "not available yet", say so once and run "Test (full)" at the end of the plan instead (with `--unattended`, skip that run too: `/skill-3-test` Step 3 runs it)). Never run the full suite here. A failure → fix it before the next step.
+3. **Scoped run.** Run only the tests of this step (AGENTS.md, **Commands**, "Test (one file)"; when that row is "not available yet", say so once and run "Test (full)" at the end of the plan instead (with `--unattended`, skip that run too: the pipeline's final unit-suite run runs "Test (full)"); start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: the row can wait for a check slot first). Never run the full suite here. A failure → fix it before the next step.
 
 **What gets unit tests:** code with logic — services and use cases, data access with queries, request handlers and controllers, models with validation or mapping, and UI components and hooks with logic.
 
@@ -64,7 +64,7 @@ Some files are lists that many plans append to: a registry of models or modules,
 1. **Lint.** After all code changes, run the "Lint" and "Format" commands (AGENTS.md, **Commands**) on the changed files, then the "Lint (check only)" row when the table has one. **Judge by the exit code and the error count, never by the last lines of the output**; search a long output with the Grep tool for the error marker of the linter. Fix lint errors in the code, never in the lint config. After a lint fix, run the scoped tests of the touched files again.
 2. Run the other checks related to the change (type check, build), from `AGENTS.md`, **Commands**, and `package.json`.
 3. If a check has no command yet ("not available yet"), say so. Do not invent one.
-4. Run every command in the plan's **How to verify** section that this step can run, and record the result. With `--unattended` (set by `/skill-auto-pipeline`), skip the full "Test (full)" and "Test (end to end)" runs: `/skill-3-test` Step 3 runs them after the test phase changes the tree. Without it, run them.
+4. Run every command in the plan's **How to verify** section that this step can run, and record the result. With `--unattended` (set by `/skill-auto-pipeline`), skip the full "Test (full)" and "Test (end to end)" runs: the pipeline's final unit-suite run runs "Test (full)" on the final tree, and `/skill-3-test` Step 3 runs "Test (end to end)" after the test phase changes the tree. Without it, run them. Start each one in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: the row can wait for a check slot first.
 5. **Step gate.** When the plan's steps are done and the related checks pass, run `bash .claude/scripts/workflow-complete-step.sh <plan-basename> implement` (`<plan-basename>` without `.md`). The commit guard (`workflow-guard.sh`) reads this mark.
 
 ## Step 5: Never
