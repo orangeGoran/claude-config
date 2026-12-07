@@ -8247,9 +8247,13 @@ function newKeyOf(e, isMac) {
   if (e.code !== 'KeyN' || e.metaKey || e.shiftKey) return false;
   return isMac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
 }
-/** Gives true for the key that starts the sheet's chat: ⌘Enter on macOS, Ctrl+Enter elsewhere; never while an input method builds a word. */
+/**
+ * Gives true for the key that starts the sheet's chat: Enter, as in the chat box (Shift+Enter makes a new line).
+ * ⌘Enter on macOS and Ctrl+Enter elsewhere also start. Never while an input method builds a word.
+ */
 function submitKeyOf(e, isMac) {
   if (e.key !== 'Enter' || e.altKey || e.shiftKey || e.isComposing) return false;
+  if (!e.metaKey && !e.ctrlKey) return true;
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 /**
@@ -8306,7 +8310,7 @@ function openNewSession(choice, text) {
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
     '<p class="bad" id="newerr" hidden></p>' +
-    '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
+    '<div class="newf-acts"><span class="hint dim">Enter starts, Shift+Enter new line</span>' +
     '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
@@ -8367,7 +8371,7 @@ function paintSheetImgs() {
     byId('newtext').focus();
   }));
 }
-/** Starts the project chat of the sheet; a second click or ⌘Enter while a start runs does nothing. */
+/** Starts the project chat of the sheet; a second click or Enter while a start runs does nothing. */
 async function sheetStart(type) {
   if (sheetBusy) return;
   const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;

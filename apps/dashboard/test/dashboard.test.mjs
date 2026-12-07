@@ -1010,7 +1010,7 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.newKeyOf(k({ ctrlKey: true, code: 'KeyM' }), true), false);
   assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), true), false, 'Ctrl+Alt+N is not ⌃N');
   assert.equal(t.newKeyOf(k({ ctrlKey: true, altKey: true }), false), false, 'Ctrl+Alt+N is not Alt+N');
-  // submitKeyOf: ⌘Enter on macOS, Ctrl+Enter elsewhere, never while an input method builds a word
+  // submitKeyOf: Enter (and ⌘Enter on macOS, Ctrl+Enter elsewhere), never Shift+Enter or while an input method builds a word
   const e = (o) => ({ key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...o });
   assert.equal(t.submitKeyOf(e({ metaKey: true }), true), true);
   assert.equal(t.submitKeyOf(e({ ctrlKey: true }), true), false);
@@ -1018,7 +1018,11 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.submitKeyOf(e({ metaKey: true, shiftKey: true }), true), false);
   assert.equal(t.submitKeyOf(e({ ctrlKey: true }), false), true);
   assert.equal(t.submitKeyOf(e({ metaKey: true }), false), false);
-  assert.equal(t.submitKeyOf(e({}), true), false, 'a plain Enter is a new line');
+  assert.equal(t.submitKeyOf(e({}), true), true, 'a plain Enter starts');
+  assert.equal(t.submitKeyOf(e({}), false), true);
+  assert.equal(t.submitKeyOf(e({ shiftKey: true }), true), false, 'Shift+Enter is a new line');
+  assert.equal(t.submitKeyOf(e({ isComposing: true }), true), false);
+  assert.equal(t.submitKeyOf(e({ altKey: true }), true), false);
   // waitForItem: one refresh is not trusted
   let n = 0;
   assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => n >= 3, async () => {}), true);
