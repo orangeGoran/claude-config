@@ -16,6 +16,8 @@ import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scr
 import { planStamp } from '../contracts-jump.mjs';
 import { LEAD_SLUG } from '../conductor.mjs';
 import { prImageTarget } from '../pr-images.mjs';
+import { SCOUT_NEEDS } from '../routes/scout.mjs';
+import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 import * as insM from '../page/js/insights-math.js';
 
@@ -666,9 +668,36 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.ok(limit, 'the server names its /api/mute limit');
   assert.match(page, new RegExp('const MUTE_MAX = ' + limit[1] + ';'), 'the page batch size is the server limit');
   assert.match(pageBlock(page, 'async function muteSave(', '\n}\n'), /names\.slice\(i, i \+ MUTE_MAX\)/);
-  assert.ok(server.match(/notifyMac\(/g).length >= 3);
-  assert.doesNotMatch(server, /notifyMac\((?!proj, |voice, )/);
+  // the route modules of routes/ send notifications too (the fleet notice): the guard reads them with the server
+  const routesDir = path.join(path.dirname(SCRIPT), 'routes');
+  const callers = [server, ...readdirSync(routesDir).filter((f) => f.endsWith('.mjs')).map((f) => readFileSync(path.join(routesDir, f), 'utf8'))].join('\n');
+  assert.ok(callers.match(/notifyMac\(/g).length >= 3);
+  assert.doesNotMatch(callers, /notifyMac\((?!proj, |voice, )/);
   assert.ok(server.includes('const mutedNow = (name) =>'));
+});
+
+test('the Scout and Fleet code lives in routes/: server.mjs only spreads their rows into ROUTES', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(server, /const scoutStatus\b/);
+  assert.doesNotMatch(server, /const fleetTick\b/);
+  assert.doesNotMatch(server, /path: '\/api\/scout/);
+  assert.doesNotMatch(server, /path: '\/api\/fleet'/);
+  assert.ok(server.includes('...scout.routes'));
+  assert.ok(server.includes('...fleet.routes'));
+});
+
+test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  const m = /const CTX = Object\.freeze\(\{([^}]*)\}\);/.exec(server);
+  assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
+  const keys = m[1].split(',').map((k) => k.trim()).filter(Boolean);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS].filter((k) => !keys.includes(k)), []);
+  // the check runs before the modules are built, and it exits
+  assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
+  assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
+    'a missing key prints "Bad server context" and exits with code 1');
+  assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const scout = scoutRoutes(CTX);'));
 });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
