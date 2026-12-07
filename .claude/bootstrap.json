@@ -124,6 +124,10 @@
         "cmd": "node apps/dashboard/insights.mjs --migrate"
       },
       {
+        "label": "Backfill the old chat turns into the chat usage log",
+        "cmd": "node apps/dashboard/insights.mjs --backfill-chats"
+      },
+      {
         "label": "Restart the dashboard service",
         "cmd": "npm run restart",
         "note": "(the live chats keep running)"
@@ -144,7 +148,7 @@
       {
         "label": "Test cost per file (one at a time)",
         "cmd": "node scripts/test-cost.mjs",
-        "note": "(options: --json, --busy N, test files; default: the npm test files)",
+        "note": "(options: --json, --busy N, --fail-log FILE, test files; default: the npm test files)",
         "run": true
       }
     ],

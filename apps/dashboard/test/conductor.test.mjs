@@ -161,8 +161,8 @@ test('introText: names the group, the projects and the commands', () => {
   // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
-  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400
-  assert.ok(big.length < 9500, String(big.length));
+  // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300
+  assert.ok(big.length < 9800, String(big.length));
 });
 
 test('introText: names the board command and the board column rule', () => {
@@ -185,7 +185,7 @@ test('validBoard and conductorSettings: the board of a group', () => {
 test('introText: names the sprint commands and the sprint rules', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
-    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"',
+    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"', 'sprint-add acme <name>', 'never ask the owner to add it with Edit',
     'Plan groups:', 'one /skill-1-plan request per plan group and repo', '(all tickets of the group)', 'never spans two checkpoints or cut levels'])
     assert.ok(t.includes(s), s);
 });
@@ -197,6 +197,7 @@ test('eventLine: the sprint events', () => {
     [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
     [{ type: 'sprint-discarded' }, '14:00 group:acme sprint lang-demo discarded by the owner'],
     [{ type: 'sprint-deadline', from: '2026-12-05 14:00', to: '2026-12-05 20:00' }, '14:00 group:acme sprint lang-demo: deadline moved from 2026-12-05 14:00 to 2026-12-05 20:00'],
+    [{ type: 'sprint-ticket', ref: '#73', position: 2 }, '14:00 group:acme sprint lang-demo: ticket #73 added at 2'],
     [{ type: 'sprint-checkpoint', checkpoint: 'by 2026-12-01 14:00: #41', id: '2026-12-01 14:00 #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 reached'],
     [{ type: 'sprint-checkpoint-missed', checkpoint: 'by 2026-12-01 14:00: #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 missed'],
   ];
@@ -2949,6 +2950,31 @@ test('e2e: sprints: dash sprint-deadline moves a missed deadline, and Discard re
   assert.equal((readJson(path.join(groupDir(w.g), 'sprint-notes.json')) || {}).idea, undefined, 'its notes go too');
   assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-discarded' && e.sprint === 'idea').length, 1);
   assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-deadline' && e.sprint === 'idea').length, 0, 'no deadline event for a proposal');
+});
+
+test('e2e: sprints: dash sprint-add puts a ticket into an active sprint; an ended sprint and a duplicate are refused', async () => {
+  const w = await world('cd-sad');
+  writeSprint(w.g, 'demo', sprintFileText({ tickets: ['#41 Language', '#58 Slots'] }));
+  const r = await dash('sprint-add', w.g, 'demo', '#73 Hold', '--after', '#41');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, 'added #73 at 2\n');
+  const s = await ledgerSprint(port, w.g, 'demo');
+  assert.deepEqual(s.tickets.map((x) => x.ref), ['#41', '#73', '#58']);
+  assert.equal(s.status, 'active', 'the status stays');
+  assert.deepEqual((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-ticket').map(({ sprint, ref, position }) => ({ sprint, ref, position })),
+    [{ sprint: 'demo', ref: '#73', position: 2 }]);
+  const post = (b) => call(port, '/api/sprint/ticket', { method: 'POST', body: { group: w.g, name: 'demo', ...b } });
+  assert.deepEqual(await post({ ticket: '#73 again' }), { status: 409, body: { error: 'already in the sprint' } });
+  assert.deepEqual(await post({ ticket: '#80 x', after: '#99' }), { status: 409, body: { error: 'after: #99 is not a ticket of the sprint' } });
+  assert.deepEqual(await post({ ticket: '#80 x @nobody' }), { status: 409, body: { error: 'the sprint has errors: @nobody is not a project of the group' } });
+  assert.deepEqual(await post({ ticket: 'x' }), { status: 400, body: { error: 'bad ticket' } });
+  assert.equal((await post({ name: 'nope', ticket: '#80 x' })).status, 404);
+  writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
+  assert.deepEqual(await post({ name: 'over', ticket: '#80 x' }), { status: 409, body: { error: 'sprint over is ended: only a proposed or active sprint gets a new ticket' } });
+  assert.equal((await call(port, '/api/sprint/ticket', { method: 'POST', body: { group: w.g, name: 'demo', ticket: '#80 x' }, headers: { Origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await dash('sprint-add', w.g, 'demo')).code, 2, 'no ticket: the usage');
+  assert.equal((await dash('sprint-add', w.g, 'demo', '#80 x', '--after')).code, 2, '--after with no ref: the usage');
+  assert.deepEqual((await ledgerSprint(port, w.g, 'demo')).tickets.map((x) => x.ref), ['#41', '#73', '#58'], 'the refusals change nothing');
 });
 
 test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {

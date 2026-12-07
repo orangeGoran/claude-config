@@ -7637,7 +7637,8 @@ const ckLeadSlot = (l) => l.lead || LEAD_SLUG;
 /**
  * Gives the HTML of the chat tabs above the chat beside the checklist: one tab for the conductor `K` (GET /api/ledger
  * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
- * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed). The
+ * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed); a working
+ * or asking tab also shows its state word, and a working dot pulses. The
  * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
  */
 function ckChatTabsHtml(K, ckChat) {
@@ -7646,7 +7647,8 @@ function ckChatTabsHtml(K, ckChat) {
   const tab = (lead, slot, label, st) => {
     const cur = lead ? !!ckChat && ckChat.project === lead && ckChat.slug === slot : !ckChat;
     return '<button class="cktab' + (cur ? ' cur' : '') + '" data-lead="' + escA(lead) + '"' + (lead ? ' data-slot="' + escA(slot) + '"' : '') +
-      ' aria-pressed="' + cur + '" title="' + escA(st) + '">' + dot(st) + label + '</button>';
+      ' aria-pressed="' + cur + '" title="' + escA(st) + '">' + dot(st) + label +
+      (st === 'working' || st === 'asks you' ? '<span class="cktab-st ' + (st === 'working' ? 'busy' : 'asks') + '">' + esc(st) + '</span>' : '') + '</button>';
   };
   const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
   return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => tab(l.project, ckLeadSlot(l), projPill(l.project) + ' ' + esc(ckLeadSlot(l)), ckLeadState(l))).join('');
@@ -8974,11 +8976,14 @@ function insWeekPanel(weeks, shown, look, unit = 'week', noun = 'run') {
 // the start (local 00:00) of the first day of the chat usage log, or Infinity when it has no turn: the Chats panels start there
 const insChatFrom = () => { const t = Math.min(...(insData.chats || []).map(insDate).filter((x) => !Number.isNaN(x)));
   return Number.isFinite(t) ? insStep(t, 'day') : Infinity; };
+// the first day of the chat usage log with a cost (local 00:00): the backfilled days before it have tokens only
+const insChatCostFrom = () => { const t = Math.min(...(insData.chats || []).filter((c) => c.cost != null).map(insDate).filter((x) => !Number.isNaN(x)));
+  return Number.isFinite(t) ? insStep(t, 'day') : Date.now(); };
 // the colour of a chat kind in the Chats panels (the hue of INS_CHAT_KINDS); `n` is the kind's name
 const insChatLook = (n) => '--ph:' + ((INS_CHAT_KINDS.find(([, name]) => name === n) || [])[2] ?? 210);
 // Chats by kind: one bar per chat kind with its spend or tokens, turns and share; then the chats and the pipeline runs
 // of the same days (`since`: the first day that the chat usage log covers in the period)
-function insChatKindPanel(rows, chatTotal, runTotal, since) {
+function insChatKindPanel(rows, chatTotal, runTotal, since, noCost) {
   if (!rows.length) return '<p class="dim insnone">No chat turns in this period.</p>';
   const fmt = insFmt(insMetric), max = Math.max(...rows.map((r) => r.value)) || 1, all = chatTotal + runTotal;
   return rows.map((r) => '<div class="inshb" data-tip="' + escA(r.turns + (r.turns === 1 ? ' turn' : ' turns')) + '"><span class="n"><span class="pcx insdot" style="' +
@@ -8986,7 +8991,9 @@ function insChatKindPanel(rows, chatTotal, runTotal, since) {
     (Math.max(0, r.value / max) * 100).toFixed(1) + '%"></i></span><span class="v">' + esc(fmt(r.value)) + ' · ' + esc(String(Math.round(r.share * 100))) +
     '%</span></div>').join('') +
     '<p class="dim insnote">Since ' + esc(insDay(since)) + ': chats ' + esc(fmt(chatTotal)) + ' · pipeline runs ' + esc(fmt(runTotal)) +
-    (all ? ' · chats are ' + esc(String(Math.round((chatTotal / all) * 100))) + '% of all' : '') + '</p>';
+    (all ? ' · chats are ' + esc(String(Math.round((chatTotal / all) * 100))) + '% of all' : '') + '</p>' +
+    (noCost && insMetric === 'usd' ? '<p class="dim insnote">The chat days before ' + esc(insDay(noCost)) +
+      ' have tokens only (the transcripts keep no cost): switch to Tokens to see them.</p>' : '');
 }
 // Cost by phase: one horizontal bar per phase, with its cost and share
 function insPhasePanel(ph) {
@@ -9129,7 +9136,7 @@ function renderInsights() {
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
   const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
   // the chat turns of the period: the projects that are on, and a conductor when a project of its group is on
-  const cs = insChatPick(insData.chats, { span, shown, groupShown: (g) => state.some((p) => p.group === g && shown.includes(p.name)) });
+  const cs = insChatPick(insData.chats, { span, shown, groupShown: (g) => (insData.projects || []).some((p) => p.group === g && shown.includes(p.name)) });
   const cFrom = insChatFrom();
   // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
   // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
@@ -9188,7 +9195,8 @@ function renderInsights() {
             INS_CHAT_KINDS.map(([, n]) => n), insChatLook, unit, 'turn')
           : '<p class="dim insnone">No chat turns in this period. The dashboard counts the chats from ' + esc(Number.isFinite(cFrom) ? insDay(cFrom) : 'now on') + '.</p>', tbl) +
         panel('w4', 'Chats by kind', insChatKindPanel(insChatKinds(cs, insMetric), insSum(cs, insMetric),
-          insSum(rs.filter((r) => insDate(r) >= cFrom), insMetric), Math.max(cFrom, span ? span.from : -Infinity))) +
+          insSum(rs.filter((r) => insDate(r) >= cFrom), insMetric), Math.max(cFrom, span ? span.from : -Infinity),
+          cs.some((c) => c.backfill) && insChatCostFrom())) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
     panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
     panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +

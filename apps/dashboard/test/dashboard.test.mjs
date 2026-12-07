@@ -15,6 +15,8 @@ import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { planStamp } from '../contracts-jump.mjs';
 import { LEAD_SLUG } from '../conductor.mjs';
+import { SCOUT_NEEDS } from '../routes/scout.mjs';
+import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
@@ -645,9 +647,36 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.ok(limit, 'the server names its /api/mute limit');
   assert.match(page, new RegExp('const MUTE_MAX = ' + limit[1] + ';'), 'the page batch size is the server limit');
   assert.match(pageBlock(page, 'async function muteSave(', '\n}\n'), /names\.slice\(i, i \+ MUTE_MAX\)/);
-  assert.ok(server.match(/notifyMac\(/g).length >= 3);
-  assert.doesNotMatch(server, /notifyMac\((?!proj, |voice, )/);
+  // the route modules of routes/ send notifications too (the fleet notice): the guard reads them with the server
+  const routesDir = path.join(path.dirname(SCRIPT), 'routes');
+  const callers = [server, ...readdirSync(routesDir).filter((f) => f.endsWith('.mjs')).map((f) => readFileSync(path.join(routesDir, f), 'utf8'))].join('\n');
+  assert.ok(callers.match(/notifyMac\(/g).length >= 3);
+  assert.doesNotMatch(callers, /notifyMac\((?!proj, |voice, )/);
   assert.ok(server.includes('const mutedNow = (name) =>'));
+});
+
+test('the Scout and Fleet code lives in routes/: server.mjs only spreads their rows into ROUTES', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(server, /const scoutStatus\b/);
+  assert.doesNotMatch(server, /const fleetTick\b/);
+  assert.doesNotMatch(server, /path: '\/api\/scout/);
+  assert.doesNotMatch(server, /path: '\/api\/fleet'/);
+  assert.ok(server.includes('...scout.routes'));
+  assert.ok(server.includes('...fleet.routes'));
+});
+
+test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  const m = /const CTX = Object\.freeze\(\{([^}]*)\}\);/.exec(server);
+  assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
+  const keys = m[1].split(',').map((k) => k.trim()).filter(Boolean);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS].filter((k) => !keys.includes(k)), []);
+  // the check runs before the modules are built, and it exits
+  assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
+  assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
+    'a missing key prints "Bad server context" and exits with code 1');
+  assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const scout = scoutRoutes(CTX);'));
 });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
@@ -3718,7 +3747,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     const empty = await read();
     assert.deepEqual(empty.runs, []);
     // created: the stamps of the plan file names; prs: [] (the demo repo has no GitHub remote)
-    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
+    assert.deepEqual(empty.projects, [{ name: 'insights-demo', group: null, plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
     assert.ok(Number.isInteger(empty.build));
     assert.doesNotMatch(empty.text, /plansDir|"src"/);
     assert.ok(!empty.text.includes(insHome) && !empty.text.includes(box), 'the body has no local path');
@@ -3770,6 +3799,14 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     const posted = await read();
     assert.ok(posted.build > grown.build);
     assert.equal(posted.projects[0].plans.open, 4);
+    // the chat usage log: its entries come as chats, and a change of it makes a new body (also a cache key)
+    assert.deepEqual(empty.chats, []);
+    writeFileSync(path.join(insHome, '.claude', 'pipeline-dashboard', 'insights-chats.jsonl'), JSON.stringify({ v: 1, at: '2026-11-21T10:00:00.000Z',
+      key: 'res-demo', project: 'insights-demo', group: null, kind: 'project', slug: 'chat-20261121-100000', session: 'sess-demo', cost: 0.5,
+      tokens: { input: 1, cacheWrite: 2, cacheRead: 3, output: 4 } }) + '\n');
+    const withChat = await read();
+    assert.ok(withChat.build > posted.build);
+    assert.deepEqual(withChat.chats.map((c) => [c.kind, c.project, c.turns, c.cost]), [['project', 'insights-demo', 1, 0.5]]);
 
     // access (13A): the same checks as every other route
     const self = `127.0.0.1:${insPort}`;
@@ -6909,13 +6946,15 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
   assert.ok(h.includes('<button class="cktab" data-lead="acme-api" data-slot="lead" aria-pressed="false" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button>'));
   assert.ok(h.includes('data-lead="acme-web" data-slot="lead" aria-pressed="false" title="working"><i class="ckdot busy"'));
   assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
+  assert.ok(h.includes('<span class="ppill">acme-web</span> lead<span class="cktab-st busy">working</span></button>'), 'a working tab shows the word');
+  assert.ok(h.includes('<span class="ppill">acme-e2e</span> lead<span class="cktab-st asks">asks you</span></button>'), 'an asking tab shows the word');
   const w = t.ckChatTabsHtml(K, { project: 'acme-web', slug: 'lead' });
   assert.ok(w.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead" aria-pressed="true"') && w.includes('<button class="cktab" data-lead="" aria-pressed="false"'), 'the lead tab is the current one');
   // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the current one
   const K2 = { live: true, leads: [{ project: 'acme-web', lead: 'lead', live: true }, { project: 'acme-web', lead: 'lead-2', live: true, asks: true }] };
   const w2 = t.ckChatTabsHtml(K2, { project: 'acme-web', slug: 'lead-2' });
   assert.ok(w2.includes('<button class="cktab" data-lead="acme-web" data-slot="lead" aria-pressed="false" title="idle"><i class="ckdot idle" aria-hidden="true"></i><span class="ppill">acme-web</span> lead</button>'));
-  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2</button>'));
+  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2<span class="cktab-st asks">asks you</span></button>'));
   assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: false }] }, null).includes('<b>'), 'the slot is escaped');
   assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
   assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');

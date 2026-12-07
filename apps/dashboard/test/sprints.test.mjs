@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader,
+  safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey,
 } from '../sprints.mjs';
 
@@ -130,6 +130,29 @@ test('setSprintHeader: changes only the first header line of the key, never a li
   assert.equal(setSprintHeader(out, 'Everything else', 'runs').includes('- **Everything else**: runs'), true);
   // a Deadline line under a section or inside a fence is no header line
   assert.equal(setSprintHeader('# x\n\n```\n- **Deadline**: 2030-01-01 10:00\n```\n## Goal\n- **Deadline**: 2030-01-01 10:00\n', 'Deadline', 'y'), null);
+});
+
+test('addSprintTicket: puts the ticket after a ref or last, numbers the tickets again, and refuses a duplicate', () => {
+  const t = sprintText({ name: 'demo', goal: 'G', deadline: '2030-01-01 10:00', tickets: ['#41 a', '#58 b @acme-web'], checkpoints: ['#58'], priority: 1 });
+  const mid = addSprintTicket(t, '#73 c @acme-web', '#41');
+  assert.deepEqual(parseSprint(mid).tickets.map((x) => x.ref), ['#41', '#73', '#58']);
+  assert.ok(mid.includes('1. #41 a\n2. #73 c @acme-web\n3. #58 b @acme-web\n'));
+  assert.deepEqual(parseSprint(mid).errors, []);
+  // only the Tickets section changes
+  assert.equal(mid.replace('2. #73 c @acme-web\n3. #58', '2. #58'), t);
+  assert.deepEqual(parseSprint(addSprintTicket(t, '#73 c')).tickets.map((x) => x.ref), ['#41', '#58', '#73']);
+  assert.deepEqual(parseSprint(addSprintTicket(t, 'example/acme-web#73 c', 'example/acme-web#58')).tickets.map((x) => x.ref), ['#41', '#58', 'example/acme-web#73']);
+  assert.deepEqual(addSprintTicket(t, 'example/acme-web#41 again'), { error: 'already in the sprint' });
+  assert.deepEqual(addSprintTicket(t, '#73 c', '#99'), { error: 'after: #99 is not a ticket of the sprint' });
+  assert.deepEqual(addSprintTicket(t, 'c #73'), { error: 'bad ticket' });
+  assert.deepEqual(addSprintTicket(t, '#73 a\nb'), { error: 'bad ticket' });
+  assert.deepEqual(addSprintTicket('# x\n\n## Goal\n\nG\n', '#73 c'), { error: 'the sprint has no Tickets section' });
+  // a numbered line in a fence or another section keeps its number
+  const fenced = t.replace('## Holds\n', '## Holds\n\n```\n1. #9 not a ticket\n```\n');
+  assert.ok(addSprintTicket(fenced, '#73 c', '#41').includes('```\n1. #9 not a ticket\n```'));
+  // an empty Tickets section gets its first ticket under the empty line
+  const empty = t.replace('1. #41 a\n2. #58 b @acme-web\n', '').replace('- #58\n', '');
+  assert.ok(addSprintTicket(empty, '#73 c').includes('## Tickets\n\n1. #73 c\n'));
 });
 
 const row = (project, slug, keys, step, sprint, archived = false) => ({ project, slug, keys, step, sprint, archived, pr: null });
