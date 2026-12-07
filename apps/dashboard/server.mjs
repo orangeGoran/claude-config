@@ -43,7 +43,7 @@ import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '
 import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import {
-  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
+  safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView, checkpointChanges,
   slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, SPRINT_NOTE_MAX, parseRef,
 } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
@@ -895,7 +895,7 @@ const insightsBody = () => {
     build: ++insightsBuilds,
     runs: insightsRuns(readLedger(LEDGER)),
     chats: insightsChats(CHAT_LEDGER),
-    projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
+    projects: allProjects().map((p) => ({ name: p.name, group: p.group || null, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
   });
   insightsCache = { key, at: performance.now(), body };
   return body;
@@ -2266,6 +2266,43 @@ const sprintDeadline = (b) => {
     } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
   }
   return { code: 200, body: { ok: true, from, to } };
+};
+
+/**
+ * Adds one ticket to a proposed or active sprint (POST /api/sprint/ticket, dash sprint-add): the body is
+ * `{ group, name, ticket, after }`, with `ticket` as a ticket line (`#73 label @project`) and `after` an optional ref
+ * of the sprint. Only the Tickets section changes (addSprintTicket(), writeIfUnchanged()). The owner keeps removing
+ * and reordering tickets with ✎ Edit. The event `sprint-ticket` goes to the group only in the dashboard that holds the
+ * watcher lock, for an active sprint. Returns `{ code, body }`; a good answer is `{ ok, ref, position }`.
+ * Example: `{ group: 'acme', name: 'demo', ticket: '#73 Slots @acme-web', after: '#58' }` gives `{ ok: true, ref: '#73', position: 3 }`.
+ */
+const sprintAddTicket = (b) => {
+  const no = (code, error) => ({ code, body: { error } });
+  const group = String(b.group || '').toLowerCase();
+  if (!groupChatProj(group)) return no(400, 'bad group');
+  const name = b.name;
+  if (!safeSprintName(name)) return no(400, 'bad name');
+  if (typeof b.ticket !== 'string') return no(400, 'bad ticket');
+  if (b.after != null && typeof b.after !== 'string') return no(400, 'bad after');
+  const s = loadSprints(group).find((x) => x.name === name);
+  if (!s) return no(404, 'sprint not found');
+  const cur = s.sprint.status;
+  if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new ticket');
+  const text = addSprintTicket(s.text, b.ticket, b.after || '');
+  if (typeof text !== 'string') return no(text.error === 'bad ticket' ? 400 : 409, text.error);
+  const parsed = parseSprint(text);
+  parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(allProjects().filter((p) => p.group === group).map((p) => p.name))));
+  if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
+  if (!writeIfUnchanged(CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+  const ref = b.ticket.trim().split(/\s+/)[0];
+  const position = parsed.tickets.findIndex((t) => t.ref === ref) + 1;
+  if (cur === 'active' && holdsLock()) {
+    try {
+      addEvents(groupChatProj(group), [{ type: 'sprint-ticket', sprint: name, ref, position }]);
+      conductorSoon(group);
+    } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
+  }
+  return { code: 200, body: { ok: true, ref, position } };
 };
 
 /**
@@ -8279,6 +8316,10 @@ const ROUTES = [
   } },
   { method: 'POST', path: '/api/sprint/deadline', handler: async ({ res, b }) => {
     const r = sprintDeadline(b);
+    return json(res, r.code, r.body);
+  } },
+  { method: 'POST', path: '/api/sprint/ticket', handler: async ({ res, b }) => {
+    const r = sprintAddTicket(b);
     return json(res, r.code, r.body);
   } },
   { method: 'POST', path: '/api/sprint/discard', handler: async ({ res, b }) => {
