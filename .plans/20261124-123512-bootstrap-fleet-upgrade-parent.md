@@ -66,6 +66,7 @@ Two child plans, not written yet:
 ## Owner wishes for phase 3 (2026-12-01)
 
 - **Upgrade all or selected projects.** Not planned yet. The Fleet drawer lets the owner pick projects, not only "all outdated, canary first".
+- **The Fleet drawer explains itself** (#87, owner report 2026-12-07) — `.plans/20261207-202948-fleet-drawer-explain.md`: an intro and a "How it works" fold, the wave line says if it is for the current templates and what it waits for (who acts), tooltips on each button, role and state, and the hidden-projects line says how to show them. Why an old wave stayed while the current templates were ready is #88, outside that plan.
 - **The conductor tracks the upgrades.** Not planned yet. Upgrade events (run started, PR opened, PR has N questions, check failed) go to the conductor chat. The conductor tells the owner, takes the answer (A or B) and sends it to the upgrade chat with `dash send` (conductor plan 3b), which applies it, checks it and pushes. The owner talks only to the conductor in Shipyard.
 
 ## Related, outside this parent
