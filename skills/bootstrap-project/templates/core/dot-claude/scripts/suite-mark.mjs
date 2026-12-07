@@ -5,6 +5,8 @@
 //   node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>
+//   node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]
+//   node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]
 //
 // <suite> matches ^[a-z0-9]+$ (the pipeline skills use "full" and "e2e").
 // start  — run right before the full command. Deletes the mark of the suite and writes the
@@ -21,6 +23,18 @@
 //          exit 2: no list (missing or empty), a bad answers file or pattern, no mark, a bad mark
 //          or an error. A run never skips the suite on exit 1 or 2. It only reads: it never
 //          writes or deletes a mark.
+// scope  — suite full only. Picks the scoped unit tests of the change (the paths that differ from
+//          the merge base with --base): a changed test file itself, else the test files whose text
+//          holds the name key of the path. Exit 0: line 1 "scoped: <k> test files (<n> changed
+//          files)", line 2 "no test: <list>" or "no test: none", then each test file on its own line;
+//          exit 1: "unknown submodule: …", "too many tests: <k> of <n> test files" or "odd test file
+//          name: …" (run the full suite); exit 2: usage, a bad answers file or pattern, a bad base or
+//          an error.
+// flaky  — suite full only. Exit 0: every --file is a unit test file that the change does not touch
+//          (not in the change and not a scoped test of it): "rerun alone: <k> test files", then each
+//          file; exit 1: "not a test file: …", "unknown submodule: …" or "touched by the change: …";
+//          exit 2: usage, a bad answers file or pattern, a bad base or an error.
+//          scope and flaky take no --report and only read: they never write or delete a mark.
 //
 // The files: the changes against the merge base (git diff, committed or not) plus the untracked
 // files that git does not ignore. Edits under .plans/ and changelog.d/ and the version field of
@@ -28,7 +42,7 @@
 // commit of the same content. Writes only the two mark files next to the report.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
-import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, readlinkSync, realpathSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -45,12 +59,22 @@ const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ALWAYS_CHANGED = new Set(['160000:uninitialized', '160000:dirty', '160000:unregistered']);
 const MAX_LISTED = 20;
 const VERSION_MASK = '<version>';
+// a unit or end-to-end test file by its name: a __tests__/ folder, or a .test. / .spec. part
+export const TEST_FILE_RE = /(^|\/)__tests__\/|[._-](test|spec)\.[^/]+$/;
+// the extension of a code file (a snapshot, a fixture or a doc is not a test file)
+export const TEST_EXT_RE = /\.([cm]?[jt]sx?|py|go|rb|rs|java|kt|cs|php|swift|dart|exs?)$/;
+// an end-to-end file: a path segment or a name part "e2e"
+export const E2E_PART_RE = /(^|[/._-])e2e([/._-]|$)/;
+// a name key shorter than this finds no test (too many false matches)
+const MIN_KEY = 3;
 const USAGE = [
   'usage:',
   '  node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref> [--version-file <path>]',
   '  node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>',
+  '  node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]',
+  '  node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]',
   '<suite> matches ^[a-z0-9]+$ (for example full, e2e).',
 ].join('\n');
 
@@ -283,19 +307,204 @@ export function coveredPaths(changed, patterns) {
   return changed.filter((p) => patterns.some((re) => re.test(p)));
 }
 
-/** Parses the command line. Returns {cmd, suite, report, base, versionFile} or {usage}. */
+/** Returns the version file path in the repo-relative form (no "./", forward slashes), or null. */
+function normalVersionFile(v) {
+  return v ? path.posix.normalize(v.replace(/\\/g, '/')).replace(/^\.\//, '') : null;
+}
+
+/** Returns true for a path that has the name of a test file (unit or end to end) and a code extension. */
+function testShaped(p) {
+  return TEST_FILE_RE.test(p) && TEST_EXT_RE.test(p);
+}
+
+/** Returns true for a path that is a unit test file by its name: a test file, not ignored and not end to end. */
+export function isUnitTestPath(p, e2ePatterns) {
+  return !ignored(p) && testShaped(p) && !E2E_PART_RE.test(p) && !e2ePatterns.some((re) => re.test(p));
+}
+
+/** Returns the files of the repo that exist: tracked plus untracked, not ignored by git. */
+function repoFiles(root) {
+  const tracked = lines0(git(['ls-files', '-z'], root));
+  const untracked = lines0(git(['ls-files', '--others', '--exclude-standard', '-z'], root));
+  return [...new Set([...tracked, ...untracked])].filter((p) => existsSync(path.join(root, p)));
+}
+
+/**
+ * Returns the change against the merge base of HEAD and base: {change, unknown}. change = the
+ * counted paths (not under .plans/ or changelog.d/) whose entry now differs from the merge base
+ * (committed, uncommitted and untracked; a version-only raise of the version file does not count),
+ * sorted. unknown = the paths of a submodule whose content is not known.
+ */
+export function changeOf(root, base, versionFile) {
+  const mb = oneLine(git(['merge-base', 'HEAD', base], root));
+  const change = [];
+  const unknown = [];
+  for (const p of changedPaths(root, mb).filter((x) => !ignored(x)).sort()) {
+    const now = entryOf(root, p, versionFile, mb);
+    const want = baseEntry(root, mb, p, versionFile);
+    if (ALWAYS_CHANGED.has(now) || ALWAYS_CHANGED.has(want)) unknown.push(p);
+    else if (now !== want) change.push(p);
+  }
+  return { change, unknown };
+}
+
+/**
+ * Returns the name key of a path, or null. The key is the base name without its last extension
+ * (case.service.ts → case.service). When another repo file has the same base name, the key is the
+ * parent folder name (skill-5-ship/SKILL.md → skill-5-ship); a root file with such a name has no
+ * key. A key shorter than 3 characters is null. baseNameCount maps a base name to its count of
+ * files (the path itself included).
+ */
+export function nameKey(p, baseNameCount) {
+  const clean = p.replace(/\/+$/, '');
+  const base = path.posix.basename(clean);
+  let key;
+  if ((baseNameCount.get(base) ?? 0) > 1) {
+    const dir = path.posix.dirname(clean);
+    if (dir === '.' || dir === '') return null;
+    key = path.posix.basename(dir);
+  } else {
+    const dot = base.lastIndexOf('.');
+    key = dot > 0 ? base.slice(0, dot) : base;
+  }
+  return key.length >= MIN_KEY ? key : null;
+}
+
+/**
+ * Returns {byPath, testFiles}: for each path the sorted unit test files that test it (the path
+ * itself when it is a unit test file that exists; else the unit test files whose text holds its
+ * name key, case-sensitive; none for a deleted test file), and the sorted list of all unit test
+ * files of the repo. Each test file is read once.
+ */
+export function testsOf(root, paths, e2ePatterns) {
+  const files = repoFiles(root);
+  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns)).sort();
+  const testSet = new Set(testFiles);
+  const texts = new Map();
+  const textOf = (t) => {
+    if (!texts.has(t)) texts.set(t, readFileSync(path.join(root, t), 'utf8'));
+    return texts.get(t);
+  };
+  const fileSet = new Set(files);
+  const baseCount = new Map();
+  for (const f of files) {
+    const b = path.posix.basename(f);
+    baseCount.set(b, (baseCount.get(b) ?? 0) + 1);
+  }
+  const byPath = new Map();
+  for (const p of paths) {
+    if (testSet.has(p)) { byPath.set(p, [p]); continue; }
+    // a deleted test file needs no test: its name key selects nothing
+    if (!fileSet.has(p) && testShaped(p)) { byPath.set(p, []); continue; }
+    // the path itself counts once, also when it is deleted (no longer a repo file)
+    const base = path.posix.basename(p.replace(/\/+$/, ''));
+    const count = (baseCount.get(base) ?? 0) + (fileSet.has(p) ? 0 : 1);
+    const key = nameKey(p, new Map([[base, count]]));
+    byPath.set(p, key ? testFiles.filter((t) => textOf(t).includes(key)) : []);
+  }
+  return { byPath, testFiles };
+}
+
+/**
+ * Picks the scoped unit tests of the change. Returns {tests, noTest, changed} (tests sorted;
+ * noTest = the paths of the change with no test file; a deleted test file needs none), or {reason}
+ * when the full suite must run: "unknown submodule: …", "too many tests: <k> of <n> test files"
+ * (half or more of all unit test files) or "odd test file name: …".
+ */
+export function scopedTests(root, base, versionFile) {
+  const e2ePatterns = e2ePathsOf(root);
+  const { change, unknown } = changeOf(root, base, versionFile);
+  if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
+  const { byPath, testFiles } = testsOf(root, change, e2ePatterns);
+  const tests = new Set();
+  const noTest = [];
+  for (const p of change) {
+    const list = byPath.get(p);
+    for (const t of list) tests.add(t);
+    // deleting a test file cannot break another test
+    if (!list.length && !(testShaped(p) && !existsSync(path.join(root, p)))) noTest.push(p);
+  }
+  const sorted = [...tests].sort();
+  if (sorted.length && sorted.length * 2 >= testFiles.length) return { reason: `too many tests: ${sorted.length} of ${testFiles.length} test files` };
+  const odd = sorted.find((t) => /[\n\r]/.test(t));
+  if (odd !== undefined) return { reason: `odd test file name: ${show(odd)}` };
+  return { tests: sorted, noTest, changed: change.length };
+}
+
+/** Returns the real path of p, or the resolved path when it does not exist. */
+function realOrResolved(p) {
+  try { return realpathSync(p); } catch { return path.resolve(p); }
+}
+
+/**
+ * Returns the repo-relative unit test file of a name that a test runner printed, or null. A
+ * file:/// URL or an absolute path below the repo root becomes repo-relative; a path that is not a
+ * repo file and is the end of exactly one test file path becomes that test file.
+ */
+export function normalizeFailed(root, name, testFiles, files = testFiles) {
+  const realRoot = realOrResolved(root);
+  let p = String(name).trim().replace(/\\/g, '/');
+  if (p.startsWith('file://')) {
+    try { p = fileURLToPath(p); } catch { return null; }
+  }
+  if (path.isAbsolute(p)) {
+    const rel = path.relative(realRoot, realOrResolved(p));
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    p = rel.split(path.sep).join('/');
+  }
+  p = p.replace(/^(\.\/)+/, '');
+  if (testFiles.includes(p)) return p;
+  if (files.includes(p)) return null;
+  const hits = testFiles.filter((t) => t.endsWith(`/${p}`));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * Decides which failed test files may run again alone. Returns {rerun} (repo-relative, in the
+ * given order, no duplicates) or {reason}: "not a test file: …", "unknown submodule: …" or
+ * "touched by the change: …" (a file in the change or a scoped test of it), in that order.
+ */
+export function flakyFiles(root, base, versionFile, names) {
+  const e2ePatterns = e2ePathsOf(root);
+  const files = repoFiles(root);
+  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns));
+  const norm = names.map((n) => ({ n, f: normalizeFailed(root, n, testFiles, files) }));
+  const bad = norm.filter((x) => x.f === null).map((x) => x.n);
+  if (bad.length) return { reason: `not a test file: ${listPaths(bad)}` };
+  const { change, unknown } = changeOf(root, base, versionFile);
+  if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
+  const { byPath } = testsOf(root, change, e2ePatterns);
+  const touched = new Set(change);
+  for (const list of byPath.values()) for (const t of list) touched.add(t);
+  const rerun = [...new Set(norm.map((x) => x.f))];
+  const hit = rerun.filter((f) => touched.has(f));
+  if (hit.length) return { reason: `touched by the change: ${listPaths(hit)}` };
+  return { rerun };
+}
+
+/** Parses the command line. Returns {cmd, suite, report, base, versionFile, files} or {usage}. */
 export function parseArgs(argv) {
   const [cmd, suite, ...rest] = argv;
-  if (!['start', 'record', 'check', 'covers'].includes(cmd) || typeof suite !== 'string' || !SUITE_RE.test(suite)) return { usage: true };
+  if (!['start', 'record', 'check', 'covers', 'scope', 'flaky'].includes(cmd) || typeof suite !== 'string' || !SUITE_RE.test(suite)) return { usage: true };
   // only the end-to-end suite has a path list
   if (cmd === 'covers' && suite !== 'e2e') return { usage: true };
+  // only the unit suite has scoped tests and flaky reruns
+  if ((cmd === 'scope' || cmd === 'flaky') && suite !== 'full') return { usage: true };
   const opts = {};
-  const names = { '--report': 'report', '--base': 'base', '--version-file': 'versionFile' };
+  const files = [];
+  const names = { '--report': 'report', '--base': 'base', '--version-file': 'versionFile', '--file': 'file' };
   for (let i = 0; i < rest.length; i += 2) {
     const key = names[rest[i]];
     if (!key || rest[i + 1] === undefined || rest[i + 1] === '') return { usage: true };
-    opts[key] = rest[i + 1];
+    if (key === 'file') files.push(rest[i + 1]);
+    else opts[key] = rest[i + 1];
   }
+  if (cmd === 'scope' || cmd === 'flaky') {
+    if (opts.report !== undefined || !opts.base) return { usage: true };
+    if (cmd === 'flaky' ? !files.length : files.length) return { usage: true };
+    return cmd === 'flaky' ? { cmd, suite, ...opts, files } : { cmd, suite, ...opts };
+  }
+  if (files.length) return { usage: true };
   if (!opts.report) return { usage: true };
   if (cmd === 'start' ? !opts.base : opts.base !== undefined || opts.versionFile !== undefined) return { usage: true };
   return { cmd, suite, ...opts };
@@ -317,16 +526,32 @@ export function main(argv, cwd = process.cwd()) {
     console.error(USAGE);
     return 2;
   }
-  const report = path.resolve(cwd, a.report);
-  const mark = markPath(report, a.suite);
-  const pending = pendingPath(report, a.suite);
+  // scope and flaky take no --report: only the other commands have a mark
+  const report = a.report === undefined ? null : path.resolve(cwd, a.report);
+  const mark = report && markPath(report, a.suite);
+  const pending = report && pendingPath(report, a.suite);
   try {
     const root = oneLine(git(['rev-parse', '--show-toplevel'], cwd));
+    if (a.cmd === 'scope') {
+      const r = scopedTests(root, a.base, normalVersionFile(a.versionFile));
+      if (r.reason) { console.log(r.reason); return 1; }
+      console.log(`scoped: ${r.tests.length} test files (${r.changed} changed files)`);
+      console.log(`no test: ${r.noTest.length ? listPaths(r.noTest) : 'none'}`);
+      for (const t of r.tests) console.log(t);
+      return 0;
+    }
+    if (a.cmd === 'flaky') {
+      const r = flakyFiles(root, a.base, normalVersionFile(a.versionFile), a.files);
+      if (r.reason) { console.log(r.reason); return 1; }
+      console.log(`rerun alone: ${r.rerun.length} test files`);
+      for (const f of r.rerun) console.log(f);
+      return 0;
+    }
     if (a.cmd === 'start') {
       rmSync(mark, { force: true });
       rmSync(pending, { force: true });
       const base = oneLine(git(['merge-base', 'HEAD', a.base], root));
-      const versionFile = a.versionFile ? path.posix.normalize(a.versionFile.replace(/\\/g, '/')).replace(/^\.\//, '') : null;
+      const versionFile = normalVersionFile(a.versionFile);
       const files = {};
       for (const p of changedPaths(root, base).filter((x) => !ignored(x)).sort()) files[p] = entryOf(root, p, versionFile, base);
       writeAtomic(pending, { v: 1, suite: a.suite, base, versionFile, files });
@@ -367,7 +592,7 @@ export function main(argv, cwd = process.cwd()) {
     console.log(`unchanged since ${hhmm(r.mark.recordedAt)} (${r.mark.recordedAt}, ${Object.keys(r.mark.files).length} files)`);
     return 0;
   } catch (e) {
-    // check and covers only read: an error deletes no mark
+    // check, covers, scope and flaky only read: an error deletes no mark
     if (a.cmd === 'start' || a.cmd === 'record') {
       rmSync(mark, { force: true });
       rmSync(pending, { force: true });
