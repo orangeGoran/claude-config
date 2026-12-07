@@ -124,6 +124,10 @@
         "cmd": "node apps/dashboard/insights.mjs --migrate"
       },
       {
+        "label": "Backfill the old chat turns into the chat usage log",
+        "cmd": "node apps/dashboard/insights.mjs --backfill-chats"
+      },
+      {
         "label": "Restart the dashboard service",
         "cmd": "npm run restart",
         "note": "(the live chats keep running)"

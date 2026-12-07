@@ -3,7 +3,7 @@
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, asks the owner, sets the
 // validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
-// a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
+// a sprint, adds a ticket to a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
 // "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -23,6 +23,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -49,6 +50,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
+  node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -335,6 +337,21 @@ const sprintDeadline = async (rest) => {
   console.log('deadline: ' + d.from + ' → ' + d.to);
 };
 
+/**
+ * Adds one ticket to a proposed or active sprint (POST /api/sprint/ticket); prints `added <ref> at <n>`.
+ * Example: `sprint-add acme demo "#73 Slots @acme-web" --after "#58"`.
+ */
+const sprintAdd = async (rest) => {
+  const i = rest.indexOf('--after');
+  const after = i >= 0 ? rest[i + 1] : undefined;
+  if (i >= 0 && !after) bad();
+  const words = i >= 0 ? [...rest.slice(0, i), ...rest.slice(i + 2)] : rest;
+  const [group, name, ...item] = words;
+  if (!group || !name || !item.length) bad();
+  const d = refused(await call('/api/sprint/ticket', { method: 'POST', body: { group, name, ticket: item.join(' '), after } }));
+  console.log('added ' + d.ref + ' at ' + d.position);
+};
+
 const board = async (rest) => {
   const [group, ...words] = rest;
   if (!group) bad();
@@ -358,7 +375,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

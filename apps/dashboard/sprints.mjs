@@ -232,6 +232,58 @@ export function setSprintHeader(text, key, value) {
   return null;
 }
 
+/**
+ * Gives `text` with one more ticket line in its `## Tickets` section: `item` (`<ref> <label> @<project>…`) goes after
+ * the ticket `after` (a ref), or last when `after` is empty. The ticket lines get the numbers 1, 2, 3… again; the rest
+ * stays byte for byte. Returns the text, or `{ error }`: `bad ticket` (not one line of at most 300 characters that
+ * starts with a ref), `already in the sprint` (a ticket of the same number and repo), `after: <ref> is not a ticket of
+ * the sprint`, `the sprint has no Tickets section`.
+ * Example: tickets `1. #41 a` and `2. #58 b`, `addSprintTicket(text, '#73 c', '#41')` gives `1. #41 a`, `2. #73 c`, `3. #58 b`.
+ */
+export function addSprintTicket(text, item, after) {
+  if (!lineOk(item, ITEM_MAX) || !item.trim()) return { error: 'bad ticket' };
+  const r = parseRef(item.trim().split(/\s+/)[0]);
+  if (!r) return { error: 'bad ticket' };
+  const lines = String(text).split('\n');
+  let fence = false, inTickets = false, head = -1;
+  const rows = []; // indexes of the ticket lines
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) { inTickets = line.slice(3).trim().toLowerCase() === 'tickets'; if (inTickets && head < 0) head = i; continue; }
+    if (inTickets && /^\s*\d+\.\s+\S/.test(line)) rows.push(i);
+  }
+  if (head < 0) return { error: 'the sprint has no Tickets section' };
+  const refOf = (i) => parseRef(lines[i].replace(/^\s*\d+\.\s+/, '').split(/\s+/)[0]);
+  // the same rule as a plan's ticket (plansSprintTicket()): the same number, the same repo when both name one
+  const same = (a, b) => a && b && a.number === b.number && (!a.repo || !b.repo || a.repo.toLowerCase() === b.repo.toLowerCase());
+  if (rows.some((i) => same(refOf(i), r))) return { error: 'already in the sprint' };
+  let at;
+  if (after) {
+    const a = parseRef(String(after).trim());
+    const k = a && rows.findIndex((i) => same(refOf(i), a));
+    if (!a || k < 0) return { error: 'after: ' + after + ' is not a ticket of the sprint' };
+    at = rows[k] + 1;
+  } else if (rows.length) {
+    at = rows[rows.length - 1] + 1;
+  } else {
+    // a Tickets section with no ticket yet: keep the empty line under the heading
+    at = lines[head + 1] === '' ? head + 2 : head + 1;
+  }
+  lines.splice(at, 0, '0. ' + item.trim());
+  fence = false; inTickets = false;
+  let n = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) { inTickets = line.slice(3).trim().toLowerCase() === 'tickets'; continue; }
+    if (inTickets) lines[i] = line.replace(/^(\s*)\d+(\.\s+\S)/, (_, s, rest) => s + (++n) + rest);
+  }
+  return lines.join('\n');
+}
+
 /** Gives `text` with its Status line set to `status` (setSprintHeader()); null when it has no Status line. */
 export function setSprintStatus(text, status) {
   return setSprintHeader(text, 'Status', status);

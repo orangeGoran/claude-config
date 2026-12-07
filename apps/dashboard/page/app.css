@@ -1571,6 +1571,11 @@
   .cktab .ppill { margin:0; }
   .ckdot { width:8px; height:8px; border-radius:50%; background:var(--dot); flex:none; }
   .ckdot.idle { background:var(--ok); } .ckdot.busy { background:var(--run); } .ckdot.asks { background:var(--bad); }
+  .cktab .ckdot.busy { box-shadow:0 0 7px var(--run); animation:pulse 1.5s ease-in-out infinite; }
+  .cktab-st { font-size:calc(10.5px * var(--fs)); font-weight:600; padding:0 6px; border-radius:8px; }
+  .cktab-st.busy { color:var(--run); background:color-mix(in srgb, var(--run) 14%, transparent); }
+  .cktab-st.asks { color:var(--bad); background:color-mix(in srgb, var(--bad) 14%, transparent); }
+  @media (prefers-reduced-motion: reduce) { .cktab .ckdot.busy { animation:none; } }
   .ck-stat.hot { border-color:var(--warn); } .ck-stat.hot .ck-stat-n { color:var(--warn); }
   .ck-stat.bad { border-color:var(--bad); } .ck-stat.bad .ck-stat-n { color:var(--bad); }
   .ck-stat.calm .ck-stat-n { color:var(--ok); }

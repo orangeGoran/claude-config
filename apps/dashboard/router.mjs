@@ -1,4 +1,4 @@
-// Pure helpers of the route table (server.mjs, `ROUTES`).
+// Pure helpers of the route table (server.mjs, `ROUTES`) and of the server context of the route modules (`CTX`).
 // No imports and no side effects: the server gives the table in, the tests check the result.
 // A row is `{ method, path, handler }`: `method` is 'GET', 'POST' or '*' (any method), `path` is the exact path.
 
@@ -37,5 +37,18 @@ export function routeProblems(routes) {
     before.push(r.method);
     seen.set(r.path, before);
   }
+  return out;
+}
+
+/**
+ * Gives the problems of a server context (`CTX` in server.mjs) for one route module as an array of texts.
+ * A problem is `<area> needs <key>` for each key of `needs` whose value in `ctx` is `undefined`, in the order of
+ * `needs`, each key once. A key with the value `null`, `0` or `''` is present. When `ctx` is not an object, the one
+ * problem is `<area> has no context`. The array is empty when every key is present.
+ */
+export function contextProblems(ctx, needs, area) {
+  if (!ctx || typeof ctx !== 'object') return [area + ' has no context'];
+  const out = [];
+  for (const k of new Set(needs)) if (ctx[k] === undefined) out.push(area + ' needs ' + k);
   return out;
 }
