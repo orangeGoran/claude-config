@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
-  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes,
+  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, chatTurnLine, appendChatTurn, insightsChats,
 } from '../insights.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'insights.mjs');
@@ -1044,5 +1044,59 @@ test('runMinutes: gives the minutes of the last line of a plan, reads the log ag
     assert.equal(runMinutes('demo/c', file), null, 'a plan with no run');
     appendFileSync(file, line('a', 155.9));
     assert.equal(runMinutes('demo/a', file), 155.9, 'the last line of the plan wins, the changed log is read again');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- the chat usage log ----------
+const chatResult = (o = {}) => ({ type: 'result', subtype: 'success', session_id: 'sess-chat-1', uuid: 'res-1', num_turns: 2, duration_ms: 900,
+  model_usage_since_last_result: { 'model-demo': { costUSD: 0.5, inputTokens: 10, cacheCreationInputTokens: 20, cacheReadInputTokens: 300, outputTokens: 5 } }, ...o });
+
+test('chatTurnLine: takes the cost and tokens of the turn, falls back to usage, refuses a bad kind', () => {
+  const l = chatTurnLine({ at: Date.UTC(2026, 11, 7, 9), project: 'demo-api', group: 'demo', kind: 'plan', slug: '20261207-090000-demo', result: chatResult() });
+  assert.deepEqual(l, { v: 1, at: '2026-12-07T09:00:00.000Z', key: 'res-1', project: 'demo-api', group: 'demo', kind: 'plan',
+    slug: '20261207-090000-demo', session: 'sess-chat-1', cost: 0.5, tokens: { input: 10, cacheWrite: 20, cacheRead: 300, output: 5 } });
+  const u = chatTurnLine({ at: 0, kind: 'conductor', group: 'demo', slug: 'conductor', result: chatResult({ uuid: undefined, model_usage_since_last_result: undefined,
+    usage: { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 } }) });
+  assert.equal(u.key, 'sess-chat-1:2:900');
+  assert.equal(u.cost, null);
+  assert.deepEqual(u.tokens, { input: 1, cacheWrite: 2, cacheRead: 3, output: 4 });
+  assert.equal(chatTurnLine({ at: 0, kind: 'other', slug: 'x', result: chatResult() }), null);
+  assert.equal(chatTurnLine({ at: 0, kind: 'plan', slug: 'x', result: chatResult({ model_usage_since_last_result: undefined }) }), null);
+});
+
+test('appendChatTurn: writes a key once, also for a new process that reads the log', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ins-chat-'));
+  try {
+    const file = path.join(dir, 'chats.jsonl');
+    const l = chatTurnLine({ at: 0, project: 'demo-api', kind: 'lead', slug: 'lead', result: chatResult() });
+    assert.equal(appendChatTurn(l, file), true);
+    assert.equal(appendChatTurn(l, file), false);   // the relay replays the last result after a restart
+    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1);
+    // a second file starts its key set from its own lines
+    const other = path.join(dir, 'other.jsonl');
+    writeFileSync(other, JSON.stringify(l) + '\n');
+    assert.equal(appendChatTurn(l, other), false);
+    assert.equal(appendChatTurn({ ...l, key: 'res-2' }, other), true);
+    assert.equal(appendChatTurn(null, file), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('insightsChats: one entry per local day and chat, with the turns, the cost and the tokens added', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ins-chat-'));
+  try {
+    const file = path.join(dir, 'chats.jsonl');
+    const day = (h, m = 0) => new Date(2026, 11, 7, h, m).getTime();
+    const mk = (at, key, kind = 'plan', slug = 'p1', o = {}) => chatTurnLine({ at, project: 'demo-api', kind, slug, result: chatResult({ uuid: key, ...o }) });
+    const lines = [mk(day(10), 'a'), mk(day(9), 'b'), mk(day(9, 30), 'c', 'planning', 'chat-20261207-090000'),
+      mk(new Date(2026, 11, 8, 8).getTime(), 'd'), mk(day(11), 'e', 'plan', 'p1', { model_usage_since_last_result: undefined, usage: { output_tokens: 7 } })];
+    writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\nnot json\n' + JSON.stringify({ v: 1, kind: 'bad', at: lines[0].at, tokens: {} }) + '\n');
+    const out = insightsChats(file);
+    assert.equal(out.length, 3);
+    assert.deepEqual(out.map((e) => [e.kind, e.turns]), [['plan', 1], ['planning', 1], ['plan', 3]]);
+    const p = out[2];
+    assert.equal(p.launched, new Date(day(9)).toISOString());   // the first turn of the day
+    assert.equal(p.cost, 1);                                      // the turn with no cost adds nothing
+    assert.deepEqual(p.tokens, { input: 20, cacheWrite: 40, cacheRead: 600, output: 17 });
+    assert.deepEqual(insightsChats(path.join(dir, 'missing.jsonl')), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -174,9 +174,34 @@ export function insBuckets(rs, unit, from, end, metric = 'usd') {
     const v = insVal(r, metric) || 0;
     e.by[r.project] = (e.by[r.project] || 0) + v;
     e.total += v;
-    e.runs++;
+    e.runs += r.turns ?? 1;
   }
   return out;
+}
+/** The chat kinds of the chat usage log, in the order of the Chats panels: [kind, name, hue]. */
+export const INS_CHAT_KINDS = [['plan', 'Plan chats', 210], ['planning', 'Planning chats', 280], ['project', 'Project chats', 150],
+  ['conductor', 'Conductor', 30], ['lead', 'Lead chats', 340]];
+/** Gives the name of a chat kind ('Plan chats' for 'plan'), or the kind itself when it is not known. */
+export const insChatName = (kind) => (INS_CHAT_KINDS.find(([k]) => k === kind) || [kind, kind])[1];
+/**
+ * Gives the chat entries of the period `span` (null: all time) whose project is in `shown`; a conductor entry (no project)
+ * shows when `groupShown(group)` is true.
+ */
+export function insChatPick(chats, { span, shown, groupShown }) {
+  return (chats || []).filter((c) => {
+    const t = insDate(c);
+    if (span && !(t > span.from && t <= span.to)) return false;
+    return c.project ? shown.includes(c.project) : !!c.group && groupShown(c.group);
+  });
+}
+/** Gives one row per chat kind with data [{ kind, name, turns, value, share }] in the metric 'usd' or 'tokens', in the order of INS_CHAT_KINDS. */
+export function insChatKinds(cs, metric = 'usd') {
+  const rows = INS_CHAT_KINDS.map(([kind, name]) => {
+    const own = cs.filter((c) => c.kind === kind);
+    return { kind, name, turns: own.reduce((s, c) => s + (c.turns || 0), 0), value: insSum(own, metric) };
+  }).filter((r) => r.turns);
+  const total = rows.reduce((s, r) => s + r.value, 0);
+  return rows.map((r) => ({ ...r, share: total ? r.value / total : 0 }));
 }
 /** Gives the cost per phase [{ name, cost, share }] over the phase names of the runs, largest first; a null cost is left out. */
 export function insPhases(rs) {

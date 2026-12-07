@@ -1,0 +1,9 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  Insights now shows what the dashboard chats cost: plan chats, planning chats, project chats, the conductor and the lead chats.
+  Two new panels show their cost or tokens per day by chat kind, and their share next to the pipeline runs.
+internal: |
+  The server appends one line per finished chat turn to ~/.claude/pipeline-dashboard/insights-chats.jsonl (chatTurnLine() and appendChatTurn() in apps/dashboard/insights.mjs), from the result line of the chat stream, once per result uuid.
+  GET /api/insights has a new field `chats` (insightsChats(): one entry per local day and chat). run-usage.mjs exports sumModelUsage().

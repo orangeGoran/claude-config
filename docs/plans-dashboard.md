@@ -233,6 +233,8 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 | Failed runs | the runs with outcome `failed`; a run whose outcome is still `running` shows as "ended without a result" |
 | Spend per day, week or month | one bar per step, one colour per project; **Table** shows the same numbers as a table. The step follows the length of the period: a day up to 31 days, a week (Monday to Sunday, local time) up to 183 days, else a month. All time counts from the first run |
 | Cost by phase | the cost of each phase (implement, test, verify …) and its share |
+| Chats per day, week or month | the cost or the tokens of the dashboard chats, one colour per chat kind: plan chats (a chat on a plan, also a follow-up on its PR), planning chats (New plan), project chats (Ask), the conductor and the lead chats. It follows the project chips; a conductor shows when a project of its group is on. **Table** shows the same numbers with the turns. The numbers come from the [chat usage log](#chat-usage-log), so they start on the day the log started |
+| Chats by kind | the cost or the tokens of each chat kind in the period and its share, then the chats and the pipeline runs side by side, with the share of the chats in all usage. The KPI row and the other panels count only pipeline runs |
 | Projects | runs, spend, median cost, PRs and failed runs of each project |
 | Most expensive runs | the 8 runs of the period with the highest cost: plan, project, cost and time; the row tooltip names the launch day, the most expensive phase and the PR. A run with no cost is not listed |
 | Speed | the median time from launch to PR and from PR to merge, then the median minutes of each phase (over the runs where the phase took time) |
@@ -861,6 +863,18 @@ While a jump plan of the path waits, runs or has an open PR, the card offers no 
 `GET /api/ledger` has the cards in `contracts`. `POST /api/contracts/jump` with `{ "project": "acme-web", "path": "contracts", "prs": [41, 42] }` gives `{ ok: true, slug, file, output }`, or `{ ok: false, output }` when the card does not allow the jump. Example: `curl -s -X POST -H 'Content-Type: application/json' -d '{"project":"acme-web","path":"contracts","prs":[41]}' http://127.0.0.1:4899/api/contracts/jump`.
 
 Projects made with `/bootstrap-project` can turn on the module `contracts-jump` (off by default). It adds the `/contracts-jump` skill with the rules of a jump plan, and the jump plan follows it.
+
+## Chat usage log
+
+The chat usage log is one file, `~/.claude/pipeline-dashboard/insights-chats.jsonl`, with one JSON line per finished turn of a dashboard chat. A chat writes no run log, so the [Insights run log](#insights-run-log) does not have its usage.
+
+The server writes the line when the chat stream sends the result line of a turn (`chatOnLine()` in `server.mjs`). Each line has `v: 1`, `at`, `key`, `project`, `group`, `kind` (`plan`, `planning`, `project`, `conductor` or `lead`), `slug`, `session`, `cost` and `tokens`. The cost and the tokens come from `model_usage_since_last_result` of the result line (all models of the turn, subagents too); a result line without it gives the tokens of `usage` and no cost.
+
+`key` is the uuid of the result line. The chat relay sends the last result again after a restart, so a key that the log already holds is not written again.
+
+`GET /api/insights` sends the log as `chats`: one entry per local day and chat, with the turns, the cost and the tokens added.
+
+Chats that run outside the dashboard (a terminal, VS Code) are not in the log. A turn before the log started is not in it.
 
 ## Insights run log
 

@@ -2,7 +2,8 @@
 import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, insSpan, INS_MON, insDayShort, insPeriodText, insShift, insSpanDays,
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
-  insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts } from './js/insights-math.js';
+  insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
+  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -9066,12 +9067,12 @@ const insDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', 
 const insStepName = (t, unit, now) => unit !== 'month' ? insDay(t)
   : INS_MON[new Date(t).getMonth()] + (new Date(t).getFullYear() === new Date(now).getFullYear() ? '' : ' ' + new Date(t).getFullYear());
 // Spend per day, week or month: stacked bars (one colour per project) or the same numbers as a table
-function insWeekPanel(weeks, shown, look, unit = 'week') {
+function insWeekPanel(weeks, shown, look, unit = 'week', noun = 'run') {
   if (!weeks.length) return insEmpty;
   const fmt = insFmt(insMetric);   // the numbers follow the $ / Tokens switch
   const now = Date.now(), name = (t) => insStepName(t, unit, now), Unit = unit[0].toUpperCase() + unit.slice(1);
   if (insTable) {
-    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insMetric === 'plans' ? 'Plans' : 'Runs') + '</th>' +
+    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insMetric === 'plans' ? 'Plans' : noun === 'turn' ? 'Turns' : 'Runs') + '</th>' +
       shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
       weeks.map((w) => '<tr><td>' + esc(name(w.start)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
         shown.map((n) => '<td>' + esc(fmt(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(fmt(w.total)) + '</b></td></tr>').join('') +
@@ -9100,13 +9101,30 @@ function insWeekPanel(weeks, shown, look, unit = 'week') {
       acc += v;
     }
     const tip = [(unit === 'week' ? 'Week of ' : '') + name(w.start), insMetric === 'plans' ? w.total + (w.total === 1 ? ' plan' : ' plans')
-      : w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + fmt(w.total),
+      : w.runs + ' ' + noun + (w.runs === 1 ? '' : 's') + ' · ' + fmt(w.total),
       ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + fmt(w.by[n]))].join('\n');
     svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (L + i * bw).toFixed(1) + '" y="0" width="' +
       bw.toFixed(1) + '" height="' + (H - B) + '"/>' + segs + '</g>';
     if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(name(w.start)) + '</text>';
   });
-  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + insChartName() + ' per ' + unit + '">' + svg + '</svg>';
+  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + (noun === 'turn' ? 'Chats' : insChartName()) + ' per ' + unit + '">' + svg + '</svg>';
+}
+// the start (local 00:00) of the first day of the chat usage log, or Infinity when it has no turn: the Chats panels start there
+const insChatFrom = () => { const t = Math.min(...(insData.chats || []).map(insDate).filter((x) => !Number.isNaN(x)));
+  return Number.isFinite(t) ? insStep(t, 'day') : Infinity; };
+// the colour of a chat kind in the Chats panels (the hue of INS_CHAT_KINDS); `n` is the kind's name
+const insChatLook = (n) => '--ph:' + ((INS_CHAT_KINDS.find(([, name]) => name === n) || [])[2] ?? 210);
+// Chats by kind: one bar per chat kind with its spend or tokens, turns and share; then the chats and the pipeline runs
+// of the same days (`since`: the first day that the chat usage log covers in the period)
+function insChatKindPanel(rows, chatTotal, runTotal, since) {
+  if (!rows.length) return '<p class="dim insnone">No chat turns in this period.</p>';
+  const fmt = insFmt(insMetric), max = Math.max(...rows.map((r) => r.value)) || 1, all = chatTotal + runTotal;
+  return rows.map((r) => '<div class="inshb" data-tip="' + escA(r.turns + (r.turns === 1 ? ' turn' : ' turns')) + '"><span class="n"><span class="pcx insdot" style="' +
+    escA(insChatLook(r.name)) + '"></span>' + esc(r.name) + '</span><span class="bar pcx" style="' + escA(insChatLook(r.name)) + '"><i style="width:' +
+    (Math.max(0, r.value / max) * 100).toFixed(1) + '%"></i></span><span class="v">' + esc(fmt(r.value)) + ' · ' + esc(String(Math.round(r.share * 100))) +
+    '%</span></div>').join('') +
+    '<p class="dim insnote">Since ' + esc(insDay(since)) + ': chats ' + esc(fmt(chatTotal)) + ' · pipeline runs ' + esc(fmt(runTotal)) +
+    (all ? ' · chats are ' + esc(String(Math.round((chatTotal / all) * 100))) + '% of all' : '') + '</p>';
 }
 // Cost by phase: one horizontal bar per phase, with its cost and share
 function insPhasePanel(ph) {
@@ -9248,6 +9266,9 @@ function renderInsights() {
   const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, all);
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
   const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
+  // the chat turns of the period: the projects that are on, and a conductor when a project of its group is on
+  const cs = insChatPick(insData.chats, { span, shown, groupShown: (g) => state.some((p) => p.group === g && shown.includes(p.name)) });
+  const cFrom = insChatFrom();
   // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
   // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
   const pickPlans = plans.filter((p) => names.includes(p.project));
@@ -9300,6 +9321,12 @@ function renderInsights() {
         panel('w7', 'Projects', insPlanProjPanel(insPlanProjects(shown, pitems, prRows, span), look))
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
+        panel('w8', 'Chats: ' + insChartName().toLowerCase() + ' per ' + unit + (cFrom > (span ? span.from : -Infinity) ? ' (since ' + insDay(cFrom) + ')' : ''), cs.length
+          ? insWeekPanel(insBuckets(cs.map((c) => ({ ...c, project: insChatName(c.kind) })), unit, Math.max(cFrom, span ? span.from : -Infinity), end, insMetric),
+            INS_CHAT_KINDS.map(([, n]) => n), insChatLook, unit, 'turn')
+          : '<p class="dim insnone">No chat turns in this period. The dashboard counts the chats from ' + esc(Number.isFinite(cFrom) ? insDay(cFrom) : 'now on') + '.</p>', tbl) +
+        panel('w4', 'Chats by kind', insChatKindPanel(insChatKinds(cs, insMetric), insSum(cs, insMetric),
+          insSum(rs.filter((r) => insDate(r) >= cFrom), insMetric), Math.max(cFrom, span ? span.from : -Infinity))) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
     panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
     panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +
