@@ -641,7 +641,9 @@ const envFor = (h, p, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, FAKE_CLAUDE_DIR: claudeDir, DASH_WATCH_MS: String(TICK),
-  DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', DASH_STATE_CACHE_MS: '0', ...extra,
+  DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', DASH_STATE_CACHE_MS: '0',
+  // no watcher timer: each test asks for its ticks (tick(), ticks(), settle())
+  DASH_TEST_TICK: '1', ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env) => {
@@ -674,6 +676,41 @@ const until = async (fn, what, ms = WAIT_MS) => {
     await sleep(150);
   }
   throw new Error('timed out waiting for ' + what + (last instanceof Error ? ': ' + last.message : ''));
+};
+// ---- ticks on demand (DASH_TEST_TICK): the server runs a watcher tick only when a test asks ----
+/** Asks the server on port p for one whole watcher tick. Gives { tick, ran }. */
+const tick = async (p = port) => {
+  const r = await call(p, '/api/test/tick', { method: 'POST', body: {} });
+  assert.equal(r.status, 200, 'test tick on port ' + p);
+  return r.body;
+};
+/** Asks for n ticks, one after another. It lets no time pass: a check that needs real time sleeps first. */
+const ticks = async (n, p = port) => { for (let i = 0; i < n; i++) await tick(p); };
+/** Like until(), with one tick on port p before each check: waits for watcher work. */
+const settle = async (fn, what, ms = WAIT_MS, p = port) => {
+  const deadline = Date.now() + ms;
+  let last, asked = 0;
+  while (Date.now() < deadline) {
+    await tick(p);
+    asked += 1;
+    try { last = await fn(); if (last) return last; } catch (e) { last = e; }
+    await sleep(150);
+  }
+  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ')' + (last instanceof Error ? ': ' + last.message : ''));
+};
+// the fake claude, the fake gh and the notifier write their logs in child processes: their lines come after the tick answers
+const CHILD_MS = 1500;
+/** Waits for the child processes of the last tick, before a check that something did not happen in their logs. */
+const quiet = () => sleep(CHILD_MS);
+/**
+ * Stops the main server, starts it again on the same port, runs `ready` (a wait for a reattached chat), and asks one
+ * tick, so it holds the watcher lock again. A chat that lives across the restart is seen before the first tick.
+ */
+const restartMain = async (ready = null) => {
+  await stop(server);
+  server = await startServer(envFor(home, port));
+  if (ready) await ready();
+  await tick();
 };
 const newHome = (name) => {
   const h = path.join(tmp, name);
@@ -749,7 +786,7 @@ const world = async (g, { h = home, p = port, plans = {}, github = false } = {})
   }
   register([{ name: api, root: path.join(tmp, 'repos', api), group: g }, { name: web, root: path.join(tmp, 'repos', web), group: g }], h);
   const watch = path.join(h, '.claude', 'pipeline-dashboard', 'state', api, 'watch.json');
-  await until(() => readJson(watch)?.prs, 'the first tick of ' + api);
+  await settle(() => readJson(watch)?.prs, 'the first tick of ' + api, WAIT_MS, p);
   const cdir = path.join(claudeDir, g);
   mkdirSync(cdir, { recursive: true });
   const log = () => (existsSync(path.join(cdir, 'log.jsonl')) ? readFileSync(path.join(cdir, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -758,13 +795,17 @@ const world = async (g, { h = home, p = port, plans = {}, github = false } = {})
     starts: () => log().filter((x) => x.start),
     users: () => log().filter((x) => x.user != null).map((x) => x.user),
     mark: (name, on = true, text = '') => { if (on) writeFileSync(path.join(cdir, name), text); else rmSync(path.join(cdir, name), { force: true }); },
-    merge: async (...ns) => {
+    // only writes the merged rows: a test that acts during the tick asks for the tick itself
+    mergeRows: (...ns) => {
       for (const n of ns) rows[n - 1] = prRow(n, 'MERGED');
       setPrs(api, rows);
-      await until(async () => {
+    },
+    merge: async (...ns) => {
+      w.mergeRows(...ns);
+      await settle(async () => {
         const ev = (await call(p, '/api/events?project=' + api + '&limit=1000')).body.events;
         return ns.every((n) => ev.some((e) => e.type === 'pr-merged' && e.number === n));
-      }, 'the pr-merged events of ' + ns.join(', '), 40000);
+      }, 'the pr-merged events of ' + ns.join(', '), 40000, p);
     },
     cond: async () => (await call(p, '/api/ledger?group=' + g)).body.conductor,
     chat: async () => (await call(p, '/api/chat?group=' + g + '&slug=conductor')).body,
@@ -824,6 +865,8 @@ before(async () => {
   home = newHome('home');
   port = await freePort();
   server = await startServer(envFor(home, port));
+  // the first tick takes the watcher lock: the main server owns the conductors from the start
+  await tick();
 });
 
 after(async () => {
@@ -836,6 +879,21 @@ after(async () => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
 
+test('conductor.test.mjs asks for ticks: no timer sleeps, and the tick hook in envFor()', () => {
+  const src = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  // the searched texts are built from pieces, so these lines do not match themselves
+  const T = 'TI' + 'CK';
+  assert.ok(!src.includes('* ' + T + ' +'), 'a sleep or a limit of n timer ticks');
+  assert.ok(!src.includes('sleep(' + T), 'a sleep of one timer tick');
+  assert.ok(!src.includes("DASH_WATCH_MS: '" + '15000' + "'"), 'a server with a 15 s watcher timer');
+  const env = src.slice(src.indexOf('const envFor = '), src.indexOf('const startServer = '));
+  // the timer length is used only in its declaration and in envFor(): no wait or limit is counted in timer ticks
+  const uses = src.match(new RegExp('\\b' + T + '\\b', 'g')) || [];
+  assert.equal(uses.length, 2, 'the timer length outside its declaration and envFor()');
+  assert.equal((env.match(new RegExp('\\b' + T + '\\b', 'g')) || []).length, 1, 'envFor() uses the timer length once');
+  assert.ok(env.includes("DASH_TEST_" + T + ": '1'"), 'envFor() sets the tick hook');
+});
+
 test('e2e: the conductor is off by default: no queue, no chat', async () => {
   const w = await world('cd-off');
   // the end of each tick removes a queue of a conductor that is off: watch the folder, so a queue file that lived
@@ -845,7 +903,8 @@ test('e2e: the conductor is off by default: no queue, no chat', async () => {
   const watcher = watch(groupDir(w.g), (ev, name) => { if (name) seenFiles.add(String(name)); });
   try {
     await w.merge(7);
-    await sleep(3 * TICK + 500);
+    await ticks(3);
+    await quiet();
   } finally { watcher.close(); }
   const ev = readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'state', w.api, 'events.jsonl'), 'utf8');
   assert.match(ev, /"type":"pr-merged"/);
@@ -884,7 +943,7 @@ test('e2e: on, the wake-up of a stopped chat, and one batch for two events', asy
   assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null, leadAuto: false } });
   await w.end();
   await w.merge(3, 4);
-  const users = await until(() => w.users().length === 2 && w.users(), 'the batch');
+  const users = await settle(() => w.users().length === 2 && w.users(), 'the batch');
   // the repos are no git repos, so each merge line ends with the pull note of the watcher
   assert.match(users[1], /^Events since \d\d:\d\d:\n- \d\d:\d\d cd-wake-api PR #3 merged: Change 3 \(pull: [^\n]*\)\n- \d\d:\d\d cd-wake-api PR #4 merged: Change 4 \(pull: [^\n]*\)$/);
   const starts = w.starts();
@@ -908,11 +967,13 @@ test('e2e: a busy chat gets the batch only after its turn, also with two message
   await w.send('first');
   await w.send('second');
   await w.merge(8);
-  await sleep(2 * TICK + 500);
+  await ticks(2);
+  await quiet();
   assert.equal(w.batches(8).length, 0, 'no batch while the turn runs');
   assert.equal((await w.cond()).queued, 1);
   w.mark('hold', false);
-  await until(() => w.batches(8).length === 1, 'the batch after the turn', 8000);
+  // the result of the held turn starts the delivery (conductorSoon()): no tick needed
+  await until(() => w.batches(8).length === 1, 'the batch after the turn');
   await until(async () => (await w.cond()).sending === 0, 'the ack of the batch');
 });
 
@@ -926,7 +987,7 @@ test('e2e: a message with a turn of its own: the batch waits for the quiet time,
   await w.send('second');
   await w.merge(16);
   w.mark('hold-own', false);
-  await until(() => w.batches(16).length === 1, 'the batch', 10000);
+  await until(() => w.batches(16).length === 1, 'the batch');
   // the batch came after the second turn (the queued message's own turn)
   const users = w.users();
   assert.ok(users.indexOf('second') < users.findIndex((u) => u.includes('PR #16')));
@@ -938,11 +999,13 @@ test('e2e: an idle open chat gets the batch within a tick (the context answer is
   await w.on(true);
   await w.send('warm');
   await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
-  const t0 = Date.now();
-  await w.merge(17);
-  await until(() => w.batches(17).length === 1, 'the batch', TICK + 5000);
-  assert.ok(Date.now() - t0 < TICK + 5000);
+  w.mergeRows(17);
+  // exactly one tick: it reads the merge, queues the event and delivers it to the idle chat
+  await tick();
+  // the wait asks for no more ticks: the batch came from that one tick
+  await until(() => w.batches(17).length === 1, 'the batch', CHILD_MS + 3500);
 });
 
 test('e2e: a failed turn puts the batch back; it goes out again and is acked', async () => {
@@ -950,12 +1013,17 @@ test('e2e: a failed turn puts the batch back; it goes out again and is acked', a
   await w.on(true);
   await w.send('warm');
   await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()), so the next tick delivers
+  await sleep(3500);
   w.mark('fail-next');
-  await w.merge(9);
+  w.mergeRows(9);
+  // exactly one tick: it delivers once; the wait asks for no more (an asked tick can take more than the 3 quiet seconds
+  // after the failed result, and its delivery would send the batch again)
+  await tick();
   await until(async () => { const c = await w.cond(); return w.batches(9).length === 1 && !existsSync(path.join(w.cdir, 'fail-next')) && c.queued === 1 && c.sending === 0; },
     'the batch back in the queue');
   assert.equal(w.ask().fails, 1);
-  await until(() => w.batches(9).length === 2, 'the second send', 10000);
+  await settle(() => w.batches(9).length === 2, 'the second send');
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
   assert.equal(w.ask().fails, 0);
   assert.match(server.out(), /conductor cd-fail: delivery failed \(error_during_execution\)/);
@@ -968,18 +1036,27 @@ test('e2e: 3 failed deliveries pause the conductor until the owner sends a messa
   await w.idle();
   for (let i = 1; i <= 3; i++) {
     w.mark('fail-next');
-    if (i === 1) await w.merge(9);
-    await until(() => w.ask().fails === i, 'failure ' + i, WAIT_MS);
+    // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()), so the next tick delivers
+    await sleep(3500);
+    if (i === 1) w.mergeRows(9);
+    // exactly one tick per failure: it delivers once; the wait asks for no more (an asked tick can take more than the
+    // 3 quiet seconds after the failed result, and its delivery would send the batch again and reset the count)
+    await tick();
+    await until(() => w.ask().fails === i, 'failure ' + i);
   }
   assert.equal(w.ask().paused, true);
   assert.equal((await w.cond()).paused, true);
   await w.merge(10);
   const before = w.users().length;
-  await sleep(2 * TICK + 3500);
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()); then two whole ticks
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
   assert.equal(w.users().length, before, 'nothing is sent while paused');
   assert.equal((await w.cond()).queued, 2);
   await w.send('go on');
-  await until(() => w.users().some((u) => u.includes('PR #9') && u.includes('PR #10') && w.users().indexOf(u) > before), 'the queued batch', 10000);
+  // the result of the owner turn starts the delivery (conductorSoon())
+  await until(() => w.users().some((u) => u.includes('PR #9') && u.includes('PR #10') && w.users().indexOf(u) > before), 'the queued batch');
   await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && !c.paused; }, 'the ack');
 });
 
@@ -990,11 +1067,14 @@ test('e2e: Stop during a delivered turn puts the batch back and pauses, also whe
   await w.idle();
   w.mark('hold');
   await w.merge(5);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   await call(port, '/api/chat/stop', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   await until(async () => { const c = await w.cond(); return c.queued === 1 && c.sending === 0 && c.paused; }, 'the batch back and paused');
   w.mark('hold', false);
-  await sleep(2 * TICK + 3500);
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()); then two whole ticks
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
   assert.equal(w.batches(5).length, 1, 'no new batch while paused');
 
   // a stop answered with a good result still pauses
@@ -1002,13 +1082,13 @@ test('e2e: Stop during a delivered turn puts the batch back and pauses, also whe
   await w.send('go on');
   await until(async () => { const c = await w.chat(); return w.users().includes('go on') && !c.busy; }, 'the owner turn');
   w.mark('hold');
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch again', 10000);
+  await until(async () => (await w.cond()).sending === 1, 'the carried batch again');
   await call(port, '/api/chat/stop', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   await until(async () => { const c = await w.cond(); return c.queued === 1 && c.sending === 0 && c.paused; }, 'paused after a good stop');
   w.mark('hold', false);
   w.mark('good-on-stop', false);
   await w.send('again');
-  await until(async () => { const c = await w.cond(); return w.batches(5).length === 3 && c.queued === 0 && c.sending === 0 && !c.paused; }, 'a good delivery', 10000);
+  await until(async () => { const c = await w.cond(); return w.batches(5).length === 3 && c.queued === 0 && c.sending === 0 && !c.paused; }, 'a good delivery');
 });
 
 test('e2e: the switch off and on during a carried batch: the old result acks nothing', async () => {
@@ -1018,17 +1098,18 @@ test('e2e: the switch off and on during a carried batch: the old result acks not
   await w.idle();
   w.mark('hold');
   await w.merge(6);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   await w.on(false);
   await w.on(true);
   assert.equal(readJson(path.join(groupDir(w.g), 'conductor.json')).gen, 3);
   w.mark('hold', false);
   // the old result did not ack the batch: it stays in the sending file and goes out again in a new message
-  await until(() => w.batches(6).length === 2, 'the batch sent again (the old result acked nothing)', 10000);
+  // the old result acks nothing and starts the next delivery (conductorSoon())
+  await until(() => w.batches(6).length === 2, 'the batch sent again (the old result acked nothing)');
   assert.equal(w.ask().fails || 0, 0);
   assert.equal(w.ask().paused || false, false);
   await w.merge(19);
-  await until(() => w.batches(19).length === 1, 'a new event at the next tick', 10000);
+  await settle(() => w.batches(19).length === 1, 'a new event at the next tick');
 });
 
 test('e2e: a Stop of a batch that the switch off dropped does not pause the next batch', async () => {
@@ -1039,17 +1120,17 @@ test('e2e: a Stop of a batch that the switch off dropped does not pause the next
   w.mark('hold');
   w.mark('deaf-stop');
   await w.merge(11);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   // Stop marks the carried batch; the turn goes on, and the switch off drops the batch before the turn ends
   await call(port, '/api/chat/stop', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   await w.on(false);
-  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0; }, 'the off tick');
+  await settle(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0; }, 'the off tick');
   w.mark('hold', false);
   w.mark('deaf-stop', false);
   await w.idle();
   await w.on(true);
   await w.merge(12);
-  await until(async () => { const c = await w.cond(); return w.batches(12).length === 1 && c.queued === 0 && c.sending === 0; }, 'the ack of the next batch', 10000);
+  await settle(async () => { const c = await w.cond(); return w.batches(12).length === 1 && c.queued === 0 && c.sending === 0; }, 'the ack of the next batch');
   assert.equal(w.ask().paused || false, false, 'the old Stop does not pause the new batch');
   assert.equal(w.ask().fails || 0, 0);
 });
@@ -1122,12 +1203,16 @@ test('e2e: a throw in the chat start during a delivery counts as a failed delive
   try {
     const w = await world('cd-nostart', { h, p });
     await w.on(true);
-    await w.merge(9);
-    await until(() => w.ask().fails === 1, 'one failed delivery', WAIT_MS);
+    // each asked tick fails once before any send (no chat, so no quiet time holds it back): an exact count asks for
+    // one tick, and its wait asks for no more
+    w.mergeRows(9);
+    await tick(p);
+    await until(() => w.ask().fails === 1, 'one failed delivery');
     const c = await w.cond();
     assert.deepEqual({ queued: c.queued, sending: c.sending }, { queued: 1, sending: 0 });
     assert.match(alone.out(), /conductor cd-nostart: cannot send \(.*EEXIST/);
-    await until(() => w.ask().paused === true, 'the pause after 3 failed deliveries', WAIT_MS);
+    // a state that stays once reached: 2 more asked ticks pause the conductor
+    await settle(() => w.ask().paused === true, 'the pause after 3 failed deliveries', WAIT_MS, p);
     assert.equal(w.log().length, 0, 'no claude started');
   } finally { await stop(alone); rmSync(path.join(chatsDir, String(p)), { force: true }); }
 });
@@ -1139,7 +1224,7 @@ test('e2e: New chat waits for the carried batch; after Stop it starts a new sess
   await w.idle();
   w.mark('hold');
   await w.merge(20);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   const sendingText = readFileSync(w.sending(), 'utf8');
   let r = await call(port, '/api/chat/new', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   assert.equal(r.body.ok, false);
@@ -1154,7 +1239,7 @@ test('e2e: New chat waits for the carried batch; after Stop it starts a new sess
   assert.equal(w.ask().baseUsed, null);
   const startsBefore = w.starts().length;
   await w.send('go on');
-  await until(() => w.batches(20).length === 2, 'the batch in the new session', 10000);
+  await until(() => w.batches(20).length === 2, 'the batch in the new session');
   const s = w.starts().slice(startsBefore);
   assert.equal(s.length, 1);
   assert.ok(!s[0].start.includes('--resume'), 'a new session');
@@ -1166,16 +1251,22 @@ test('e2e: the switch off and on during the context refresh: that delivery sends
   await w.on(true);
   await w.send('warm');
   await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
   w.mark('slow-context');
   const n0 = w.log().length;
   const refreshes = () => w.log().slice(n0).filter((x) => x.control === 'get_context_usage').length;
-  await w.merge(18);
-  await until(() => refreshes() >= 1, 'the refresh of the delivery', 8000);
+  // the delivery runs inside the tick: start the tick, act while its context refresh waits, then let it end
+  w.mergeRows(18);
+  const t = tick();
+  // a failed wait below leaves the tick running: its own error then comes at `await t`, never as an unhandled rejection
+  t.catch(() => {});
+  await until(() => refreshes() >= 1, 'the refresh of the delivery');
   // during the 2 s of the answer: off and on (the running delivery holds the group, so no tick clears the queue)
   await w.on(false);
   await w.on(true);
-  await until(() => w.batches(18).length === 1, 'the batch of the next delivery', WAIT_MS);
+  await t;
+  await settle(() => w.batches(18).length === 1, 'the batch of the next delivery');
   // the delivery whose gen changed sent nothing: the batch came after a second refresh
   const log = w.log().slice(n0), at = log.findIndex((x) => x.user && x.user.includes('PR #18'));
   assert.ok(log.slice(0, at).filter((x) => x.control === 'get_context_usage').length >= 2, 'the batch came from a later delivery');
@@ -1202,11 +1293,14 @@ test('e2e: a claude that ends at start puts the batch back, and the next tick de
   const w = await world('cd-exit');
   await w.on(true);
   w.mark('exit-at-start');
-  await w.merge(11);
+  // an exact start count: one asked tick, then waits that ask for no more (a further tick would start claude again)
+  w.mergeRows(11);
+  await tick();
   await until(() => w.starts().length === 1, 'the failed start');
   w.mark('exit-at-start', false);
   await until(() => server.out().includes('conductor cd-exit: delivery failed (claude ended)'), 'the log line', 10000);
-  await until(() => w.batches(11).length === 1, 'the delivery after the failed start', WAIT_MS);
+  // the marker is gone: a further tick cannot fail again
+  await settle(() => w.batches(11).length === 1, 'the delivery after the failed start');
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
 });
 
@@ -1216,13 +1310,15 @@ test('e2e: a fresh session: a notes turn at the limit, then a new session with t
   await w.send('warm');
   await w.idle();
   await w.merge(22);
-  await until(() => w.batches(22).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
+  await settle(() => w.batches(22).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
   const first = w.ask().current.id;
   w.mark('ctx.txt', true, '250000');
+  // real time: conductorSoon() tries 3.5 s after a turn; the merge comes after that try
   await sleep(3500);
+  // the merge tick starts the notes turn; its result starts the fresh session with the batch (conductorSoon())
   await w.merge(12);
-  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn', 10000);
-  await until(() => w.batches(12).length === 1, 'the batch in the new session', WAIT_MS);
+  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn');
+  await until(() => w.batches(12).length === 1, 'the batch in the new session');
   const batch = w.batches(12)[0];
   assert.match(batch, /^You are the conductor/);
   const last = w.starts().at(-1).start;
@@ -1240,17 +1336,22 @@ test('e2e: Stop during the notes turn pauses the delivery; it is no failed notes
   await w.send('warm');
   await w.idle();
   await w.merge(13);
-  await until(() => w.batches(13).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
+  await settle(() => w.batches(13).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
   const first = w.ask().current.id;
   w.mark('ctx.txt', true, '250000');
+  // real time: conductorSoon() tries 3.5 s after a turn; the merge comes after that try
   await sleep(3500);
   w.mark('hold');
+  // the merge tick starts the notes turn
   await w.merge(14);
-  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn', 10000);
+  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn');
   await call(port, '/api/chat/stop', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   await until(() => w.ask().paused === true, 'the pause after the Stop');
   w.mark('hold', false);
-  await sleep(2 * TICK + 3500);
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()); then two whole ticks
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
   assert.equal(w.users().filter((u) => u === SAVE_NOTES_TEXT).length, 1, 'no second notes turn while paused');
   assert.equal(w.batches(14).length, 0, 'no batch while paused');
   assert.equal(w.ask().notesFails || 0, 0);
@@ -1258,7 +1359,8 @@ test('e2e: Stop during the notes turn pauses the delivery; it is no failed notes
   // the owner goes on; the context is small again, so the batch goes to the same session
   w.mark('ctx.txt', true, '1000');
   await w.send('go on');
-  await until(() => w.batches(14).length === 1, 'the batch after the owner message', WAIT_MS);
+  // the result of the owner turn starts the delivery (conductorSoon())
+  await until(() => w.batches(14).length === 1, 'the batch after the owner message');
   assert.equal(w.ask().current.id, first);
 });
 
@@ -1288,10 +1390,12 @@ test('e2e: the first measure of a session is taken when it starts, so a session 
   w.mark('ctx.txt', true, '250000');
   await w.send('more');
   await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
+  // the merge tick starts the notes turn; its result starts the fresh session with the batch (conductorSoon())
   await w.merge(28);
-  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn', 10000);
-  await until(() => w.batches(28).length === 1, 'the batch in a fresh session', WAIT_MS);
+  await until(() => w.users().includes(SAVE_NOTES_TEXT), 'the notes turn');
+  await until(() => w.batches(28).length === 1, 'the batch in a fresh session');
   assert.match(w.batches(28)[0], /^You are the conductor/);
   w.mark('ctx.txt', true, '1000');
 });
@@ -1302,40 +1406,49 @@ test('e2e: a notes turn that fails twice: the fresh session starts anyway, with 
   await w.send('warm');
   await w.idle();
   await w.merge(26);
-  await until(() => w.batches(26).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
+  await settle(() => w.batches(26).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
   w.mark('ctx.txt', true, '250000');
   w.mark('fail-next');
+  // real time: conductorSoon() tries 3.5 s after a turn; the merge comes after that try
   await sleep(3500);
+  // the merge tick starts the notes turn; conductorSoon() starts the second one 3.5 s after the failed result, so this
+  // wait asks for no tick: the next failure must be marked before that second turn
   await w.merge(27);
-  await until(() => w.ask().notesFails === 1, 'the first failed notes turn', 10000);
+  await until(() => w.ask().notesFails === 1, 'the first failed notes turn');
   w.mark('fail-next');
-  await until(() => w.ask().notesFails === 0 && w.users().filter((u) => u === SAVE_NOTES_TEXT).length === 2, 'the second notes turn and the reset', WAIT_MS);
-  await until(() => w.batches(27).length === 1, 'the batch in a fresh session', WAIT_MS);
+  await until(() => w.ask().notesFails === 0 && w.users().filter((u) => u === SAVE_NOTES_TEXT).length === 2, 'the second notes turn and the reset');
+  await until(() => w.batches(27).length === 1, 'the batch in a fresh session');
   assert.match(w.batches(27)[0], /^You are the conductor/);
   assert.ok(!w.starts().at(-1).start.includes('--resume'), 'a new session');
   assert.equal(server.out().split('conductor cd-notesfail: the notes turn failed twice').length - 1, 1);
   w.mark('ctx.txt', true, '1000');
 });
 
-test('e2e: a failed turn is not sent again at once: it waits for the next watcher tick (15 s)', async () => {
-  const h = newHome('home-slowtick');
+test('e2e: a failed turn is not sent again at once: it waits for the next watcher tick', async () => {
+  const h = newHome('home-retry');
   const p = await freePort();
-  const slow = await startServer(envFor(h, p, { DASH_WATCH_MS: '15000' }));
+  const retry = await startServer(envFor(h, p));
   try {
-    const w = await world('cd-slowtick', { h, p });
+    const w = await world('cd-retry', { h, p });
     await w.on(true);
     await w.send('warm');
     await w.idle();
+    // real time: the conductor delivers only to a chat with 3 quiet seconds after warm (chatIdleNow())
+    await sleep(3500);
     w.mark('fail-next');
-    await w.merge(9);
+    w.mergeRows(9);
+    // exactly one tick: it reads the merge, queues the event and delivers the batch to the idle chat
+    await tick(p);
     await until(async () => { const c = await w.cond(); return w.batches(9).length === 1 && c.queued === 1 && c.sending === 0 && w.ask().fails === 1; },
-      'the failed batch back in the queue', 10000);
-    // a 3.5 s retry after a failed result would show here
-    await sleep(10000);
+      'the failed batch back in the queue');
+    // more than the 3.5 s of conductorSoon(): a retry after a failed result would show here; no tick runs, the test asks for none
+    await sleep(5000);
     assert.equal(w.batches(9).length, 1, 'no second copy before the next tick');
-    await until(() => w.batches(9).length === 2, 'the resend at the next tick', 25000);
+    await tick(p);
+    // the wait asks for no more ticks: the second copy came from that one tick
+    await until(() => w.batches(9).length === 2, 'the resend at the next tick', CHILD_MS + 3500);
     await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
-  } finally { await stop(slow); }
+  } finally { await stop(retry); }
 });
 
 test('e2e: the growth rule: a limit below the size of a new session gives no notes turn, and one log line', async () => {
@@ -1344,9 +1457,11 @@ test('e2e: the growth rule: a limit below the size of a new session gives no not
   w.mark('ctx.txt', true, '60000');
   await w.send('warm');
   await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
+  // the merge tick delivers to the idle chat
   await w.merge(13);
-  await until(() => w.batches(13).length === 1, 'the batch', 10000);
+  await until(() => w.batches(13).length === 1, 'the batch');
   assert.ok(!w.users().includes(SAVE_NOTES_TEXT));
   await until(() => server.out().includes('conductor cd-grow: the limit is below the size of a new session'), 'the log line');
   assert.equal(server.out().split('conductor cd-grow: the limit is below').length - 1, 1);
@@ -1359,9 +1474,11 @@ test('e2e: a batch to an open chat keeps its mode and model', async () => {
   await w.idle();
   await call(port, '/api/chat/mode', { method: 'POST', body: { group: w.g, slug: 'conductor', mode: 'default', model: 'opus' } });
   await until(() => w.log().some((x) => x.control === 'set_model'), 'the model change');
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
+  // the merge tick delivers to the idle chat
   await w.merge(14);
-  await until(() => w.batches(14).length === 1, 'the batch', 10000);
+  await until(() => w.batches(14).length === 1, 'the batch');
   const log = w.log(), at = log.findIndex((x) => x.user && x.user.includes('PR #14'));
   assert.ok(!log.slice(at).some((x) => x.control === 'set_model' || x.control === 'set_permission_mode'));
 });
@@ -1375,9 +1492,11 @@ test('e2e: a closed conductor chat starts again in the mode and model the owner 
   await until(() => w.log().some((x) => x.control === 'set_permission_mode'), 'the mode change');
   assert.equal((await call(port, '/api/chat/new', { method: 'POST', body: { group: w.g, slug: 'conductor' } })).body.ok, true);
   const before = w.starts().length;
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow())
   await sleep(3500);
+  // the merge tick starts the closed chat with the batch
   await w.merge(15);
-  await until(() => w.batches(15).length === 1, 'the batch', 10000);
+  await until(() => w.batches(15).length === 1, 'the batch');
   const s = w.starts().slice(before);
   assert.equal(s.length, 1, 'the batch starts the closed chat again');
   assert.equal(s[0].start[s[0].start.indexOf('--permission-mode') + 1], 'acceptEdits');
@@ -1419,12 +1538,14 @@ test('e2e: a second dashboard with the same HOME refuses the conductor chat rout
   await w.send('warm');
   await w.idle();
   // the owner's own tick writes its gen reset once; the snapshot comes after it
-  await until(() => w.ask().gen === 1, 'the gen reset of the owner dashboard');
-  await sleep(TICK);
+  await settle(() => w.ask().gen === 1, 'the gen reset of the owner dashboard');
+  await ticks(1);
   const askBefore = JSON.stringify(w.ask());
   const p2 = await freePort();
   const second = await startServer(envFor(home, p2));
   try {
+  // the main server holds the watcher lock (the lock check reads the PID, not the time): the second one runs no tick
+  assert.equal((await tick(p2)).ran, false);
   for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new', 'switch']) {
     const x = await call(p2, '/api/chat/' + r, { method: 'POST', body: { group: w.g, slug: 'conductor', text: 'x', id: 'y' } });
     assert.deepEqual(x.body, { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' }, r);
@@ -1433,7 +1554,10 @@ test('e2e: a second dashboard with the same HOME refuses the conductor chat rout
   assert.equal((await call(p2, '/api/conductor', { method: 'POST', body: { group: w.g, on: false } })).status, 200);
   const users = w.users().length;
   await w.merge(15);
-  await sleep(2 * TICK + 3500);
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()); then two whole ticks
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
   assert.equal(existsSync(w.queue()), false);
   assert.equal(existsSync(w.sending()), false);
   assert.equal(w.users().length, users, 'no message while off');
@@ -1444,7 +1568,8 @@ test('e2e: a second dashboard with the same HOME refuses the conductor chat rout
 test('e2e: a dashboard with no watcher and no other lock holder lets the owner chat, and never delivers', async () => {
   const h = newHome('home-nowatch');
   const p = await freePort();
-  const alone = await startServer(envFor(h, p, { DASH_WATCH_MS: '0' }));
+  // the watcher is off, so it has no tick hook either
+  const alone = await startServer(envFor(h, p, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   const g = 'cd-nowatch';
   const root = path.join(tmp, 'repos', g + '-api');
   mkdirSync(path.join(root, '.plans'), { recursive: true });
@@ -1454,6 +1579,7 @@ test('e2e: a dashboard with no watcher and no other lock holder lets the owner c
   writeFileSync(q, JSON.stringify({ at: new Date().toISOString(), project: g + '-api', type: 'pr-merged', number: 1, title: 'x' }) + '\n');
   const r = await call(p, '/api/chat/send', { method: 'POST', body: { group: g, slug: 'conductor', text: 'hello' } });
   assert.equal(r.body.ok, true);
+  // real time: more than the 3 quiet seconds of chatIdleNow() and the 3.5 s of conductorSoon() after the turn
   await sleep(5500);
   assert.equal(lineCount(q), 1);
   const log = readFileSync(path.join(claudeDir, g, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.user != null);
@@ -1469,18 +1595,22 @@ test('e2e: turning the switch off and on ends a pause, and the next event is del
   await w.on(true);
   await w.send('warm');
   await w.idle();
-  await until(() => w.ask().gen === 1, 'the gen of the owner dashboard');
-  await sleep(1500);   // the context save after the turn is done
+  await settle(() => w.ask().gen === 1, 'the gen of the owner dashboard');
+  await sleep(1500);   // real time: the context save after the turn is done
   // a paused conductor, as after 3 failed deliveries
   writeFileSync(path.join(groupDir(w.g), 'ask', 'conductor.json'), JSON.stringify({ ...w.ask(), paused: true, fails: 3 }));
   await w.merge(29);
-  await sleep(2 * TICK + 3500);
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()); then two whole ticks
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
   assert.equal(w.batches(29).length, 0, 'nothing is sent while paused');
   await w.on(false);
   await w.on(true);
-  await until(() => w.ask().gen === 3 && w.ask().paused === false && w.ask().fails === 0, 'the reset of the owner dashboard', 10000);
+  await settle(() => w.ask().gen === 3 && w.ask().paused === false && w.ask().fails === 0, 'the reset of the owner dashboard');
+  // the merge tick delivers to the idle chat
   await w.merge(30);
-  await until(() => w.batches(30).length === 1, 'the next event delivered', 10000);
+  await until(() => w.batches(30).length === 1, 'the next event delivered');
 });
 
 test('e2e: the server drops the selected lines of a conductor message', async () => {
@@ -1514,6 +1644,8 @@ test('e2e: of two relays of one conductor chat, a restart keeps the newer one an
   await until(() => !existsSync(older), 'the older relay ended', 10000);
   assert.equal(existsSync(newer), true, 'the newer relay stays');
   assert.equal((await w.chat()).live, true);
+  // the restarted main server takes the watcher lock again
+  await tick();
   await w.end();
 });
 
@@ -1524,13 +1656,13 @@ test('e2e: a restart with a carried batch: the relay comes back, the batch goes 
   await w.idle();
   w.mark('hold');
   await w.merge(23);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
-  await stop(server);
-  server = await startServer(envFor(home, port));
-  await until(async () => { const c = await w.chat(); return c.live && c.busy; }, 'the reconnected busy chat');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
+  // the first tick comes only after the reattach: a tick before it could send the carried batch into the held turn
+  await restartMain(() => until(async () => { const c = await w.chat(); return c.live && c.busy; }, 'the reconnected busy chat'));
   await until(async () => { const c = await w.cond(); return c.queued === 1 && c.sending === 0; }, 'the batch back in the queue');
   w.mark('hold', false);
-  await until(() => w.batches(23).length === 2, 'the second send', WAIT_MS);
+  // the result of the held turn acks nothing (the first tick after the restart put the batch back) and starts the next delivery
+  await until(() => w.batches(23).length === 2, 'the second send');
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
 });
 
@@ -1541,12 +1673,12 @@ test('e2e: a restart with no relay: the batch goes back and is sent in a resumed
   await w.idle();
   w.mark('hold');
   await w.merge(24);
-  await until(async () => (await w.cond()).sending === 1, 'the carried batch');
+  await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   await stop(server);
   for (const s of relaySocks(home, port, w.g)) await killRelay(s);
   w.mark('hold', false);
   server = await startServer(envFor(home, port));
-  await until(() => w.batches(24).length === 2, 'the second send', WAIT_MS);
+  await settle(() => w.batches(24).length === 2, 'the second send');
   const last = w.starts().at(-1).start;
   assert.equal(last[last.indexOf('--resume') + 1], 'ses-1');
   await until(async () => (await w.cond()).queued === 0 && (await w.cond()).sending === 0, 'the ack');
@@ -1698,8 +1830,9 @@ test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group 
   assert.equal((await l.send('Plan #41')).body.ok, true);
   const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
   assert.deepEqual(ev.tickets, [{ ref: 'example/' + w.web + '#12', project: w.web }, { ref: 'other/lib#3', project: null }]);
+  // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
   await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web + ', other/lib#3 for no project of the group)')),
-    'the conductor gets the tickets', 20000);
+    'the conductor gets the tickets');
   const [first] = l.starts();
   const si = first.start.indexOf('--settings');
   assert.ok(si >= 0, 'a lead chat gets the hook settings: ' + JSON.stringify(first.start));
@@ -1769,7 +1902,8 @@ test('e2e: the lead reply comes back as an event to the conductor, and dash lead
   assert.equal(ev.ok, true);
   assert.equal(ev.subtype, 'success');
   assert.equal(ev.text, 'ok 1');
-  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done: ok 1')), 'the conductor gets the reply', 20000);
+  // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done: ok 1')), 'the conductor gets the reply');
   await l.idle();
   const r = await dash('lead', w.api);
   assert.equal(r.code, 0, r.stderr);
@@ -1780,7 +1914,7 @@ test('e2e: the lead reply comes back as an event to the conductor, and dash lead
   // a permission card of the lead reaches the conductor too
   l.mark('ask-tool');
   assert.equal((await l.send('write it')).body.ok, true);
-  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat asks you: Write')), 'the conductor gets the lead-asks event', 20000);
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead chat asks you: Write')), 'the conductor gets the lead-asks event');
   await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead' } });
   l.mark('ask-tool', false);
   await l.idle();
@@ -1823,6 +1957,7 @@ test('e2e: a busy lead chat refuses dash send; a permission card gives one lead-
   const firstCard = await until(async () => { const c = await l.chat(); return c.waits.length === 1 && c.waits[0].tool === 'Write' && c.waits[0]; }, 'the first card');
   assert.equal((await call(port, '/api/chat/answer', { method: 'POST', body: { lead: w.api, slug: 'lead', id: firstCard.id, allow: true } })).body.ok, true);
   await until(async () => { const c = await l.chat(); return c.waits.length === 1 && c.waits[0].tool === 'Edit'; }, 'the second card');
+  // real time: a late second event of the second card would show here
   await sleep(1000);
   assert.deepEqual((await l.events('lead-asks')).map((e) => e.tool), ['Write', 'Write'], 'one event for this turn, at its first card');
   l.mark('ask-tool', false);
@@ -1841,9 +1976,8 @@ test('e2e: a restart keeps the lead chat, with no second lead-asks or lead-reply
   l.mark('ask-tool');
   await l.send('write it');
   await until(async () => (await l.events('lead-asks')).length === 1, 'the lead-asks event');
-  await stop(server);
-  server = await startServer(envFor(home, port));
-  await until(async () => { const c = await l.chat(); return c.live && c.busy; }, 'the reattached lead chat (lead: meta)');
+  await restartMain(() => until(async () => { const c = await l.chat(); return c.live && c.busy; }, 'the reattached lead chat (lead: meta)'));
+  // real time: the relay replays the turn after the restart
   await sleep(2500);
   assert.equal((await l.events('lead-asks')).length, 1, 'the replay of the turn adds no lead-asks');
   assert.equal((await l.events('lead-reply')).length, 1, 'the replayed result adds no lead-reply');
@@ -1851,9 +1985,8 @@ test('e2e: a restart keeps the lead chat, with no second lead-asks or lead-reply
   l.mark('ask-tool', false);
   await until(async () => !(await l.chat()).busy, 'the stopped turn');
   const replies = (await l.events('lead-reply')).length;
-  await stop(server);
-  server = await startServer(envFor(home, port));
-  await until(async () => (await l.chat()).live, 'the reattached lead chat');
+  await restartMain(() => until(async () => (await l.chat()).live, 'the reattached lead chat'));
+  // real time: the relay replays the last result after the restart
   await sleep(2500);
   assert.equal((await l.events('lead-reply')).length, replies, 'a restart after a turn adds no second lead-reply');
   await l.end();
@@ -1868,10 +2001,14 @@ test('e2e: a lead turn that ends while the dashboard is down gives its lead-repl
   await stop(server);
   // the turn ends with no dashboard: the relay keeps its result and sends it at the reconnect, before the watcher lock
   l.mark('hold', false);
+  // real time: the turn ends while the dashboard is down
   await sleep(500);
   server = await startServer(envFor(home, port));
-  const ev = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply after the restart');
+  // the reattach first, then the ticks: the result that waits in the lead chat state is added by a tick
+  await until(async () => (await l.chat()).live, 'the reattached lead chat');
+  const ev = await settle(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply after the restart');
   assert.deepEqual(ev.map((e) => e.text), ['ok 1']);
+  // real time: the relay replays the last result after the restart
   await sleep(2500);
   assert.equal((await l.events('lead-reply')).length, 1, 'one event for the result');
   await l.end();
@@ -1886,10 +2023,10 @@ test('e2e: a lead event that waits in the lead chat state survives a restart and
   writeFileSync(l.file(), JSON.stringify({ root: true, lastResultKey: 'r-x-1',
     pending: [{ at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'waited' }] }));
   server = await startServer(envFor(home, port));
-  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the waiting lead-reply');
+  const [ev] = await settle(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the waiting lead-reply');
   assert.equal(ev.text, 'waited');
   await until(() => (l.state().pending || []).length === 0, 'the empty waiting list');
-  await sleep(2 * TICK + 500);
+  await ticks(2);
   assert.equal((await l.events('lead-reply')).length, 1, 'added once');
   assert.equal(l.state().lastResultKey, 'r-x-1');
 });
@@ -2083,6 +2220,7 @@ test('e2e: a closing slot is not free: --new takes the next slot, and a second -
   assert.equal((await dash('send', w.api, '--new', 'second')).stdout.trim(), 'sent to lead-2');
   // a --lead 1 waits for the exit of the closing chat and holds the slot meanwhile: a second one is refused
   const first = dash('send', w.api, '--lead', '1', 'third');
+  // real time: the first --lead 1 reaches the server and holds the slot
   await sleep(500);
   const again = await dash('send', w.api, '--lead', '1', 'fourth');
   assert.equal(again.code, 1);
@@ -2104,7 +2242,8 @@ test('e2e: lead events name their slot, in events.jsonl and in the conductor bat
   assert.equal((await l2.send('Plan #42', { lead: 'lead-2' })).body.ok, true);
   const [ev] = await until(async () => { const e = await l2.events('lead-reply'); return e.length && e; }, 'the lead-reply of lead-2');
   assert.equal(ev.lead, 'lead-2');
-  await until(() => w.users().some((u) => u.includes(w.api + ' lead-2 chat done: ok 1')), 'the conductor gets the lead-2 reply', 20000);
+  // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead-2 chat done: ok 1')), 'the conductor gets the lead-2 reply');
   assert.match((await dash('events', w.g)).stdout, new RegExp(w.api + ' lead-2 chat done: ok 1'));
   await l2.idle();
   // a permission card of lead-3 gives one lead-asks with its slot
@@ -2112,7 +2251,7 @@ test('e2e: lead events name their slot, in events.jsonl and in the conductor bat
   assert.equal((await l3.send('write it', { lead: 'lead-3' })).body.ok, true);
   const asks = await until(async () => { const e = await l3.events('lead-asks'); return e.length && e; }, 'the lead-asks of lead-3');
   assert.deepEqual(asks.map((e) => [e.lead, e.tool]), [['lead-3', 'Write']]);
-  await until(() => w.users().some((u) => u.includes(w.api + ' lead-3 chat asks you: Write')), 'the conductor gets the lead-3 ask', 20000);
+  await until(() => w.users().some((u) => u.includes(w.api + ' lead-3 chat asks you: Write')), 'the conductor gets the lead-3 ask');
   assert.ok(((await w.cond()).leads.find((x) => x.lead === 'lead-3') || {}).asks, 'lead-3 asks in the checklist');
   await call(port, '/api/chat/stop', { method: 'POST', body: { lead: w.api, slug: 'lead-3' } });
   l3.mark('ask-tool', false);
@@ -2121,9 +2260,8 @@ test('e2e: lead events name their slot, in events.jsonl and in the conductor bat
   await until(async () => (await l2.events('lead-reply')).length === 2, 'the lead-reply of lead-3');
   // a restart: the relays come back and replay the last result; no second lead-reply of lead-2
   const replies = (await l2.events('lead-reply')).length;
-  await stop(server);
-  server = await startServer(envFor(home, port));
-  await until(async () => (await l2.chat()).live, 'the reattached lead-2 chat');
+  await restartMain(() => until(async () => (await l2.chat()).live, 'the reattached lead-2 chat'));
+  // real time: the relays replay the last result after the restart
   await sleep(2500);
   assert.equal((await l2.events('lead-reply')).filter((e) => e.lead === 'lead-2').length, 1, 'the replayed result of lead-2 adds no event');
   assert.equal((await l2.events('lead-reply')).length, replies);
@@ -2142,7 +2280,7 @@ test('e2e: a waiting event of lead-3 alone is added at the next tick; an old sta
   writeFileSync(l3.file(), JSON.stringify({ root: true, lastResultKey: 'r-x-3',
     pending: [{ at: new Date().toISOString(), type: 'lead-reply', lead: 'lead-3', ok: true, subtype: 'success', text: 'from three' }] }));
   server = await startServer(envFor(home, port));
-  const [ev] = await until(async () => { const e = await l3.events('lead-reply'); return e.length && e; }, 'the waiting lead-3 reply');
+  const [ev] = await settle(async () => { const e = await l3.events('lead-reply'); return e.length && e; }, 'the waiting lead-3 reply');
   assert.equal(ev.lead, 'lead-3');
   assert.equal(ev.text, 'from three');
   await until(() => (l3.state().pending || []).length === 0, 'the empty list of lead-3');
@@ -2156,9 +2294,9 @@ test('e2e: a waiting event of lead-3 alone is added at the next tick; an old sta
   writeFileSync(l1.file(), JSON.stringify({ root: true, lastResultKey: 'r-x-1',
     pending: [{ at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'old one' }] }));
   server = await startServer(envFor(home, port));
-  await until(async () => (await l1.events('lead-reply')).some((e) => e.text === 'old one'), 'the old lead event');
+  await settle(async () => (await l1.events('lead-reply')).some((e) => e.text === 'old one'), 'the old lead event');
   assert.match((await dash('events', w.g)).stdout, new RegExp(w.api + ' lead chat done: old one'));
-  await sleep(2 * TICK + 500);
+  await ticks(2);
   assert.equal((await l1.events('lead-reply')).length, 2, 'each added once');
 });
 
@@ -2174,7 +2312,7 @@ test('e2e: an error in one slot during the flush is logged, and the next slot st
   writeFileSync(l3.file(), JSON.stringify({ root: true, lastResultKey: 'r-x-3', pending: [ev('after the error', 'lead-3')] }));
   try {
     server = await startServer(envFor(home, port));
-    await until(async () => (await l3.events('lead-reply')).some((e) => e.text === 'after the error'), 'the lead-3 event after the lead error');
+    await settle(async () => (await l3.events('lead-reply')).some((e) => e.text === 'after the error'), 'the lead-3 event after the lead error');
     await until(() => (l3.state().pending || []).length === 0, 'the empty list of lead-3');
     await until(() => server.out().includes('lead ' + w.api + ' lead: cannot add the event'), 'the log line of the lead error');
     assert.equal(l1.state().pending.length, 1, 'the events of the failed slot stay for the next try');
@@ -2237,13 +2375,13 @@ test('e2e: a running conductor session gets the intro again when it changed, onc
   await w.on(true);
   const acked = () => until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && !existsSync(w.sending()) && c; }, 'the ack');
   await w.merge(5);
-  const u1 = await until(() => w.users().length === 2 && w.users(), 'the first batch');
+  const u1 = await settle(() => w.users().length === 2 && w.users(), 'the first batch');
   assert.ok(u1[1].startsWith(REFRESH + 'You are the conductor of the project group cd-intro.'), u1[1].slice(0, 200));
   assert.match(u1[1], /\n\nEvents since \d\d:\d\d:\n- \d\d:\d\d cd-intro-api PR #5 merged/);
   await acked();
   await w.idle();
   await w.merge(6);
-  const u2 = await until(() => w.users().length === 3 && w.users(), 'the second batch');
+  const u2 = await settle(() => w.users().length === 3 && w.users(), 'the second batch');
   assert.ok(u2[2].startsWith('Events since '), 'the same intro is not sent again: ' + u2[2].slice(0, 80));
   await acked();
   await w.idle();
@@ -2252,7 +2390,7 @@ test('e2e: a running conductor session gets the intro again when it changed, onc
   mkdirSync(path.join(extra, '.plans'), { recursive: true });
   register([{ name: 'cd-intro-docs', root: extra, group: w.g }]);
   await w.merge(7);
-  const u3 = await until(() => w.users().length === 4 && w.users(), 'the third batch');
+  const u3 = await settle(() => w.users().length === 4 && w.users(), 'the third batch');
   assert.ok(u3[3].startsWith(REFRESH) && u3[3].includes('cd-intro-docs') && u3[3].includes('PR #7 merged'), u3[3].slice(0, 300));
   await acked();
 });
@@ -2285,6 +2423,8 @@ test('e2e: a run that stays running is not queued for the conductor, and events.
     { at: new Date().toISOString(), type: 'run-outcome', slug: 'still', outcome: 'running', previous: 'running' },
     { at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'kept' },
   ] }));
+  // one tick adds them (leadFlush()) and starts the delivery (conductorSoon())
+  await tick();
   const batch = await until(() => w.users().find((u) => u.includes('lead chat done: kept')), 'the batch with the lead reply');
   assert.ok(!batch.includes('plan still: running'), 'the running → running event is not in the batch: ' + batch);
   const ev = readFileSync(path.join(home, '.claude', 'pipeline-dashboard', 'state', w.api, 'events.jsonl'), 'utf8');
@@ -2304,6 +2444,8 @@ test('e2e: a batch with the intro refresh still fits in one message: the room co
   mkdirSync(path.dirname(l.file()), { recursive: true });
   writeFileSync(l.file(), JSON.stringify({ root: true, pending: Array.from({ length: 120 }, (_, i) =>
     ({ at: new Date().toISOString(), type: 'lead-reply', ok: true, subtype: 'success', text: 'r' + i + ' ' + 'x'.repeat(300) })) }));
+  // one tick adds them (leadFlush()) and starts the delivery (conductorSoon()); each result starts the next batch
+  await tick();
   const first = await until(() => w.users().find((u) => u.startsWith(REFRESH)), 'the batch with the refresh');
   assert.ok(first.length <= MESSAGE_MAX, 'the message holds ' + first.length + ' characters');
   assert.match(first, /\n- … and \d+ more events wait for the next message$/);
@@ -2370,7 +2512,7 @@ test('e2e: dash merge-parent sends /merge-parent <base> to the plan chat once; t
   // the PR's own base (release) differs from the repo's base branch (main): the message names the PR's base
   setPrs(name, [{ ...prRow(5, 'OPEN'), headRefName: 'auto/mp-alpha', baseRefName: 'release' }, { ...prRow(6, 'OPEN'), headRefName: 'auto/mp-nowt' }]);
   register([{ name, root: r.root, group: g }]);
-  await until(() => readJson(path.join(home, '.claude', 'pipeline-dashboard', 'state', name, 'watch.json'))?.prs, 'the first tick of ' + name);
+  await settle(() => readJson(path.join(home, '.claude', 'pipeline-dashboard', 'state', name, 'watch.json'))?.prs, 'the first tick of ' + name);
   const cdir = path.join(claudeDir, 'mp-alpha');
   mkdirSync(cdir, { recursive: true });
   const users = () => (existsSync(path.join(cdir, 'log.jsonl')) ? readFileSync(path.join(cdir, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((x) => JSON.parse(x)) : [])
@@ -2461,6 +2603,7 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     assert.ok(!Number.isNaN(Date.parse(ask.at)));
     assert.match((await dashAt(p, 'ledger', w.g)).stdout, /owner ask open since \d\d:\d\d\n/);
     await until(() => existsSync(notifyLog), 'the notification');
+    // real time: a late second notification would show here
     await sleep(1000);
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
@@ -2492,7 +2635,7 @@ test('e2e: a delivery of events to the conductor leaves the owner message open',
   const f = path.join(groupDir(w.g), 'owner-ask.json');
   assert.equal((await dash('ask', w.g, 'Push the plan')).stdout.trim(), 'asked');
   await w.merge(3);
-  await until(() => w.batches(3).length === 1, 'the delivered batch');
+  await settle(() => w.batches(3).length === 1, 'the delivered batch');
   await w.idle();
   assert.equal(existsSync(f), true, 'only an owner message closes the ask, not a delivery');
   assert.equal((await w.cond()).ask.text, 'Push the plan');
@@ -2576,6 +2719,7 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.deepEqual((await setStatus(p, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
     assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: active\n/);
     assert.equal((await groupEvents(p, w.g)).filter((e) => e.type === 'sprint-confirmed' && e.sprint === 'demo' && e.project === 'group:cd-sp').length, 1);
+    // the Confirm route adds the event and starts the delivery (conductorSoon()): no tick needed
     await until(() => w.users().some((u) => u.includes('group:cd-sp sprint demo confirmed by the owner')), 'the confirm line in the conductor chat');
     // a proposal never changes an active sprint
     const activeText = readFileSync(f, 'utf8');
@@ -2585,9 +2729,10 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.equal(readFileSync(f, 'utf8'), activeText, 'the confirmed text stays byte for byte');
     // the merge of PR 7 reaches the checkpoint and the deadline, once each
     await w.merge(7);
-    await until(async () => { const ev = await groupEvents(p, w.g); return countId(ev, 'sprint-checkpoint', cpId) && countId(ev, 'sprint-checkpoint', dlId); },
-      'the two sprint-checkpoint events', 3 * TICK + 20000);
-    await sleep(3 * TICK + 500);
+    await settle(async () => { const ev = await groupEvents(p, w.g); return countId(ev, 'sprint-checkpoint', cpId) && countId(ev, 'sprint-checkpoint', dlId); },
+      'the two sprint-checkpoint events', WAIT_MS, p);
+    await ticks(3, p);
+    await quiet();
     let ev = await groupEvents(p, w.g);
     assert.equal(countId(ev, 'sprint-checkpoint', cpId), 1);
     assert.equal(countId(ev, 'sprint-checkpoint', dlId), 1);
@@ -2600,8 +2745,9 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     // a missed checkpoint gives one notification that names the cut rule
     const past = ago(1);
     writeSprint(w.g, 'late', sprintFileText({ tickets: ['#44 Late'], checkpoints: [past + ' #44'] }), h);
-    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past + ' #44') === 1, 'the missed event of late', 3 * TICK + 20000);
-    await sleep(2 * TICK + 500);
+    await settle(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past + ' #44') === 1, 'the missed event of late', WAIT_MS, p);
+    await ticks(2, p);
+    await quiet();
     const missed = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint late'));
     assert.equal(missed.length, 1, missed.join('\n'));
     assert.match(missed[0], /-title cd-sp · sprint late -subtitle by \S+ \S+: #44 -message Checkpoint missed: the conductor applies the cut rule\. -open \S+\/\?checklist=cd-sp&sprint=late&cp=/);
@@ -2613,8 +2759,9 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     setMute(true);
     const past2 = ago(1);
     writeSprint(w.g, 'quiet', sprintFileText({ tickets: ['#45 Quiet'], checkpoints: [past2 + ' #45'] }), h);
-    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past2 + ' #45') === 1, 'the missed event of quiet', 3 * TICK + 20000);
-    await sleep(2 * TICK + 500);
+    await settle(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past2 + ' #45') === 1, 'the missed event of quiet', WAIT_MS, p);
+    await ticks(2, p);
+    await quiet();
     assert.equal(readFileSync(notifyLog, 'utf8').split('\n').filter((x) => x.includes('sprint quiet')).length, 0, 'a muted group rings no sprint notification');
     setMute(false);
     assert.equal((await setStatus(p, w.g, 'quiet', 'ended')).body.ok, true);
@@ -2644,14 +2791,14 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     const endedDemo = await ledgerSprint(p, w.g, 'demo');
     assert.deepEqual(endedDemo.others, []);
     assert.ok(Math.abs(Date.parse(endedDemo.endedAt) - statSync(f).mtimeMs) < 1000, 'endedAt is the time of the End: ' + endedDemo.endedAt);
-    await until(() => !readJson(path.join(groupDir(w.g, h), 'sprint-state.json'))?.demo, 'the clean-up of the demo state', 2 * TICK + 20000);
+    await settle(() => !readJson(path.join(groupDir(w.g, h), 'sprint-state.json'))?.demo, 'the clean-up of the demo state', WAIT_MS, p);
     assert.equal((await setStatus(p, w.g, 'demo', 'active')).status, 409, 'ended → active is refused');
     // a new sprint of the same name starts with no state: its reach gives a new event
     unlinkSync(f);
     r = await propose();
     assert.match(r.stdout, /^proposed: /, r.stderr);
     assert.equal((await setStatus(p, w.g, 'demo', 'active')).body.ok, true);
-    await until(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint', cpId) === 2, 'a second sprint-checkpoint for the new sprint', 3 * TICK + 20000);
+    await settle(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint', cpId) === 2, 'a second sprint-checkpoint for the new sprint', WAIT_MS, p);
     for (const s of relaySocks(h, p, w.g)) await killRelay(s);
   } finally { await stop(srv); }
 });
@@ -2664,7 +2811,7 @@ test('e2e: sprints: a merged plan that moved to done/ still reaches the checkpoi
   const root = path.join(tmp, 'repos', w.api, '.plans');
   mkdirSync(path.join(root, 'done'), { recursive: true });
   renameSync(path.join(root, 'pr-7.md'), path.join(root, 'done', 'pr-7.md'));
-  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', cp + ' #41') === 1, 'the checkpoint of the archived plan', 3 * TICK + 20000);
+  await settle(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', cp + ' #41') === 1, 'the checkpoint of the archived plan');
   assert.equal((await groupEvents(port, w.g)).filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
 });
 
@@ -2701,7 +2848,7 @@ test('e2e: sprints: dash sprint-deadline moves a missed deadline, and Discard re
   // an active sprint whose deadline passed: the deadline is missed once
   writeSprint(w.g, 'demo', sprintFileText({ deadline: past }));
   const oldId = 'deadline ' + past;
-  const missed = await until(async () => (await ledgerSprint(port, w.g, 'demo'))?.checkpoints.find((c) => c.id === oldId), 'the sprint in the ledger');
+  const missed = await settle(async () => (await ledgerSprint(port, w.g, 'demo'))?.checkpoints.find((c) => c.id === oldId), 'the sprint in the ledger');
   assert.equal(missed.missed, true, 'the old deadline is missed');
   const moved = await dash('sprint-deadline', w.g, 'demo', later);
   assert.equal(moved.code, 0, moved.stderr);
@@ -2746,15 +2893,15 @@ test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the
   const past = ago(1), id = past + ' #41';
   const text = sprintFileText({ checkpoints: [past + ' #41'] });
   writeSprint(w.g, 'demo', text);
-  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', id) === 1, 'the missed event', 3 * TICK + 20000);
-  await sleep(3 * TICK + 500);
+  await settle(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', id) === 1, 'the missed event');
+  await ticks(3);
   assert.equal(countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', id), 1, 'missed once');
   let cp = (await ledgerSprint(port, w.g, 'demo')).checkpoints.find((c) => c.id === id);
   assert.equal(cp.missed, true);
   assert.ok(cp.missedAt);
   assert.equal(cp.reachedAt, null);
   await w.merge(8);
-  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', id) === 1, 'the late reach', 3 * TICK + 20000);
+  await settle(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint', id) === 1, 'the late reach');
   cp = (await ledgerSprint(port, w.g, 'demo')).checkpoints.find((c) => c.id === id);
   assert.equal(cp.reached, true);
   assert.equal(cp.missed, false);
@@ -2763,9 +2910,9 @@ test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the
   // back to proposed and active again by hand: the state stays, so no new event
   const f = path.join(sprintsOf(w.g), 'demo.md');
   writeFileSync(f, text.replace('Status**: active', 'Status**: proposed'));
-  await sleep(TICK + 300);
+  await ticks(1);
   writeFileSync(f, text);
-  await sleep(3 * TICK + 500);
+  await ticks(3);
   const ev = await groupEvents(port, w.g);
   assert.equal(countId(ev, 'sprint-checkpoint', id), 1);
   assert.equal(countId(ev, 'sprint-checkpoint-missed', id), 1);
@@ -2773,7 +2920,7 @@ test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the
   const stateFile = path.join(groupDir(w.g), 'sprint-state.json');
   assert.ok(readJson(stateFile)?.demo);
   unlinkSync(f);
-  await until(() => readJson(stateFile) && !readJson(stateFile).demo, 'the clean-up of a deleted sprint', 2 * TICK + 20000);
+  await settle(() => readJson(stateFile) && !readJson(stateFile).demo, 'the clean-up of a deleted sprint');
 });
 
 test('e2e: sprints: an interrupted replace, the priorities, 60 ended sprints, and a damaged file', async () => {
@@ -2806,7 +2953,7 @@ test('e2e: sprints: an interrupted replace, the priorities, 60 ended sprints, an
   utimesSync(path.join(dir, 'aaa-live.md'), new Date(2020, 0, 1), new Date(2020, 0, 1));
   // a damaged file beside it
   writeSprint(w.g, 'big', 'x'.repeat(70 * 1024));
-  await until(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', past + ' #41') === 1, 'the event of the old active sprint', 3 * TICK + 20000);
+  await settle(async () => countId(await groupEvents(port, w.g), 'sprint-checkpoint-missed', past + ' #41') === 1, 'the event of the old active sprint');
   const list = (await call(port, '/api/ledger?group=' + w.g)).body.sprints;
   assert.equal(list[0].name, 'aaa-live');
   assert.deepEqual(list.filter((s) => s.status === 'ended').map((s) => s.name), ['old-00', 'old-01', 'old-02', 'old-03', 'old-04'], 'the 5 newest ended sprints, newest first');
@@ -2874,7 +3021,8 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
     assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
   // a second dashboard confirms, and writes no event (only the watcher's dashboard does)
   const p2 = await freePort();
-  const second = await startServer(envFor(home, p2, { DASH_WATCH_MS: '0' }));
+  // the watcher is off, so it has no tick hook either
+  const second = await startServer(envFor(home, p2, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   try {
     const before = (await groupEvents(port, w.g)).length;
     assert.deepEqual((await setStatus(p2, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
