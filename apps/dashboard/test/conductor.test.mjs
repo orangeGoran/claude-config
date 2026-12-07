@@ -2,7 +2,7 @@
 // the routes and dash.mjs against a real server with a fake claude and a fake gh.
 //
 //   node --test apps/dashboard/test/conductor.test.mjs
-import { test, before, after } from 'node:test';
+import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import {
@@ -637,6 +637,8 @@ process.stdin.on('end', () => process.exit(0));
 let tmp, bin, ghDir, claudeDir, home, port, server;
 const servers = [];   // every server this file started, for after()
 const homes = [];     // every HOME this file used, for after(): the relays of its chats
+const testProjects = [];   // the projects the running test registered: { h, name, group }, for afterEach()
+const killedSocks = new Set();   // every relay socket that cleanupTest() saw, for the last test
 
 const envFor = (h, p, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
@@ -720,10 +722,12 @@ const newHome = (name) => {
   homes.push(h);
   return h;
 };
+/** Adds the entries to the registry of HOME h. The project leaves the registry at the end of the test (afterEach). */
 const register = (entries, h = home) => {
   const f = path.join(h, '.claude', 'pipeline-projects.json');
   const old = JSON.parse(readFileSync(f, 'utf8')).projects;
   writeFileSync(f, JSON.stringify({ projects: [...old, ...entries] }));
+  for (const e of entries) testProjects.push({ h, name: e.name, group: e.group || null });
 };
 const prRow = (n, state) => ({
   number: n, state, isDraft: false, title: 'Change ' + n, url: 'https://example.test/pull/' + n,
@@ -766,6 +770,61 @@ const killRelay = (sock) => new Promise((resolve) => {
   s.on('connect', () => { s.write('{"relay":"kill"}\n'); setTimeout(() => { s.destroy(); resolve(); }, 300); });
   s.on('error', () => resolve());
 });
+/**
+ * The chat meta files of HOME h (every port folder) whose owner `project` is in `owners` and that name a socket.
+ * Gives { project, sock, young }: young is true when the meta file is less than 3 s old (a relay that is still starting).
+ */
+const ownerMetas = (h, owners) => {
+  const d = path.join(h, '.claude', 'pipeline-dashboard', 'chats');
+  const out = [];
+  for (const p of existsSync(d) ? readdirSync(d) : []) {
+    const pd = path.join(d, p);
+    try { if (!statSync(pd).isDirectory()) continue; } catch { continue; }
+    for (const f of readdirSync(pd)) {
+      const file = path.join(pd, f);
+      const m = readJson(file);
+      if (!m || !m.sock || !owners.has(m.project)) continue;
+      let young = false;
+      try { young = Date.now() - statSync(file).mtimeMs < 3000; } catch {}
+      out.push({ project: m.project, sock: m.sock, young });
+    }
+  }
+  return out;
+};
+/**
+ * Removes the projects that the running test registered from their registries, then ends the chats of those projects
+ * (conductor, lead and plan chats; through their sockets, never by process name) and waits until their sockets are gone.
+ */
+const cleanupTest = async () => {
+  const byHome = new Map();
+  for (const e of testProjects.splice(0)) {
+    if (!byHome.has(e.h)) byHome.set(e.h, []);
+    byHome.get(e.h).push(e);
+  }
+  for (const [h, entries] of byHome) {
+    const names = new Set(entries.map((e) => e.name));
+    const f = path.join(h, '.claude', 'pipeline-projects.json');
+    // a missing or broken registry: skip only the write (the last test reads every registry and fails on it)
+    let reg = null;
+    try { reg = JSON.parse(readFileSync(f, 'utf8')); } catch {}
+    if (reg && Array.isArray(reg.projects)) writeFileSync(f, JSON.stringify({ projects: reg.projects.filter((e) => !names.has(e.name)) }));
+    const owners = new Set();
+    for (const e of entries) {
+      owners.add(e.name);
+      owners.add('lead:' + e.name);
+      if (e.group) owners.add('group:' + e.group);
+    }
+    await until(async () => {
+      const live = ownerMetas(h, owners).filter((m) => existsSync(m.sock) || (m.young && !killedSocks.has(m.sock)));
+      for (const m of live) {
+        killedSocks.add(m.sock);
+        if (existsSync(m.sock)) await killRelay(m.sock);
+      }
+      if (live.length) throw new Error('still running: ' + live.map((m) => m.project).join(', '));
+      return true;
+    }, 'the end of the relays of the test', 10000);
+  }
+};
 
 /**
  * A made-up group `g` with two repos `<g>-api` and `<g>-web` in the HOME `h` of the server on port `p`.
@@ -879,6 +938,9 @@ after(async () => {
   }
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
+
+// each test removes its projects and ends their chats: a project left in the registry makes every later tick slower (issue #69)
+afterEach(async () => { await cleanupTest(); });
 
 test('conductor.test.mjs asks for ticks: no timer sleeps, and the tick hook in envFor()', () => {
   const src = readFileSync(fileURLToPath(import.meta.url), 'utf8');
@@ -3250,4 +3312,31 @@ test('e2e: dash board: two reads at the same time share one gh call; a column of
   assert.equal(lines.at(-1), 'the column has more than 200 open items: only the first 200 are read');
   assert.ok(!a.stdout.includes('#201 '), 'the 201st item is not shown');
   assert.equal((await call(port, '/api/board?group=' + w.g + '&column=Ready')).body.full, true);
+});
+
+test('every HOME holds no project and no live chat relay at the end: each test removes what it registers', async () => {
+  for (const h of homes) {
+    // no fallback: a missing or broken registry fails here
+    const projects = JSON.parse(readFileSync(path.join(h, '.claude', 'pipeline-projects.json'), 'utf8')).projects;
+    assert.ok(Array.isArray(projects), 'the registry of ' + path.basename(h) + ' is a list');
+    assert.deepEqual(projects.map((e) => e.name), [], 'a test left these projects in ' + path.basename(h));
+  }
+  await until(() => {
+    const live = [];
+    for (const h of homes) {
+      const d = path.join(h, '.claude', 'pipeline-dashboard', 'chats');
+      for (const p of existsSync(d) ? readdirSync(d) : []) {
+        const pd = path.join(d, p);
+        try { if (!statSync(pd).isDirectory()) continue; } catch { continue; }
+        for (const f of readdirSync(pd)) {
+          const m = readJson(path.join(pd, f));
+          if (m && m.sock && existsSync(m.sock)) live.push(m.project || m.sock);
+        }
+      }
+    }
+    // also a relay whose meta file a server restart removed before the relay ended (chatReattach())
+    for (const sock of killedSocks) if (existsSync(sock) && !live.includes(sock)) live.push(sock);
+    if (live.length) throw new Error('live relays: ' + live.join(', '));
+    return true;
+  }, 'the relays of every HOME end', 10000);
 });
