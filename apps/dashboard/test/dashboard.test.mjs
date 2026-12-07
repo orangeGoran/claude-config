@@ -18,6 +18,7 @@ import { LEAD_SLUG } from '../conductor.mjs';
 import { prImageTarget } from '../pr-images.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
 import { FLEET_NEEDS } from '../routes/fleet.mjs';
+import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 import * as insM from '../page/js/insights-math.js';
 
@@ -686,15 +687,26 @@ test('the Scout and Fleet code lives in routes/: server.mjs only spreads their r
   assert.ok(server.includes('...fleet.routes'));
 });
 
+test('the sprints code lives in routes/sprints.mjs: server.mjs spreads its rows and calls it through the module object', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(server, /const loadSprints\b/);
+  assert.doesNotMatch(server, /const sprintTick\b/);
+  assert.doesNotMatch(server, /path: '\/api\/sprint/);
+  // a call left at one of the six outside call sites would fail only at request or watcher time
+  assert.doesNotMatch(server, /\b(loadSprints|activeSprints|sprintTick|sprintsState)\(/);
+  for (const s of ['...sprints.routes', 'sprints.tick(', 'sprints.state(', 'sprints.load(', 'sprints.active(']) assert.ok(server.includes(s), s);
+});
+
 test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {
   const server = readFileSync(SCRIPT, 'utf8');
   const m = /const CTX = Object\.freeze\(\{([^}]*)\}\);/.exec(server);
   assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
   const keys = m[1].split(',').map((k) => k.trim()).filter(Boolean);
-  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS].filter((k) => !keys.includes(k)), []);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, SPRINTS_NEEDS, 'sprints')"), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
     'a missing key prints "Bad server context" and exits with code 1');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const scout = scoutRoutes(CTX);'));
