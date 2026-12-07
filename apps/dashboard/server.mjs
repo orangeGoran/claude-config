@@ -40,7 +40,7 @@ import { plistScript } from './restart.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from './launch-gate.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, planRows, leadPlanRequest } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings, checkLogins } from './questions.mjs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, sprintView, checkpointChanges,
@@ -58,7 +58,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -565,14 +565,24 @@ const worktreeOf = (proj, slug) => {
   const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
   return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
 };
-const pipelineLive = (proj, slug) =>
-  new Promise((resolve) => {
-    // "[s]kill" matches the run but not another pgrep for the same plan: two checks at
-    // the same moment (the page's poll and a chat send) would otherwise find each other
-    execFile('pgrep', ['-f', `[s]kill-auto-pipeline ${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.md`], (err) =>
-      // the chat panel's own claude runs there too, and chatting is not running the plan
-      resolve(!err || (!chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug)))));
-  });
+// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
+// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+let psRead = null;
+const processLines = () => psRead || (psRead = new Promise((resolve) =>
+  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
+    psRead = null;
+    resolve(err ? null : String(out).split('\n'));
+  })));
+/**
+ * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
+ * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ */
+const pipelineLive = async (proj, slug) => {
+  const mark = 'skill-auto-pipeline ' + slug + '.md';
+  if ((await processLines())?.some((l) => l.includes(mark))) return true;
+  // the chat panel's own claude runs there too, and chatting is not running the plan
+  return !chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+};
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
 const loadRuns = (proj) => loadJson(proj.runsFile);
@@ -764,10 +774,12 @@ const listPlans = async (proj) => {
   return kidCounts([...active, ...archived]);
 };
 
-const fullState = async () => {
+/** Gives the project list of GET /api/state. With `keep`, only the projects for which keep(proj) is true. */
+const fullState = async (keep = () => true) => {
   const out = [];
   for (const entry of loadRegistry()) {
     const proj = resolveProject(entry);
+    if (!keep(proj)) continue;
     const health = projectHealth(proj.root, entry);
     const boot = health.checks.find((c) => c.id === 'bootstrap');
     out.push({
@@ -790,6 +802,8 @@ const fullState = async () => {
       // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
       chats: projectChatsOf(proj),
       hasPlanSkill: hasPlanSkill(proj),
+      // the lead chats that write a plan now (the "Planning now" group of the run strip)
+      planning: leadPlanning(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -839,6 +853,25 @@ const buildStateBody = () => {
   })();
   return b.promise;
 };
+// One shared build per group, with the same rules as buildStateBody (stateGen, STATE_CACHE_MS, a failed build is not kept).
+const groupBuilds = new Map();
+/**
+ * Gives the state of the projects of `group` only, as a new array for each call (the JSON form of /api/state).
+ * GET /api/ledger and GET /api/sprint need one group: a build of all projects reads every plan of every project.
+ */
+const groupState = async (group) => {
+  let b = groupBuilds.get(group);
+  if (!b || b.gen !== stateGen || performance.now() - b.at >= STATE_CACHE_MS) {
+    const nb = { gen: stateGen, at: performance.now() };
+    nb.promise = fullState((p) => p.group === group).then((st) => JSON.stringify(st), (e) => {
+      if (groupBuilds.get(group) === nb) groupBuilds.delete(group);
+      throw e;
+    });
+    groupBuilds.set(group, nb);
+    b = nb;
+  }
+  return JSON.parse(await b.promise);
+};
 
 // One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
 const INSIGHTS_CACHE_MS = 10000;
@@ -856,10 +889,12 @@ let insightsBuilds = 0, insightsCache = null;
 const insightsBody = () => {
   let key = 'none';
   try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
+  try { const st = statSync(CHAT_LEDGER); key += '|' + st.size + ':' + st.mtimeMs; } catch {}
   if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
   const body = JSON.stringify({
     build: ++insightsBuilds,
     runs: insightsRuns(readLedger(LEDGER)),
+    chats: insightsChats(CHAT_LEDGER),
     projects: allProjects().map((p) => ({ name: p.name, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
   });
   insightsCache = { key, at: performance.now(), body };
@@ -1756,7 +1791,7 @@ const fileState = (f) => {
 const ledgerState = async (group) => {
   if (!safeGroup(group)) return null;
   let st;
-  try { st = JSON.parse((await buildStateBody()).body); } catch (e) {
+  try { st = await groupState(group); } catch (e) {
     console.error('ledger: cannot build the state:', e);
     return { failed: true };
   }
@@ -2571,11 +2606,13 @@ const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootst
 const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
 /**
  * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
- * that the page needs: `{ slug, type, title, createdAt, archived, chatting, chatWaits }`.
+ * that the page needs: `{ slug, type, title, createdAt, lastActive, archived, chatting, chatWaits }`.
+ * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
  */
 const projectChatsOf = (proj) => {
   let names = [];
   try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
+  const dir = transcriptDirFor(proj.root);
   const out = [];
   for (const n of names) {
     const slug = n.endsWith('.json') ? n.slice(0, -5) : '';
@@ -2583,7 +2620,10 @@ const projectChatsOf = (proj) => {
     const a = loadChat(proj, slug);
     if (a.chat !== 'ask' && a.chat !== 'plan') continue;
     const ch = chats.get(proj.name + '/' + slug);
-    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, archived: !!a.archived,
+    let lastActive = a.createdAt || null;
+    const id = ch?.session || a.current?.id;
+    if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); } catch {}
+    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
       chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 });
   }
   return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
@@ -6083,6 +6123,16 @@ const chatMetaProbe = async (wtPath) => {
   chatMetaCache.set(wtPath, m);
   return { ok: true, ...m };
 };
+/**
+ * Gives the owner and the kind of a chat for the chat usage log: a conductor (its group), a lead (its project and group),
+ * a project chat ('planning' for a "New plan" chat, else 'project') or a chat on a plan ('plan').
+ */
+const chatUsageOwner = (proj, slug) => {
+  if (proj.isGroup) return { project: null, group: proj.group, kind: 'conductor' };
+  if (proj.isLead) return { project: proj.project, group: proj.group || null, kind: 'lead' };
+  if (PROJECT_CHAT.test(slug)) return { project: proj.name, group: proj.group || null, kind: loadChat(proj, slug).chat === 'plan' ? 'planning' : 'project' };
+  return { project: proj.name, group: proj.group || null, kind: 'plan' };
+};
 const chatOnLine = (ch, j) => {
   const { proj, slug } = ch;
   // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
@@ -6170,6 +6220,8 @@ const chatOnLine = (ch, j) => {
     ch.waits.clear();
     ch.leadAsked = false;
     ch.last = { ok: !j.is_error && j.subtype === 'success', subtype: j.subtype, cost: j.total_cost_usd };
+    try { appendChatTurn(chatTurnLine({ at: Date.now(), ...chatUsageOwner(proj, slug), slug, result: j })); }
+    catch (e) { console.log('chat usage ' + proj.name + '/' + slug + ': ' + redact(String(e.message || e))); }
     if (proj.isGroup) {
       // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
       let putBack = false;
@@ -6365,6 +6417,9 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
       q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
       saveChat(proj, slug, { ...la, introHash: introHash(intro) });
     }
+    // the plan request of the slot, for the "Planning now" group of the run strip (leadPlanning)
+    const lb = loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
+    if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) saveChat(proj, slug, { ...lb, planReq });
   }
   const content = [];
   // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
@@ -6983,6 +7038,22 @@ const leadFlush = () => {
 const leadSlotBusy = new Set();
 // a lead chat that works: a turn, a permission card, or a background task (agent or shell) that still runs (bgTrack)
 const leadWorking = (ch) => !!(ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size));
+/**
+ * Gives the lead chats of the project `proj` that write a plan now: each slot that is working and whose last
+ * /skill-1-plan request (`planReq` of its chat file, leadPlanRequest()) is still its work. Each item is
+ * `{ lead, text, tickets, at, asks }` (`asks`: it waits for a permission answer). A project with no group gives [].
+ */
+const leadPlanning = (proj) => {
+  const lp = proj.group ? leadChatProj(proj.name) : null;
+  if (!lp) return [];
+  return LEAD_SLUGS.flatMap((slug) => {
+    const ch = chats.get(lp.name + '/' + slug);
+    if (!leadWorking(ch)) return [];
+    const r = loadChat(lp, slug).planReq;
+    return r && typeof r === 'object' ? [{ lead: slug, text: String(r.text || ''), tickets: Array.isArray(r.tickets) ? r.tickets : [],
+      at: r.at || null, asks: ch.waits.size > 0 }] : [];
+  });
+};
 /**
  * Tells why the lead chat slot `slug` of the lead chat project `lp` is not free for new work (plan 3f D2): `starting`
  * (a send holds it), `closing`, `working`, `unread` (its last reply has no `readAt`: `dash lead` did not read it; this
@@ -7760,6 +7831,40 @@ const chatGet = (fn) => async (c) => {
   return fn(c, proj);
 };
 
+// ---------- page ----------
+
+// The browser page lives in page/: page.html is the shell, and app.css is inlined into it at startup. app.js (the
+// entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /app.js
+// and /js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
+// boot id, the rings, the chat modes and the lead slug in app.js.
+const UI_DIR = fileURLToPath(new URL('./page/', import.meta.url));
+const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
+const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-patterns as in String.replace
+// The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
+// the macOS icon grid would only make the 16 px tab icon smaller.
+const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
+const PAGE = fill(fill(fill(uiFile('page.html'),
+  '<!--@CSS-->', uiFile('app.css')),
+  '{{QA_PORT}}', String(QA_PORT)),
+  '{{ICON}}', ICON_URI);
+const APP_JS = fill(fill(fill(fill(uiFile('app.js'),
+  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
+  "/*@BOOT*/''", JSON.stringify(BOOT)),
+  '/*@RINGS*/{}', JSON.stringify(RINGS)),
+  // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
+  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
+// the section modules of page/js/ by file name; only plain names, so a path never reaches outside the folder
+const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js')).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).sort()
+  .map((f) => [f, uiFile(path.join('js', f))]));
+/**
+ * Sends the text of a page module with status 200. A browser runs a module script only with a JavaScript MIME type;
+ * `no-cache` makes the browser ask again after each restart, so an old app.js never runs against a new server.
+ */
+const sendJs = (res, text) => {
+  res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(text);
+};
+
 // the page: one handler for its three paths (it does not read the path)
 const pageRoute = async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -7770,6 +7875,8 @@ const ROUTES = [
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
+  { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
+  ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
   { method: 'GET', path: '/api/scout', handler: async ({ res }) => json(res, 200, scoutStatus()) },
   { method: 'GET', path: '/api/fleet', handler: async ({ res }) => json(res, 200, fleetView()) },
   { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
@@ -7900,7 +8007,7 @@ const ROUTES = [
     if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
     if (!safeSprintName(name)) return json(res, 400, { error: 'bad name' });
     let st;
-    try { st = JSON.parse((await buildStateBody()).body); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
+    try { st = await groupState(group); } catch { return json(res, 500, { error: 'Cannot build the state. See server.log.' }); }
     const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
     if (!s) return json(res, 404, { error: 'sprint not found' });
     // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
@@ -8292,27 +8399,6 @@ const server = http.createServer(async (req, res) => {
     if (changes) { invalidateState(); insightsCache = null; }
   }
 });
-
-// ---------- page ----------
-
-// The browser page lives in page/: page.html is the shell, app.css and app.js are inlined into it at
-// startup, so the page stays one request. The server fills in the two values the page needs from it.
-const UI_DIR = fileURLToPath(new URL('./page/', import.meta.url));
-const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
-const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-patterns as in String.replace
-// The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
-// the macOS icon grid would only make the 16 px tab icon smaller.
-const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
-const PAGE = fill(fill(fill(fill(fill(fill(fill(fill(uiFile('page.html'),
-  '<!--@CSS-->', uiFile('app.css')),
-  '<!--@JS-->', uiFile('app.js')),
-  '{{QA_PORT}}', String(QA_PORT)),
-  '{{ICON}}', ICON_URI),
-  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
-  "/*@BOOT*/''", JSON.stringify(BOOT)),
-  '/*@RINGS*/{}', JSON.stringify(RINGS)),
-  // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
-  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
 
 // Report pages of the browser-usability-test skill, read-only, so a chat link can open
 // them: http://localhost:4898/<project>/<file>.html, and the list of all of them at /. A separate port is a separate

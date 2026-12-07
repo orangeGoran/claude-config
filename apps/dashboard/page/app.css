@@ -1154,6 +1154,7 @@
   .insdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--pc); flex-shrink:0; }
   .inschip:not(.on) .insdot { background:none; border:1px solid var(--pc); }
   td .insdot { margin-right:7px; }
+  .inshb .n .insdot { margin-right:7px; } .inshb .bar.pcx i { background:var(--pc); }
   .insmsg { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0 0 12px; }
   .inskpis { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
   .inskpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }
@@ -1310,7 +1311,11 @@
   .newchoices button { flex:1 1 140px; padding:7px 10px; border-radius:8px; }
   .newchoices button[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
   .newf-proj { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-bottom:8px; }
-  .newf-proj select { font:inherit; padding:5px 8px; }
+  .newpjs { display:flex; flex-wrap:wrap; gap:6px; font-weight:400; }
+  .newpj { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:8px; }
+  .newpj[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
+  .newpj .ppill { margin:0; }
+  .newpjo { font-weight:400; font-size:calc(11.5px * var(--fs)); margin-top:4px; }
   .newform textarea { box-sizing:border-box; width:100%; min-height:96px; font:inherit; padding:8px 10px; resize:vertical; }
   .newf-acts { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; flex-wrap:wrap; }
   .newf-acts .hint { margin:0 auto 0 0; }
@@ -1672,6 +1677,13 @@
   #chatsN { margin-left:4px; padding:0 5px; font-size:calc(10px * var(--fs)); }
   .pali.on, .pali:hover { background:var(--sel); }
   .pali.none { cursor:default; color:var(--dim); } .pali.none:hover { background:none; }
+  /* the Archive button of a chat row in the 💬 Chats list: shown on the hovered or picked row */
+  .pali .palarch { margin-left:auto; flex-shrink:0; font-size:calc(11.5px * var(--fs)); padding:2px 8px; opacity:.45; }
+  .pali:hover .palarch, .pali.on .palarch { opacity:1; }
+  /* drag a chat row onto Archived or Chats */
+  .pali[draggable="true"] { cursor:grab; }
+  #pall.dragging .pali.dropon, #pall.dragging .palsec.dropon { outline:2px dashed var(--accent); outline-offset:-2px; }
+  .paldrop { margin:6px 10px; padding:12px; text-align:center; border:1px dashed var(--line); border-radius:8px; }
   #stabs[hidden], #palette[hidden] { display:none; }
   /* panel frame like VS Code: the header and the gaps have the darker --chrome color, and each panel (the plan list,
      the page, the board, the chat) is a rounded card with a thin border. The dividers (.csplit) are the gaps */

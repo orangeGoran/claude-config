@@ -52,7 +52,7 @@ An install from before the default changed keeps its old domain (for example pla
 ## After editing the dashboard code
 
 > [!IMPORTANT]
-> shipyard.test does **not** pick up edits by itself. The agent runs `apps/dashboard/server.mjs` straight from this repo but reads it, and the page files in `apps/dashboard/page/` (`page.html`, `app.css`, `app.js`), only at startup. After every change, restart it:
+> shipyard.test does **not** pick up edits by itself. The agent runs `apps/dashboard/server.mjs` straight from this repo but reads it, and the page files in `apps/dashboard/page/` (`page.html`, `app.css`, `app.js` and the modules in `page/js/`), only at startup. After every change, restart it:
 >
 > ```bash
 > # Restart the dashboard so it loads your changes
@@ -233,6 +233,8 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 | Failed runs | the runs with outcome `failed`; a run whose outcome is still `running` shows as "ended without a result" |
 | Spend per day, week or month | one bar per step, one colour per project; **Table** shows the same numbers as a table. The step follows the length of the period: a day up to 31 days, a week (Monday to Sunday, local time) up to 183 days, else a month. All time counts from the first run |
 | Cost by phase | the cost of each phase (implement, test, verify …) and its share |
+| Chats per day, week or month | the cost or the tokens of the dashboard chats, one colour per chat kind: plan chats (a chat on a plan, also a follow-up on its PR), planning chats (New plan), project chats (Ask), the conductor and the lead chats. It follows the project chips; a conductor shows when a project of its group is on. **Table** shows the same numbers with the turns. The numbers come from the [chat usage log](#chat-usage-log), so they start on the day the log started |
+| Chats by kind | the cost or the tokens of each chat kind in the period and its share, then the chats and the pipeline runs side by side, with the share of the chats in all usage. The KPI row and the other panels count only pipeline runs |
 | Projects | runs, spend, median cost, PRs and failed runs of each project |
 | Most expensive runs | the 8 runs of the period with the highest cost: plan, project, cost and time; the row tooltip names the launch day, the most expensive phase and the PR. A run with no cost is not listed |
 | Speed | the median time from launch to PR and from PR to merge, then the median minutes of each phase (over the runs where the phase took time) |
@@ -470,7 +472,7 @@ A plan with a Claude session always has a chat panel on the right of Files chang
 - **Model**: the model picker lists the models your account has; it applies to the open session right away.
 - **Context size**: a text beside the pickers shows how full the session's context is, for example `41% of 1M` (hover for the exact tokens). It turns yellow at 70% and red at 90%. Type `/compact` to replace the earlier conversation with a summary.
 - **Fork** (the fork icon in the chat header): the next message continues in a copy of the session (`--fork-session`). The session the run wrote then keeps only what the run did.
-- **Session tabs**: when the chat has a copy, or its open session is not the run's latest, a row of tabs under the header shows `run <id>` (the run's latest session) and one `copy <id>` tab for each copy. Hover a tab to see its full id, your last message in it and when it last changed. Click a tab to switch the chat to that session; the next message continues it. While the tab row shows, a click on the open tab cancels a pending Fork. The tabs are disabled while the agent works. Older run sessions (from before a resume) get no tab; they stay in **AI session history**. When you continue a run session in VS Code, the chat opens the VS Code copy and gives it a `copy` tab; the `run` tab stays on the run session. A tab you click stays open until you continue its VS Code copy after the click.
+- **Session tabs**: when the chat has a copy, or its open session is not the run's latest, a row of tabs under the header shows `run <id>` (the run's latest session) and one `copy <id>` tab for each copy. Hover a tab to see its full id, your last message in it and when it last changed. Click a tab to switch the chat to that session; the next message continues it. While the tab row shows, a click on the open tab cancels a pending Fork. The tabs are disabled while the agent works. Older run sessions (from before a resume, or the earlier sessions of a run with fresh sessions) get no tab; they stay in **AI session history**. When you continue a run session in VS Code, the chat opens the VS Code copy and gives it a `copy` tab; the `run` tab stays on the run session. A tab you click stays open until you continue its VS Code copy after the click.
 - **Updates from outside**: while a chat is open, the dashboard checks its transcript every 2 seconds (`DASH_CHAT_CHECK_MS`). When VS Code, a terminal session or a chat from before a restart writes it, the chat loads the new messages. After the page reconnects (sleep, restart) or the tab becomes visible again, the chat loads the newest messages. ⟳ still connects again by hand.
 
 The current chat's session is kept in `~/.claude/pipeline-dashboard/state/<project>/ask/<slug>.json`.
@@ -861,6 +863,18 @@ While a jump plan of the path waits, runs or has an open PR, the card offers no 
 `GET /api/ledger` has the cards in `contracts`. `POST /api/contracts/jump` with `{ "project": "acme-web", "path": "contracts", "prs": [41, 42] }` gives `{ ok: true, slug, file, output }`, or `{ ok: false, output }` when the card does not allow the jump. Example: `curl -s -X POST -H 'Content-Type: application/json' -d '{"project":"acme-web","path":"contracts","prs":[41]}' http://127.0.0.1:4899/api/contracts/jump`.
 
 Projects made with `/bootstrap-project` can turn on the module `contracts-jump` (off by default). It adds the `/contracts-jump` skill with the rules of a jump plan, and the jump plan follows it.
+
+## Chat usage log
+
+The chat usage log is one file, `~/.claude/pipeline-dashboard/insights-chats.jsonl`, with one JSON line per finished turn of a dashboard chat. A chat writes no run log, so the [Insights run log](#insights-run-log) does not have its usage.
+
+The server writes the line when the chat stream sends the result line of a turn (`chatOnLine()` in `server.mjs`). Each line has `v: 1`, `at`, `key`, `project`, `group`, `kind` (`plan`, `planning`, `project`, `conductor` or `lead`), `slug`, `session`, `cost` and `tokens`. The cost and the tokens come from `model_usage_since_last_result` of the result line (all models of the turn, subagents too); a result line without it gives the tokens of `usage` and no cost.
+
+`key` is the uuid of the result line. The chat relay sends the last result again after a restart, so a key that the log already holds is not written again.
+
+`GET /api/insights` sends the log as `chats`: one entry per local day and chat, with the turns, the cost and the tokens added.
+
+Chats that run outside the dashboard (a terminal, VS Code) are not in the log. A turn before the log started is not in it.
 
 ## Insights run log
 

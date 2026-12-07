@@ -1,3 +1,9 @@
+// The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
+import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, insSpan, INS_MON, insDayShort, insPeriodText, insShift, insSpanDays,
+  insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
+  insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
+  insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
+  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -878,9 +884,12 @@ function renderList() {
     .filter((x) => x.u && (!sq || (x.sp.name + ' bootstrap upgrade').toLowerCase().includes(sq)));
   const upsOf = (g) => ups.filter((x) => x.u.group === g);
   const uLive = upsOf('live'), uBad = upsOf('bad'), uReady = upsOf('ok');
+  // the lead chats that write a plan now (state `planning`): no plan file yet, so no plan row
+  const planning = state.filter((s) => scopeHas(projScope, s.name, state)).flatMap((s) => (s.planning || []).map((l) => ({ ...l, project: s.name, issuesUrl: s.issuesUrl })))
+    .filter((l) => !sq || (l.project + ' ' + l.lead + ' ' + l.text).toLowerCase().includes(sq));
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
     sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' + (sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+  rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
   // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
@@ -936,6 +945,19 @@ function renderList() {
       '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
+  // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning
+  const planRow = (l) => {
+    const tk = (l.tickets || []).map((t) => {
+      const url = ticketUrl(t, l.issuesUrl);
+      return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + '>' + esc((t.repo ? t.repo.split('/')[1] : '') + '#' + t.number) + '</span>';
+    }).join('');
+    return '<div class="rp" data-plead="' + escA(l.project) + '" data-pslot="' + escA(l.lead) + '" title="Open the ' + escA(l.project + ' ' + l.lead) + ' chat">' +
+      '<span class="dot ' + (l.asks ? 'warn' : 'live') + '"></span><div class="t"><div class="n">' + projPill(l.project) + esc(l.lead) + tk + '</div>' +
+      (l.text ? '<div class="rst" title="' + escA(l.text) + '">' + esc(l.text) + '</div>' : '') +
+      '<div class="rline">' + (l.asks ? '<span class="rph">asks you</span>' : '') + '<span class="rtime"' + (l.at ? ' data-since="' + escA(l.at) +
+      '" title="' + escA('Planning since ' + new Date(l.at).toLocaleString()) + '"' : '') + '>' + esc(runningFor(l.at)) + '</span></div></div></div>';
+  };
+  sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
     : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
@@ -944,6 +966,13 @@ function renderList() {
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
   rs.innerHTML = sh;
+  // a planning row opens its lead chat beside the checklist of the project's group
+  rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
+    const sp = state.find((x) => x.name === el.dataset.plead);
+    ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
+    ckChatGroup = sp && sp.group;
+    showChecklist(sp && sp.group);
+  }));
   rs.querySelectorAll('[data-upgo]').forEach((el) =>
     el.addEventListener('click', () => {
       if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
@@ -969,7 +998,9 @@ function renderList() {
     el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
   rs.querySelectorAll('[data-url]').forEach((el) =>
     el.addEventListener('click', (e) => {
-      e.stopPropagation(); openRunLink(find(el.closest('[data-go]').dataset.go), el.dataset.url);
+      // a planning row has no plan: its ticket chips open the ticket
+      const row = el.closest('[data-go]');
+      e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
     }));
   rs.querySelectorAll('[data-rep]').forEach((el) =>
     el.addEventListener('click', (e) => {
@@ -2353,6 +2384,19 @@ function chatMenuUse(n) {
   byId('cmenu').hidden = true;
   inp.focus();
 }
+/** Tells if the caret at position `at` of a textarea is on its first or its last screen line (wrapped lines count). It copies the text into a hidden box of the same width and font and compares the tops of marks. */
+function chatCaretRow(inp, at) {
+  const cs = getComputedStyle(inp), d = document.createElement('div');
+  for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent', 'tabSize', 'wordBreak']) d.style[p] = cs[p];
+  const w = inp.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  Object.assign(d.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', boxSizing: 'content-box', padding: '0', border: '0', width: w + 'px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+  const s = document.createElement('span'), c = document.createElement('span'), e = document.createElement('span');
+  d.append(s, inp.value.slice(0, at), c, inp.value.slice(at), e);
+  document.body.appendChild(d);
+  const r = { first: c.offsetTop === s.offsetTop, last: c.offsetTop === e.offsetTop };
+  d.remove();
+  return r;
+}
 function chatKey(e) {
   const M = byId('cmenu');
   if (!M.hidden && chatMenuItems.length) {
@@ -2374,6 +2418,8 @@ function chatKey(e) {
     const up = e.key === 'ArrowUp';
     // only on the first line (up) or the last line (down), so the arrows still move inside a long message
     if (a !== b || (up ? v.lastIndexOf(nl, a - 1) !== -1 : v.indexOf(nl, b) !== -1)) return;
+    const row = chatCaretRow(inp, a);   // a long line wraps: the caret can be on its 2nd screen line with no newline before it
+    if (up ? !row.first : !row.last) return;
     if (up && chatHistAt === -1) {
       const said = Object.values(ch.items || {}).filter((it) => it.k === 'you' && it.text.trim())
         .sort((x, y) => x.i - y.i).map((it) => it.text.trim());
@@ -4244,6 +4290,7 @@ function openLog(key, kind) {
   logKey = key; logKind = kind; lg = null; byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
 }
 function closeLog() { setBack(null); logKey = null; lg = null; byId('logpane').classList.remove('open'); }
+byId('logClose').addEventListener('click', () => closeLog());
 /** Empties the log pane after a saved form, so its fields do not count as unsent work in appStatus(). */
 function dropLogForm() { const el = byId('logbody'); el.innerHTML = ''; el._raw = null; }
 async function loadLog() {
@@ -5662,7 +5709,7 @@ async function refreshOnce() {
     // the project chats of the ⌘N sheet: a chat in the repo root with no plan file and no PR
     pcs = state.flatMap((proj) => (proj.chats || []).map((c) => ({ ...c, kind: 'chat', key: proj.name + '/' + c.slug, file: c.slug,
       worktree: false, sessions: [], tags: [], status: null, pr: null, asked: true,
-      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError })));
+      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))).sort(byLastActive);
     for (const p of [...plans, ...wts, ...ups, ...pcs]) if (p.pr) knownPr[p.key] = p.pr;
     // don't clobber the pane (and steal focus) while the user is typing in it
     const typing = byId('detail').contains(document.activeElement)
@@ -6072,18 +6119,22 @@ window.addEventListener('blur', () => tabSwEnd(false));
 document.addEventListener('mousedown', (e) => { if (tabSw && !tabSwBox.contains(e.target)) tabSwEnd(false); }, true);
 // --- command palette ---
 // ⌘K (Ctrl+K off macOS) finds plans and worktree items and runs the header actions.
+/** Sorts chats by their last activity, the latest first; a chat with no time goes last. */
+function byLastActive(a, b) {
+  return (Date.parse(b.lastActive || b.createdAt) || 0) - (Date.parse(a.lastActive || a.createdAt) || 0);
+}
 /**
  * Gives the palette rows for the query q: the matching actions, then at most 50 matching plans
  * (open tabs first, in tab order, then not archived, then archived newest first). An empty q gives
  * the open tabs, then all actions. In mode 'chat' (the 💬 Chats button) an empty q gives every item,
- * not archived first, then archived; the caller gives only the chats and no actions.
+ * not archived first (the latest active first), then archived; the caller gives only the chats and no actions.
  * A chat also matches the words "chat" and its type ("question" or "new plan").
  */
 function paletteMatch(q, plans, actions, tabs, mode) {
   const byKey = new Map(plans.map((p) => [p.key, p]));
   const inTabs = tabs.filter((k) => byKey.has(k));
   if (!q.trim() && mode === 'chat')
-    return [...plans.filter((p) => !p.archived), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
+    return [...plans.filter((p) => !p.archived).sort(byLastActive), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
   if (!q.trim()) return [...inTabs.slice(0, 50).map((key) => ({ kind: 'plan', key })), ...actions.map((a) => ({ kind: 'action', id: a.id }))];
   const acts = actions.filter((a) => matchesFields([a.label], q)).map((a) => ({ kind: 'action', id: a.id }));
   // a worktree item matches by its branch too, as in the sidebar
@@ -6132,7 +6183,8 @@ function paletteRowHtml(p) {
   const [stc, stw] = tabStatus(p);
   const run = p.run && p.run.status ? String(p.run.status).replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim() : '';
   const chat = p.kind === 'chat';
-  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', p.createdAt ? ago(p.createdAt) : '']
+  const at = chat && (p.lastActive || p.createdAt);
+  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', at ? 'active ' + ago(at) : '']
     : [run, p.file, ...(p.tags || [])].filter(Boolean);
   // the kind comes first, as "Action" on the action rows: a chat and a plan can have the same words
   // the PR number comes next and big: people look a PR up by its number
@@ -6140,7 +6192,20 @@ function paletteRowHtml(p) {
     (p.pr ? prNumChip(p.pr) : '') +
     projPill(p.project) + '<b>' + (chat ? '💬 ' : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
     (p.archived ? '<span class="chip">📦 archived</span>' : '') + '</div>' +
-    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>';
+    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>' +
+    (chat ? '<button type="button" class="palarch" data-palarch="' + escA(p.key) + '" tabindex="-1" title="' +
+      (p.archived ? 'Show this chat in Chats again' : 'Move this chat to Archived (the transcript stays)') + '">' +
+      (p.archived ? '↩ Unarchive' : '📦 Archive') + '</button>' : '');
+}
+/** Archives (or unarchives) the project chat `key` from the palette row; the palette stays open and draws again. */
+async function paletteArchive(key) {
+  const p = find(key);
+  if (!p || p.kind !== 'chat') return;
+  const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived: !p.archived });
+  if (!r || !r.ok) return;
+  if (!p.archived && shownTabs().includes(p.key)) closeSession(p.key);
+  await refresh();
+  if (paletteOpen()) { byId('palq').focus(); paletteDraw(true); }
 }
 // the open plan's PR view switch, as the Plan · PR / Files changed buttons do
 const palettePrTab = (tab) => { prTab[selected] = tab; lastPrDraw = null; renderDetail(false); };
@@ -6196,8 +6261,55 @@ function closeSearch(back) {
   // the hidden box must not keep the focus: Esc and the typed keys go to the page again
   else if (document.activeElement === byId('palq')) byId('palq').blur();
 }
+// the key of the chat row that is being dragged; the list does not draw again during a drag
+let palDrag = null;
+/** Gives true (Archived), false (Chats) or null for the drop target el of a chat drag: a section head or a chat row. */
+function palDropArchived(el) {
+  const sec = el.closest('[data-sec]');
+  if (sec) return sec.dataset.sec === 'Archived' ? true : sec.dataset.sec === 'Chats' ? false : null;
+  const row = el.closest('[data-key]');
+  const p = row && find(row.dataset.key);
+  return p && p.kind === 'chat' ? !!p.archived : null;
+}
+/** Wires the drag and drop of the chat rows of list L: a chat dropped on Archived is archived, one dropped on Chats is unarchived. */
+function paletteDragWire(L) {
+  const clear = () => L.querySelectorAll('.dropon').forEach((x) => x.classList.remove('dropon'));
+  L.querySelectorAll('[data-key][draggable]').forEach((el) => {
+    el.addEventListener('dragstart', (e) => {
+      palDrag = el.dataset.key;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', palDrag);
+      L.classList.add('dragging');
+      // the other section may be empty: a drop zone stands in for it
+      const to = find(palDrag)?.archived ? 'Chats' : 'Archived';
+      if (!L.querySelector('[data-sec="' + to + '"]'))
+        L.insertAdjacentHTML('beforeend', '<div class="palsec paldrop" data-sec="' + to + '">' +
+          (to === 'Archived' ? '📦 Drop here to archive' : '↩ Drop here to unarchive') + '</div>');
+    });
+    el.addEventListener('dragend', () => {
+      palDrag = null; L.classList.remove('dragging'); clear();
+      L.querySelectorAll('.paldrop').forEach((x) => x.remove());
+      if (paletteOpen()) { byId('palq').focus(); paletteDraw(true); }
+    });
+  });
+  L.ondragover = (e) => {
+    if (!palDrag) return;
+    const want = palDropArchived(e.target);
+    if (want === null || want === !!find(palDrag)?.archived) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    clear(); (e.target.closest('[data-sec]') || e.target.closest('[data-key]')).classList.add('dropon');
+  };
+  L.ondragleave = (e) => { if (!L.contains(e.relatedTarget)) clear(); };
+  L.ondrop = (e) => {
+    const key = palDrag, want = key ? palDropArchived(e.target) : null;
+    if (want === null || want === !!find(key)?.archived) return;
+    e.preventDefault();
+    paletteArchive(key);
+  };
+}
 /** Fills the palette list from the query. With keep, the picked row stays picked when it is still in the list. */
 function paletteDraw(keep) {
+  if (palDrag) return;
   const inp = byId('palq'), L = byId('pall');
   const onlyChats = paletteMode === 'chat';
   const acts = onlyChats ? [] : PALETTE_ACTIONS.filter((a) => !a.when || a.when());
@@ -6226,9 +6338,11 @@ function paletteDraw(keep) {
   const firstOf = new Map(secs.map((x) => [x.rows[0], x]));
   L.innerHTML = paletteRows.map((r, n) => {
     const sec = firstOf.get(r);
-    const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
+    const hd = sec ? '<div class="palsec" role="presentation" data-sec="' + escA(sec.title) + '">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
-    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
+    // a chat row can be dragged onto Archived (or back onto Chats)
+    const drag = r.kind === 'plan' && find(r.key)?.kind === 'chat' ? ' draggable="true" data-key="' + escA(r.key) + '"' : '';
+    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + drag + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'new') {
       const q = inp.value.trim();
       return hd + head + '<span class="palk">New</span><b>＋ ' + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
@@ -6240,7 +6354,17 @@ function paletteDraw(keep) {
     return hd + head + paletteRowHtml(find(r.key)) + '</div>';
   }).join('');
   inp.setAttribute('aria-activedescendant', 'pali-' + palettePick);
-  L.querySelectorAll('[data-n]').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); }));
+  // a row opens on mousedown (the box keeps the focus); a draggable chat row opens on click, so a drag can start
+  L.querySelectorAll('[data-n]').forEach((el) => {
+    if (el.draggable) el.addEventListener('click', () => paletteUse(+el.dataset.n));
+    else el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); });
+  });
+  // the Archive button of a chat row: the row must not open
+  L.querySelectorAll('[data-palarch]').forEach((el) => {
+    el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    el.addEventListener('click', (e) => { e.stopPropagation(); paletteArchive(el.dataset.palarch); });
+  });
+  paletteDragWire(L);
   const on = L.querySelector('.on');
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
@@ -6349,429 +6473,6 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
   newSession: newHook, appStatus };
-// --- insights math ---
-// The sums of the Insights page. Pure functions (no document, no localStorage), so the test runs them outside the page.
-const INS_DAY = 864e5;
-/** Gives the page of a URL: /insights or /dashboard by the path; on / a query means the Dashboard, else the stored page (first visit: Insights). */
-function pageFromUrl(pathname, search, stored) {
-  if (pathname === '/insights') return 'insights';
-  if (pathname === '/dashboard') return 'dashboard';
-  if (search && search !== '?') return 'dashboard';
-  return stored === 'dashboard' ? 'dashboard' : 'insights';
-}
-/** Gives the date of a run in ms: `launched`, else `ended` (NaN when neither parses). */
-function insDate(r) { return Date.parse(r.launched || r.ended); }
-/** Gives local 00:00 in ms of a 'YYYY-MM-DD' text, `add` days later (NaN for another text). */
-function insDayStart(text, add = 0) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text || '');
-  return m ? new Date(+m[1], m[2] - 1, +m[3] + add).getTime() : NaN;
-}
-/** Gives the 'YYYY-MM-DD' text of the local day of `t`. */
-function insDayText(t) {
-  const d = new Date(t);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-}
-/** The period presets of the period button, in menu order: [days value, name]. 'custom' is the range picked in the calendar. */
-const INS_PRESETS = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], ['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], [0, 'All time']];
-/**
- * Gives the period { from, to } in ms of the filter `f`, or null for all time (days 0, or a custom period with a bad date).
- * days 1, 7 or 30: the last days to `now`, today included, from local 00:00 of the first day. 'week', 'month', 'year': from local 00:00 of the first day (a week starts on
- * Monday) to `now`. 'lastweek', 'lastmonth': the whole week or month before. 'custom': local 00:00 of `f.from` to the end of the day `f.to`; a reversed pair is swapped.
- */
-function insSpan(f, now) {
-  const d = new Date(now), y = d.getFullYear(), mo = d.getMonth();
-  const mon = d.getDate() - (d.getDay() + 6) % 7;   // the day of the month of this Monday
-  if (f.days === 'week') return { from: new Date(y, mo, mon).getTime(), to: now };
-  if (f.days === 'lastweek') return { from: new Date(y, mo, mon - 7).getTime(), to: new Date(y, mo, mon).getTime() };
-  if (f.days === 'month') return { from: new Date(y, mo, 1).getTime(), to: now };
-  if (f.days === 'lastmonth') return { from: new Date(y, mo - 1, 1).getTime(), to: new Date(y, mo, 1).getTime() };
-  if (f.days === 'year') return { from: new Date(y, 0, 1).getTime(), to: now };
-  if (f.days !== 'custom') return f.days ? { from: new Date(y, mo, d.getDate() - f.days + 1).getTime(), to: now } : null;
-  const a = f.from <= f.to ? f.from : f.to, b = f.from <= f.to ? f.to : f.from;
-  const from = insDayStart(a), to = insDayStart(b, 1);
-  return Number.isNaN(from) || Number.isNaN(to) ? null : { from, to };
-}
-const INS_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** Gives the short text of a local day: "3 Nov", with the year when it is not the year of `now` ("3 Nov 2025"). */
-function insDayShort(t, now) {
-  const d = new Date(t);
-  return d.getDate() + ' ' + INS_MON[d.getMonth()] + (d.getFullYear() === new Date(now).getFullYear() ? '' : ' ' + d.getFullYear());
-}
-/** Gives the text of the period button { label, sub }: the preset name and its days ("Last 30 days", "31 Oct – 29 Nov"), or the custom days as the label. */
-function insPeriodText(f, now) {
-  const span = insSpan(f, now), days = span ? insDayShort(span.from, now) + ' – ' + insDayShort(Math.min(span.to, now) - 1, now) : '';
-  const preset = INS_PRESETS.find(([v]) => v === f.days);
-  if (preset) return { label: preset[1], sub: days };
-  return { label: days || 'All time', sub: '' };
-}
-/**
- * Gives the period one step before (dir -1) or after (dir 1) the filter `f`, or null when there is none (all time, or a step that starts after today).
- * A week preset steps by a Monday-to-Sunday week, a month preset (or a custom whole month) by a month, 'year' (or a custom whole year) by a year,
- * any other period by its own length in days. The last day stops at today. A result that is a preset period gives that preset, else { days: 'custom', from, to }.
- */
-function insShift(f, dir, now) {
-  const span = insSpan(f, now);
-  if (!span) return null;
-  const today = insDayText(now), a = new Date(span.from), last = new Date(insDayStart(insDayText(Math.min(span.to, now) - 1)));
-  const y = a.getFullYear(), mo = a.getMonth(), da = a.getDate();
-  const endOfMonth = new Date(last.getFullYear(), last.getMonth() + 1, 0).getDate();
-  const wholeMonth = da === 1 && last.getFullYear() === y && last.getMonth() === mo && (last.getDate() === endOfMonth || insDayText(last) === today);
-  const wholeYear = da === 1 && mo === 0 && last.getFullYear() === y && ((last.getMonth() === 11 && last.getDate() === 31) || insDayText(last) === today);
-  let from, to;
-  if (f.days === 'week' || f.days === 'lastweek') { from = new Date(y, mo, da + 7 * dir); to = new Date(y, mo, da + 7 * dir + 6); }
-  else if (f.days === 'year' || (f.days === 'custom' && wholeYear)) { from = new Date(y + dir, 0, 1); to = new Date(y + dir, 11, 31); }
-  else if (f.days === 'month' || f.days === 'lastmonth' || (f.days === 'custom' && wholeMonth)) { from = new Date(y, mo + dir, 1); to = new Date(y, mo + dir + 1, 0); }
-  else {
-    const n = Math.round((last.getTime() - span.from) / INS_DAY) + 1;
-    from = new Date(y, mo, da + n * dir); to = new Date(y, mo, da + n * dir + n - 1);
-  }
-  const ft = insDayText(from.getTime()), tt = insDayText(to.getTime()) > today ? today : insDayText(to.getTime());
-  if (ft > today) return null;
-  const preset = INS_PRESETS.find(([v]) => v && (() => {
-    const s = insSpan({ days: v }, now);
-    return insDayText(s.from) === ft && insDayText(Math.min(s.to, now) - 1) === tt;
-  })());
-  return preset ? { days: preset[0] } : { days: 'custom', from: ft, to: tt };
-}
-/** Gives the whole days of a period (the length that the KPI sub lines name), or 0 for all time. */
-const insSpanDays = (span) => (span ? Math.round((span.to - span.from) / INS_DAY) : 0);
-/** Gives the runs of the period `span` (null is all time) whose project is not in `off`. */
-function insPick(runs, { span, off }) {
-  return runs.filter((r) => { const t = insDate(r); return !off.includes(r.project) && (!span || (t > span.from && t <= span.to)); });
-}
-/** Gives the runs of the period of the same length just before `span`, or null for all time. */
-function insPrevious(runs, { span, off }) {
-  if (!span) return null;
-  const to = span.from, from = to - (span.to - span.from);
-  return runs.filter((r) => { const t = insDate(r); return !off.includes(r.project) && t > from && t <= to; });
-}
-/** Gives the median of the numbers; a null is left out; no number left gives null. */
-function insMedian(values) {
-  const v = values.filter((x) => typeof x === 'number' && Number.isFinite(x)).sort((a, b) => a - b);
-  if (!v.length) return null;
-  const m = v.length >> 1;
-  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
-}
-/** Gives the token count of a run: input, cache write, cache read and output together, or null when the run has no token data. */
-const insTokens = (r) => (r.tokens ? (r.tokens.input || 0) + (r.tokens.cacheWrite || 0) + (r.tokens.cacheRead || 0) + (r.tokens.output || 0) : null);
-/** Gives the value of an entry in the metric 'usd' (the cost of a run), 'tokens' (insTokens) or 'plans' (1: one plan item of insPlanItems); null when there is no data. */
-const insVal = (r, metric) => (metric === 'plans' ? 1 : metric === 'tokens' ? insTokens(r) : r.cost ?? null);
-/** Gives a whole-number text, or '–' for null. */
-const insCount = (v) => (v == null ? '–' : String(Math.round(v)));
-/** Gives the number text of the metric: insTok for 'tokens', insCount for 'plans', else insUsd. */
-const insFmt = (metric) => (metric === 'tokens' ? insTok : metric === 'plans' ? insCount : insUsd);
-const insSum = (rs, metric = 'usd') => rs.reduce((s, r) => s + (insVal(r, metric) || 0), 0);
-const insPct = (n, d) => (d ? Math.round((n / d) * 100) + '% of the runs' : '');
-/** Gives the KPI tiles [{ k, v, s }] of the runs `rs` in the metric 'usd' or 'tokens', with `prev` (the period before, or null) for the Spend and Runs sub lines. */
-function insKpis(rs, prev, days, metric = 'usd') {
-  const fmt = insFmt(metric), tok = metric === 'tokens';
-  const spend = insSum(rs, metric);
-  let spendSub = 'all time', runsSub = 'all time';
-  if (prev) {
-    const before = 'the ' + days + ' days before';
-    if (!prev.length) spendSub = runsSub = 'no earlier period';
-    else {
-      const p = insSum(prev, metric);
-      spendSub = p ? (spend >= p ? '+' : '-') + Math.abs(Math.round(((spend - p) / p) * 100)) + '% vs ' + before : fmt(0) + ' ' + before;
-      runsSub = prev.length + ' ' + before;
-    }
-  }
-  const costs = rs.map((r) => insVal(r, metric)), mins = rs.map((r) => r.minutes);
-  const withCost = costs.filter((c) => c != null).length, withMin = mins.filter((m) => m != null).length;
-  const mc = insMedian(costs), mm = insMedian(mins);
-  const prs = rs.filter((r) => r.pr).length, failed = rs.filter((r) => r.outcome === 'failed').length;
-  const open = rs.filter((r) => r.outcome === 'running').length;
-  return [
-    { k: tok ? 'Tokens' : 'Spend', v: fmt(spend), s: spendSub },
-    { k: 'Runs', v: String(rs.length), s: runsSub },
-    { k: tok ? 'Median tokens per run' : 'Median cost per run', v: mc == null ? '–' : fmt(mc), s: withCost + (tok ? ' with token data' : ' with cost data') },
-    { k: 'Median run time', v: mm == null ? '–' : insMin(mm), s: withMin + ' with time data' },
-    { k: 'Draft PRs opened', v: String(prs), s: insPct(prs, rs.length) },
-    { k: 'Failed runs', v: String(failed), s: [insPct(failed, rs.length), open ? open + ' ended without a result' : ''].filter(Boolean).join(' · ') },
-  ];
-}
-/** Gives the start of the week of `t` in ms: Monday 00:00, local time. */
-function insWeekStart(t) {
-  const d = new Date(t);
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d.getTime();
-}
-/** Gives the start of the day, week (Monday) or month of `t` in local time, `add` steps later. Date parts, not ms, so a daylight-saving change keeps 00:00. */
-function insStep(t, unit, add = 0) {
-  const d = new Date(unit === 'week' ? insWeekStart(t) : t);
-  if (unit === 'month') return new Date(d.getFullYear(), d.getMonth() + add, 1).getTime();
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + add * (unit === 'week' ? 7 : 1)).getTime();
-}
-/** Gives the chart step of a period of `days` whole days: a day up to 31, a week up to 183, else a month (the bars stay between about 7 and 31). */
-const insUnit = (days) => (days <= 31 ? 'day' : days <= 183 ? 'week' : 'month');
-/**
- * Gives one entry per day, week or month [{ start, by: { project: value }, total, runs }] (value: the cost, or the tokens for metric 'tokens'), empty ones too, from the step of `from`
- * (null: of the first run) to the step of `end`. No run and no `from` gives [].
- */
-function insBuckets(rs, unit, from, end, metric = 'usd') {
-  const ts = rs.map(insDate).filter((t) => !Number.isNaN(t));
-  if (from == null) { if (!ts.length) return []; from = Math.min(...ts); }
-  const out = [], at = new Map(), last = insStep(end, unit);
-  for (let s = insStep(from, unit); s <= last; s = insStep(s, unit, 1)) {
-    const e = { start: s, by: {}, total: 0, runs: 0 };
-    out.push(e); at.set(s, e);
-  }
-  for (const r of rs) {
-    const e = at.get(insStep(insDate(r), unit));
-    if (!e) continue;
-    const v = insVal(r, metric) || 0;
-    e.by[r.project] = (e.by[r.project] || 0) + v;
-    e.total += v;
-    e.runs++;
-  }
-  return out;
-}
-/** Gives the cost per phase [{ name, cost, share }] over the phase names of the runs, largest first; a null cost is left out. */
-function insPhases(rs) {
-  const sum = {};
-  for (const r of rs) for (const [name, p] of Object.entries(r.phases || {})) {
-    if (!p || p.cost == null) continue;
-    sum[name] = (sum[name] || 0) + p.cost;
-  }
-  const total = Object.values(sum).reduce((a, b) => a + b, 0);
-  return Object.entries(sum).map(([name, cost]) => ({ name, cost, share: total ? cost / total : 0 })).sort((a, b) => b.cost - a.cost);
-}
-/** Gives one row per project name [{ name, runs, spend, median, prs, failed }] of the runs `rs`, largest spend first; spend and median are in the metric 'usd' or 'tokens'. */
-function insProjects(rs, names, metric = 'usd') {
-  return names.map((name) => {
-    const own = rs.filter((r) => r.project === name);
-    return { name, runs: own.length, spend: insSum(own, metric), median: insMedian(own.map((r) => insVal(r, metric))),
-      prs: own.filter((r) => r.pr).length, failed: own.filter((r) => r.outcome === 'failed').length };
-  }).sort((a, b) => b.spend - a.spend);
-}
-/** Gives a dollar text: two decimals under $10, else whole dollars with thousands marks. */
-function insUsd(v) {
-  if (v == null) return '–';
-  return Math.abs(v) < 10 ? '$' + v.toFixed(2) : '$' + Math.round(v).toLocaleString('en-US');
-}
-/** Gives a token count text: "950", "12.3K", "106.3M" or "1.2B". */
-function insTok(v) {
-  if (v == null) return '–';
-  const a = Math.abs(v);
-  for (const [n, u] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (a >= n) return (v / n).toFixed(1).replace(/\.0$/, '') + u;
-  return String(Math.round(v));
-}
-/** Gives a minutes text: "<1 min", "21 min" or "1 h 15 min" (the whole minutes are rounded before the hours split). */
-function insMin(m) {
-  if (m == null) return '–';
-  if (m < 1) return '<1 min';
-  const r = Math.round(m);
-  return r < 60 ? r + ' min' : Math.floor(r / 60) + ' h ' + (r % 60) + ' min';
-}
-/**
- * Gives the saved filter { days, off } from the text of localStorage dash-insights: days a value of INS_PRESETS (else 30), off only strings.
- * days 'custom' also needs `from` and `to` as 'YYYY-MM-DD' texts, and the filter then keeps them.
- */
-function insFilter(raw) {
-  const f = { days: 30, off: [] };
-  let s = {};
-  try { s = JSON.parse(raw || '{}') || {}; } catch {}
-  if (INS_PRESETS.some(([v]) => v === s.days)) f.days = s.days;
-  else if (s.days === 'custom' && !Number.isNaN(insDayStart(s.from)) && !Number.isNaN(insDayStart(s.to))) Object.assign(f, { days: 'custom', from: s.from, to: s.to });
-  if (Array.isArray(s.off)) f.off = s.off.filter((n) => typeof n === 'string');
-  return f;
-}
-/** Gives the hidden names that show only the group: every chip name that is not in `members`. A group with no chip gives [] (all on). */
-function insGroupOff(names, members) {
-  return names.some((n) => members.includes(n)) ? names.filter((n) => !members.includes(n)) : [];
-}
-/** Tells if the chips show exactly the group: the names that are on are the members that have a chip. */
-function insGroupOn(off, names, members) {
-  const on = names.filter((n) => !off.includes(n));
-  return on.length > 0 && on.length === names.filter((n) => members.includes(n)).length && on.every((n) => members.includes(n));
-}
-/** Gives the hidden names that count now: a name that is not a chip is ignored, and when every chip is off, all turn on. */
-function insOff(off, names) {
-  const o = off.filter((n) => names.includes(n));
-  return names.length && o.length >= names.length ? [] : o;
-}
-/** Gives the hidden names after a click on the chip `name`: it turns on or off, but the last chip that is on stays on. */
-function insToggle(off, names, name) {
-  const o = insOff(off, names);
-  if (o.includes(name)) return o.filter((n) => n !== name);
-  return names.filter((n) => !o.includes(n)).length > 1 ? [...o, name] : o;
-}
-// the hues for projects that are only in the run log: PROJ_HUES (a copy: this block runs alone in the tests), then hues between them (no red, yellow or green)
-const INS_EXTRA_HUES = [205, 320, 25, 170, 265, 290, 185, 235, 340, 305, 250, 220, 275, 195];
-/**
- * Gives the hue of the k-th project that is only in the run log (k from 0). `used` holds the hues of the registered projects.
- * It takes the k-th hue of INS_EXTRA_HUES that no registered project has. When all are in use, it starts again at the first free one.
- */
-function insFreeHue(used, k) {
-  const free = INS_EXTRA_HUES.filter((h) => !used.includes(h));
-  const list = free.length ? free : INS_EXTRA_HUES;
-  return list[k % list.length];
-}
-/** Gives local ms of a plan file stamp 'YYYYMMDD-HHMMSS', or NaN for another text. */
-function insStampTime(s) {
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(s || '');
-  return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : NaN;
-}
-/** Tells if the time `t` is in the period `span` (null: all time); NaN is never in it. The same rule as insPick: after `from`, up to `to`. */
-const insIn = (t, span) => !Number.isNaN(t) && (!span || (t > span.from && t <= span.to));
-/** Gives one item { project, launched } per plan created in the period `span` (null: all time) of the projects not in `off`; insBuckets counts them with the metric 'plans'. */
-function insPlanItems(projects, { span, off }) {
-  const out = [];
-  for (const p of projects) if (!off.includes(p.name)) for (const st of p.created || []) {
-    const t = insStampTime(st);
-    if (insIn(t, span)) out.push({ project: p.name, launched: new Date(t).toISOString() });
-  }
-  return out;
-}
-/** Gives the PR rows [{ project, state, open, close }] of the projects not in `off`: open and close in ms (close is NaN while the PR is open). */
-function insPrRows(projects, off) {
-  const out = [];
-  for (const p of projects) if (!off.includes(p.name)) for (const r of p.prs || [])
-    out.push({ project: p.name, state: r.state, open: Date.parse(r.createdAt), close: Date.parse(r.closedAt) });
-  return out;
-}
-/**
- * Gives the PR flow of the period `span` (null: all time). opened: the PRs created in it, and of those openedMerged, stillOpen and openedClosed
- * (their state now). merged and closed: the PRs closed in it, with and without a merge. mergeHours: the median hours from open to merge of `merged`, or null.
- */
-function insPrFlow(rows, span) {
-  const opened = rows.filter((r) => insIn(r.open, span)), shut = rows.filter((r) => insIn(r.close, span));
-  const merged = shut.filter((r) => r.state === 'MERGED');
-  return { opened: opened.length, openedMerged: opened.filter((r) => r.state === 'MERGED').length,
-    stillOpen: opened.filter((r) => r.state === 'OPEN').length, openedClosed: opened.filter((r) => r.state === 'CLOSED').length,
-    merged: merged.length, closed: shut.length - merged.length, mergeHours: insMedian(merged.map((r) => (r.close - r.open) / 36e5)) };
-}
-/** Gives one entry per day, week or month [{ start, opened, merged, closed }] from the step of `from` to the step of `end`: a PR counts as opened in the step of its open time, as merged or closed in the step of its close time. */
-function insPrBuckets(rows, unit, from, end) {
-  const out = [], at = new Map(), last = insStep(end, unit);
-  for (let s = insStep(from, unit); s <= last; s = insStep(s, unit, 1)) {
-    const e = { start: s, opened: 0, merged: 0, closed: 0 };
-    out.push(e); at.set(s, e);
-  }
-  for (const r of rows) {
-    const o = Number.isNaN(r.open) ? null : at.get(insStep(r.open, unit));
-    if (o) o.opened++;
-    const c = Number.isNaN(r.close) ? null : at.get(insStep(r.close, unit));
-    if (c) c[r.state === 'MERGED' ? 'merged' : 'closed']++;
-  }
-  return out;
-}
-/** Gives an hours text: "<1 h", "5 h" (under 48 hours) or "2.5 d"; null gives '–'. */
-function insHours(h) {
-  if (h == null) return '–';
-  if (h < 1) return '<1 h';
-  return h < 48 ? Math.round(h) + ' h' : (h / 24).toFixed(1).replace(/\.0$/, '') + ' d';
-}
-/** Gives the KPI tiles [{ k, v, s }] of the Plans view: the plans of the period, `prevPlans` (the period before, or null: all time), the PR flow `f`, the PRs open now and the days of the period. */
-function insPlanKpis(plans, prevPlans, f, openNow, days) {
-  let sub = 'all time';
-  if (prevPlans) {
-    const p = prevPlans.length, before = 'the ' + days + ' days before';
-    sub = p ? (plans.length >= p ? '+' : '-') + Math.abs(Math.round(((plans.length - p) / p) * 100)) + '% vs ' + before : '0 ' + before;
-  }
-  const ended = f.merged + f.closed;
-  return [
-    { k: 'Plans created', v: String(plans.length), s: sub },
-    { k: 'PRs opened', v: String(f.opened), s: f.opened ? f.stillOpen + ' of them still open' : '' },
-    { k: 'PRs merged', v: String(f.merged), s: ended ? Math.round((f.merged / ended) * 100) + '% of the closed PRs' : '' },
-    { k: 'Closed without merge', v: String(f.closed), s: ended ? Math.round((f.closed / ended) * 100) + '% of the closed PRs' : '' },
-    { k: 'Median time to merge', v: insHours(f.mergeHours), s: f.merged ? 'from open to merge' : '' },
-    { k: 'PRs open now', v: String(openNow), s: 'all periods' },
-  ];
-}
-/** Gives one row per project name [{ name, plans, opened, merged, closed }] of the Plans view, most plans first. */
-function insPlanProjects(names, plans, rows, span) {
-  return names.map((name) => {
-    const f = insPrFlow(rows.filter((r) => r.project === name), span);
-    return { name, plans: plans.filter((p) => p.project === name).length, opened: f.opened, merged: f.merged, closed: f.closed };
-  }).sort((a, b) => b.plans - a.plans || b.opened - a.opened);
-}
-/** Gives a duration text of `ms`: "<1 min", "21 min", "3 h 10 min" or "2 d 4 h" (the whole minutes, or the whole hours from a day, are rounded first); null gives '–'. */
-function insDur(ms) {
-  if (ms == null || !Number.isFinite(ms)) return '–';
-  if (ms < 60e3) return '<1 min';
-  const m = Math.round(ms / 60e3);
-  if (m < 60) return m + ' min';
-  if (m < 1440) return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
-  const h = Math.round(ms / 3600e3);
-  return Math.floor(h / 24) + ' d ' + (h % 24) + ' h';
-}
-/** Gives the `n` runs with the highest cost [{ project, slug, cost, minutes, launched, pr, big }], highest first; a run with no cost is left out. `big` is the phase with the highest cost { name, cost }, or null. */
-function insTop(rs, n = 8) {
-  return rs.filter((r) => typeof r.cost === 'number').sort((a, b) => b.cost - a.cost).slice(0, n).map((r) => {
-    let big = null;
-    for (const [name, p] of Object.entries(r.phases || {})) if (p && typeof p.cost === 'number' && (!big || p.cost > big.cost)) big = { name, cost: p.cost };
-    return { project: r.project, slug: r.slug, cost: r.cost, minutes: r.minutes, launched: r.launched, pr: r.pr, big };
-  });
-}
-/** Gives the median minutes per phase [{ name, median, n, max }] over the runs whose `wall` of that phase is above 0, largest median first. */
-function insPhaseMinutes(rs) {
-  const by = {};
-  for (const r of rs) for (const [name, p] of Object.entries(r.phases || {})) {
-    if (!p || typeof p.wall !== 'number' || !(p.wall > 0)) continue;
-    (by[name] = by[name] || []).push(p.wall);
-  }
-  return Object.entries(by).map(([name, w]) => ({ name, median: insMedian(w), n: w.length, max: Math.max(...w) }))
-    .sort((a, b) => b.median - a.median);
-}
-/**
- * Gives the time from launch to PR { median (ms), n } of the runs with a PR: the plan's PR open time (`pr.createdAt`) minus `launched`.
- * A run counts only when its plan (key `project/slug` in `plans`) has a PR with the same number and an open time that is not before the launch.
- */
-function insLaunchToPr(rs, plans) {
-  const byKey = new Map(plans.map((p) => [p.key, p]));
-  const v = [];
-  for (const r of rs) {
-    const l = Date.parse(r.launched), p = byKey.get(r.project + '/' + r.slug);
-    if (!r.pr || Number.isNaN(l) || !p || !p.pr || p.pr.number !== r.pr.number) continue;
-    const c = Date.parse(p.pr.createdAt);
-    if (!Number.isNaN(c) && c >= l) v.push(c - l);
-  }
-  return { median: insMedian(v), n: v.length };
-}
-/** Gives the time from PR open to merge { median (ms), n } of the plan PRs that merged in the period `span` (null: all time), of the projects not in `off`. */
-function insPrToMerge(plans, { span, off }) {
-  const v = [];
-  for (const p of plans) {
-    if (!p.pr || p.pr.state !== 'MERGED' || off.includes(p.project)) continue;
-    const c = Date.parse(p.pr.createdAt), m = Date.parse(p.pr.mergedAt);
-    if (!Number.isNaN(c) && insIn(m, span) && m >= c) v.push(m - c);
-  }
-  return { median: insMedian(v), n: v.length };
-}
-/** Gives the sub line of a quality panel: "<have> of <of> runs have this data". */
-const insHave = (have, of) => have + ' of ' + of + ' runs have this data';
-/** Gives the review rounds { have, of, bars: [{ k, n }] } of the runs: one bar per round count that occurs (a number of 1 or more), smallest first. */
-function insRounds(rs) {
-  const by = new Map();
-  for (const r of rs) if (typeof r.rounds === 'number' && r.rounds >= 1) by.set(r.rounds, (by.get(r.rounds) || 0) + 1);
-  const bars = [...by].map(([k, n]) => ({ k, n })).sort((a, b) => a.k - b.k);
-  return { have: bars.reduce((s, b) => s + b.n, 0), of: rs.length, bars };
-}
-/** Gives the review findings { have, of, fixed, deferred, decided, other } summed over the runs that have findings; a missing count is 0. */
-function insFindings(rs) {
-  const out = { have: 0, of: rs.length, fixed: 0, deferred: 0, decided: 0, other: 0 };
-  for (const r of rs) {
-    if (!r.findings || typeof r.findings !== 'object') continue;
-    out.have++;
-    for (const k of ['fixed', 'deferred', 'decided', 'other']) out[k] += Number(r.findings[k]) || 0;
-  }
-  return out;
-}
-/** Gives the revert checks { have, of, killed, survived, invalid, rate } summed over the runs that have them; rate = killed of killed + survived, null when that is 0. */
-function insReverts(rs) {
-  const out = { have: 0, of: rs.length, killed: 0, survived: 0, invalid: 0, rate: null };
-  for (const r of rs) {
-    if (!r.revert || typeof r.revert !== 'object') continue;
-    out.have++;
-    for (const k of ['killed', 'survived', 'invalid']) out[k] += Number(r.revert[k]) || 0;
-  }
-  const valid = out.killed + out.survived;
-  out.rate = valid ? out.killed / valid : null;
-  return out;
-}
-// --- end insights math ---
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
 // a card opens its plan in a panel beside the board (#detail), so the board stays in view. The filters, the
@@ -8668,10 +8369,14 @@ function openGroupForm(client) {
 byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
 // --- new session sheet ---
 // Pure functions of the ⌘N sheet (no document, no state), so the test runs them outside the page.
-/** Gives the names of the projects of `state` that the pick `scope` holds (`has(scope, name, state)`), with `openProject` first when it is one of them. */
+/**
+ * Gives the project names of `state` in two lists: `pick`, the projects that the pick `scope` holds (`has(scope, name, state)`),
+ * with `openProject` first when it is one of them, and `other`, the rest, in the state order.
+ */
 function sheetProjects(state, scope, openProject, has) {
-  const names = state.map((s) => s.name).filter((n) => has(scope, n, state));
-  return names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
+  const all = state.map((s) => s.name), names = all.filter((n) => has(scope, n, state));
+  const pick = names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
+  return { pick, other: all.filter((n) => !names.includes(n)) };
 }
 /** Gives true for the key that opens the sheet: ⌃N on macOS, Alt+N on another system (its browsers keep Ctrl+N). */
 function newKeyOf(e, isMac) {
@@ -8711,18 +8416,28 @@ function openNewSession(choice, text) {
   if (!pick) { try { pick = localStorage.getItem('dash-new-choice'); } catch {} }
   if (!NEW_CHOICES.some(([id]) => id === pick)) pick = 'ask';
   try { localStorage.setItem('dash-new-choice', pick); } catch {}
-  const projs = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
+  const { pick: inPick, other } = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
+  const projs = [...inPick, ...other];
   const head = '<h3 id="newdlgt">New session</h3><div class="newchoices" role="group" aria-label="What to start">' +
     NEW_CHOICES.map(([id, label]) => '<button type="button" data-choice="' + id + '" aria-pressed="' + (id === pick) + '">' + esc(label) + '</button>').join('') + '</div>';
   const plan = pick === 'plan';
   const projOf = (n) => state.find((s) => s.name === n) || {};
-  const firstOk = plan ? projs.find((n) => projOf(n).hasPlanSkill) : projs[0];
+  const okFor = (n) => !plan || projOf(n).hasPlanSkill;
+  // the draft's project stays picked across a switch of the choice; else the first project that can start
+  const firstOk = sheetDraft.proj && projs.includes(sheetDraft.proj) && okFor(sheetDraft.proj) ? sheetDraft.proj : projs.find(okFor);
+  // one button per project: the projects of the pick first, then the projects that the project picker hides
+  const projBtn = (n) => {
+    const off = !okFor(n);
+    return '<button type="button" class="newpj" data-newproj="' + escA(n) + '" aria-pressed="' + (n === firstOk) + '"' +
+      (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : ' title="' + escA(n) + '"') + '>' +
+      projPill(n) + esc(n) + '</button>';
+  };
   const body = '<form id="newform" class="newform">' +
-    (projs.length ? '<label class="newf-proj">Project <select id="newproj">' + projs.map((n) => {
-      const off = plan && !projOf(n).hasPlanSkill;
-      return '<option value="' + escA(n) + '"' + (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : '') +
-        (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
-    }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
+    (projs.length ? '<div class="newf-proj"><span>Project</span><input type="hidden" id="newproj" value="' + escA(firstOk || '') + '">' +
+      '<div class="newpjs" role="group" aria-label="Project">' + inPick.map(projBtn).join('') + '</div>' +
+      (other.length ? '<div class="newpjo dim">' + (inPick.length ? 'Other projects' : 'All projects') + '</div><div class="newpjs" role="group" aria-label="Other projects">' +
+        other.map(projBtn).join('') + '</div>' : '') + '</div>'
+      : '<p class="dim">No project yet.</p>') +
     '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
@@ -8733,9 +8448,13 @@ function openNewSession(choice, text) {
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
   D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
   byId('newcancel').addEventListener('click', () => D.close());
-  const ta = byId('newtext'), sel = byId('newproj');
-  if (sel && [...sel.options].some((o) => o.value === sheetDraft.proj && !o.disabled)) sel.value = sheetDraft.proj;
-  if (sel) sel.addEventListener('change', () => { sheetDraft.proj = sel.value; });
+  const ta = byId('newtext');
+  D.querySelectorAll('[data-newproj]').forEach((el) => el.addEventListener('click', () => {
+    sheetDraft.proj = byId('newproj').value = el.dataset.newproj;
+    D.querySelectorAll('[data-newproj]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
+    byId('newgo').disabled = false;
+    ta.focus();
+  }));
   if (ta) {
     ta.value = sheetDraft.text;
     ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
@@ -9280,7 +8999,7 @@ byId('home').addEventListener('click', (e) => {
   pageNow === 'insights' ? showDashboard() : showInsights();
 });
 // --- Insights drawing: the panels of /insights from GET /api/insights. The server sends the runs and the plan
-// counts; the page does the sums (the insights math block), so a period or chip click needs no request.
+// counts; the page does the sums (page/js/insights-math.js), so a period or chip click needs no request.
 let insData = null, insErr = null, insReq = 0, insTable = false;
 let insLookDrawn = null;   // the projLook() key of the last drawing with data; refreshOnce draws again only when it changes
 let insPrDrawn = null;     // the insPrKey() of the last drawing with data; refreshOnce draws again when the PRs of the plans or the pick change
@@ -9348,12 +9067,12 @@ const insDay = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', 
 const insStepName = (t, unit, now) => unit !== 'month' ? insDay(t)
   : INS_MON[new Date(t).getMonth()] + (new Date(t).getFullYear() === new Date(now).getFullYear() ? '' : ' ' + new Date(t).getFullYear());
 // Spend per day, week or month: stacked bars (one colour per project) or the same numbers as a table
-function insWeekPanel(weeks, shown, look, unit = 'week') {
+function insWeekPanel(weeks, shown, look, unit = 'week', noun = 'run') {
   if (!weeks.length) return insEmpty;
   const fmt = insFmt(insMetric);   // the numbers follow the $ / Tokens switch
   const now = Date.now(), name = (t) => insStepName(t, unit, now), Unit = unit[0].toUpperCase() + unit.slice(1);
   if (insTable) {
-    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insMetric === 'plans' ? 'Plans' : 'Runs') + '</th>' +
+    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insMetric === 'plans' ? 'Plans' : noun === 'turn' ? 'Turns' : 'Runs') + '</th>' +
       shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
       weeks.map((w) => '<tr><td>' + esc(name(w.start)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
         shown.map((n) => '<td>' + esc(fmt(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(fmt(w.total)) + '</b></td></tr>').join('') +
@@ -9382,13 +9101,30 @@ function insWeekPanel(weeks, shown, look, unit = 'week') {
       acc += v;
     }
     const tip = [(unit === 'week' ? 'Week of ' : '') + name(w.start), insMetric === 'plans' ? w.total + (w.total === 1 ? ' plan' : ' plans')
-      : w.runs + (w.runs === 1 ? ' run' : ' runs') + ' · ' + fmt(w.total),
+      : w.runs + ' ' + noun + (w.runs === 1 ? '' : 's') + ' · ' + fmt(w.total),
       ...shown.filter((n) => w.by[n]).map((n) => n + ': ' + fmt(w.by[n]))].join('\n');
     svg += '<g class="insweek" data-tip="' + escA(tip) + '"><rect class="inshit" x="' + (L + i * bw).toFixed(1) + '" y="0" width="' +
       bw.toFixed(1) + '" height="' + (H - B) + '"/>' + segs + '</g>';
     if (i % every === 0) svg += '<text class="insax" x="' + (x + bwid / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(name(w.start)) + '</text>';
   });
-  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + insChartName() + ' per ' + unit + '">' + svg + '</svg>';
+  return '<svg class="insweeks" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + (noun === 'turn' ? 'Chats' : insChartName()) + ' per ' + unit + '">' + svg + '</svg>';
+}
+// the start (local 00:00) of the first day of the chat usage log, or Infinity when it has no turn: the Chats panels start there
+const insChatFrom = () => { const t = Math.min(...(insData.chats || []).map(insDate).filter((x) => !Number.isNaN(x)));
+  return Number.isFinite(t) ? insStep(t, 'day') : Infinity; };
+// the colour of a chat kind in the Chats panels (the hue of INS_CHAT_KINDS); `n` is the kind's name
+const insChatLook = (n) => '--ph:' + ((INS_CHAT_KINDS.find(([, name]) => name === n) || [])[2] ?? 210);
+// Chats by kind: one bar per chat kind with its spend or tokens, turns and share; then the chats and the pipeline runs
+// of the same days (`since`: the first day that the chat usage log covers in the period)
+function insChatKindPanel(rows, chatTotal, runTotal, since) {
+  if (!rows.length) return '<p class="dim insnone">No chat turns in this period.</p>';
+  const fmt = insFmt(insMetric), max = Math.max(...rows.map((r) => r.value)) || 1, all = chatTotal + runTotal;
+  return rows.map((r) => '<div class="inshb" data-tip="' + escA(r.turns + (r.turns === 1 ? ' turn' : ' turns')) + '"><span class="n"><span class="pcx insdot" style="' +
+    escA(insChatLook(r.name)) + '"></span>' + esc(r.name) + '</span><span class="bar pcx" style="' + escA(insChatLook(r.name)) + '"><i style="width:' +
+    (Math.max(0, r.value / max) * 100).toFixed(1) + '%"></i></span><span class="v">' + esc(fmt(r.value)) + ' · ' + esc(String(Math.round(r.share * 100))) +
+    '%</span></div>').join('') +
+    '<p class="dim insnote">Since ' + esc(insDay(since)) + ': chats ' + esc(fmt(chatTotal)) + ' · pipeline runs ' + esc(fmt(runTotal)) +
+    (all ? ' · chats are ' + esc(String(Math.round((chatTotal / all) * 100))) + '% of all' : '') + '</p>';
 }
 // Cost by phase: one horizontal bar per phase, with its cost and share
 function insPhasePanel(ph) {
@@ -9530,6 +9266,9 @@ function renderInsights() {
   const shown = names.filter((n) => !off.includes(n)), look = (n) => insLook(n, all);
   const now = Date.now(), days = insF.days, runs = insData.runs, span = insSpan(insF, now);
   const rs = insPick(runs, { span, off: insHidden }), prev = insPrevious(runs, { span, off: insHidden });
+  // the chat turns of the period: the projects that are on, and a conductor when a project of its group is on
+  const cs = insChatPick(insData.chats, { span, shown, groupShown: (g) => state.some((p) => p.group === g && shown.includes(p.name)) });
+  const cFrom = insChatFrom();
   // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
   // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
   const pickPlans = plans.filter((p) => names.includes(p.project));
@@ -9582,6 +9321,12 @@ function renderInsights() {
         panel('w7', 'Projects', insPlanProjPanel(insPlanProjects(shown, pitems, prRows, span), look))
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
+        panel('w8', 'Chats: ' + insChartName().toLowerCase() + ' per ' + unit + (cFrom > (span ? span.from : -Infinity) ? ' (since ' + insDay(cFrom) + ')' : ''), cs.length
+          ? insWeekPanel(insBuckets(cs.map((c) => ({ ...c, project: insChatName(c.kind) })), unit, Math.max(cFrom, span ? span.from : -Infinity), end, insMetric),
+            INS_CHAT_KINDS.map(([, n]) => n), insChatLook, unit, 'turn')
+          : '<p class="dim insnone">No chat turns in this period. The dashboard counts the chats from ' + esc(Number.isFinite(cFrom) ? insDay(cFrom) : 'now on') + '.</p>', tbl) +
+        panel('w4', 'Chats by kind', insChatKindPanel(insChatKinds(cs, insMetric), insSum(cs, insMetric),
+          insSum(rs.filter((r) => insDate(r) >= cFrom), insMetric), Math.max(cFrom, span ? span.from : -Infinity))) +
         panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insMetric), look))) +
     panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
     panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insHidden }), insPhaseMinutes(rs))) +

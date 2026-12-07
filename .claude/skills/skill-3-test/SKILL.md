@@ -114,7 +114,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    | Which siblings to compare | The plan's **Siblings** line |
    | Should I fix a finding | Item 4 below decides |
    | Post pictures on a ticket | No. This project posts no ticket evidence; the report page is the evidence |
-   | Where the report page goes | Set `QA_RUN_SLUG=<plan slug>` when you run `compare.mjs`: one page per run, so parallel runs on the same route do not overwrite each other. When the report has a `- **Pilot attempt**: <arm>-<n>` line (a handoff-pilot attempt), set `QA_RUN_SLUG=<plan slug>-pilot-<arm>-<n>`, so the attempts of one plan never share a page |
+   | Where the report page goes | Set `QA_RUN_SLUG=<plan slug>` when you run `compare.mjs`: one page per run, so parallel runs on the same route do not overwrite each other. |
    | A design choice (siblings disagree) | Do not pick. Write it as an open question |
 
    Rules for every run:

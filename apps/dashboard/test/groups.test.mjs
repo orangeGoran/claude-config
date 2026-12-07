@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, planRows, workRows } from '../groups.mjs';
+import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, planRows, workRows, leadPlanRequest, PLAN_REQUEST_MAX } from '../groups.mjs';
 
 test('groups.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../groups.mjs', import.meta.url), 'utf8');
@@ -262,4 +262,24 @@ test('triageEvents: a baseline first, then one event per new number', () => {
   assert.deepEqual(triageEvents([89], [i(89), i(90)]),
     [{ type: 'triage-ticket', number: 90, title: 'Total is null', url: 'https://example.test/issues/90' }]);
   assert.deepEqual(triageEvents([89, 90], [i(90)]), []);
+});
+
+test('leadPlanRequest: a /skill-1-plan message gives the request, its tickets and the time', () => {
+  const now = new Date('2026-12-07T10:00:00Z');
+  const r = leadPlanRequest('Run /skill-1-plan for: ana-example/shop#62, #7.\n--max-rounds 2', null, false, now);
+  assert.deepEqual(r, { text: 'for: ana-example/shop#62, #7. --max-rounds 2', at: '2026-12-07T10:00:00.000Z',
+    tickets: [{ repo: 'ana-example/shop', number: 62 }, { repo: null, number: 7 }] });
+  // the text is cut to PLAN_REQUEST_MAX characters
+  assert.equal(leadPlanRequest('/skill-1-plan ' + 'x'.repeat(1000), null, false, now).text.length, PLAN_REQUEST_MAX);
+  // a new plan request in the open session replaces the old one
+  assert.equal(leadPlanRequest('/skill-1-plan #9', r, true, now).tickets[0].number, 9);
+});
+
+test('leadPlanRequest: an answer keeps the request; other work in a new session clears it', () => {
+  const prev = { text: 'for: #62', tickets: [{ repo: null, number: 62 }], at: '2026-12-07T10:00:00.000Z' };
+  assert.equal(leadPlanRequest('1A, 2B', prev, true), prev);
+  assert.equal(leadPlanRequest('Fix the merge conflict of PR #70', prev, false), null);
+  assert.equal(leadPlanRequest('1A', null, true), null);
+  // a longer command name is not /skill-1-plan
+  assert.equal(leadPlanRequest('/skill-1-planner #3', null, false), null);
 });
