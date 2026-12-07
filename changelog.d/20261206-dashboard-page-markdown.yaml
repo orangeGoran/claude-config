@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  Plan texts, chats, PR bodies and the checklist show the same Markdown as before, with one fix: an address inside a link target no longer makes a second link that can add its own attributes.
+  The markdown renderer of the dashboard page is now its own browser module, `page/js/markdown.js`, with its own tests.
+  After the pull, run `pgrep -fl chat-relay.mjs`, restart the dashboard with `npm run restart` only when the live chats run under the relay, then reload the page.
+internal: |
+  `inline()`, `prImgSrc()`, `md()` and `mdLive()` moved from `page/app.js` to `page/js/markdown.js` (named exports).
+  The page globals `CUR_ISSUES` and `CUR_PR_IMG` are now the fields of one exported object, `mdState.issues` and
+  `mdState.prImg`; a caller that changes a field puts the old value back, as before. `BT` and `esc` moved to
+  `page/js/text.js`, because a module cannot import from `app.js`. The pure renderer tests moved to
+  `test/markdown.test.mjs`, and `test/text.test.mjs` tests `text.js`; the harnesses of `test/dashboard.test.mjs` and `test/watch.test.mjs` take `esc` and `BT`
+  as source text from the module (`TEXT_SRC`) and `inline`, `md` and `mdState` as `new Function` parameters.
+  `inline()` now keeps a finished link like inline code, so the bare-address and #123 steps never write into it;
+  a `mdState.issues` function still gets the text before the number with those links put back.
+  No server change: the `/js/<file>` rows serve the two new files.
