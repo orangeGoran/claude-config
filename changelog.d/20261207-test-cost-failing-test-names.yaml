@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: scripts
+summary: |
+  The test cost script now names each failing test below the row of its file, with the
+  file and line of the test. It also names a test that timed out or a failed hook, which
+  the fail column does not count. An optional flag writes the full failure text of each
+  failing test to a new file, so a flaky failure is not lost after one run.
+internal: |
+  `scripts/test-cost.mjs` reads the `not ok` lines of the TAP output it already keeps
+  (`parseFailures()`): leaf failures only (a `subtestsFailed` parent is left out), the name as
+  `parent > child`, the location as `file:line`, and a kind (`timeout`, `hook failed`,
+  `cancelled`, or the raw `failureType`). The table prints `  not ok  <name>  (<file>:<line>)  [<kind>]`
+  below each row; `--json` rows get `failures: [{ name, location, kind }]`. New
+  `--fail-log <file>` writes the raw YAML failure text of each failing test (`failLogText()`);
+  the path must be a new file in an existing folder (else exit 2 before any test runs), the
+  write uses the flag `wx`, and a failed write exits 2. Ticket #74.
