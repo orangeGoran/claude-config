@@ -2425,6 +2425,13 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
     assert.ok(finalAt >= 0 && finalAt < part4.indexOf('--body-file'), 'the Final run comes before the body');
     assert.ok(part4.indexOf('--json state') < part4.indexOf('git push'));
     for (const want of ['with its Fix round', 'finish part 4: committed', 'fix the final unit-suite run']) assert.ok(part4.includes(want), want);
+    // the Fix round writes edit lines before each edit, and Step 0 puts those files back on a resume
+    const fixEdits = part4.indexOf('`finish part 4: edit <path> <hash>`');
+    assert.ok(part4.indexOf('`finish part 4: started`') >= 0 && fixEdits > part4.indexOf('`finish part 4: started`'), 'started line before the edit lines');
+    assert.ok(fixEdits < part4.indexOf('finish part 4: committed'), 'edit lines before the commit');
+    const step0 = between(fin, '## Step 0', '## Resume');
+    assert.ok(step0.includes('no `finish part 4: committed`, and every file is named by a `finish part 4: edit` line'), 'Step 0 knows the Part 4 edit lines');
+    assert.ok(step0.includes('Part 4 does the final run again.'), 'Step 0 resumes the final run');
     assert.ok(between(fin, '## Part 1', '## Part 2').includes('run the Scoped gate of `.claude/skills/skill-auto-pipeline/SKILL.md`, section `## Unit-suite runs`'));
     const descLine = fin.split('\n').find((l) => l.startsWith('description: '));
     assert.ok(descLine.includes('merges the base branch when the PR has a conflict'));
