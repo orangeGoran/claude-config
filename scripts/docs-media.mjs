@@ -341,7 +341,10 @@ async function dashboardShots(b, theme) {
   await b.waitFor('#detail .summary');
   await b.shot(`plans-dashboard-${theme}.png`);
 
-  await b.js(`openLauncherSetup('billing-service')`);
+  // a page function is not a global of the module page: open the launcher drawer as a user does (⚙ Settings, then ⚙ Edit launchers)
+  await b.click('#settingsbtn');
+  await b.waitFor('#logbody [data-lset="billing-service"]');
+  await b.click('#logbody [data-lset="billing-service"]');
   await b.until(`document.body.innerText.includes('Parallel: worktree')`, 'launcher drawer');
   await b.shot(`plans-dashboard-launchers-${theme}.png`);
   d.stop();
@@ -550,8 +553,8 @@ async function demoVideo(b) {
   await cap('They work in parallel, in the background');
   await zoom('#runstrip', 1.7);
   await sleep(1500);
-  // the page polls every 5 s; ask sooner so the first finish shows without a pause
-  await b.until(`(refresh(), [...document.querySelectorAll('#runstrip .okp')].some((x) => x.dataset.go === '${K(PICK[0])}'))`, 'first finish');
+  // the page polls every 5 s; until() waits up to 10 s
+  await b.until(`([...document.querySelectorAll('#runstrip .okp')].some((x) => x.dataset.go === '${K(PICK[0])}'))`, 'first finish');
   await cap('One is done and waits for your review');
   await sleep(2400);
   await unzoom();

@@ -7760,6 +7760,40 @@ const chatGet = (fn) => async (c) => {
   return fn(c, proj);
 };
 
+// ---------- page ----------
+
+// The browser page lives in page/: page.html is the shell, and app.css is inlined into it at startup. app.js (the
+// entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /app.js
+// and /js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
+// boot id, the rings, the chat modes and the lead slug in app.js.
+const UI_DIR = fileURLToPath(new URL('./page/', import.meta.url));
+const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
+const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-patterns as in String.replace
+// The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
+// the macOS icon grid would only make the 16 px tab icon smaller.
+const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
+const PAGE = fill(fill(fill(uiFile('page.html'),
+  '<!--@CSS-->', uiFile('app.css')),
+  '{{QA_PORT}}', String(QA_PORT)),
+  '{{ICON}}', ICON_URI);
+const APP_JS = fill(fill(fill(fill(uiFile('app.js'),
+  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
+  "/*@BOOT*/''", JSON.stringify(BOOT)),
+  '/*@RINGS*/{}', JSON.stringify(RINGS)),
+  // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
+  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
+// the section modules of page/js/ by file name; only plain names, so a path never reaches outside the folder
+const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js')).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).sort()
+  .map((f) => [f, uiFile(path.join('js', f))]));
+/**
+ * Sends the text of a page module with status 200. A browser runs a module script only with a JavaScript MIME type;
+ * `no-cache` makes the browser ask again after each restart, so an old app.js never runs against a new server.
+ */
+const sendJs = (res, text) => {
+  res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(text);
+};
+
 // the page: one handler for its three paths (it does not read the path)
 const pageRoute = async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -7770,6 +7804,8 @@ const ROUTES = [
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
+  { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
+  ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
   { method: 'GET', path: '/api/scout', handler: async ({ res }) => json(res, 200, scoutStatus()) },
   { method: 'GET', path: '/api/fleet', handler: async ({ res }) => json(res, 200, fleetView()) },
   { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
@@ -8292,27 +8328,6 @@ const server = http.createServer(async (req, res) => {
     if (changes) { invalidateState(); insightsCache = null; }
   }
 });
-
-// ---------- page ----------
-
-// The browser page lives in page/: page.html is the shell, app.css and app.js are inlined into it at
-// startup, so the page stays one request. The server fills in the two values the page needs from it.
-const UI_DIR = fileURLToPath(new URL('./page/', import.meta.url));
-const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
-const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-patterns as in String.replace
-// The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
-// the macOS icon grid would only make the 16 px tab icon smaller.
-const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
-const PAGE = fill(fill(fill(fill(fill(fill(fill(fill(uiFile('page.html'),
-  '<!--@CSS-->', uiFile('app.css')),
-  '<!--@JS-->', uiFile('app.js')),
-  '{{QA_PORT}}', String(QA_PORT)),
-  '{{ICON}}', ICON_URI),
-  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
-  "/*@BOOT*/''", JSON.stringify(BOOT)),
-  '/*@RINGS*/{}', JSON.stringify(RINGS)),
-  // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
-  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
 
 // Report pages of the browser-usability-test skill, read-only, so a chat link can open
 // them: http://localhost:4898/<project>/<file>.html, and the list of all of them at /. A separate port is a separate
