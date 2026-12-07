@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
   isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, chatTurnLine, appendChatTurn, insightsChats,
+  sessionMessages, backfillSources, backfillChats, transcriptDir,
 } from '../insights.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'insights.mjs');
@@ -1098,5 +1099,79 @@ test('insightsChats: one entry per local day and chat, with the turns, the cost 
     assert.equal(p.cost, 1);                                      // the turn with no cost adds nothing
     assert.deepEqual(p.tokens, { input: 20, cacheWrite: 40, cacheRead: 600, output: 17 });
     assert.deepEqual(insightsChats(path.join(dir, 'missing.jsonl')), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- the chat backfill ----------
+const tAt = (d, h, m = 0) => new Date(2026, 11, d, h, m).toISOString();   // local time, December 2026
+const tPrompt = (at, text = 'hello') => JSON.stringify({ type: 'user', timestamp: at, message: { role: 'user', content: text } });
+const tTool = (at) => JSON.stringify({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-demo', content: 'ok' }] } });
+const tMsg = (at, id, out, cr = 0) => JSON.stringify({ type: 'assistant', timestamp: at,
+  message: { id, usage: { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: cr, output_tokens: out } } });
+
+test('sessionMessages: one message per id with its last tokens, subagents too, prompts only from typed text', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ins-bf-'));
+  try {
+    writeFileSync(path.join(dir, 's1.jsonl'), joinLines([tPrompt(tAt(5, 9)), tMsg(tAt(5, 9, 1), 'm1', 3), tMsg(tAt(5, 9, 2), 'm1', 5),
+      tTool(tAt(5, 9, 3)), tMsg(tAt(5, 9, 4), 'm2', 7), 'not json']));
+    mkdirSync(path.join(dir, 's1', 'subagents'), { recursive: true });
+    writeFileSync(path.join(dir, 's1', 'subagents', 'agent-a.jsonl'), joinLines([tPrompt(tAt(5, 9, 5), 'sub task'), tMsg(tAt(5, 9, 6), 'm3', 11)]));
+    const seen = new Set(['m2']);
+    const r = sessionMessages(dir, 's1', seen);
+    assert.deepEqual(r.messages.map((m) => [m.id, m.tokens.output, m.at]), [['m1', 5, Date.parse(tAt(5, 9, 1))], ['m3', 11, Date.parse(tAt(5, 9, 6))]]);
+    assert.deepEqual(r.prompts, [Date.parse(tAt(5, 9))]);   // not the tool result, not the subagent's prompt
+    assert.ok(seen.has('m1') && seen.has('m3'));
+    assert.deepEqual(sessionMessages(dir, 'missing').messages, []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('backfillChats: tokens per session and day before the cut, a fork counts once, a second call adds nothing', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ins-bf-'));
+  try {
+    // the conductor folder holds only conductor sessions; the project chat's session is in the repo folder
+    const tdir = path.join(dir, 'transcripts'), rdir = path.join(dir, 'repo-transcripts'), file = path.join(dir, 'chats.jsonl');
+    mkdirSync(tdir); mkdirSync(rdir);
+    // s1: two days, then a turn on 7 Dec that the live log already has (the replay at a restart)
+    writeFileSync(path.join(tdir, 's1.jsonl'), joinLines([tPrompt(tAt(5, 9)), tMsg(tAt(5, 9, 1), 'a1', 10), tPrompt(tAt(5, 10)), tMsg(tAt(5, 10, 1), 'a2', 20),
+      tPrompt(tAt(6, 9)), tMsg(tAt(6, 9, 1), 'a3', 30), tPrompt(tAt(7, 8)), tMsg(tAt(7, 8, 1), 'a4', 40)]));
+    // s2: a fork of s1 (repeats a1) with one new message; its last message is after the start of the log
+    writeFileSync(path.join(rdir, 's2.jsonl'), joinLines([tMsg(tAt(5, 9, 1), 'a1', 10), tPrompt(tAt(6, 11)), tMsg(tAt(6, 11, 1), 'b1', 50),
+      tPrompt(tAt(7, 13)), tMsg(tAt(7, 13, 1), 'b2', 60)]));
+    writeFileSync(file, JSON.stringify({ v: 1, at: tAt(7, 8, 2), key: 'live-1', project: null, group: 'demo', kind: 'conductor', slug: 'conductor',
+      session: 's1', cost: 0.1, tokens: { input: 1, cacheWrite: 2, cacheRead: 0, output: 40 } }) + '\n');
+    const sources = [{ project: null, group: 'demo', kind: 'conductor', slug: 'conductor', dir: tdir, sessions: null },
+      { project: 'demo-api', group: 'demo', kind: 'project', slug: 'chat-20261205-090000', dir: rdir, sessions: ['s2'] }];
+    const dry = backfillChats({ sources, file, dryRun: true });
+    assert.deepEqual(dry, { lines: 3, sessions: 2, tokens: 10 + 20 + 30 + 50 + 3 * 4 });
+    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1);   // the dry run writes nothing
+    assert.deepEqual(backfillChats({ sources, file }), dry);
+    assert.deepEqual(backfillChats({ sources, file }), { lines: 0, sessions: 0, tokens: 0 });
+    const chats = insightsChats(file);
+    const conductor5 = chats.find((c) => c.kind === 'conductor' && c.launched === tAt(5, 9, 1));
+    assert.deepEqual([conductor5.turns, conductor5.cost, conductor5.tokens.output, conductor5.backfill], [2, null, 30, true]);
+    const live = chats.find((c) => c.launched === tAt(7, 8, 2));
+    assert.deepEqual([live.turns, live.cost, live.backfill], [1, 0.1, undefined]);   // a4 is in the live line only
+    const fork = chats.find((c) => c.kind === 'project');
+    assert.deepEqual([fork.tokens.output, fork.turns], [50, 1]);   // not a1 (seen in s1), not b2 (after the start of the log)
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('backfillSources: a conductor per group and the project chats with the sessions of their record', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ins-bf-'));
+  try {
+    const central = path.join(dir, 'central'), reg = path.join(dir, 'projects.json');
+    writeFileSync(reg, JSON.stringify({ projects: [{ name: 'demo-api', root: path.join(dir, 'repo-api'), group: 'demo' },
+      { name: 'demo-web', root: path.join(dir, 'repo-web') }, { name: 'no-root' }] }));
+    const ask = path.join(central, 'state', 'demo-api', 'ask');
+    mkdirSync(ask, { recursive: true });
+    writeFileSync(path.join(ask, 'chat-20261205-090000.json'), JSON.stringify({ chat: 'plan', own: ['s1'], current: { id: 's2', base: 's1' }, copies: ['s3'] }));
+    writeFileSync(path.join(ask, 'chat-20261205-100000.json'), JSON.stringify({ chat: 'ask', current: null }));   // no session yet
+    writeFileSync(path.join(ask, '20261205-090000-demo-plan.json'), JSON.stringify({ current: { id: 's9' } }));     // a plan chat: left out
+    const out = backfillSources({ regFile: reg, central, projectsDir: path.join(dir, 'p') });
+    assert.deepEqual(out, [
+      { project: null, group: 'demo', kind: 'conductor', slug: 'conductor', dir: transcriptDir(path.join(dir, 'p'), path.join(central, 'groups', 'demo')), sessions: null },
+      { project: 'demo-api', group: 'demo', kind: 'planning', slug: 'chat-20261205-090000', dir: transcriptDir(path.join(dir, 'p'), path.join(dir, 'repo-api')), sessions: ['s1', 's2', 's3'] },
+    ]);
+    assert.deepEqual(backfillSources({ regFile: path.join(dir, 'missing.json'), central }), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

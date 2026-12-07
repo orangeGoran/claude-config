@@ -3739,7 +3739,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     const empty = await read();
     assert.deepEqual(empty.runs, []);
     // created: the stamps of the plan file names; prs: [] (the demo repo has no GitHub remote)
-    assert.deepEqual(empty.projects, [{ name: 'insights-demo', plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
+    assert.deepEqual(empty.projects, [{ name: 'insights-demo', group: null, plans: { open: 2, parent: 1, done: 1 }, created: ['20261120-101500'], prs: [] }]);
     assert.ok(Number.isInteger(empty.build));
     assert.doesNotMatch(empty.text, /plansDir|"src"/);
     assert.ok(!empty.text.includes(insHome) && !empty.text.includes(box), 'the body has no local path');
@@ -3791,6 +3791,14 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     const posted = await read();
     assert.ok(posted.build > grown.build);
     assert.equal(posted.projects[0].plans.open, 4);
+    // the chat usage log: its entries come as chats, and a change of it makes a new body (also a cache key)
+    assert.deepEqual(empty.chats, []);
+    writeFileSync(path.join(insHome, '.claude', 'pipeline-dashboard', 'insights-chats.jsonl'), JSON.stringify({ v: 1, at: '2026-11-21T10:00:00.000Z',
+      key: 'res-demo', project: 'insights-demo', group: null, kind: 'project', slug: 'chat-20261121-100000', session: 'sess-demo', cost: 0.5,
+      tokens: { input: 1, cacheWrite: 2, cacheRead: 3, output: 4 } }) + '\n');
+    const withChat = await read();
+    assert.ok(withChat.build > posted.build);
+    assert.deepEqual(withChat.chats.map((c) => [c.kind, c.project, c.turns, c.cost]), [['project', 'insights-demo', 1, 0.5]]);
 
     // access (13A): the same checks as every other route
     const self = `127.0.0.1:${insPort}`;
@@ -6979,13 +6987,15 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
   assert.ok(h.includes('<button class="cktab" data-lead="acme-api" data-slot="lead" aria-pressed="false" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button>'));
   assert.ok(h.includes('data-lead="acme-web" data-slot="lead" aria-pressed="false" title="working"><i class="ckdot busy"'));
   assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
+  assert.ok(h.includes('<span class="ppill">acme-web</span> lead<span class="cktab-st busy">working</span></button>'), 'a working tab shows the word');
+  assert.ok(h.includes('<span class="ppill">acme-e2e</span> lead<span class="cktab-st asks">asks you</span></button>'), 'an asking tab shows the word');
   const w = t.ckChatTabsHtml(K, { project: 'acme-web', slug: 'lead' });
   assert.ok(w.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead" aria-pressed="true"') && w.includes('<button class="cktab" data-lead="" aria-pressed="false"'), 'the lead tab is the current one');
   // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the current one
   const K2 = { live: true, leads: [{ project: 'acme-web', lead: 'lead', live: true }, { project: 'acme-web', lead: 'lead-2', live: true, asks: true }] };
   const w2 = t.ckChatTabsHtml(K2, { project: 'acme-web', slug: 'lead-2' });
   assert.ok(w2.includes('<button class="cktab" data-lead="acme-web" data-slot="lead" aria-pressed="false" title="idle"><i class="ckdot idle" aria-hidden="true"></i><span class="ppill">acme-web</span> lead</button>'));
-  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2</button>'));
+  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2<span class="cktab-st asks">asks you</span></button>'));
   assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: false }] }, null).includes('<b>'), 'the slot is escaped');
   assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
   assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');
