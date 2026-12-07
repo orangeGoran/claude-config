@@ -451,6 +451,20 @@ test('a parked plan never starts by itself', async () => {
   unregister(['api8', 'web8']);
 });
 
+test('a parent plan with a met Waits for line never starts', async () => {
+  try {
+    const api = makeRepo('api30', { pipeline: false });
+    setPrs('api30', [prRow(1, 'MERGED')]);
+    const big = planText(['api30 PR #1 merged']).replace('# Plan: test\n', '# Plan: test\n\n> **Master plan.** No steps.\n');
+    const web = makeRepo('web30', { plans: { big } });
+    register([{ name: 'api30', root: api }, { name: 'web30', root: web }]);
+    await settle(async () => ofType(await events('web30'), 'wait-met').length, 'wait-met');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web), [], 'the parent plan did not start (#75)');
+  } finally { unregister(['api30', 'web30']); }
+});
+
 test('a removed Waits for line: the plan waits no more', async () => {
   const api = makeRepo('api9', { pipeline: false });
   setPrs('api9', [prRow(1, 'OPEN')]);
@@ -4363,7 +4377,7 @@ test('dash push: commits only the plan and its logs on the base branch and pushe
     r.edit('fresh', goPlan() + '\nchanged\n');
     d = dashRun('push', 'gop', 'fresh');
     assert.match(d.stdout, /^pushed: [0-9a-f]{7} to origin\/main \(1 plan, 1 file\)\n$/, d.stderr);
-    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): add fresh plan\nfrom elsewhere');
+    assert.equal(git(r.root, 'log', '-2', '--format=%s', 'origin/main'), 'docs(plans): update fresh plan\nfrom elsewhere', 'an edit of a pushed plan');
     // dash launch pushes a validated plan that is not on origin
     assert.equal((await launchGo('gop', 'later')).status, 200);
     assert.equal(onOrigin('.plans/later.md'), git(r.root, 'hash-object', '.plans/later.md'));
@@ -5367,6 +5381,66 @@ test('dash push: the refusals change nothing on origin', async () => {
     assert.equal(d.code, 1);
     assert.match(d.stderr, /dash: 409 validate the plan first: novalid/);
   } finally { unregister(['gp7', 'gp7gen', 'gp7solo']); }
+});
+
+test('dash push: a parent plan needs no validation log; dash launch refuses it', async () => {
+  const PARENT = '# Plan: Big — parent plan\n\n> **Master plan.** This file holds no implementation steps.\n\n## Plans\n\n- One: not written yet\n';
+  const r = pushRepo('gp12', 'gp12g', { kid: goPlan(), 'big-parent': PARENT,
+    body: goPlan(['D1 one'], '## Notes\n\n> **Master plan.** quoted\n\n'),
+    asks: PARENT + '\n## Questions for the owner\n\n- Q1 drop the table?\n' });
+  const REFUSED = { status: 409, body: { error: 'a parent plan is never launched: launch its child plans' } };
+  try {
+    await seen('gp12');
+    r.validate('kid');
+    // (a) a parent plan with no validation log goes with a validated child in one commit
+    const res = await pushGo('gp12', ['kid', 'big-parent']);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    assert.deepEqual(res.body.pushed, ['kid', 'big-parent']);
+    assert.deepEqual(r.shown(), ['docs(plans): add 2 plans', '.plans/.validations/kid-validation-round-1.md', '.plans/big-parent.md', '.plans/kid.md']);
+    // (b) dash launch refuses a parent plan, with and without a validation log, and writes no go record
+    assert.deepEqual(await launchGo('gp12', 'big-parent'), REFUSED);
+    assert.ok(!existsSync(path.join(goDir('gp12'), 'big-parent.json')), 'no go record');
+    // (c) a lead edits the parent plan: it is pushed alone as a new commit, still with no validation log
+    writeFileSync(path.join(r.root, '.plans', 'big-parent.md'), PARENT + '- Two: not written yet\n');
+    const edit = await pushGo('gp12', ['big-parent']);
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.deepEqual(edit.body.pushed, ['big-parent'], JSON.stringify(edit.body));
+    // the plan is on origin already, so the commit says update, not add
+    assert.deepEqual(r.shown(), ['docs(plans): update big-parent plan', '.plans/big-parent.md']);
+    assert.equal(git(r.origin, 'rev-parse', 'main:.plans/big-parent.md'), git(r.root, 'hash-object', '--', '.plans/big-parent.md'));
+    // (c1) a new parent plan and an edit of a pushed one in one push: add and update
+    writeFileSync(path.join(r.root, '.plans', 'next-parent.md'), PARENT);
+    writeFileSync(path.join(r.root, '.plans', 'big-parent.md'), PARENT + '- Two: not written yet\n- Three: not written yet\n');
+    const mixed = await pushGo('gp12', ['next-parent', 'big-parent']);
+    assert.deepEqual(mixed.body.pushed, ['next-parent', 'big-parent'], JSON.stringify(mixed.body));
+    assert.deepEqual(r.shown(), ['docs(plans): add and update 2 plans', '.plans/big-parent.md', '.plans/next-parent.md']);
+    assert.equal(git(r.origin, 'log', '-1', '--format=%b', 'main'), 'next-parent\nbig-parent', 'one line per slug');
+    // (c2) a go record of the parent plan from before #75, unchanged since: the go list says why it never starts
+    mkdirSync(goDir('gp12'), { recursive: true });
+    writeFileSync(path.join(goDir('gp12'), 'big-parent.json'), JSON.stringify({ at: new Date().toISOString(),
+      blob: git(r.root, 'hash-object', '--', '.plans/big-parent.md'), decisions: [] }));
+    assert.deepEqual((await goList('gp12g')).map((g) => [g.slug, g.held]), [['big-parent', 'a parent plan: launch its child plans']]);
+    // the watcher holds that go record too: the plan never starts
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(r.root), [], 'the go record of a parent plan starts nothing (#75)');
+    unlinkSync(path.join(goDir('gp12'), 'big-parent.json'));
+    // (b2) a validation log does not make a parent plan launchable
+    r.validate('big-parent');
+    assert.deepEqual(await launchGo('gp12', 'big-parent'), REFUSED, 'a log changes nothing');
+    assert.ok(!existsSync(path.join(goDir('gp12'), 'big-parent.json')), 'no go record');
+    // (d) a marker below the first ## heading does not make a parent plan
+    assert.deepEqual(await pushGo('gp12', ['body']), { status: 409, body: { error: 'validate the plan first: body' } });
+    // (e) the questions guard still refuses a parent plan
+    assert.deepEqual(await pushGo('gp12', ['asks']), { status: 409, body: { error: 'the plan has questions for the owner: asks' } });
+    // the parent check of dash launch comes before its questions guard: always the one parent message
+    assert.deepEqual(await launchGo('gp12', 'asks'), REFUSED, 'a parent plan with questions');
+    // (f) the dash CLI prints the refusal
+    const d = dashRun('launch', 'gp12', 'big-parent');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 a parent plan is never launched/);
+  } finally { unregister(['gp12']); }
 });
 
 test('dash push: a refused push keeps the local commit and gives no hook output; a file changed by a hook is not pushed', async () => {

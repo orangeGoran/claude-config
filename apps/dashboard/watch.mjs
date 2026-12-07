@@ -6,19 +6,22 @@ const WAITS_RE = /^\s*[-*]\s*\*\*Waits for\*\*:\s*(.+?)\s*$/;
 const PR_RE = /^(\S+) PR #(\d{1,7}) merged$/;
 const PLAN_RE = /^(\S+) plan ([A-Za-z0-9_-][A-Za-z0-9._-]*) merged$/;
 const SUB_RE = /^submodule (\S+) contains ([0-9a-f]{7,40})$/;
+const FENCE_RE = /^\s*(```|~~~)/;
 
 /**
  * Reads the `- **Waits for**: <condition>` lines of a plan header.
- * The header is the text before the first line that starts with `## `. Lines inside ``` fences do not count.
+ * The header is the text before the first line that starts with `## `. Lines inside ``` or ~~~ fences do
+ * not count; only a line with the mark that opened a fence closes it (as `fenceAfter()` of plan-tree.mjs).
  * Returns null when the header has no such line. Else returns one object per line:
  * `{ kind: 'pr', project, number, text }`, `{ kind: 'plan', project, slug, text }`,
  * `{ kind: 'submodule', path, sha, text }`, or `{ kind: 'bad', text }` for a condition it cannot read.
  */
 export function parseWaitsFor(content) {
   const out = [];
-  let fence = false;
+  let fence = '';
   for (const line of String(content || '').split('\n')) {
-    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    const f = line.match(FENCE_RE);
+    if (f) { if (!fence) fence = f[1]; else if (fence === f[1]) fence = ''; continue; }
     if (fence) continue;   // a `## ` line inside an example block does not end the header
     if (line.startsWith('## ')) break;
     const m = line.match(WAITS_RE);

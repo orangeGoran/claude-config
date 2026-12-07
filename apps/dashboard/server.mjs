@@ -45,7 +45,7 @@ import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuesti
 import { parseSprintLine, slotOrder, sprintOverlaps, plansSprintTicket, parseRef } from './sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from './board.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
-import { planParent, planTodo, kidCounts } from './plan-tree.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
@@ -53,7 +53,7 @@ import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, changedParents, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -3975,6 +3975,8 @@ const watchProject = async (proj, projects, cache) => {
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
+      // a parent plan never starts by itself: dash push takes it with no validation log (#75)
+      if (hasMasterMarker(nowText)) return true;
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
       if (isGo(p.slug)) {
         // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
@@ -5524,11 +5526,13 @@ const chatOnLine = (ch, j) => {
         const a = loadChat(proj, slug);
         if (a.lastResultKey !== rk) {
           const text = String(j.result || '');
+          // the parent plans that the lead changed, read from the whole reply: the event keeps only its start (#75)
+          const parents = changedParents(text);
           // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
             pending: leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...leadTickets(proj.group, text) }) });
+              ...leadTickets(proj.group, text), ...(parents.length ? { parents } : {}) }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -6582,7 +6586,9 @@ const goList = async (proj) => {
     let text = '';
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const st = meta[slug]?.status;
-    const held = st === 'parked' || st === 'proposed' ? st
+    // the watcher starts no parent plan (notNow, #75): a go record of one never starts
+    const held = hasMasterMarker(text) ? 'a parent plan: launch its child plans'
+      : st === 'parked' || st === 'proposed' ? st
       // the watcher starts no plan with a run report or a worktree (notNow, canAutoLaunch)
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
@@ -6613,7 +6619,8 @@ const pushPlan = async (proj, slug) => {
 
 /**
  * Writes a go record for the plan `b.slug` of the project `b.project` (POST /api/conductor/launch, D1–D5): the
- * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2.
+ * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2; a parent
+ * plan (hasMasterMarker()) is always refused first with `409 a parent plan is never launched: launch its child plans` (#75).
  * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
  */
 const conductorLaunch = async (b) => {
@@ -6626,6 +6633,7 @@ const conductorLaunch = async (b) => {
   if (!safeName(slug) || !existsSync(file)) return no(404, 'plan not found');
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
+  if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
   const sprintWhy = sprintHold(proj.group, text, proj.name);
@@ -6704,7 +6712,8 @@ const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/
  * Commits the plan files of `b.slugs` of the project `b.project` in its main checkout and pushes the commit to
  * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
  * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
- * A plan whose files are all on origin/<base> already is skipped. Refuses with the 400/404/409 answers of D4, and
+ * A plan whose files are all on origin/<base> already is skipped. A parent plan (header line `> **Master plan.**`,
+ * hasMasterMarker()) needs no validation log (#75). Refuses with the 400/404/409 answers of D4, and
  * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
  * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
  * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
@@ -6763,11 +6772,13 @@ const conductorPush = async (b) => {
       const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
       if (!t.ok) return no(404, 'plan not found: ' + slug);
       if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
-      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out)) return no(409, 'validate the plan first: ' + slug);
+      // a parent plan holds no steps and is never started: it needs no validation log (#75)
+      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out) && !hasMasterMarker(t.out)) return no(409, 'validate the plan first: ' + slug);
       plans.push({ slug, files });
     }
     // each file once: a file of two named plans goes with the first
     const seen = new Set(), pushed = [], skipped = [], paths = [];
+    let updated = 0;
     for (const p of plans) {
       const own = p.files.filter((f) => !seen.has(f));
       own.forEach((f) => seen.add(f));
@@ -6776,12 +6787,15 @@ const conductorPush = async (b) => {
       if (same) { skipped.push(p.slug); continue; }
       pushed.push(p.slug);
       paths.push(...own);
+      // a plan file that origin/<base> has already is an update (for example a lead's edit of a parent plan)
+      if ((await gitIn(root, ['cat-file', '-e', originRef + ':' + p.files[0]])).ok) updated++;
     }
     if (!pushed.length) return { code: 200, body: { ok: true, commit: null, pushed, skipped, files: 0, base } };
     const staged = await gitIn(root, ['diff', '--cached', '--name-only', '--', ...paths]);
     if (!staged.ok) { log('add', 'git diff --cached failed'); return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.'); }
     if (staged.out) return no(409, staged.out.split('\n')[0] + ' is staged by hand: push the plans by hand');
-    const msg = pushed.length === 1 ? ['-m', 'docs(plans): add ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): add ' + pushed.length + ' plans', '-m', pushed.join('\n')];
+    const verb = !updated ? 'add' : updated === pushed.length ? 'update' : 'add and update';
+    const msg = pushed.length === 1 ? ['-m', 'docs(plans): ' + verb + ' ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): ' + verb + ' ' + pushed.length + ' plans', '-m', pushed.join('\n')];
     const add = await gitIn(root, ['add', '--', ...paths]);
     const commit = add.ok ? await gitIn(root, ['commit', '--only', ...msg, '--', ...paths]) : null;
     if (!add.ok || !commit.ok) {

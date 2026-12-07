@@ -1,0 +1,9 @@
+kind: changed
+audience: both
+scope: dashboard-conductor
+summary: |
+  The conductor now pushes the parent plans that lead chats change, so these edits no longer stay uncommitted in the main checkout and block the pull after a merge. A parent plan (a plan whose header has the line `> **Master plan.**`) needs no validation log for `dash push`. A parent plan is never started: `dash launch` refuses it, and the watcher does not start it, also when its Waits for line is met. You can still start any plan by hand with ▶ Launch.
+internal: |
+  plan-tree.mjs: new hasMasterMarker(content) (the marker line in the header only, outside ``` fences; narrower than isParentPlan() of insights.mjs). server.mjs: conductorPush() skips the validation-log refusal for a parent plan; conductorLaunch() refuses it first with 409 `a parent plan is never launched: launch its child plans`; notNow() in watchProject() holds a parent plan, and goList() gives a go record of one the held reason `a parent plan: launch its child plans`. conductor.mjs: the conductor intro push line names the parent plan rule; the lead intro asks for a `Parent plan changed: .plans/<file>.md` report line (new export PARENT_LINE). The questions guard still refuses a parent plan with questions for the owner (#75). changedParents() reads the `Parent plan changed:` lines of the whole lead reply into the lead-reply event (`parents`), and the event line names them. hasMasterMarker(), planParent() and parseWaitsFor() also skip ~~~ fences. dash push writes `update` for a plan that origin has already (`add and update` for a mix). The bootstrap template's push rule names a parent plan.
+customer:
+  en: The conductor now saves and pushes the parent plans that its lead chats update, so they no longer stay unsaved and block the update after a merge. A parent plan is never started by itself or by the conductor; start its child plans instead.
