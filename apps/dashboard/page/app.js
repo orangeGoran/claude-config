@@ -414,6 +414,8 @@ const goWhy = (p) => (p.go && p.go.held) || orderWhy(p) || 'starts at the next w
 // a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
 const waitsStart = (p) => inLine(p) || goWaits(p);
 const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
+// the keys of the Starting rows on the screen: a move under a project pick or a search changes only their places
+const shownStartKeys = () => [...byId('runstrip').querySelectorAll('[data-drag-start]')].map((el) => el.dataset.dragStart);
 // the waiting plans of all projects in start order: the owner's order, then the place in the line
 const startKeys = () => plans.filter(waitsStart)
   .sort((a, b) => startRank(a) - startRank(b) || (a.launch?.position || 0) - (b.launch?.position || 0)).map((p) => p.key);
@@ -909,7 +911,7 @@ function renderList() {
       el.addEventListener('click', async (e) => {
         e.stopPropagation();
         // the whole order of all projects: the rows that the picker or the search hides keep their places
-        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir) });
+        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir, shownStartKeys()) });
         if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
       }));
     rs.querySelectorAll('[data-why]').forEach((el) =>
@@ -5971,7 +5973,7 @@ byId('runstrip').addEventListener('drop', async (e) => {
   e.preventDefault();
   const key = startDrag, dir = dropBelow(t, e) ? 'down' : 'up';
   // the whole order of all projects: the rows that the picker or the search hides keep their places
-  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir) });
+  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir, shownStartKeys()) });
   if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
 });
 byId('runstrip').addEventListener('dragend', () => {
@@ -7245,6 +7247,7 @@ const CK_STEP_RANK = ['needs-you', 'failed', 'closed', 'running', 'waiting', 'pl
 // the sections of a sprint card, in the order it shows them: [key, title, dot color, hint]
 const CK_TK_BUCKETS = [
   ['you', 'Needs you', 'bad', 'open the plan to unblock it'],
+  ['review', 'Review PR', 'warn', 'review and merge the open PR'],
   ['failed', 'Failed', 'bad', 'open the plan to see why'],
   ['plan', 'Needs plan', 'warn', 'a lead writes each plan'],
   ['going', 'In progress', 'run', ''],
@@ -7256,7 +7259,8 @@ const CK_STEP_BUCKET = { 'needs-you': 'you', failed: 'failed', closed: 'failed',
 // the filter of each sprint card (sprint name → CK_TK_BUCKETS key or 'all'), for the open page only
 const ckSprintTab = new Map();
 /**
- * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; needs you or failed when a plan is in that step;
+ * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; review PR when each plan that needs you has an
+ * open PR (it waits for the owner's review and merge); needs you or failed when a plan is in that step;
  * needs plan when a repo of the ticket has no plan; in progress when a plan runs or waits; planned when its plans are
  * planned. A ticket whose plans are all done but that is not done (it waits for its last merge) is in progress.
  */
@@ -7264,14 +7268,15 @@ function sprintBucket(t) {
   if (t.done) return 'done';
   const plans = t.plans || [];
   const steps = plans.filter((p) => p.step !== 'done').map((p) => p.step);
-  if (steps.includes('needs-you')) return 'you';
+  const you = plans.filter((p) => p.step === 'needs-you');
+  if (you.length) return you.every((p) => p.pr && p.pr.state === 'OPEN') ? 'review' : 'you';
   if (steps.includes('failed') || steps.includes('closed')) return 'failed';
   if (!plans.length || (t.projects || []).some((p) => !plans.some((x) => x.project === p))) return 'plan';
   if (steps.includes('planned') && !steps.some((s) => s === 'running' || s === 'waiting')) return 'planned';
   return 'going';
 }
 // the State cell of a sprint ticket per sprintBucket() key: [text, chip class]
-const CK_TK_STATE = { you: ['needs you', 'chip bad'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
+const CK_TK_STATE = { you: ['needs you', 'chip bad'], review: ['review PR', 'chip warn'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
   going: ['in progress', 'chip warn'], planned: ['planned', 'chip'], done: ['✓ done', 'chip ok'] };
 /**
  * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
@@ -7313,7 +7318,8 @@ function sprintRowHtml(t, n, now, next) {
   if (!plan) plan = '<span class="dim">no plan yet</span>';
   let [state, cls] = CK_TK_STATE[b];
   if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
-  const auto = { you: 'you: open the plan', failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
+  const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
+  const auto = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
     planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
   const waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
     : auto ? '<span class="dim">' + auto + '</span>' : '';
@@ -7354,7 +7360,9 @@ function sprintNext(s, now, cond) {
   const tickets = s.tickets || [];
   for (let i = 0; i < tickets.length; i++) {
     const p = (tickets[i].plans || []).find((x) => x.step === 'needs-you');
-    if (p) return { i, who: 'you', cls: 'warn', text: 'Plan “' + esc(p.title || p.slug) + '” needs you.',
+    const pr = p && p.pr && p.pr.state === 'OPEN' && p.pr.number ? p.pr : null;
+    if (p) return { i, who: 'you', cls: 'warn', text: pr ? 'PR #' + esc(String(pr.number)) + ' of plan “' + esc(p.title || p.slug) + '” waits for your review and merge.'
+      : 'Plan “' + esc(p.title || p.slug) + '” needs you.',
       btns: '<button class="mini primary" data-sopen="' + escA(p.project + '/' + p.slug) + '">Open plan</button>', note: '' };
   }
   if (f.missed.length) return { i: -1, who: 'conductor', cls: 'bad', text: esc(f.missed.map(cpName).join(', ')) + ' missed' + (s.cut ? ' — cut rule: ' + esc(s.cut) : '') +
@@ -7604,7 +7612,7 @@ function sprintShareText(d) {
 }
 // the column widths (CSS px) of the shared picture, in the order of the table's columns
 const SHARE_COLS = [30, 230, 70, 150, 280, 100, 250];
-const SHARE_STATE = { you: '#cb2431', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
+const SHARE_STATE = { you: '#cb2431', review: '#9a6700', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
 /**
  * Gives a canvas with the sprint table `d` (sprintShareData()) drawn as a light picture at 2x: the title, the sub line,
  * the column names and one row per ticket. Long cell text wraps inside its column; the # column never wraps. The Next

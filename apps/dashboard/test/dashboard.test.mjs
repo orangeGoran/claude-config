@@ -17,6 +17,7 @@ import { planStamp } from '../contracts-jump.mjs';
 import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
 import { FLEET_NEEDS } from '../routes/fleet.mjs';
+import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
@@ -665,15 +666,26 @@ test('the Scout and Fleet code lives in routes/: server.mjs only spreads their r
   assert.ok(server.includes('...fleet.routes'));
 });
 
+test('the sprints code lives in routes/sprints.mjs: server.mjs spreads its rows and calls it through the module object', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(server, /const loadSprints\b/);
+  assert.doesNotMatch(server, /const sprintTick\b/);
+  assert.doesNotMatch(server, /path: '\/api\/sprint/);
+  // a call left at one of the six outside call sites would fail only at request or watcher time
+  assert.doesNotMatch(server, /\b(loadSprints|activeSprints|sprintTick|sprintsState)\(/);
+  for (const s of ['...sprints.routes', 'sprints.tick(', 'sprints.state(', 'sprints.load(', 'sprints.active(']) assert.ok(server.includes(s), s);
+});
+
 test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {
   const server = readFileSync(SCRIPT, 'utf8');
   const m = /const CTX = Object\.freeze\(\{([^}]*)\}\);/.exec(server);
   assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
   const keys = m[1].split(',').map((k) => k.trim()).filter(Boolean);
-  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS].filter((k) => !keys.includes(k)), []);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, SPRINTS_NEEDS, 'sprints')"), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
     'a missing key prints "Bad server context" and exits with code 1');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const scout = scoutRoutes(CTX);'));
@@ -6532,7 +6544,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6698,6 +6710,11 @@ test('the page: sprintBucket puts each ticket in one section', () => {
   assert.equal(t.sprintBucket(tk({ done: true, plans: [p('needs-you')] })), 'done');
   assert.equal(t.sprintBucket(tk({ plans: [p('running'), p('needs-you', 'acme-web')] })), 'you', 'needs you wins');
   assert.equal(t.sprintBucket(tk({ plans: [p('closed')] })), 'failed');
+  const pr = (state, project = 'acme-api') => ({ ...p('needs-you', project), pr: { number: 86, state, url: '#' } });
+  assert.equal(t.sprintBucket(tk({ plans: [pr('OPEN')] })), 'review', 'an open PR waits for the owner review');
+  assert.equal(t.sprintBucket(tk({ plans: [pr('OPEN'), p('needs-you', 'acme-web')] })), 'you', 'a plan with no PR still needs you');
+  const row = t.sprintRowHtml(tk({ projects: ['acme-api'], plans: [pr('OPEN')] }), 1, Date.now(), false);
+  assert.ok(row.includes('ck-tr-review') && row.includes('review PR') && row.includes('review and merge PR #86'), row);
   assert.equal(t.sprintBucket(tk()), 'plan');
   assert.equal(t.sprintBucket(tk({ projects: ['acme-api', 'acme-web'], plans: [p('running')] })), 'plan', 'a repo with no plan');
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('waiting', 'acme-web')] })), 'going');
