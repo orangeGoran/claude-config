@@ -2567,11 +2567,13 @@ const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootst
 const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
 /**
  * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
- * that the page needs: `{ slug, type, title, createdAt, archived, chatting, chatWaits }`.
+ * that the page needs: `{ slug, type, title, createdAt, lastActive, archived, chatting, chatWaits }`.
+ * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
  */
 const projectChatsOf = (proj) => {
   let names = [];
   try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
+  const dir = transcriptDirFor(proj.root);
   const out = [];
   for (const n of names) {
     const slug = n.endsWith('.json') ? n.slice(0, -5) : '';
@@ -2579,7 +2581,10 @@ const projectChatsOf = (proj) => {
     const a = loadChat(proj, slug);
     if (a.chat !== 'ask' && a.chat !== 'plan') continue;
     const ch = chats.get(proj.name + '/' + slug);
-    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, archived: !!a.archived,
+    let lastActive = a.createdAt || null;
+    const id = ch?.session || a.current?.id;
+    if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); } catch {}
+    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
       chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 });
   }
   return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));

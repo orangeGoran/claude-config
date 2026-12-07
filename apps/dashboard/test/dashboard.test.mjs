@@ -945,6 +945,11 @@ test('the palette tells chats from plans: chat words, the 💬 Chats list and th
   const chats = items.filter((p) => p.kind === 'chat');
   assert.deepEqual(keys(match('', chats, [], [], 'chat')), ['demo/chat-20260102-000000', 'demo/chat-20260101-000000', 'demo/chat-20251201-000000']);
   assert.deepEqual(keys(match('', chats, [], [])), [], 'without the chat mode an empty query lists only open tabs and actions');
+  // the 💬 Chats list puts the latest active chat first, also when it started earlier
+  const active = [chat('20260102-000000', { lastActive: '2026-01-02T10:00:00Z' }), chat('20260101-000000', { lastActive: '2026-01-05T10:00:00Z' }),
+    chat('20251230-000000', { createdAt: '2026-01-03T10:00:00Z' }), chat('20251201-000000', { archived: true, lastActive: '2026-02-01T10:00:00Z' })];
+  assert.deepEqual(keys(match('', active, [], [], 'chat')),
+    ['demo/chat-20260101-000000', 'demo/chat-20251230-000000', 'demo/chat-20260102-000000', 'demo/chat-20251201-000000'], 'archived stays last');
   // sections: a typed query groups the rows by kind, archived last, the actions first
   const byKey = new Map(items.map((p) => [p.key, p]));
   const secs = (q, tabs) => sections(match(q, items, actions, tabs), byKey, tabs, q).map((x) => [x.title, keys(x.rows)]);
@@ -1009,12 +1014,12 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   const page = await pageText();
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
     '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
-  // sheetProjects: the projects of the pick, the open project first when it is in the pick
+  // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
   const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
   const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
-  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'acme-web', has), ['acme-web', 'acme-api']);
-  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'solo', has), ['acme-api', 'acme-web'], 'an open project outside the pick is not added');
-  assert.deepEqual(t.sheetProjects(st, '', null, has), ['acme-api', 'solo', 'acme-web'], 'all projects keep the state order');
+  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'acme-web', has), { pick: ['acme-web', 'acme-api'], other: ['solo'] });
+  assert.deepEqual(t.sheetProjects(st, 'group:acme', 'solo', has), { pick: ['acme-api', 'acme-web'], other: ['solo'] }, 'an open project outside the pick stays in other');
+  assert.deepEqual(t.sheetProjects(st, '', null, has), { pick: ['acme-api', 'solo', 'acme-web'], other: [] }, 'all projects keep the state order');
   // newKeyOf: ⌃N on macOS, Alt+N elsewhere
   const k = (o) => ({ code: 'KeyN', key: 'n', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
   assert.equal(t.newKeyOf(k({ ctrlKey: true }), true), true);
@@ -3254,8 +3259,10 @@ test('a project chat: Ask starts a chat in the repo root, the chat routes work f
     await pcUntil(async () => (await pcHistory(slug)).some((i) => String(i.text).startsWith('answer: Where does the invoice PDF get its fonts?')), 'the answer in the history');
     const demo = await pcDemo();
     const entry = demo.chats.find((c) => c.slug === slug);
-    assert.deepEqual({ ...entry, chatting: undefined, createdAt: undefined },
-      { slug, type: 'ask', title: 'Where does the invoice PDF get its fonts?', archived: false, chatting: undefined, chatWaits: 0, createdAt: undefined });
+    assert.deepEqual({ ...entry, chatting: undefined, createdAt: undefined, lastActive: undefined },
+      { slug, type: 'ask', title: 'Where does the invoice PDF get its fonts?', archived: false, chatting: undefined, chatWaits: 0, createdAt: undefined, lastActive: undefined });
+    // lastActive is the last write of the session's transcript, so it is not before the start
+    assert.ok(Date.parse(entry.lastActive) >= Date.parse(entry.createdAt) - 1000, 'lastActive comes from the transcript');
     assert.deepEqual(demo.plans.map((p) => p.slug), plansBefore, 'a project chat is no plan');
 
     // the other chat routes take the chat's slug as they are

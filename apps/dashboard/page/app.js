@@ -5708,7 +5708,7 @@ async function refreshOnce() {
     // the project chats of the ⌘N sheet: a chat in the repo root with no plan file and no PR
     pcs = state.flatMap((proj) => (proj.chats || []).map((c) => ({ ...c, kind: 'chat', key: proj.name + '/' + c.slug, file: c.slug,
       worktree: false, sessions: [], tags: [], status: null, pr: null, asked: true,
-      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError })));
+      project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))).sort(byLastActive);
     for (const p of [...plans, ...wts, ...ups, ...pcs]) if (p.pr) knownPr[p.key] = p.pr;
     // don't clobber the pane (and steal focus) while the user is typing in it
     const typing = byId('detail').contains(document.activeElement)
@@ -6118,18 +6118,22 @@ window.addEventListener('blur', () => tabSwEnd(false));
 document.addEventListener('mousedown', (e) => { if (tabSw && !tabSwBox.contains(e.target)) tabSwEnd(false); }, true);
 // --- command palette ---
 // ⌘K (Ctrl+K off macOS) finds plans and worktree items and runs the header actions.
+/** Sorts chats by their last activity, the latest first; a chat with no time goes last. */
+function byLastActive(a, b) {
+  return (Date.parse(b.lastActive || b.createdAt) || 0) - (Date.parse(a.lastActive || a.createdAt) || 0);
+}
 /**
  * Gives the palette rows for the query q: the matching actions, then at most 50 matching plans
  * (open tabs first, in tab order, then not archived, then archived newest first). An empty q gives
  * the open tabs, then all actions. In mode 'chat' (the 💬 Chats button) an empty q gives every item,
- * not archived first, then archived; the caller gives only the chats and no actions.
+ * not archived first (the latest active first), then archived; the caller gives only the chats and no actions.
  * A chat also matches the words "chat" and its type ("question" or "new plan").
  */
 function paletteMatch(q, plans, actions, tabs, mode) {
   const byKey = new Map(plans.map((p) => [p.key, p]));
   const inTabs = tabs.filter((k) => byKey.has(k));
   if (!q.trim() && mode === 'chat')
-    return [...plans.filter((p) => !p.archived), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
+    return [...plans.filter((p) => !p.archived).sort(byLastActive), ...plans.filter((p) => p.archived)].slice(0, 50).map((p) => ({ kind: 'plan', key: p.key }));
   if (!q.trim()) return [...inTabs.slice(0, 50).map((key) => ({ kind: 'plan', key })), ...actions.map((a) => ({ kind: 'action', id: a.id }))];
   const acts = actions.filter((a) => matchesFields([a.label], q)).map((a) => ({ kind: 'action', id: a.id }));
   // a worktree item matches by its branch too, as in the sidebar
@@ -6178,7 +6182,8 @@ function paletteRowHtml(p) {
   const [stc, stw] = tabStatus(p);
   const run = p.run && p.run.status ? String(p.run.status).replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim() : '';
   const chat = p.kind === 'chat';
-  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', p.createdAt ? ago(p.createdAt) : '']
+  const at = chat && (p.lastActive || p.createdAt);
+  const facts = chat ? [p.type === 'plan' ? 'New plan' : 'Question', at ? 'active ' + ago(at) : '']
     : [run, p.file, ...(p.tags || [])].filter(Boolean);
   // the kind comes first, as "Action" on the action rows: a chat and a plan can have the same words
   // the PR number comes next and big: people look a PR up by its number
@@ -6186,7 +6191,20 @@ function paletteRowHtml(p) {
     (p.pr ? prNumChip(p.pr) : '') +
     projPill(p.project) + '<b>' + (chat ? '💬 ' : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
     (p.archived ? '<span class="chip">📦 archived</span>' : '') + '</div>' +
-    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>';
+    '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>' +
+    (chat ? '<button type="button" class="palarch" data-palarch="' + escA(p.key) + '" tabindex="-1" title="' +
+      (p.archived ? 'Show this chat in Chats again' : 'Move this chat to Archived (the transcript stays)') + '">' +
+      (p.archived ? '↩ Unarchive' : '📦 Archive') + '</button>' : '');
+}
+/** Archives (or unarchives) the project chat `key` from the palette row; the palette stays open and draws again. */
+async function paletteArchive(key) {
+  const p = find(key);
+  if (!p || p.kind !== 'chat') return;
+  const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived: !p.archived });
+  if (!r || !r.ok) return;
+  if (!p.archived && shownTabs().includes(p.key)) closeSession(p.key);
+  await refresh();
+  if (paletteOpen()) { byId('palq').focus(); paletteDraw(true); }
 }
 // the open plan's PR view switch, as the Plan · PR / Files changed buttons do
 const palettePrTab = (tab) => { prTab[selected] = tab; lastPrDraw = null; renderDetail(false); };
@@ -6242,8 +6260,55 @@ function closeSearch(back) {
   // the hidden box must not keep the focus: Esc and the typed keys go to the page again
   else if (document.activeElement === byId('palq')) byId('palq').blur();
 }
+// the key of the chat row that is being dragged; the list does not draw again during a drag
+let palDrag = null;
+/** Gives true (Archived), false (Chats) or null for the drop target el of a chat drag: a section head or a chat row. */
+function palDropArchived(el) {
+  const sec = el.closest('[data-sec]');
+  if (sec) return sec.dataset.sec === 'Archived' ? true : sec.dataset.sec === 'Chats' ? false : null;
+  const row = el.closest('[data-key]');
+  const p = row && find(row.dataset.key);
+  return p && p.kind === 'chat' ? !!p.archived : null;
+}
+/** Wires the drag and drop of the chat rows of list L: a chat dropped on Archived is archived, one dropped on Chats is unarchived. */
+function paletteDragWire(L) {
+  const clear = () => L.querySelectorAll('.dropon').forEach((x) => x.classList.remove('dropon'));
+  L.querySelectorAll('[data-key][draggable]').forEach((el) => {
+    el.addEventListener('dragstart', (e) => {
+      palDrag = el.dataset.key;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', palDrag);
+      L.classList.add('dragging');
+      // the other section may be empty: a drop zone stands in for it
+      const to = find(palDrag)?.archived ? 'Chats' : 'Archived';
+      if (!L.querySelector('[data-sec="' + to + '"]'))
+        L.insertAdjacentHTML('beforeend', '<div class="palsec paldrop" data-sec="' + to + '">' +
+          (to === 'Archived' ? '📦 Drop here to archive' : '↩ Drop here to unarchive') + '</div>');
+    });
+    el.addEventListener('dragend', () => {
+      palDrag = null; L.classList.remove('dragging'); clear();
+      L.querySelectorAll('.paldrop').forEach((x) => x.remove());
+      if (paletteOpen()) { byId('palq').focus(); paletteDraw(true); }
+    });
+  });
+  L.ondragover = (e) => {
+    if (!palDrag) return;
+    const want = palDropArchived(e.target);
+    if (want === null || want === !!find(palDrag)?.archived) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    clear(); (e.target.closest('[data-sec]') || e.target.closest('[data-key]')).classList.add('dropon');
+  };
+  L.ondragleave = (e) => { if (!L.contains(e.relatedTarget)) clear(); };
+  L.ondrop = (e) => {
+    const key = palDrag, want = key ? palDropArchived(e.target) : null;
+    if (want === null || want === !!find(key)?.archived) return;
+    e.preventDefault();
+    paletteArchive(key);
+  };
+}
 /** Fills the palette list from the query. With keep, the picked row stays picked when it is still in the list. */
 function paletteDraw(keep) {
+  if (palDrag) return;
   const inp = byId('palq'), L = byId('pall');
   const onlyChats = paletteMode === 'chat';
   const acts = onlyChats ? [] : PALETTE_ACTIONS.filter((a) => !a.when || a.when());
@@ -6272,9 +6337,11 @@ function paletteDraw(keep) {
   const firstOf = new Map(secs.map((x) => [x.rows[0], x]));
   L.innerHTML = paletteRows.map((r, n) => {
     const sec = firstOf.get(r);
-    const hd = sec ? '<div class="palsec" role="presentation">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
+    const hd = sec ? '<div class="palsec" role="presentation" data-sec="' + escA(sec.title) + '">' + esc(sec.title) + '<span class="cnt">' + sec.rows.length + '</span></div>' : '';
     const on = n === palettePick;
-    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + (on ? ' aria-selected="true"' : '') + '>';
+    // a chat row can be dragged onto Archived (or back onto Chats)
+    const drag = r.kind === 'plan' && find(r.key)?.kind === 'chat' ? ' draggable="true" data-key="' + escA(r.key) + '"' : '';
+    const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + drag + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'new') {
       const q = inp.value.trim();
       return hd + head + '<span class="palk">New</span><b>＋ ' + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
@@ -6286,7 +6353,17 @@ function paletteDraw(keep) {
     return hd + head + paletteRowHtml(find(r.key)) + '</div>';
   }).join('');
   inp.setAttribute('aria-activedescendant', 'pali-' + palettePick);
-  L.querySelectorAll('[data-n]').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); }));
+  // a row opens on mousedown (the box keeps the focus); a draggable chat row opens on click, so a drag can start
+  L.querySelectorAll('[data-n]').forEach((el) => {
+    if (el.draggable) el.addEventListener('click', () => paletteUse(+el.dataset.n));
+    else el.addEventListener('mousedown', (e) => { e.preventDefault(); paletteUse(+el.dataset.n); });
+  });
+  // the Archive button of a chat row: the row must not open
+  L.querySelectorAll('[data-palarch]').forEach((el) => {
+    el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    el.addEventListener('click', (e) => { e.stopPropagation(); paletteArchive(el.dataset.palarch); });
+  });
+  paletteDragWire(L);
   const on = L.querySelector('.on');
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
@@ -8291,10 +8368,14 @@ function openGroupForm(client) {
 byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
 // --- new session sheet ---
 // Pure functions of the ⌘N sheet (no document, no state), so the test runs them outside the page.
-/** Gives the names of the projects of `state` that the pick `scope` holds (`has(scope, name, state)`), with `openProject` first when it is one of them. */
+/**
+ * Gives the project names of `state` in two lists: `pick`, the projects that the pick `scope` holds (`has(scope, name, state)`),
+ * with `openProject` first when it is one of them, and `other`, the rest, in the state order.
+ */
 function sheetProjects(state, scope, openProject, has) {
-  const names = state.map((s) => s.name).filter((n) => has(scope, n, state));
-  return names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
+  const all = state.map((s) => s.name), names = all.filter((n) => has(scope, n, state));
+  const pick = names.includes(openProject) ? [openProject, ...names.filter((n) => n !== openProject)] : names;
+  return { pick, other: all.filter((n) => !names.includes(n)) };
 }
 /** Gives true for the key that opens the sheet: ⌃N on macOS, Alt+N on another system (its browsers keep Ctrl+N). */
 function newKeyOf(e, isMac) {
@@ -8334,18 +8415,28 @@ function openNewSession(choice, text) {
   if (!pick) { try { pick = localStorage.getItem('dash-new-choice'); } catch {} }
   if (!NEW_CHOICES.some(([id]) => id === pick)) pick = 'ask';
   try { localStorage.setItem('dash-new-choice', pick); } catch {}
-  const projs = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
+  const { pick: inPick, other } = sheetProjects(state, projScope, find(selected)?.project, scopeHas);
+  const projs = [...inPick, ...other];
   const head = '<h3 id="newdlgt">New session</h3><div class="newchoices" role="group" aria-label="What to start">' +
     NEW_CHOICES.map(([id, label]) => '<button type="button" data-choice="' + id + '" aria-pressed="' + (id === pick) + '">' + esc(label) + '</button>').join('') + '</div>';
   const plan = pick === 'plan';
   const projOf = (n) => state.find((s) => s.name === n) || {};
-  const firstOk = plan ? projs.find((n) => projOf(n).hasPlanSkill) : projs[0];
+  const okFor = (n) => !plan || projOf(n).hasPlanSkill;
+  // the draft's project stays picked across a switch of the choice; else the first project that can start
+  const firstOk = sheetDraft.proj && projs.includes(sheetDraft.proj) && okFor(sheetDraft.proj) ? sheetDraft.proj : projs.find(okFor);
+  // one button per project: the projects of the pick first, then the projects that the project picker hides
+  const projBtn = (n) => {
+    const off = !okFor(n);
+    return '<button type="button" class="newpj" data-newproj="' + escA(n) + '" aria-pressed="' + (n === firstOk) + '"' +
+      (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : ' title="' + escA(n) + '"') + '>' +
+      projPill(n) + esc(n) + '</button>';
+  };
   const body = '<form id="newform" class="newform">' +
-    (projs.length ? '<label class="newf-proj">Project <select id="newproj">' + projs.map((n) => {
-      const off = plan && !projOf(n).hasPlanSkill;
-      return '<option value="' + escA(n) + '"' + (off ? ' disabled title="This project has no /skill-1-plan. Set it up with /bootstrap-project first."' : '') +
-        (n === firstOk ? ' selected' : '') + '>' + esc(n) + (off ? ' (no /skill-1-plan)' : '') + '</option>';
-    }).join('') + '</select></label>' : '<p class="dim">No project in the pick.</p>') +
+    (projs.length ? '<div class="newf-proj"><span>Project</span><input type="hidden" id="newproj" value="' + escA(firstOk || '') + '">' +
+      '<div class="newpjs" role="group" aria-label="Project">' + inPick.map(projBtn).join('') + '</div>' +
+      (other.length ? '<div class="newpjo dim">' + (inPick.length ? 'Other projects' : 'All projects') + '</div><div class="newpjs" role="group" aria-label="Other projects">' +
+        other.map(projBtn).join('') + '</div>' : '') + '</div>'
+      : '<p class="dim">No project yet.</p>') +
     '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
@@ -8356,9 +8447,13 @@ function openNewSession(choice, text) {
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
   D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
   byId('newcancel').addEventListener('click', () => D.close());
-  const ta = byId('newtext'), sel = byId('newproj');
-  if (sel && [...sel.options].some((o) => o.value === sheetDraft.proj && !o.disabled)) sel.value = sheetDraft.proj;
-  if (sel) sel.addEventListener('change', () => { sheetDraft.proj = sel.value; });
+  const ta = byId('newtext');
+  D.querySelectorAll('[data-newproj]').forEach((el) => el.addEventListener('click', () => {
+    sheetDraft.proj = byId('newproj').value = el.dataset.newproj;
+    D.querySelectorAll('[data-newproj]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
+    byId('newgo').disabled = false;
+    ta.focus();
+  }));
   if (ta) {
     ta.value = sheetDraft.text;
     ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
