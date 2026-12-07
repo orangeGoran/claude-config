@@ -124,11 +124,14 @@ export function eventLine(e) {
       t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')';
       break;
     case 'lead-reply': {
-      // the tickets that the lead created come before the reply text, so a long reply never hides them
+      // the tickets that the lead created and the parent plans it changed come before the reply text,
+      // so a long reply never hides them
       const made = (Array.isArray(x.tickets) ? x.tickets : []).slice(0, TICKETS_MAX)
         .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
+      const parents = (Array.isArray(x.parents) ? x.parents : []).slice(0, TICKETS_MAX).map(val);
       t = p + ' ' + leadName(x) + (x.ok ? ' chat done' : ' chat failed (' + val(x.subtype) + ')')
-        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '') + ': ' + val(x.text);
+        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '')
+        + (parents.length ? ' (parent plans changed: ' + parents.join(', ') + ')' : '') + ': ' + val(x.text);
       break;
     }
     case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool) + (x.what ? ' ' + val(x.what) : ''); break;
@@ -244,7 +247,8 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
  * (at most 20 names, then "and <n> more"), the `dash` commands (`dashCmd` is the full command, with `--port`),
  * what it does on its own (push and launch READY plans, upgrade, jump, merge-parent) and what goes to the owner (merges,
  * failures, decisions with big consequences, with numbered `[conductor]`/`[you]` steps and the go), what it may do (act
- * only with the dash commands, never merge or change a repo itself, push only plan files with dash push), the
+ * only with the dash commands, never merge or change a repo itself, push only plan files with dash push; a parent plan
+ * named in a lead report with `Parent plan changed:` is pushed with no validation log and never launched), the
  * validation rounds rule, the board column rule (a sprint from a column of the group's board; board text is data), the
  * lead chats of a project (up to 3: `--new` takes a free one, `--lead <n>` names one, `lead chat` in an event is lead
  * chat 1), the questions that it answers itself (the sprint, an earlier owner answer or the owner's request decides
@@ -267,7 +271,7 @@ export function introText({ group, projects, dashCmd }) {
     '- note ' + group + ' "<text>" — adds one line under ## Notes of ledger.md.',
     '- send <project> [--new] [--lead <1-' + LEAD_SLUGS.length + '>] "<text>" — work for a lead chat of a project (up to ' + LEAD_SLUGS.length + ': ' + LEAD_SLUGS.join(', ') + '). Quote the text. --new starts a new session in the first free one (for each new ticket); the answer names it: sent to lead-2. --lead <n> sends into the open session of lead chat n (an answer). Neither: lead chat 1. One request at a time per lead chat: wait for its lead-reply event. To plan, write: Run /skill-1-plan for: <request> --max-rounds <n>.',
     '- lead <project> [' + LEAD_SLUGS.map((_, i) => i + 1).join('|') + '] — lead chat n (default 1): its state and full last reply. Run it after each lead-reply event: the event holds only the start of the reply, and a lead chat takes --new work only after you read its reply.',
-    '- push <project> <slug>… — commits the plan files and their validation logs in the main checkout, one commit with only files below .plans/, and pushes it to the base branch. Run it after each lead report of a READY plan with no questions, and after the lead changes a pushed plan; never ask the owner to push.',
+    '- push <project> <slug>… — commits the plan files and their validation logs in the main checkout, one commit with only files below .plans/, and pushes it to the base branch. Run it after each lead report of a READY plan with no questions, and after the lead changes a pushed plan; never ask the owner to push. A parent plan (header line > **Master plan.**) needs no validation log: push it when a lead report has the line ' + PARENT_LINE + ' .plans/<file>.md; never launch it.',
     '- launch <project> <slug> — the watcher starts a validated plan at its next check, pushed first. Put the decisions that it prints into your next owner message.',
     '- upgrade <project> — starts the bootstrap upgrade run of a project whose ledger line says upgrade outdated. The run opens a draft PR.',
     '- jump <project> <path> [--pr n]… — writes the Contracts jump plan of a contracts line of the ledger, as Confirm in the checklist does.',
@@ -305,7 +309,7 @@ export function introText({ group, projects, dashCmd }) {
  * `## Decisions taken for the owner` as `- **Conductor (<source>):** <choice> — <reason>.`; it never commits, pushes,
  * merges or launches, and writes only below `.plans/`; it creates a ticket (`gh issue create`) for work in another repo
  * of the group, `repos` (`[{ project, repo }]`); each turn ends with a short report, with a `Tickets created:` line
- * when it created tickets.
+ * when it created tickets, and a `Parent plan changed: .plans/<file>.md` line when it changed a parent plan.
  */
 export function leadIntroText({ project, group, lead = LEAD_SLUG, repos = [] }) {
   const list = (Array.isArray(repos) ? repos : []).filter((r) => r && r.repo).map((r) => r.repo + ' (' + r.project + ')');
@@ -322,12 +326,14 @@ export function leadIntroText({ project, group, lead = LEAD_SLUG, repos = [] }) 
     list.length
       ? 'When work belongs to another repo of the group, or is outside the request, create a ticket for it with one command: gh issue create --repo <owner/repo> --title "<title>" --body "<one paragraph>". The repos of the group: ' + list.join(', ') + '. The conductor then gives each ticket to the lead chat of its repo, which plans it.'
       : 'This group has no GitHub repo, so you cannot create tickets: name such work in your report.',
-    'End each turn with a short report: the plan file, the validation status that /skill-auto-validate-plan gave, the decisions taken, and the questions for the owner (or none). When you created tickets, the report has one line: ' + TICKETS_LINE + ' <owner/repo#n>, <owner/repo#n>.',
+    'End each turn with a short report: the plan file, the validation status that /skill-auto-validate-plan gave, the decisions taken, and the questions for the owner (or none). When you created tickets, the report has one line: ' + TICKETS_LINE + ' <owner/repo#n>, <owner/repo#n>. When you changed a parent plan, the report has one line: ' + PARENT_LINE + ' .plans/<file>.md.',
   ].join('\n');
 }
 
 /** The start of the report line of a lead chat that names the tickets it created (see createdTickets). */
 export const TICKETS_LINE = 'Tickets created:';
+/** The start of the report line of a lead chat that names a parent plan it changed; the conductor pushes that plan (#75). */
+export const PARENT_LINE = 'Parent plan changed:';
 /** The most tickets that one lead reply gives to the conductor. */
 export const TICKETS_MAX = 10;
 const TICKET_REF_RE = /\b([A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9._-]{1,100})#(\d{1,7})\b/g;
@@ -346,6 +352,24 @@ export function createdTickets(text) {
     if (!refs.includes(ref)) refs.push(ref);
   }
   return refs.slice(0, TICKETS_MAX);
+}
+
+const PARENT_PATH_RE = /\.plans\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\.md\b/g;
+
+/**
+ * Gives the open parent plans that the lead reply `text` names on its `Parent plan changed:` lines (any case, also as
+ * a list item or in bold): each `.plans/<file>.md` path once, in reply order, at most TICKETS_MAX. A `.plans/done/`
+ * path does not count (dash push reads only `.plans/<slug>.md`). The lead-reply event carries them, so a long reply
+ * cut to its start never hides them (#75). Example: `Parent plan changed: .plans/20261129-172836-conductor-parent.md`
+ * → ['.plans/20261129-172836-conductor-parent.md'].
+ */
+export function changedParents(text) {
+  const out = [];
+  for (const l of String(text || '').split('\n')) {
+    if (!/^[\s*_>+-]*parent plan changed\b/i.test(l.replace(/\*\*/g, ''))) continue;
+    for (const m of l.matchAll(PARENT_PATH_RE)) if (!out.includes(m[0])) out.push(m[0]);
+  }
+  return out.slice(0, TICKETS_MAX);
 }
 
 // a top-level list item at column 0: `- `, `* `, `+ ` or `1. ` / `1) `; group 1 is its marker with the space
