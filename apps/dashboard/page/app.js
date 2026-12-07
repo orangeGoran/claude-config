@@ -6,6 +6,7 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive } from './js/markdown.js';
+import { moveNext } from './js/start-order.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -35,6 +36,8 @@ const TAG_SUGGESTIONS = ['small', 'big', 'db-migration', 'frontend-needed', 'ai'
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
 let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKey = null, logKind = 'log', planCache = {};
+// the key of the Starting row in a drag, and a render that waits for the drag's end (the drag code after renderList)
+let startDrag = null, stripStale = false;
 // the boot id of the server that served this page; Shipyard reloads the page when the server's boot differs
 const PAGE_BOOT = /*@BOOT*/'';
 // the events the server rings on the Mac itself ({ asks, runs }); the page then skips its own notification of them
@@ -402,10 +405,18 @@ const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
 // in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
 const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
-const lineWhy = (p) => (p.launch && p.launch.reason) || 'starts at the next check';
+// a plan that waits for a plan before it in the owner's start order says so first
+const orderWhy = (p) => p.startAfter ? 'waits for ' + p.startAfter.split('/').pop().replace(/\.md$/, '') + ' (start order)' : '';
+const lineWhy = (p) => orderWhy(p) || (p.launch && p.launch.reason) || 'starts at the next check';
 // a dash launch of the conductor (a go record) that the watcher has not started yet
 const goWaits = (p) => !p.live && !p.launch && !p.run && !!p.go;
-const goWhy = (p) => (p.go && p.go.held) || 'starts at the next watcher check';
+const goWhy = (p) => (p.go && p.go.held) || orderWhy(p) || 'starts at the next watcher check';
+// a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
+const waitsStart = (p) => inLine(p) || goWaits(p);
+const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
+// the waiting plans of all projects in start order: the owner's order, then the place in the line
+const startKeys = () => plans.filter(waitsStart)
+  .sort((a, b) => startRank(a) - startRank(b) || (a.launch?.position || 0) - (b.launch?.position || 0)).map((p) => p.key);
 const dotClass = (p) => p.live ? 'live'
   : starting(p) || inLine(p) || goWaits(p) ? 'warn' : notStarted(p) ? 'bad'
   : !p.run ? '' : OUT_CLASS[outOf(p)];
@@ -734,7 +745,9 @@ function renderList() {
   const ready = inPick.filter(isReady);
   // starting plans first, then the plans in the launch line by their place in it
   const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
-  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort((a, b) => linePos(a) - linePos(b));
+  // the waiting plans in the owner's start order, then the rest by their place in the line
+  const startSort = (a, b) => (starting(b) ? 1 : 0) - (starting(a) ? 1 : 0) || startRank(a) - startRank(b) || linePos(a) - linePos(b);
+  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort(startSort);
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -768,8 +781,9 @@ function renderList() {
     (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
   // each group is one section, so its caption sticks at the top while its rows scroll, as a project name does
   // `extra`: the bootstrap upgrade rows of the group (upRow), after its plans
-  const stripGroup = (cls, cap, list, row, extra = []) => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
-    ' · ' + (list.length + extra.length) + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
+  // `note`: HTML at the end of the caption line (the start order tag of Starting)
+  const stripGroup = (cls, cap, list, row, extra = [], note = '') => list.length + extra.length ? '<div class="sgsec"><div class="cap ' + cls + '">' + cap +
+    ' · ' + (list.length + extra.length) + note + '</div>' + '<div class="sgrp ' + cls + '">' + list.map(row).join('') + extra.map(upRow).join('') + '</div></div>' : '';
   // one upgrade row, built like a plan row (stripRow): PR chip, project pill and name (the slug of its chat),
   // the run status under it, then its buttons. A click opens the chat of the run (its Claude session), or its report.
   const upRow = ({ sp, u }) => {
@@ -821,55 +835,100 @@ function renderList() {
   };
   sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
-    : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…', ''));
+  // ↑ ↓ on each waiting row move it past the waiting row next to it on the screen (docs/plans-dashboard.md, "Start order")
+  const sWait = sLaunching.filter(waitsStart);
+  const ordBtns = (p) => {
+    const i = sWait.indexOf(p);
+    if (i < 0 || sWait.length < 2) return '';
+    const b = (dir, to, label) => '<button class="mini ordbtn" data-ord="' + escA(p.key) + '" data-to="' + escA(to.key) + '" data-dir="' + dir +
+      '" title="' + escA('Start ' + (dir === 'up' ? 'before ' : 'after ') + to.slug) + '" aria-label="' + escA('Move ' + p.slug + ' ' + dir) + '">' + label + '</button>';
+    // the buttons show on hover and on keyboard focus only (CSS .ordb), so they take no line of the row
+    return '<span class="ordb">' + (i > 0 ? b('up', sWait[i - 1], '↑') : '') + (i < sWait.length - 1 ? b('down', sWait[i + 1], '↓') : '') + '</span>';
+  };
+  // the caption tag says that the owner's order is in use; its ✕ clears it (docs/plans-dashboard.md, "Start order")
+  const ordered = sWait.some((p) => p.startRank != null);
+  const ordNote = ordered && sWait.length > 1 ? ' <span class="ordtag" title="Your start order: the top plan starts first. Drag a row to change it.">↕ your order' +
+    '<button class="ordx" data-ordclear="1" title="Clear your order: the plans start in the line and conductor order again" aria-label="Clear your start order">✕</button></span>' : '';
+  // the place of a plan in the order of all projects, so a project pick or a search does not change the numbers
+  const allKeys = ordered ? startKeys() : [];
+  const startText = (p) => {
+    const n = ordered && waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '';
+    return n + (inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
+      : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…');
+  };
+  // a waiting row can be dragged (data-drag-start); the drag code after renderList moves it
+  const startRow = (p) => {
+    const html = stripRow(p, 'warn', startText(p), '');
+    if (!waitsStart(p) || sWait.length < 2) return html;
+    // the ↑ ↓ buttons go at the end of the row (outside its text column), the row gets the drag attributes
+    return html.replace('<div class="rp" ', '<div class="rp" draggable="true" title="Drag to change the start order" data-drag-start="' + escA(p.key) + '" ')
+      .replace(/<\/div><\/div>$/, '</div>' + ordBtns(p) + '</div>');
+  };
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, startRow, [], ordNote);
   sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
   sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
-  rs.innerHTML = sh;
-  // a planning row opens its lead chat beside the checklist of the project's group
-  rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
-    const sp = state.find((x) => x.name === el.dataset.plead);
-    ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
-    ckChatGroup = sp && sp.group;
-    showChecklist(sp && sp.group);
-  }));
-  rs.querySelectorAll('[data-upgo]').forEach((el) =>
-    el.addEventListener('click', () => {
-      if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
-      else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+  // a drag in the Starting list keeps its rows: the next render after the drag draws the strip
+  if (startDrag) stripStale = true;
+  else {
+    rs.innerHTML = sh;
+    // a planning row opens its lead chat beside the checklist of the project's group
+    rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
+      const sp = state.find((x) => x.name === el.dataset.plead);
+      ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
+      ckChatGroup = sp && sp.group;
+      showChecklist(sp && sp.group);
     }));
-  rs.querySelectorAll('[data-bsreport]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
-  rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
-    el.addEventListener('click', async (e) => {
-      e.stopPropagation(); el.textContent = 'starting…';
-      await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
-    }));
-  rs.querySelectorAll('[data-go]').forEach((el) => {
-    if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
-    el.addEventListener('click', () => {
-      // the clicked row is in view: the list does not scroll to the plan's row in its project section
-      selected = el.dataset.go; revealInSide(selected); renderList(); renderDetail(true);
+    rs.querySelectorAll('[data-upgo]').forEach((el) =>
+      el.addEventListener('click', () => {
+        if (el.dataset.upgo) { keepTab(el.dataset.upgo); openSession(el.dataset.upgo); }
+        else if (el.dataset.uprep) openUpgradeReport(el.dataset.uprep, el.dataset.hash);
+      }));
+    rs.querySelectorAll('[data-bsreport]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); openUpgradeReport(el.dataset.bsreport, el.dataset.hash, el.dataset.kind || undefined); }));
+    rs.querySelectorAll('[data-bsupgrade]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation(); el.textContent = 'starting…';
+        await post('/api/bootstrap-upgrade', { project: el.dataset.bsupgrade }, true);
+      }));
+    rs.querySelectorAll('[data-go]').forEach((el) => {
+      if (el.dataset.go === selected) { el.classList.add('sel'); el.setAttribute('aria-current', 'true'); }
+      el.addEventListener('click', () => {
+        // the clicked row is in view: the list does not scroll to the plan's row in its project section
+        selected = el.dataset.go; revealInSide(selected); renderList(); renderDetail(true);
+      });
     });
-  });
-  rs.querySelectorAll('[data-why]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); showLaunchError(find(el.dataset.why)); }));
-  rs.querySelectorAll('[data-log]').forEach((el) =>
-    el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
-  rs.querySelectorAll('[data-url]').forEach((el) =>
-    el.addEventListener('click', (e) => {
-      // a planning row has no plan: its ticket chips open the ticket
-      const row = el.closest('[data-go]');
-      e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
-    }));
-  rs.querySelectorAll('[data-rep]').forEach((el) =>
-    el.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const p = find(el.dataset.rep);
-      openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
-    }));
+    rs.querySelectorAll('[data-ordclear]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const r = await post('/api/start-order', { order: [] });
+        if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not cleared.'));
+      }));
+    rs.querySelectorAll('[data-ord]').forEach((el) =>
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        // the whole order of all projects: the rows that the picker or the search hides keep their places
+        const r = await post('/api/start-order', { order: moveNext(startKeys(), el.dataset.ord, el.dataset.to, el.dataset.dir) });
+        if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
+      }));
+    rs.querySelectorAll('[data-why]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); showLaunchError(find(el.dataset.why)); }));
+    rs.querySelectorAll('[data-log]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
+    rs.querySelectorAll('[data-url]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        // a planning row has no plan: its ticket chips open the ticket
+        const row = el.closest('[data-go]');
+        e.stopPropagation(); openRunLink(row ? find(row.dataset.go) : null, el.dataset.url);
+      }));
+    rs.querySelectorAll('[data-rep]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = find(el.dataset.rep);
+        openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
+      }));
+  }
   const hd = byId('hdrun');
   // the header counters count the upgrade runs of the pick too (not narrowed by the search box)
   const upAll = (g) => state.filter((s) => scopeHas(projScope, s.name, state) && (upgradeStripOf(s) || {}).group === g).length;
@@ -5888,6 +5947,39 @@ function moveSession(d) {
   keepTab(selected);
   sessionTabs = tabsMove(sessionTabs, selected, shown[j], d > 0); saveTabs(); drawSessionTabs();
 }
+// drag a waiting row of the Starting list onto another one to start it before (upper half) or after (lower half) it
+const dropBelow = (el, e) => { const r = el.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+const clearDropMarks = () => byId('runstrip').querySelectorAll('.dropt, .dropb').forEach((el) => el.classList.remove('dropt', 'dropb'));
+byId('runstrip').addEventListener('dragstart', (e) => {
+  const t = e.target.closest && e.target.closest('[data-drag-start]');
+  if (!t) return;
+  startDrag = t.dataset.dragStart;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', startDrag);
+  t.classList.add('dragging');
+});
+byId('runstrip').addEventListener('dragover', (e) => {
+  const t = startDrag && e.target.closest('[data-drag-start]');
+  clearDropMarks();
+  if (!t || t.dataset.dragStart === startDrag) return;
+  e.preventDefault();
+  t.classList.add(dropBelow(t, e) ? 'dropb' : 'dropt');
+});
+byId('runstrip').addEventListener('drop', async (e) => {
+  const t = startDrag && e.target.closest('[data-drag-start]');
+  if (!t) return;
+  e.preventDefault();
+  const key = startDrag, dir = dropBelow(t, e) ? 'down' : 'up';
+  // the whole order of all projects: the rows that the picker or the search hides keep their places
+  const r = await post('/api/start-order', { order: moveNext(startKeys(), key, t.dataset.dragStart, dir) });
+  if (r.ok) refresh(); else alert('⚠️ ' + (r.error || 'The start order was not saved.'));
+});
+byId('runstrip').addEventListener('dragend', () => {
+  startDrag = null;
+  byId('runstrip').querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
+  clearDropMarks();
+  if (stripStale) { stripStale = false; renderList(); }
+});
 // drag a tab onto another tab to move it there: the left half of a tab puts it before, the right half after
 let dragTab = null;
 const dropSide = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX > r.left + r.width / 2; };
