@@ -1526,6 +1526,10 @@ const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
 /** The slug of lead chat slot 1: the server fills it from conductor.mjs LEAD_SLUG (plan 3f D6). */
 const LEAD_SLUG = /*@LEAD_SLUG*/'lead';
+/** The start of an event message: the server fills it from conductor.mjs EVENTS_HEAD. */
+const EVENTS_HEAD = /*@EVENTS_HEAD*/'Events since ';
+/** Tells if the "you" message `text` of chat `p` is an event message of the dashboard: a conductor chat, and the text (or the part after the intro of a fresh session) starts with EVENTS_HEAD. */
+const isEventMsg = (p, text) => !!(p && p.group && typeof text === 'string' && (text.startsWith(EVENTS_HEAD) || text.includes('\n\n' + EVENTS_HEAD)));
 /** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
 const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
@@ -2015,7 +2019,7 @@ function chatItemHtml(it, c) {
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
-    '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
+    (isEventMsg(c.p, it.text) ? '<div class="amsg you event" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG } from '../conductor.mjs';
+import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
 import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import * as insM from '../page/js/insights-math.js';
@@ -987,6 +987,23 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /<div id="tabmenu" class="hdmenu" popover="manual" role="menu"/, 'the right-click menu of a tab: manual, so the mouse up of the right-click does not close it');
   // a tab or palette pick shows the plan in the side list, as an alert does (folded project, hiding search)
   assert.match(page, /function openSession\(key\) \{[^}]*revealInSide\(key\); renderList\(\); renderDetail\(true\); scrollToSelected\(\);/);
+});
+
+test('the page: an event message of a conductor chat gets its own colour (isEventMsg)', async () => {
+  const page = await pageText();
+  const pick = (re) => { const m = page.match(re); assert.ok(m, 'found ' + re); return m[0]; };
+  const t = new Function(pick(/^const EVENTS_HEAD = .*$/m) + '\n' + pick(/^const isEventMsg = .*$/m) + '\nreturn { isEventMsg };')();
+  const ev = batchText([{ at: Date.UTC(2026, 11, 7, 14), type: 'pr-merged', project: 'acme-api', pr: 7, title: 'Title 7' }]).text;
+  assert.ok(ev.startsWith(EVENTS_HEAD), ev);
+  const group = { group: 'acme', slug: 'conductor' };
+  assert.equal(t.isEventMsg(group, ev), true, 'an event batch of the conductor');
+  assert.equal(t.isEventMsg(group, 'You are the conductor of acme.\n\n' + ev), true, 'the intro of a fresh session with its events');
+  assert.equal(t.isEventMsg(group, 'what is the status?'), false, 'a message of the owner');
+  assert.equal(t.isEventMsg(group, 'look at the ' + ev), false, 'the head in the middle of a line is not an event message');
+  assert.equal(t.isEventMsg({ lead: 'acme-api', slug: 'lead' }, ev), false, 'a lead chat gets no event messages');
+  assert.equal(t.isEventMsg({ project: 'acme-api', slug: 'chat-1' }, ev), false);
+  assert.equal(t.isEventMsg(group, undefined), false, 'a message with only images');
+  assert.match(page, /\(isEventMsg\(c\.p, it\.text\) \? '<div class="amsg you event"/, 'the "you" bubble takes the event class');
 });
 
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
@@ -2272,6 +2289,7 @@ test('GET /api/app gives the boot id, the hash of the shell source and no build;
   assert.ok(page.includes('const SERVER_RINGS = {"asks":false,"runs":false};'));
   // the slug of lead chat slot 1 comes from conductor.mjs (plan 3f D6)
   assert.ok(page.includes('const LEAD_SLUG = ' + JSON.stringify(LEAD_SLUG) + ';'), 'the page has the server LEAD_SLUG');
+  assert.ok(page.includes('const EVENTS_HEAD = ' + JSON.stringify(EVENTS_HEAD) + ';'), 'the page has the server EVENTS_HEAD');
   await stop(server);
   server = await start();
   const b = await appState();
@@ -5729,7 +5747,7 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   const js = await r.text();
   assert.ok(js.includes('window.dashboard = {'));
-  for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
+  for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
   // the chat modes are the list of server.mjs, not an empty or other list
   const src = /^const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(SCRIPT, 'utf8'));

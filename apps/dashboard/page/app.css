@@ -811,6 +811,9 @@
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
   .amsg.you { max-width:92%; background:color-mix(in srgb, var(--accent) 16%, var(--card)); white-space:pre-wrap; }
   .amsg.agent { background:var(--card); border:1px solid var(--line); }
+  /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
+  .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
+  .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
   .amsg.agent > :first-child { margin-top:0; } .amsg.agent > :last-child { margin-bottom:0; }
   .ctool pre, .cnote pre, .cwait pre { white-space:pre-wrap; overflow-wrap:anywhere; }
   /* code in an answer keeps its lines (diagrams, tables) and scrolls sideways, as in VS Code */
