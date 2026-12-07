@@ -148,7 +148,7 @@
       {
         "label": "Test cost per file (one at a time)",
         "cmd": "node scripts/test-cost.mjs",
-        "note": "(options: --json, --busy N, test files; default: the npm test files)",
+        "note": "(options: --json, --busy N, --fail-log FILE, test files; default: the npm test files)",
         "run": true
       }
     ],

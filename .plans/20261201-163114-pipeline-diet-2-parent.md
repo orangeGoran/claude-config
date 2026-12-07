@@ -41,6 +41,11 @@ An unattended pipeline run runs a full test suite again only when a file that co
 ## Decisions taken by the owner (2026-12-07, through the conductor)
 
 - 2A: ticket #73 and plan 5 (unit-suite re-runs). Goal: at most about 2 full unit-suite runs per pipeline run. A new project answer (like `pipeline.e2ePaths`) says which changed paths need the full unit suite; a project without it keeps today's behaviour. No speed work on the test files in this plan (#69, #57, #58 cover it).
+- Plan 5, rejected: a project answer `pipeline.fullPaths` (a list of regular expressions). It needs constant upkeep and is soon forgotten.
+- Plan 5, 1B: the test and verify steps run only scoped tests (the changed files and the tests that read them). The full unit suite runs once, at the end, on the final tree: in "to PR" mode in ship, after the merge of the base and before the push; in "stop at verify" and "full" mode at the end of the last step. A green run is reused when `suite-mark.mjs check full` exits 0, also after a merge that brought commits.
+- Plan 5, 2A: when the full suite fails only in test files that the change does not touch (not in the change and not a scoped test of it), only those files run again, one time. All pass → the suite counts as green, and the report gets one line `flaky: <file>` for each file. One fails again → the suite failed, as today. This closes the open decision about flaky failures.
+- Plan 5, 3A (rule **Merge only on conflict**): finish merges the base again only when `gh pr view <n> --json mergeable` says `CONFLICTING`. `MERGEABLE` → no merge and no new checks. `UNKNOWN` → today's behaviour (merge and check).
+- Plan 5, question 1 B: a changed file with no test gets no test in the test and verify steps; the final full run on the final tree (before any push or commit) covers it, so a docs-only change costs 1 full run. The fail-safes for no mark and a bad mark stay (full suite).
 
 ## Plans
 
@@ -51,9 +56,8 @@ An unattended pipeline run runs a full test suite again only when a file that co
 
 4. **Handoff default** — `.plans/done/20261206-151536-handoff-default.md` (ticket #55; built). Verify and ship start in a fresh session with `--start-at` and `--handoff` (arm B of the pilot); the test step writes the handoff file, verify updates it. The same plan removes the pilot-only parts (see Decisions 2026-12-06). It runs after plan 2: both change the `skill-4-verify` and `skill-5-ship` templates.
 
-5. **Unit-suite re-runs** — `.plans/20261207-093511-unit-suite-reruns.md` (ticket #73, sprint pipeline-speed; waits for plan 4's merge). Run d614df24 (#55) spent about 4.5 of 5 h waiting for full test runs: plans 1 and 2 skip only the end-to-end suite and an "Already up to date" ship. A new answer `pipeline.fullPaths` (list of regular expressions, empty = today's behaviour) and `suite-mark.mjs covers full`: verify, ship and finish run the scoped tests of the changed and merged files in place of "Test (full)" when no file changed since the last green unit run matches the list; `check full` exit 0 reuses the green run also after a merge that brought commits. Goal: at most about 2 full unit-suite runs per run.
+5. **Unit-suite re-runs** — `.plans/20261207-093511-unit-suite-reruns.md` (ticket #73, sprint pipeline-speed; owner answers 1B, 2A and 3A of 2026-12-07). Run d614df24 (#55) spent about 4.5 of 5 h waiting for full test runs, and a "to PR" run in an API project with Jest ran the full suite 5 times for a change of 3 Markdown files. The test and verify steps run only the scoped tests that `suite-mark.mjs scope full` picks; the full unit suite runs once at the end on the final tree (ship in "to PR" mode), and `check full` exit 0 reuses it; a full run that fails only in untouched test files reruns those files alone (`suite-mark.mjs flaky full`); finish merges the base only when the PR is `CONFLICTING`. No new project answer. Goal: 1 full unit-suite run per run.
 
 ## Open decisions
 
 - Plan 4, optional later test: Codex gets the decisions of the handoff file, so it stops raising items that the plan decided.
-- Plan 5, not in its scope: a full run that fails only in files the change does not read, where those files pass alone, runs the whole suite again today (2 of the 6 full runs of d614df24). A later plan can rerun only the failed files.
