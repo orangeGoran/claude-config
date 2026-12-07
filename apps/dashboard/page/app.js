@@ -3,7 +3,7 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
   insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
-  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
+  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep, insPlanUsage } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
@@ -806,11 +806,22 @@ function renderList() {
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
   // the time the run took (run.minutes: its sessions, without the pauses between them) closes the button line
-  const tookChip = (p) => p.run.minutes != null ? '<span class="rtime" title="The run took ' + escA(minutesText(p.run.minutes)) +
-    ' (the time of its sessions, without the pauses between them)">took ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
+  // then the tokens of all sessions of the plan (run.usage: the pipeline run and the plan chat)
+  const tookChip = (p) => {
+    const u = insPlanUsage(p.run.usage);
+    const took = p.run.minutes != null ? '<span title="The run took ' + escA(minutesText(p.run.minutes)) +
+      ' (the time of its sessions, without the pauses between them)">took ' + esc(minutesText(p.run.minutes)) + '</span>' : '';
+    const tok = u ? '<span title="' + escA(u.title) + '">' + esc(u.text) + '</span>' : '';
+    return took || tok ? '<span class="rtime">' + took + (took && tok ? ' · ' : '') + tok + '</span>' : '';
+  };
   const doneRow = (dot) => (p) => stripRow(p, dot, p.run.status || '',
     (p.run.links || []).map((l) => '<button class="mini" data-url="' + escA(l.url) + '">' +
       esc(p.pr && l.url === p.pr.url ? 'Open PR #' + p.pr.number : l.label.replace(/^Ticket\s+(?=#)/i, '')) + '</button>').join('') + repBtn(p) + tookChip(p));
+  // the tokens of the plan so far on a live row (run.usage: the run log that grows, and the plan chat)
+  const liveTok = (p) => {
+    const u = p.run && insPlanUsage(p.run.usage);
+    return u ? '<span class="rtok" title="' + escA(u.title) + '">' + esc(u.text) + '</span>' : '';
+  };
   // a live row: the name, then one line with the phase steps, the phase name, the running time of the last
   // session (runningFor; runTicker keeps it current) and the log button
   const liveRow = (p) => {
@@ -820,7 +831,7 @@ function renderList() {
       '</span><span class="rph">' + esc(ph.name) + '</span>' : '';
     return '<div class="rp" data-go="' + p.key + '"><span class="dot live"></span><div class="t"><div class="n">' + stripName(p) + '</div>' +
       '<div class="rline">' + steps + '<span class="rtime"' + (since ? ' data-since="' + escA(since) +
-      '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' +
+      '" title="' + escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(time) + '</span>' + liveTok(p) +
       '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
   };
   // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning

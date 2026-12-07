@@ -395,3 +395,15 @@ test('insChatPick, insChatKinds and insBuckets: the chat turns of a period by ki
   assert.equal(b.at(-2).runs, 7);   // one day before now
   assert.equal(b.at(-2).by['Planning chats'], 3);
 });
+
+test('insPlanUsage: the card text and tooltip of the tokens of a plan', () => {
+  assert.equal(insM.insPlanUsage(null), null);
+  assert.equal(insM.insPlanUsage({ tokens: 0, cost: null, run: null, chat: null }), null);
+  const u = insM.insPlanUsage({ tokens: 4000000, cost: 6.1, run: { tokens: 3100000, cost: 6.1 }, chat: { tokens: 900000, cost: null, turns: 1 } });
+  assert.equal(u.text, '4M tok · $6.10');
+  assert.match(u.title, /Pipeline run: 3\.1M tokens, \$6\.10/);
+  assert.match(u.title, /Plan chat: 900K tokens, no cost data \(1 turn\)/);
+  assert.match(u.title, /only the parts with cost data/);
+  assert.equal(insM.insPlanUsage({ tokens: 950, cost: null, run: { tokens: 950, cost: null }, chat: null }).text, '950 tok', 'no cost: tokens only');
+  assert.match(insM.insPlanUsage({ tokens: 950, cost: null, run: { tokens: 950, cost: null, live: true }, chat: null }).title, /Pipeline run so far: 950 tokens/, 'a live run');
+});

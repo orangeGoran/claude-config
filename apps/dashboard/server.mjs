@@ -58,7 +58,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -532,7 +532,7 @@ const pipelineRunInfo = (proj, slug) => {
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
     phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
-    minutes: runMinutes(proj.name + '/' + slug) };
+    minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
 };
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
@@ -707,6 +707,8 @@ const listPlans = async (proj) => {
       if (proj.hasPipeline) {
         run = pipelineRunInfo(proj, slug);
         live = await pipelineLive(proj, slug);
+        // a run that runs now has no run log line yet: its tokens come from its growing .log
+        if (run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
       } else ({ run, live } = genericRunInfo(proj, slug));
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}

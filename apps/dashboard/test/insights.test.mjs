@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
-  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, chatTurnLine, appendChatTurn, insightsChats,
+  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, chatTurnLine, appendChatTurn, insightsChats,
   sessionMessages, backfillSources, backfillChats, transcriptDir,
 } from '../insights.mjs';
 
@@ -1173,5 +1173,60 @@ test('backfillSources: a conductor per group and the project chats with the sess
       { project: 'demo-api', group: 'demo', kind: 'planning', slug: 'chat-20261205-090000', dir: transcriptDir(path.join(dir, 'p'), path.join(dir, 'repo-api')), sessions: ['s1', 's2', 's3'] },
     ]);
     assert.deepEqual(backfillSources({ regFile: path.join(dir, 'missing.json'), central }), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('planUsage: adds the last pipeline run and the plan chat turns of a plan, reads the logs again after a change', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'plan-usage-'));
+  try {
+    const runFile = path.join(dir, 'insights.jsonl'), chatFile = path.join(dir, 'insights-chats.jsonl');
+    const files = { runFile, chatFile };
+    assert.equal(planUsage('demo/a', files), null, 'no logs');
+    const tok = (n) => ({ input: n, cacheWrite: 0, cacheRead: 0, output: 0 });
+    const run = (slug, tokens, cost) => JSON.stringify({ v: 2, project: 'demo', slug, src: {}, tokens, cost }) + '\n';
+    const chat = (slug, kind, tokens, cost) => JSON.stringify({ v: 1, at: '2026-12-07T10:00:00.000Z', key: Math.random().toString(36),
+      project: 'demo', kind, slug, tokens, cost }) + '\n';
+    writeFileSync(runFile, run('a', { input: 1000, cacheWrite: 200, cacheRead: 3000, output: 800 }, 4.8) + run('b', null, null) + 'not json\n');
+    writeFileSync(chatFile, chat('a', 'plan', tok(500), 1.3) + chat('a', 'plan', tok(500), null) + chat('a', 'project', tok(9999), 9)
+      + chat('c', 'plan', tok(70), null));
+    assert.deepEqual(planUsage('demo/a', files), { tokens: 6000, cost: 6.1,
+      run: { tokens: 5000, cost: 4.8 }, chat: { tokens: 1000, cost: 1.3, turns: 2 } }, 'run + plan chat; a project chat does not count');
+    assert.equal(planUsage('demo/b', files), null, 'a run with no tokens and no chat');
+    assert.deepEqual(planUsage('demo/c', files), { tokens: 70, cost: null, run: null, chat: { tokens: 70, cost: null, turns: 1 } }, 'a chat with no run and no cost');
+    appendFileSync(runFile, run('a', tok(100), 0.5));
+    assert.equal(planUsage('demo/a', files).tokens, 1100, 'the last run line of the plan wins, the changed log is read again');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('liveRunUsage: counts a growing run log, finished sessions from their result lines, the open session from its messages', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'live-usage-'));
+  try {
+    const file = path.join(dir, 'demo.log'), cache = new Map();
+    assert.equal(liveRunUsage(file, cache), null, 'no log');
+    const msg = (id, n) => JSON.stringify({ type: 'assistant', session_id: 's1', parent_tool_use_id: null,
+      message: { id, usage: { input_tokens: n, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } } }) + '\n';
+    const result = (n, cost) => JSON.stringify({ type: 'result', session_id: 's1',
+      model_usage_since_last_result: { 'claude-x': { inputTokens: n, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: cost } } }) + '\n';
+    writeFileSync(file, '-> launcher text\n' + msg('m1', 100) + msg('m1', 120) + msg('m2', 30));
+    assert.deepEqual(liveRunUsage(file, cache), { tokens: 150, cost: null, live: true }, 'one count per message id, its last line');
+    appendFileSync(file, result(400, 1.25) + msg('m3', 50).slice(0, 20));
+    assert.deepEqual(liveRunUsage(file, cache), { tokens: 400, cost: 1.25, live: true }, 'the result replaces the messages; a cut line waits');
+    appendFileSync(file, msg('m3', 50).slice(20));
+    assert.deepEqual(liveRunUsage(file, cache), { tokens: 450, cost: 1.25, live: true }, 'the rest of the cut line counts');
+    writeFileSync(file, msg('n1', 7));
+    assert.deepEqual(liveRunUsage(file, cache), { tokens: 7, cost: null, live: true }, 'a shorter log is read again from the start');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('planUsage: a given run takes the place of the run of the run log, the plan chat stays', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'plan-usage-live-'));
+  try {
+    const runFile = path.join(dir, 'insights.jsonl'), chatFile = path.join(dir, 'insights-chats.jsonl');
+    writeFileSync(runFile, JSON.stringify({ v: 2, project: 'demo', slug: 'a', src: {}, tokens: { input: 900, cacheWrite: 0, cacheRead: 0, output: 0 }, cost: 9 }) + '\n');
+    writeFileSync(chatFile, JSON.stringify({ v: 1, at: '2026-12-07T10:00:00.000Z', key: 'k1', project: 'demo', kind: 'plan', slug: 'a',
+      tokens: { input: 10, cacheWrite: 0, cacheRead: 0, output: 0 }, cost: 0.1 }) + '\n');
+    const live = { tokens: 50, cost: null, live: true };
+    assert.deepEqual(planUsage('demo/a', { runFile, chatFile, run: live }), { tokens: 60, cost: 0.1, run: live, chat: { tokens: 10, cost: 0.1, turns: 1 } });
+    assert.equal(planUsage('demo/b', { runFile, chatFile, run: null }), null, 'no live usage and no chat');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
