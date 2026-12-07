@@ -9,7 +9,7 @@
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync, renameSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import process from 'node:process';
 import {
   parseArgs, fairShare, fillMarks, commandProblem, shardCount, slotCount, isStale, reclaim,
-  breakReclaimLock, restoreIfFresh, tryAcquire, suiteCommand,
+  breakReclaimLock, restoreIfFresh, tryAcquire, suiteCommand, sameProcess, startOf,
 } from './check-slot.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
@@ -171,6 +171,29 @@ test('isStale: the stale rule', () => {
   assert.equal(isStale({ info, ageMs: 3 * 3600 * 1000, groups: [11] }, o(true, [11])), true, 'older than 2 hours');
   assert.equal(isStale({ info: null, ageMs: 1000, groups: [] }, o(false, [])), false);
   assert.equal(isStale({ info: null, ageMs: 60000, groups: [] }, o(false, [])), true);
+  const reused = (groupsAlive) => ({ ...o(true, groupsAlive), sameProcess: () => false });
+  assert.equal(isStale({ info, ageMs: 60000, groups: [] }, reused([])), true, 'a reused PID is no owner');
+  assert.equal(isStale({ info, ageMs: 60000, groups: [11] }, reused([11])), false, 'a reused PID, but a group still runs');
+  assert.equal(isStale({ info, ageMs: 1000, groups: [] }, reused([])), false, 'a fresh file: no start check');
+  assert.equal(isStale({ info, ageMs: 60000, groups: [] }, { ...o(true, []), sameProcess: () => true }), false, 'the same process keeps its slot');
+});
+
+test('sameProcess and reclaim: a live PID with another start time is no owner', { skip: !startOf(process.pid) && 'ps gives no start time here' }, () => {
+  assert.equal(sameProcess({ pid: process.pid }), true, 'no start time: the PID alone decides');
+  assert.equal(sameProcess({ pid: process.pid, start: startOf(process.pid) }), true);
+  assert.equal(sameProcess({ pid: process.pid, start: 'Thu Jan  1 00:00:00 1970' }), false);
+  const r = repo();
+  try {
+    const f1 = path.join(r.pool, 'slot-1.lock');
+    const f2 = path.join(r.pool, 'slot-2.lock');
+    writeFileSync(f1, JSON.stringify({ pid: process.pid, start: 'Thu Jan  1 00:00:00 1970' }));
+    writeFileSync(f2, JSON.stringify({ pid: process.pid, start: startOf(process.pid) }));
+    old(f1, 60000);
+    old(f2, 60000);
+    assert.equal(reclaim(r.pool, 30000), 1);
+    assert.equal(existsSync(f1), false, 'the reused PID slot is freed');
+    assert.equal(existsSync(f2), true, 'the real owner keeps its slot');
+  } finally { cleanup(r); }
 });
 
 test('reclaim: frees a stale slot and the temp files of dead PIDs, keeps a live slot', () => {
@@ -228,6 +251,33 @@ test('breakReclaimLock and restoreIfFresh: a fresh lock is never broken, a fresh
   } finally { cleanup(r); }
 });
 
+test('restoreIfFresh: a new reclaim lock of a third caller is never replaced', () => {
+  const r = repo();
+  try {
+    const lock = path.join(r.pool, 'reclaim.lock');
+    mkdirSync(lock); // a third caller made its lock and has not written its token yet
+    const moved = path.join(r.pool, 'reclaim.lock.old-y');
+    mkdirSync(moved);
+    writeFileSync(path.join(moved, '999-ghi'), '');
+    assert.equal(restoreIfFresh(moved, r.pool), false);
+    assert.deepEqual(readdirSync(lock), [], 'the third caller\'s lock keeps no foreign token');
+    assert.equal(existsSync(path.join(moved, '999-ghi')), true, 'the moved folder stays for a later reclaim');
+  } finally { cleanup(r); }
+});
+
+test('reclaim: a holder whose lock was broken while it stalled deletes no slot', () => {
+  const r = repo();
+  try {
+    hold(r, 1, deadPid());
+    old(path.join(r.pool, 'slot-1.lock'), 60000);
+    // the hook plays the stall: another caller breaks the lock (moves it away) before the first slot
+    const breakIt = (lockDir) => renameSync(lockDir, path.join(r.pool, 'reclaim.lock.old-z'));
+    assert.equal(reclaim(r.pool, 30000, { beforeSlot: breakIt }), 0);
+    assert.equal(existsSync(path.join(r.pool, 'slot-1.lock')), true, 'the lost holder deleted nothing');
+    assert.equal(reclaim(r.pool, 30000), 1, 'the next holder frees it');
+  } finally { cleanup(r); }
+});
+
 test('reclaim: deletes a moved reclaim lock with an old token, keeps one with a fresh token', () => {
   const r = repo();
   try {
@@ -250,7 +300,8 @@ test('tryAcquire: the slot file is complete at once, the groups file is empty, n
     const s = tryAcquire(r.pool, 2, 30000);
     assert.equal(s.k, 1);
     assert.equal(s.running, 0);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(r.pool, 'slot-1.lock'), 'utf8')), { pid: process.pid });
+    const start = startOf(process.pid);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(r.pool, 'slot-1.lock'), 'utf8')), start ? { pid: process.pid, start } : { pid: process.pid });
     assert.equal(readFileSync(path.join(r.pool, 'slot-1.groups'), 'utf8'), '');
     assert.deepEqual(tmpFiles(r.pool), []);
   } finally { cleanup(r); }

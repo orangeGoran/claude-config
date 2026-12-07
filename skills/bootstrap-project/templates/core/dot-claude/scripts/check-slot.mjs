@@ -35,13 +35,16 @@
 // CHECK_SLOT_HEARTBEAT_MS (test hook, default 5000), CHECK_SLOT_STALE_MS (test hook, default
 // 30000). The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
-// Pool files: slot-<k>.lock (JSON {"pid": <owner pid>}, made complete through a temp file and a
-// hard link, touched every 5 s by its owner), slot-<k>.groups (one process group id per line),
-// reclaim.lock/ (a folder with one token file; only its holder deletes a stale slot; it also
-// deletes the reclaim.lock.old-*/ folders whose token is older than 10 s).
-// A slot is stale when its file is older than 2 hours; or when its owner is not alive, its file is
+// Pool files: slot-<k>.lock (JSON {"pid": <owner pid>, "start": <owner start time, the text of
+// ps -o lstart=>}, made complete through a temp file and a hard link, touched every 5 s by its
+// owner), slot-<k>.groups (one process group id per line), reclaim.lock/ (a folder with one token
+// file; only its holder deletes a stale slot; it also deletes the reclaim.lock.old-*/ folders
+// whose token is older than 10 s).
+// A slot is stale when its file is older than 2 hours; or when its owner is gone, its file is
 // older than 30 s and no group of its groups file is alive; or when its text is not valid JSON and
-// its file is older than 30 s. A live owner keeps its slot.
+// its file is older than 30 s. The owner is gone when its PID is not alive, or (file older than
+// 30 s) when the process with that PID has another start time (a reused PID). A live owner keeps
+// its slot.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { spawn, execFileSync } from 'node:child_process';
@@ -124,16 +127,39 @@ export function slotCount(env) {
 }
 
 /**
- * Returns true when a slot is stale. info is the parsed slot file ({ pid }) or null for a bad
- * text; ageMs is the age of the file time; groups are the group ids of the groups file.
+ * Returns true when a slot is stale. info is the parsed slot file ({ pid, start }) or null for a
+ * bad text; ageMs is the age of the file time; groups are the group ids of the groups file.
  * alive(pid) and groupAlive(pgid) tell if a process or a process group still runs.
+ * sameProcess(info) tells if the live process with info.pid is still the owner (its start time
+ * is info.start); it is asked only for a file older than staleMs, because the heartbeat keeps
+ * the file of a real owner fresh. A live PID of another process (a reused PID) is no owner.
  */
-export function isStale({ info, ageMs, groups }, { alive, groupAlive, staleMs }) {
+export function isStale({ info, ageMs, groups }, { alive, groupAlive, staleMs, sameProcess = () => true }) {
   if (ageMs > MAX_AGE_MS) return true;
   if (!info) return ageMs > staleMs;
-  if (alive(info.pid)) return false;
+  if (alive(info.pid) && (ageMs <= staleMs || sameProcess(info))) return false;
   if (ageMs <= staleMs) return false;
   return !groups.some((g) => groupAlive(g));
+}
+
+/**
+ * Returns the start time of the process as the text of `ps -o lstart=`, or null when ps cannot
+ * tell (no such process, no ps). The text is compared, never parsed.
+ */
+export function startOf(pid) {
+  try {
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C' } }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns false only when the slot file names a start time and the process with its PID has another one (a reused PID). */
+export function sameProcess(info) {
+  if (!info?.start) return true;
+  const now = startOf(info.pid);
+  return now === null || now === info.start;
 }
 
 /** Returns true when the process with this PID runs (EPERM counts as alive). */
@@ -169,7 +195,7 @@ function readSlot(file) {
   let info = null;
   try {
     const j = JSON.parse(text);
-    if (j && Number.isInteger(j.pid) && j.pid > 0) info = { pid: j.pid };
+    if (j && Number.isInteger(j.pid) && j.pid > 0) info = typeof j.start === 'string' && j.start ? { pid: j.pid, start: j.start } : { pid: j.pid };
   } catch { /* bad text: info stays null */ }
   return { info, ageMs: Date.now() - st.mtimeMs };
 }
@@ -188,7 +214,7 @@ const slotFiles = (dir) => readdirSync(dir).filter((f) => /^slot-\d+\.lock$/.tes
 function slotIsStale(file, staleMs) {
   const s = readSlot(file);
   if (!s) return false;
-  return isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs });
+  return isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs, sameProcess });
 }
 
 const token = () => `${process.pid}-${randomBytes(6).toString('hex')}`;
@@ -207,19 +233,27 @@ function lockTime(lockDir) {
 
 /**
  * Puts a moved reclaim lock back when its token is younger than 10 s (a fresh lock was moved by
- * mistake); else removes the moved folder. Returns true when it put the folder back.
+ * mistake); else removes the moved folder. Returns true when it put the lock back.
+ * The put-back makes a new reclaim.lock with mkdir (it fails when another caller made one in the
+ * meantime, so a fresh lock of a third caller is never replaced), then moves the token files in.
  */
 export function restoreIfFresh(moved, dir) {
   const t = lockTime(moved);
   if (t === null) return false;
   if (Date.now() - t <= RECLAIM_STALE_MS) {
+    const lockDir = path.join(dir, 'reclaim.lock');
     try {
-      renameSync(moved, path.join(dir, 'reclaim.lock'));
-      return true;
+      mkdirSync(lockDir);
     } catch {
+      // another caller holds a new lock: leave the moved folder (reclaim() deletes it later);
       // its holder then finds no token and removes nothing
       return false;
     }
+    try {
+      for (const f of readdirSync(moved)) renameSync(path.join(moved, f), path.join(lockDir, f));
+      rmSync(moved, { recursive: true, force: true });
+    } catch { /* a token that did not move: its holder removes nothing */ }
+    return true;
   }
   rmSync(moved, { recursive: true, force: true });
   return false;
@@ -246,9 +280,11 @@ export function breakReclaimLock(dir, now = Date.now()) {
 /**
  * Frees the stale slots of the pool, under the reclaim lock. Also deletes the temp files of dead
  * PIDs and the moved reclaim locks (reclaim.lock.old-*) whose token is older than 10 s.
- * Returns the count of slots it freed (0 when another caller holds the lock).
+ * Returns the count of slots it freed (0 when another caller holds the lock). Before each slot it
+ * checks that its token is still in the lock (and touches it); a lock that was broken while it
+ * stalled ends the reclaim. beforeSlot (test hook) is called with the lock folder before each slot.
  */
-export function reclaim(dir, staleMs) {
+export function reclaim(dir, staleMs, { beforeSlot } = {}) {
   const lockDir = path.join(dir, 'reclaim.lock');
   try {
     mkdirSync(lockDir);
@@ -258,13 +294,18 @@ export function reclaim(dir, staleMs) {
     return 0;
   }
   const mine = path.join(lockDir, token());
+  // true while the token is still in the lock; a holder that stalled over 10 s can lose the lock
+  const holds = () => { try { const t = new Date(); utimesSync(mine, t, t); return true; } catch { return false; } };
   let freed = 0;
   try {
     writeFileSync(mine, '');
     for (const f of slotFiles(dir)) {
       const file = path.join(dir, f);
-      // read again inside the lock
+      // read again inside the lock, and stop when the lock was broken
+      beforeSlot?.(lockDir);
+      if (!holds()) break;
       if (!slotIsStale(file, staleMs)) continue;
+      if (!holds()) break;
       rmSync(groupsOf(file), { force: true });
       rmSync(file, { force: true });
       freed++;
@@ -293,9 +334,16 @@ function countRunning(dir, staleMs, own) {
     const file = path.join(dir, f);
     if (file === own) continue;
     const s = readSlot(file);
-    if (s && !isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs })) n++;
+    if (s && !isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs, sameProcess })) n++;
   }
   return n;
+}
+
+let ownStartText;
+/** Returns the start time of this process (startOf), read once. */
+function ownStart() {
+  if (ownStartText === undefined) ownStartText = startOf(process.pid);
+  return ownStartText;
 }
 
 /**
@@ -303,12 +351,14 @@ function countRunning(dir, staleMs, own) {
  * Returns { file, groupsFile, k, running }, or null when no slot is free.
  */
 export function tryAcquire(dir, slots, staleMs) {
+  const start = ownStart();
+  const text = JSON.stringify(start ? { pid: process.pid, start } : { pid: process.pid }) + '\n';
   for (let k = 1; k <= slots; k++) {
     const tmp = path.join(dir, `.tmp-${process.pid}-${k}`);
     const file = path.join(dir, `slot-${k}.lock`);
     let got = false;
     try {
-      writeFileSync(tmp, JSON.stringify({ pid: process.pid }) + '\n');
+      writeFileSync(tmp, text);
       linkSync(tmp, file);
       got = true;
     } catch (e) {
