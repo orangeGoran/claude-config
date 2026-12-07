@@ -340,6 +340,17 @@ const swiftFunc = (name) => {
   return next ? SWIFT.slice(i, i + 1 + next.index) : SWIFT.slice(i);
 };
 
+test('a notification click opens its link in the open page (openUrl hook), and loads it only as a fallback', () => {
+  const fn = swiftFunc('openFromNotification');
+  assert.ok(pageHooks().includes('openUrl'), 'the page has window.dashboard.openUrl');
+  assert.match(fn, /if !sameOrigin\(url\) \{ NSWorkspace\.shared\.open\(url\); return \}/, 'another origin opens in the browser');
+  assert.match(fn, /guard let web = web else \{ pendingOpen = url; return \}/, 'no window yet: the URL waits');
+  assert.match(fn, /window\.dashboard && window\.dashboard\.openUrl \? window\.dashboard\.openUrl\(\.\.\.\\\(arg\)\) : false/);
+  assert.match(fn, /if \(r as\? Bool\) != true \{ web\.load\(URLRequest\(url: url\)\) \}/, 'no hook or not opened: the window loads the URL');
+  // the link goes to the page as one JSON string, never pasted into the script as raw text
+  assert.match(fn, /JSONSerialization\.data\(withJSONObject: \[url\.absoluteString\]\)/);
+});
+
 test('a permission ask notification has Allow (unlock first) and Deny, set by the Shipyard ask flags', () => {
   const cat = swiftFunc('askCategory');
   assert.match(cat, /UNNotificationAction\(identifier: "allow", title: "Allow", options: \[\.authenticationRequired\]\)/);

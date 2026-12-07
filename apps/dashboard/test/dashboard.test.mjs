@@ -2480,7 +2480,11 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
   assert.match(fn, /const query = proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
   assert.match(fn, /notifySend\([^\n]*, query, \{ extra, group: 'plans-ask-' \+ id \}\)/);
   const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  assert.match(page, /const ckq = new URLSearchParams\(location\.search\)\.get\('checklist'\);/, 'the page opens ?checklist=<group>');
+  assert.match(page, /const ckq = q\.get\('checklist'\);/, 'the page opens ?checklist=<group>');
+  // the start runs the link actions of its own URL; a notification click in Shipyard runs them through openUrl()
+  assert.match(page, /\nlinkActions\(location\.search\);\n/);
+  assert.match(page, /function openUrl\(href\) \{[\s\S]*?history\.pushState[\s\S]*?linkActions\(u\.search\);\n\s*return true;/);
+  assert.match(page, /appStatus, openUrl \};/, 'openUrl is a window.dashboard hook');
 });
 
 test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flags, never terminal-notifier', () => {

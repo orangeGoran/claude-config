@@ -1174,6 +1174,22 @@ window.addEventListener('popstate', () => {
   readUrl(false); if (selected) revealInSide(selected);
   saveScope(); drawScopeBtn(); applyView(); applyPage(); renderList(); renderDetail(true); renderBoard(); drawSessionTabs(); scrollToSelected();
 });
+/**
+ * Opens a link of this origin in the page that is open, with no reload: the open chats, tabs and drafts stay.
+ * Shipyard calls it (window.dashboard.openUrl) for a notification click. It adds a history entry, draws the page of
+ * the link as Back does (a link with no proj keeps the pick), then runs the one-time actions of its query (linkActions).
+ * Gives true when it opened the link; false for a link of another origin or a bad link (the caller then loads it).
+ */
+function openUrl(href) {
+  let u;
+  try { u = new URL(String(href), location.href); } catch { return false; }
+  if (u.origin !== location.origin) return false;
+  history.pushState(null, '', u.pathname + u.search + u.hash);
+  readUrl(true); if (selected) revealInSide(selected);
+  saveScope(); drawScopeBtn(); applyView(); applyPage(); renderList(); renderDetail(true); renderBoard(); drawSessionTabs(); scrollToSelected();
+  linkActions(u.search);
+  return true;
+}
 async function renderDetail(loadPlan) {
   applyView();
   // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
@@ -6432,7 +6448,7 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
-  newSession: newHook, appStatus };
+  newSession: newHook, appStatus, openUrl };
 // --- Board: every plan of the header pick (all projects, one project or one group) in one column, by where it stands. Every column fills in by itself:
 // from the run, the PR, archiving and the validation rounds. The sidebar is hidden (the board is the list), and
 // a card opens its plan in a panel beside the board (#detail), so the board stays in view. The filters, the
@@ -9407,38 +9423,47 @@ setInterval(() => {
   if (!fast && Date.now() - lastTick < 5000) return;
   lastTick = Date.now(); refresh();
 }, 1000);
-if (new URLSearchParams(location.search).get('settings')) openSettings();
-// a click on a scout notification; after the first paint, so the drawer knows the plans
-if (new URLSearchParams(location.search).get('scout')) {
-  const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
-  scoutWhenPainted();
+/**
+ * Runs the one-time actions of a link query `search` (a notification click, a shared link): ?settings, ?scout,
+ * ?fleet, ?checklist (with q), ?tour and ?guide. The start of the page runs it for its own URL; openUrl() for a
+ * link that opens in the page that is open. The drawers wait for the first paint, so they know the plans.
+ */
+function linkActions(search) {
+  const q = new URLSearchParams(search);
+  if (q.get('settings')) openSettings();
+  // a click on a scout notification; after the first paint, so the drawer knows the plans
+  if (q.get('scout')) {
+    const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
+    scoutWhenPainted();
+  }
+  // a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
+  if (q.get('fleet')) {
+    const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
+    fleetWhenPainted();
+  }
+  // a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
+  // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
+  const ckq = q.get('checklist');
+  if (ckq) {
+    const checkWhenPainted = () => {
+      if (!firstPaint) return setTimeout(checkWhenPainted, 200);
+      // the link acts once: a reload must not pick the group again over a pick made after it
+      const u = new URLSearchParams(location.search);
+      u.delete('checklist');
+      history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
+      urlReplaceNext = true;
+      if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
+      // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
+      if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
+      showChecklist(ckq);
+    };
+    checkWhenPainted();
+  }
+  if (q.get('tour')) {
+    const tourWhenPainted = () => (firstPaint ? startTour() : setTimeout(tourWhenPainted, 200));
+    tourWhenPainted();
+  }
+  if (q.get('guide')) openGuide(+q.get('guide') - 1 || 0);
 }
-// a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
-if (new URLSearchParams(location.search).get('fleet')) {
-  const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
-  fleetWhenPainted();
-}
-// a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
-// The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
-const ckq = new URLSearchParams(location.search).get('checklist');
-if (ckq) {
-  const checkWhenPainted = () => {
-    if (!firstPaint) return setTimeout(checkWhenPainted, 200);
-    // the link acts once: a reload must not pick the group again over a pick made after it
-    const u = new URLSearchParams(location.search);
-    u.delete('checklist');
-    history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
-    urlReplaceNext = true;
-    if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
-    // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
-    if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
-    showChecklist(ckq);
-  };
-  checkWhenPainted();
-}
-if (new URLSearchParams(location.search).get('tour')) {
-  const tourWhenPainted = () => (firstPaint ? startTour() : setTimeout(tourWhenPainted, 200));
-  tourWhenPainted();
-}
-if (new URLSearchParams(location.search).get('guide')) openGuide(+new URLSearchParams(location.search).get('guide') - 1 || 0);
+linkActions(location.search);
 jumpToBottom(byId('logbody'));
