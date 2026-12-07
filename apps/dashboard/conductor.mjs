@@ -20,6 +20,8 @@ export const FAILS_TO_PAUSE = 3;
 export const SAVE_NOTES_TEXT = 'Your session ends after this turn. Save the open points, the state of each ticket and your next steps with dash note, one note per point. Do nothing else.';
 /** The slug of a project's first lead chat (slot 1). The chat routes take `lead` (the project name) and a slug of LEAD_SLUGS. */
 export const LEAD_SLUG = 'lead';
+/** The start of each event message (`Events since <HH:MM>:`); the page colours a conductor message that has it. */
+export const EVENTS_HEAD = 'Events since ';
 /** The slugs of the lead chats of one project, slot 1 to 3, in the order that `dash send --new` tries them. */
 export const LEAD_SLUGS = [LEAD_SLUG, 'lead-2', 'lead-3'];
 /**
@@ -219,7 +221,7 @@ const moreLine = (n) => '- … and ' + n + ' more events wait for the next messa
 export function batchText(events, { room = MESSAGE_MAX } = {}) {
   const list = Array.isArray(events) ? events : [];
   if (!list.length) return { text: '', sent: 0 };
-  let text = 'Events since ' + hhmm(list[0] && list[0].at) + ':';
+  let text = EVENTS_HEAD + hhmm(list[0] && list[0].at) + ':';
   let sent = 0;
   for (let i = 0; i < list.length; i++) {
     const line = '- ' + eventLine(list[i]);

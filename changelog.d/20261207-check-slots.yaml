@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  In bootstrapped projects, the full test suite and the end-to-end suite now run in a
+  machine-wide check slot. All worktrees of all projects on the Mac share 2 slots, so many
+  pipeline runs take turns for their heavy suites, and each suite gets a fair share of the
+  cores. A run with a file filter skips the slot and runs at once. Projects get this with
+  their bootstrap upgrade.
+internal: |
+  New core script `.claude/scripts/check-slot.mjs <full|e2e> [<arg> ...]` and its self-test
+  `check-slot.selftest.mjs`. It reads `stack.commands.test` or `stack.commands.testE2e` from
+  `.claude/bootstrap.json` when it runs, takes a slot in `~/.cache/claude-check-slots/`
+  (`CHECK_SLOTS`, default 2; `CHECK_SLOT_DIR`), and fills the new `<workers>` mark with
+  `max(1, floor(cores / (running + 1)))`. New answer `pipeline.shards.{full,e2e}` (1-16) with
+  the marks `<shard>` and `<shards>`. A filtered run, CI and a nested call run with no slot.
+  The command runs in its own process group; the slot stays held until every process of the
+  group ended, also when the wrapper was killed. The rendered "Test (full)" and "Test (end to
+  end)" rows run the script with the real command as a note; a new Commands row, two allow
+  rules, a run overlay rule and a launch preflight line. `checkParams()` checks the marks and
+  `pipeline.shards`. The skills start an unfiltered suite row in the background.

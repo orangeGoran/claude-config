@@ -2158,6 +2158,89 @@ test('suite-mark.mjs ships as a core script: its self-test passes, Commands rows
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ---------------------------------------------------------------------------
+// parallel runs, plan 4: check slots
+// ---------------------------------------------------------------------------
+const CHECK_SLOT_ROW = '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |';
+const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
+const SLOT_WAIT = 'the row can wait for a check slot first';
+
+test('check-slot.mjs ships as a core script: its self-test passes, Commands row, allow rules and the launch preflight', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    for (const f of ['check-slot.mjs', 'check-slot.selftest.mjs']) assert.ok(existsSync(path.join(repo, '.claude/scripts', f)), f);
+    // the self-test clears CHECK_SLOT_HELD and CI itself, so it passes inside a slot or in CI
+    const env = { ...process.env, CHECK_SLOT_HELD: '1', CI: '1' };
+    delete env.NODE_TEST_CONTEXT;
+    const t = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(repo, '.claude/scripts/check-slot.selftest.mjs')], { encoding: 'utf8', env });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    assert.match(t.stdout, /^# fail 0$/m);
+    assert.ok(Number(t.stdout.match(/^# pass (\d+)$/m)?.[1]) > 0, t.stdout);
+    for (const f of ['AGENTS.md', 'README.md']) assert.ok(readF(repo, f).includes(CHECK_SLOT_ROW), f);
+    assert.equal(CHECK_SLOT_ROW.split('|').length, 4);
+    const allow = JSON.parse(readF(repo, '.claude/settings.json')).permissions.allow;
+    assert.ok(allow.includes(CHECK_SLOT_RULE));
+    assert.ok(allow.includes('Bash(node --test .claude/scripts/check-slot.selftest.mjs)'));
+    const r = pipelineBash(repo, ['run_commands'], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"; echo ---; run_commands', { REPO: undefined });
+    assert.equal(r.status, 0, r.stderr);
+    const [rules, listed] = r.stdout.split('---\n');
+    assert.ok(rules.split('\n').includes(CHECK_SLOT_RULE), rules);
+    assert.ok(listed.split('\n').includes('node .claude/scripts/check-slot.mjs full'), listed);
+    const fns = ['rule_matches', 'run_commands', 'check_run_permissions'];
+    const without = pipelineBash(repo, fns, `ALLOW_RULES=(); for r in "\${RUN_EXTRA_ALLOW[@]}"; do [ "$r" = "${CHECK_SLOT_RULE}" ] || ALLOW_RULES+=("$r"); done; DENY_RULES=(); check_run_permissions`, { REPO: undefined });
+    assert.equal(without.status, 1, without.stdout);
+    assert.match(without.stdout, /FATAL: preflight[\s\S]*check-slot\.mjs full/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the "Test (full)" and "Test (end to end)" rows run through check-slot.mjs, with the real command as a note', () => {
+  const a = bootstrapRepo();
+  const b = bootstrapRepo((p) => { p.stack.commands.testE2e = 'pnpm test:e2e'; return p; });
+  try {
+    for (const f of ['AGENTS.md', 'README.md']) {
+      assert.ok(readF(a.repo, f).includes('| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `pnpm test` in a check slot) |'), f);
+      assert.ok(readF(a.repo, f).includes('| Test (end to end) | not available yet |'), f);
+      assert.ok(readF(b.repo, f).includes('| Test (end to end) | `node .claude/scripts/check-slot.mjs e2e` (runs `pnpm test:e2e` in a check slot) |'), f);
+    }
+    // the raw command keeps its rule, so a person can still run it
+    assert.ok(JSON.parse(readF(a.repo, '.claude/settings.json')).permissions.allow.includes('Bash(pnpm test*)'));
+  } finally {
+    rmSync(a.dir, { recursive: true, force: true });
+    rmSync(b.dir, { recursive: true, force: true });
+  }
+});
+
+test('checkParams: pipeline.shards and the check-slot marks', () => {
+  const errsOf = (edit) => { const p = JSON.parse(readFileSync(EXAMPLE, 'utf8')); edit(p); return render.checkParams(p); };
+  const has = (edit, re) => { const e = errsOf(edit); assert.ok(e.some((x) => re.test(x)), `${re}: ${e.join('; ')}`); };
+  has((p) => { p.pipeline.shards = { full: 2 }; }, /^pipeline\.shards\.full is 2, but stack\.commands\.test has no <shard> mark$/);
+  assert.deepEqual(errsOf((p) => { p.pipeline.shards = { full: 2 }; p.stack.commands.test = 'pnpm test --shard=<shard>/<shards>'; }), []);
+  for (const v of [0, 17, 1.5]) has((p) => { p.pipeline.shards = { full: v }; }, /^pipeline\.shards\.full must be a whole number from 1 to 16$/);
+  has((p) => { p.pipeline.shards = { unit: 2 }; }, /^pipeline\.shards\.unit is not a suite \(full, e2e\)$/);
+  has((p) => { p.pipeline.shards = 3; }, /^pipeline\.shards must be an object$/);
+  has((p) => { p.stack.commands.testE2e = 'pnpm test:e2e <file>'; }, /^stack\.commands\.testE2e may use only the marks <workers>, <shard>, <shards>$/);
+  has((p) => { p.stack.commands.lint = 'pnpm lint --workers=<workers>'; }, /^stack\.commands\.lint may not use <workers>, <shard> or <shards> \(only test and testE2e\)$/);
+  has((p) => { p.stack.commands.test = 'node .claude/scripts/check-slot.mjs full'; }, /^stack\.commands\.test may not call check-slot\.mjs$/);
+  assert.deepEqual(errsOf((p) => { p.stack.commands.test = 'pnpm exec jest --maxWorkers=<workers>'; }), []);
+});
+
+test('the skill texts start an unfiltered suite row in the background, because it can wait for a check slot', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const t3 = skillOf(repo, 'skill-3-test');
+    assert.ok(t3.includes('[check-slot] all <n> check slots are in use'));
+    assert.ok(t3.includes('add the counts of each shard'));
+    assert.match(between(t3, 'If that row is "not available yet", run "Test (full)" once', 'say so in the summary'), /run_in_background: true/);
+    const agents = readF(repo, 'AGENTS.md');
+    for (const s of ['the check-slot row', '.claude/scripts/check-slot.mjs', 'start it in the background (Bash `run_in_background: true`, `timeout: 7200000`)']) assert.ok(agents.includes(s), s);
+    // a count per skill: skill-2-implement (Step 3 item 3, Step 4 item 4) and skill-auto-pipeline (Phase 3, item 5.5) have it twice
+    const want = { 'skill-2-implement': 2, 'skill-auto-pipeline': 2, 'skill-5-ship': 1, 'skill-6-finish': 1 };
+    for (const [s, n] of Object.entries(want)) assert.equal(skillOf(repo, s).split(SLOT_WAIT).length - 1, n, s);
+    assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('the caller runs that command in the background'));
+    assert.match(between(skillOf(repo, 'test-review'), 'Run `command` exactly as given.', 'A command that is not bare'), /run_in_background: true/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('drop_suite_marks deletes the marks of exactly one slug; a fresh launch and --cleanup call it, --resume does not', () => {
   const { dir, repo } = bootstrapRepo();
   const runs = path.join(dir, 'runs');
@@ -2775,7 +2858,8 @@ test('the core scripts and the changelog validator import process and console ex
   try {
     for (const [f, names] of [['plan-lanes.mjs', ['process', 'console']], ['run-usage.mjs', ['process', 'console']],
       ['run-usage.selftest.mjs', ['process']], ['changelog-validate.mjs', ['process', 'console']], ['vscode-session-copy.mjs', ['process', 'console']],
-      ['suite-mark.mjs', ['process', 'console']], ['suite-mark.selftest.mjs', ['process']]]) {
+      ['suite-mark.mjs', ['process', 'console']], ['suite-mark.selftest.mjs', ['process']],
+      ['check-slot.mjs', ['process', 'console']], ['check-slot.selftest.mjs', ['process']]]) {
       const t = readF(c.repo, `.claude/scripts/${f}`);
       for (const n of names) assert.ok(t.includes(`import ${n} from 'node:${n}';`), `${f}: ${n}`);
     }

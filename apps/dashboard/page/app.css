@@ -358,7 +358,8 @@
   .mdc a { color:var(--link); }
   .mdc blockquote { border-left:3px solid var(--accent); margin:8px 0; padding:2px 14px; color:var(--dim); }
   .mdc table { border-collapse:collapse; margin:10px 0; display:block; overflow-x:auto; }
-  .mdc th, .mdc td { border:1px solid var(--line); padding:5px 11px; font-size:calc(13px * var(--fs)); text-align:left; }
+  /* break-word, not the message's anywhere: anywhere lets a column shrink to one letter ("PR #21" in five lines); a long word now widens the table, which scrolls */
+  .mdc th, .mdc td { border:1px solid var(--line); padding:5px 11px; font-size:calc(13px * var(--fs)); text-align:left; vertical-align:top; overflow-wrap:break-word; }
   .mdc th { background:var(--thbg); }
   .mdc hr { border:0; border-top:1px solid var(--line); margin:16px 0; }
   .plink { cursor:pointer; color:var(--link); }
@@ -810,6 +811,9 @@
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
   .amsg.you { max-width:92%; background:color-mix(in srgb, var(--accent) 16%, var(--card)); white-space:pre-wrap; }
   .amsg.agent { background:var(--card); border:1px solid var(--line); }
+  /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
+  .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
+  .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
   .amsg.agent > :first-child { margin-top:0; } .amsg.agent > :last-child { margin-bottom:0; }
   .ctool pre, .cnote pre, .cwait pre { white-space:pre-wrap; overflow-wrap:anywhere; }
   /* code in an answer keeps its lines (diagrams, tables) and scrolls sideways, as in VS Code */

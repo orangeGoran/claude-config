@@ -4,6 +4,8 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
   insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
   INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep } from './js/insights-math.js';
+import { BT, esc } from './js/text.js';
+import { mdState, inline, md, mdLive } from './js/markdown.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -30,7 +32,6 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 // so an old saved "needs-validation" or "done" is not shown
 const STATUSES = ['proposed', 'in-refinement', 'ready', 'waiting-on-external', 'parked'];
 const TAG_SUGGESTIONS = ['small', 'big', 'db-migration', 'frontend-needed', 'ai', 'risky', 'tech-debt'];
-const BT = String.fromCharCode(96); // backtick, kept out of this template literal
 
 // wts: the worktrees section's items, apart from plans so the run strip, alerts and queue never count them
 let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKey = null, logKind = 'log', planCache = {};
@@ -38,8 +39,6 @@ let state = [], plans = [], wts = [], ups = [], pcs = [], selected = null, logKe
 const PAGE_BOOT = /*@BOOT*/'';
 // the events the server rings on the Mac itself ({ asks, runs }); the page then skips its own notification of them
 const SERVER_RINGS = /*@RINGS*/{};
-let CUR_ISSUES = '';
-let CUR_PR_IMG = null; // { project, number, repo } while drawPr() renders a PR body: inline() then shows its pictures
 const picked = new Set(); // keys: "<project>/<slug>"
 // collapsed project sections, remembered per browser
 let collapsedProjects;
@@ -74,7 +73,6 @@ const modeOf = (p) => {
   return p.run && known(p.run.mode) ? p.run.mode : known(last) ? last
     : (ms.find((m) => m.default) || ms[0] || {}).id;
 };
-const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const byId = (i) => document.getElementById(i);
 /**
  * Wraps fetch so that the button that started a request shows a spinner and takes no more clicks until the request answers.
@@ -398,142 +396,6 @@ const outOf = (p) => p.run ? p.run.outcome : null;
 /** Gives true when the run stopped on owner questions (NEEDS DECISION): it waits on you, but after the answer it continues with Resume. */
 const waitsForAnswer = (p) => /^NEEDS DECISION/.test(String((p.run && p.run.status) || ''));
 const OUT_CLASS = { 'needs-you': 'ok', failed: 'bad', running: 'warn' };
-
-// --- tiny markdown renderer (headings, lists, tables, fences, links, #issues) ---
-function inline(s) {
-  // \u0000 marks the parts kept below (and md() marks fences with \u0001): a text never brings its own
-  s = esc((s || '').replace(/\u0000/g, ''));
-  const codeRe = new RegExp(BT + '([^' + BT + ']+)' + BT, 'g');
-  const parts = []; // protect inline code from further replacement
-  s = s.replace(codeRe, (m, c) => { parts.push('<code>' + c + '</code>'); return '\u0000' + (parts.length - 1) + '\u0000'; });
-  // esc() leaves " as it is: a link target escapes it, so a URL from a PR title or an agent cannot leave href="…"
-  const href = (u) => u.replace(/"/g, '&quot;');
-  // a PR body picture: inline through /api/pr-image when the allow rule passes, else a link with its alt text.
-  // The result is kept like inline code, so the bold, link and #123 steps never change it.
-  // an address (and the alt text, an attribute too) ends at a mark, so a kept part or a fence never lands in an attribute
-  if (CUR_PR_IMG) s = s.replace(/!\[([^\]\u0001]*)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, alt, u) => {
-    const raw = u.replace(/&amp;/g, '&');
-    const src = prImgSrc(raw);
-    const altText = alt.replace(/\u0000(\d+)\u0000/g, (x, i) => parts[+i].replace(/^<code>|<\/code>$/g, ''));
-    parts.push(src
-      ? '<img class="primg" loading="lazy" src="' + src + '" alt="' + altText.replace(/"/g, '&quot;') + '" data-orig="' + href(u) + '">'
-      : '<a href="' + href(u) + '" target="_blank">' + (altText || u) + '</a>');
-    return '\u0000' + (parts.length - 1) + '\u0000';
-  });
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s"'\u0000\u0001]+)\)/g, (m, t, u) => '<a href="' + href(u) + '" target="_blank">' + t + '</a>');
-  s = s.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<"'\u0000\u0001]+)/g, (m, pre, u) => pre + '<a href="' + href(u) + '" target="_blank">' + u + '</a>');
-  // CUR_ISSUES is the issues address of one repo, or a function (number, text before it) that gives the address or ''
-  if (CUR_ISSUES) s = s.replace(/(^|[\s(>])#(\d{1,6})\b/g, (m, pre, n, off, all) => {
-    const u = typeof CUR_ISSUES === 'function' ? CUR_ISSUES(+n, all.slice(0, off)) : CUR_ISSUES + n;
-    return u ? pre + '<a href="' + href(u) + '" target="_blank">#' + n + '</a>' : m;
-  });
-  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[+i]);
-}
-/**
- * Gives the same-origin address of a PR body picture (`/api/pr-image?...`, with `&amp;` for the HTML attribute),
- * or '' when no PR is drawn or the address is outside the allow rule. The rule is the twin of prImageTarget()
- * in apps/dashboard/pr-images.mjs: user-attachments of GitHub, or a file of the PR's own repo (CUR_PR_IMG.repo).
- */
-function prImgSrc(url) {
-  if (!CUR_PR_IMG || typeof url !== 'string' || url.length > 2048 || url.indexOf('\\') >= 0) return '';
-  let u;
-  try { u = new URL(url); } catch { return ''; }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
-  const m = url.match(/^https:\/\/[^/?#]+(\/[^?#]*)?([?#][\s\S]*)?$/i);
-  if (!m || !m[1]) return '';
-  const rest = m[2] || '', segs = [];
-  for (const raw of m[1].slice(1).split('/')) {
-    if (!raw) return '';
-    let s;
-    try { s = decodeURIComponent(raw); } catch { return ''; }
-    if (!/^[\w.-]+$/.test(s) || s === '.' || s === '..') return '';
-    segs.push(s);
-  }
-  const own = String(CUR_PR_IMG.repo || '').split('/');
-  const ownOk = own.length === 2 && own[0] && own[1] && segs.length > 1 &&
-    segs[0].toLowerCase() === own[0].toLowerCase() && segs[1].toLowerCase() === own[1].toLowerCase();
-  let ok = false;
-  if (u.hostname === 'github.com' && segs[0] === 'user-attachments')
-    ok = segs.length === 3 && segs[1] === 'assets' && /^[0-9a-f-]{36}$/.test(segs[2]) && !rest;
-  else if (u.hostname === 'github.com')
-    ok = ownOk && segs.length >= 5 && (segs[2] === 'raw' || segs[2] === 'blob') && (!rest || rest === '?raw=true');
-  else if (u.hostname === 'raw.githubusercontent.com') ok = ownOk && segs.length >= 4 && !rest;
-  return ok ? '/api/pr-image?project=' + encodeURIComponent(CUR_PR_IMG.project) + '&amp;number=' + encodeURIComponent(CUR_PR_IMG.number) +
-    '&amp;src=' + encodeURIComponent(url) : '';
-}
-// breaks: a single newline is a line break, as GitHub shows PR and issue text. In this mode a line
-// `<details><summary>…</summary>` opens a fold and a line `</details>` closes it, as on GitHub.
-function md(src, breaks) {
-  src = (src || '').replace(/[\u0000\u0001]/g, '');   // the marks of the fences and kept parts are never text
-  const fences = [];
-  // four backslashes: this page is a template literal, and the regex needs \s, not s
-  const fenceRe = new RegExp(BT + BT + BT + '([^\\n]*)\\n([\\s\\S]*?)' + BT + BT + BT, 'g');
-  src = src.replace(fenceRe, (m, lang, code) => {
-    // a mermaid block keeps its code here; drawMermaid puts the drawing above it
-    fences.push(lang.trim().toLowerCase() === 'mermaid'
-      ? '<div class="mmd"><pre><code>' + esc(code) + '</code></pre></div>'
-      : '<pre><code>' + esc(code) + '</code></pre>');
-    return '\u0001' + (fences.length - 1) + '\u0001';
-  });
-  const out = []; let list = null, para = [], tbl = null, folds = 0;
-  const flushPara = () => {
-    if (para.length) out.push('<p>' + (breaks ? para.map(inline).join('<br>') : inline(para.join(' '))) + '</p>');
-    para = [];
-  };
-  const flushList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
-  const flushTbl = () => {
-    if (!tbl) return;
-    const rows = tbl.filter((r) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(r));
-    out.push('<table>' + rows.map((r, i) => {
-      const cells = r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
-      const tag = i === 0 ? 'th' : 'td';
-      return '<tr>' + cells.map((c) => '<' + tag + '>' + inline(c.trim()) + '</' + tag + '>').join('') + '</tr>';
-    }).join('') + '</table>');
-    tbl = null;
-  };
-  for (const raw of src.split('\n')) {
-    const line = raw.replace(/\s+$/, '');
-    let m;
-    if (/^\s*\|/.test(line)) { flushPara(); flushList(); (tbl = tbl || []).push(line); continue; }
-    flushTbl();
-    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
-      flushPara(); flushList();
-      out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>');
-    } else if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) { flushPara(); flushList(); out.push('<hr>');
-    } else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) {
-      flushPara(); if (list !== 'ul') { flushList(); out.push('<ul>'); list = 'ul'; }
-      out.push('<li>' + inline(m[1]) + '</li>');
-    } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
-      flushPara(); if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; }
-      out.push('<li>' + inline(m[1]) + '</li>');
-    } else if (breaks && (m = line.match(/^\s*<details>\s*<summary>(.*?)<\/summary>$/))) {
-      flushPara(); flushList(); out.push('<details class="mdfold"><summary>' + inline(m[1]) + '</summary>'); folds++;
-    } else if (breaks && folds && /^\s*<\/details>$/.test(line)) { flushPara(); flushList(); out.push('</details>'); folds--;
-    } else if ((m = line.match(/^>\s?(.*)$/))) {
-      flushPara(); flushList(); out.push('<blockquote>' + inline(m[1]) + '</blockquote>');
-    } else if (!line.trim()) { flushPara(); flushList();
-    } else if (/^\u0001\d+\u0001$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim());
-    } else { para.push(line.trim()); }
-  }
-  flushPara(); flushList(); flushTbl();
-  while (folds-- > 0) out.push('</details>');
-  return out.join('\n').replace(/\u0001(\d+)\u0001/g, (m, i) => fences[+i]);
-}
-// an answer still arriving: finish the marks it left open, so # or ** never show on the way
-function mdLive(src) {
-  const fence = BT + BT + BT;
-  if ((src.split(fence).length - 1) % 2) return md(src + '\n' + fence);
-  const cut = src.lastIndexOf('\n') + 1;
-  let last = src.slice(cut);
-  // only a mark so far: its text has not come yet
-  if (new RegExp('^\\s*(#{1,4}|-{1,2}|\\*{1,2}|>|\\d+[.)]?|' + BT + '{1,2})\\s*$').test(last)) return md(src.slice(0, cut));
-  // a closing fence with no newline after it yet is not an open inline code mark
-  if (!last.trim().startsWith(fence) && (last.split(BT).length - 1) % 2) last += BT;
-  const stars = () => (last.replace(new RegExp(BT + '[^' + BT + ']*' + BT, 'g'), '').split('**').length - 1) % 2;
-  if (stars()) { last = last.replace(/\*+$/, ''); if (stars()) last += '**'; }
-  return md(src.slice(0, cut) + last);
-}
 
 // --- rendering ---
 const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
@@ -1276,7 +1138,7 @@ async function renderDetail(loadPlan) {
   drawSessionTabs();
   paintMergedCard(p);
   markDetailProject(p.project);
-  CUR_ISSUES = p.issuesUrl || '';
+  mdState.issues = p.issuesUrl || '';
   let tab = prTab[p.key] || 'plan';
   // the Ask tab is now the chat panel: an old ?tab=ask link opens it beside the diff
   if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
@@ -1664,6 +1526,10 @@ const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
 /** The slug of lead chat slot 1: the server fills it from conductor.mjs LEAD_SLUG (plan 3f D6). */
 const LEAD_SLUG = /*@LEAD_SLUG*/'lead';
+/** The start of an event message: the server fills it from conductor.mjs EVENTS_HEAD. */
+const EVENTS_HEAD = /*@EVENTS_HEAD*/'Events since ';
+/** Tells if the "you" message `text` of chat `p` is an event message of the dashboard: a conductor chat, and the text (or the part after the intro of a fresh session) starts with EVENTS_HEAD. */
+const isEventMsg = (p, text) => !!(p && p.group && typeof text === 'string' && (text.startsWith(EVENTS_HEAD) || text.includes('\n\n' + EVENTS_HEAD)));
 /** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
 const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
@@ -2121,7 +1987,7 @@ const selChip = (label, text) => text
   ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
   : '<span class="cchip">⧉ ' + esc(label) + '</span>';
 /**
- * Gives the CUR_ISSUES value of the chat `p`: its own issues address, the issues address of a lead chat's project,
+ * Gives the mdState.issues value of the chat `p`: its own issues address, the issues address of a lead chat's project,
  * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
  * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
  * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
@@ -2147,13 +2013,13 @@ function chatIssues(p) {
   };
 }
 function chatItemHtml(it, c) {
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
-  try { return chatItemBody(it, c); } finally { CUR_ISSUES = keep; }
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
+  try { return chatItemBody(it, c); } finally { mdState.issues = keep; }
 }
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
-    '<div class="amsg you">' + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
+    (isEventMsg(c.p, it.text) ? '<div class="amsg you event" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
@@ -2221,7 +2087,7 @@ function paintLive() {
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
   const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c.p);
+  const keep = mdState.issues; mdState.issues = chatIssues(c.p);
   try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
     (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
@@ -2233,7 +2099,7 @@ function paintLive() {
     (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
     (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
       : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
 }
 function paintWaits(waits) {
@@ -2241,7 +2107,7 @@ function paintWaits(waits) {
   const sig = waits.map((w) => w.id).join();
   if (W.dataset.sig === sig) return;
   W.dataset.sig = sig;
-  const keep = CUR_ISSUES; CUR_ISSUES = chatIssues(c && c.p);
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
   try {
   W.innerHTML = waits.map((w) => w.ask ? askHtml(w) : '<div class="cwait" data-w="' + escA(w.id) + '">' +
     (w.plan ? '<b>The agent has a plan and asks to start:</b><div class="mdc cplan">' + md(w.detail) + '</div>'
@@ -2252,7 +2118,7 @@ function paintWaits(waits) {
       (w.edits && !w.plan ? '<button data-a="3" title="The agent edits files in this folder without asking until the chat closes. The mode picker shows Edit automatically.">Allow all edits in this chat</button>' : '') +
       '<button data-a="0">' + (w.plan ? 'Keep planning' : 'Deny') + '</button>' +
       '<span class="dim">' + (w.plan ? '' : 'To say what to do instead, type it below and click Deny.') + '</span></div></div>').join('');
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
   W.querySelectorAll('.cask').forEach((Q) => {
     const multi = Q.dataset.multi === '1', other = Q.querySelector('.cother');
     Q.querySelectorAll('.copt').forEach((o) => o.addEventListener('click', () => {
@@ -3070,8 +2936,8 @@ function drawPr(p) {
   // GitHub task lists: each box writes the description back, like ticking it on github.com.
   // The boxes are numbered in the order of the description, as the server counts them.
   const { render, count } = prTaskRender(open);
-  // the PR's own repo, for the pictures of its body (not CUR_ISSUES, which other renderers swap for a moment)
-  CUR_PR_IMG = { project: p.project, number: d.number,
+  // the PR's own repo, for the pictures of its body (not mdState.issues, which other renderers swap for a moment)
+  mdState.prImg = { project: p.project, number: d.number,
     repo: ((p.issuesUrl || '').match(/github\.com\/([^/]+\/[^/]+)\/issues\/$/) || [])[1] || '' };
   try {
     if (secs) {
@@ -3083,7 +2949,7 @@ function drawPr(p) {
       if (byId('prdec')) byId('prdec').innerHTML = dec;
       byId('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
     }
-  } finally { CUR_PR_IMG = null; }
+  } finally { mdState.prImg = null; }
   // a section fold choice is saved per title for every PR; the event at insert time repeats the value and saves nothing
   v.querySelectorAll('details.prsec[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
     const t = el.dataset.sec;
@@ -6577,9 +6443,9 @@ const boardCard = (p, col) => {
   const d = slugDate(p.slug);
   const when = d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
   // #123 in a title links to the card's own repo, not to the repo of the plan open in the panel
-  const keep = CUR_ISSUES; CUR_ISSUES = p.issuesUrl || '';
+  const keep = mdState.issues; mdState.issues = p.issuesUrl || '';
   const title = inline(p.title);
-  CUR_ISSUES = keep;
+  mdState.issues = keep;
   // an article, not a button: it holds links and the queue box (a button may not hold controls)
   return '<article class="bcard ' + dotClass(p) + (p.key === selected ? ' sel' : '') + '" data-go="' + escA(p.key) + '" tabindex="0"' +
     ' aria-label="' + escA(p.title + ', ' + p.project) + '"' + (p.key === selected ? ' aria-current="true"' : '') + '>' +
@@ -7824,11 +7690,11 @@ function ckAskHtml(text, since) {
 /**
  * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
  * the checklist, `{ project, slug }`, or null for the conductor chat.
- * It changes nothing outside itself: CUR_ISSUES is empty while it runs (a bare #41 is not linked to the open plan's repo)
+ * It changes nothing outside itself: mdState.issues is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
 function checklistHtml(d, ckChat) {
-  const keep = CUR_ISSUES; CUR_ISSUES = '';
+  const keep = mdState.issues; mdState.issues = '';
   try {
     const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
     const C = d.chain || { tickets: [], untracked: [] };
@@ -8004,7 +7870,7 @@ function checklistHtml(d, ckChat) {
       '<p class="hint">Answers from these logins count, also when GitHub does not show them as members of the repo.</p></details>';
     const vw =(v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
     return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
-  } finally { CUR_ISSUES = keep; }
+  } finally { mdState.issues = keep; }
 }
 // the kind of item that "Needs you now" shows (answer, confirm, merge, review, triage or all), for the open page only
 let ckYouTab = 'all';
@@ -8385,9 +8251,13 @@ function newKeyOf(e, isMac) {
   if (e.code !== 'KeyN' || e.metaKey || e.shiftKey) return false;
   return isMac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
 }
-/** Gives true for the key that starts the sheet's chat: ⌘Enter on macOS, Ctrl+Enter elsewhere; never while an input method builds a word. */
+/**
+ * Gives true for the key that starts the sheet's chat: Enter, as in the chat box (Shift+Enter makes a new line).
+ * ⌘Enter on macOS and Ctrl+Enter elsewhere also start. Never while an input method builds a word.
+ */
 function submitKeyOf(e, isMac) {
   if (e.key !== 'Enter' || e.altKey || e.shiftKey || e.isComposing) return false;
+  if (!e.metaKey && !e.ctrlKey) return true;
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 /**
@@ -8444,7 +8314,7 @@ function openNewSession(choice, text) {
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
     '<p class="bad" id="newerr" hidden></p>' +
-    '<div class="newf-acts"><span class="hint dim">' + (IS_MAC ? '⌘Enter' : 'Ctrl+Enter') + ' starts</span>' +
+    '<div class="newf-acts"><span class="hint dim">Enter starts, Shift+Enter new line</span>' +
     '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
@@ -8505,7 +8375,7 @@ function paintSheetImgs() {
     byId('newtext').focus();
   }));
 }
-/** Starts the project chat of the sheet; a second click or ⌘Enter while a start runs does nothing. */
+/** Starts the project chat of the sheet; a second click or Enter while a start runs does nothing. */
 async function sheetStart(type) {
   if (sheetBusy) return;
   const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;

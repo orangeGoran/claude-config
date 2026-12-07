@@ -52,7 +52,7 @@ import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
+  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover, writeIfUnchanged,
   leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, conductorSkips,
 } from './conductor.mjs';
@@ -7523,12 +7523,14 @@ const PAGE = fill(fill(fill(uiFile('page.html'),
   '<!--@CSS-->', uiFile('app.css')),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI);
-const APP_JS = fill(fill(fill(fill(uiFile('app.js'),
+const APP_JS = fill(fill(fill(fill(fill(uiFile('app.js'),
   '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
   "/*@BOOT*/''", JSON.stringify(BOOT)),
   '/*@RINGS*/{}', JSON.stringify(RINGS)),
   // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
-  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG));
+  "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG)),
+  // the start of an event message (conductor.mjs EVENTS_HEAD): the page colours those messages in a conductor chat
+  "/*@EVENTS_HEAD*/'Events since '", JSON.stringify(EVENTS_HEAD));
 // the section modules of page/js/ by file name; only plain names, so a path never reaches outside the folder
 const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js')).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).sort()
   .map((f) => [f, uiFile(path.join('js', f))]));
