@@ -162,13 +162,18 @@ test('introText: names the group, the projects and the commands', () => {
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
-  // a parent plan push rule adds at most 200 (#75)
-  assert.ok(big.length < 10000, String(big.length));
+  // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300
+  assert.ok(big.length < 10300, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['needs no validation log', 'Parent plan changed', 'never launch it']) assert.ok(t.includes(s), s);
+});
+
+test('introText: a reply names when the owner acts next', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  for (const s of ['Never end a reply with only "nothing to do"', 'Next for you:', 'the event before it', 'else unknown']) assert.ok(t.includes(s), s);
 });
 
 test('introText: names the board command and the board column rule', () => {
