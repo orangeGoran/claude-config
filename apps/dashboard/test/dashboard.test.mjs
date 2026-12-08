@@ -21,6 +21,7 @@ import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
+import { slotWaiting } from '../page/js/slot-wait.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -5097,26 +5098,54 @@ test('the page: serverRings() skips the page notification only where the server 
   assert.match(src, /alertUser\('The agent asks for permission', alertBody\(p\), p\.key, 'chat', 'warn', p\);/);
 });
 
-test('the page: the run strip shows starting plans first, then the owner\'s start order, then the line by place', () => {
+test('the page: ⏳ Starting shows only starting plans; the waiting group shows the owner\'s start order, then the line by place', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [pick(/^const startRank = .*$/m), pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
-    pick(/^ {2}const launching = .*$/m)].join('\n');
+    pick(/^ {2}const launching = .*$/m), pick(/^ {2}const waiting = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
-  const goWaits = new Function(pick(/^const goWaits = .*$/m) + '\nreturn goWaits;')();
   const inPick = [
     { key: 'demo/one', launch: { state: 'queued', position: 1 } },
     { key: 'demo/three', launch: { state: 'queued', position: 3 } },
     { key: 'demo/idle', launch: null },
     { key: 'demo/two', launch: { state: 'queued', position: 2 } },
     { key: 'demo/go', launch: { state: 'starting' } },
-  ];
-  const run = (list) => new Function('starting', 'inLine', 'goWaits', 'inPick', body + '\nreturn launching;')(starting, inLine, goWaits, list);
-  assert.deepEqual(run(inPick).map((p) => p.key), ['demo/go', 'demo/one', 'demo/two', 'demo/three']);
+  ].map((p) => ({ hasPipeline: true, ...p }));
+  const run = (list) => new Function('starting', 'inLine', 'slotWaiting', 'inPick', body + '\nreturn { launching, waiting };')(starting, inLine, slotWaiting, list);
+  const keys = (l) => l.map((p) => p.key);
+  assert.deepEqual(keys(run(inPick).launching), ['demo/go']);
+  assert.deepEqual(keys(run(inPick).waiting), ['demo/one', 'demo/two', 'demo/three']);
   // the owner's order (startRank) wins over the place in the line; a plan with no rank comes after the ranked ones
   const ranked = inPick.map((p) => ({ ...p, startRank: { 'demo/three': 0, 'demo/one': 1 }[p.key] ?? null }));
-  assert.deepEqual(run(ranked).map((p) => p.key), ['demo/go', 'demo/three', 'demo/one', 'demo/two']);
+  assert.deepEqual(keys(run(ranked).waiting), ['demo/three', 'demo/one', 'demo/two']);
+});
+
+test('the page: the run strip has the 🚦 Ready, waiting for a run slot group with slotLabel rows and the Hold / Release button', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function renderList\(\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has renderList');
+  const fn = m[0];
+  assert.match(fn, /stripGroup\('wc', '🚦 Ready, waiting for a run slot', sWaiting, waitRow, \[\], ordNote\)/);
+  assert.match(fn, /stripGroup\('wc', '⏳ Starting', sLaunching, \(p\) => stripRow\(p, 'warn', 'setting up…', ''\)\)/);
+  assert.match(fn, /slotLabel\(p\)/);
+  assert.match(fn, /data-hold="' \+ escA\(p\.key\) \+ '" data-on="' \+ \(p\.hold \? '0' : '1'\) \+ '">' \+ \(p\.hold \? '▶ Release' : '⏸ Hold'\)/);
+  assert.match(fn, /post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: el\.dataset\.on === '1' \}, true\)/);
+  assert.match(fn, /sWaiting\.length/, 'the strip shows when only waiting plans exist');
+});
+
+test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', \(\) => \{/, 'a held plan gets no ▶ Launch (the server answers 409)');
+  assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? '▶ Release' : '⏸ Hold', \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
+});
+
+test('the page: a held plan has no queue box (sidebar, board, lanes), and a Hold takes it out of the pick', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  assert.match(src, /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');
+  assert.match(src, /const noQueue = p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.hold;/, 'board queue box');
+  assert.match(src, /if \(pl && !pl\.live && !pl\.worktree && !starting\(pl\) && !inLine\(pl\) && !pl\.hold\) picked\.add\(pl\.key\);/, 'lanes queue');
+  assert.match(src, /if \(el\.dataset\.on === '1' && picked\.delete\(p\.key\)\) renderBar\(\);/, 'the run-strip Hold');
 });
 
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {

@@ -4453,6 +4453,255 @@ test('dash launch: the gate holds a go plan; a plan parked after the go waits; d
   } finally { unregister(['go3']); setLoad(CALM); }
 });
 
+// ---- ⏸ Hold and ▶ Release (docs/plans-dashboard.md, "Launch queue") ----
+/** POST /api/hold on port p: gives { status, body }. */
+const holdAt = async (p, project, slug, hold, headers = {}) => {
+  const r = await fetch(`http://127.0.0.1:${p}/api/hold`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ project, slug, hold }) });
+  // the cross-site refusal (403) is plain text
+  const text = await r.text();
+  try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+};
+const holdOf = (project, slug, hold, headers) => holdAt(port, project, slug, hold, headers);
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const metaOf = (name) => { try { return JSON.parse(readFileSync(path.join(stateDir(name), 'plan-meta.json'), 'utf8')); } catch { return null; } };
+
+test('hold: a held plan with met Waits for lines does not start; Release starts it', async () => {
+  const api = makeRepo('api-hold1', { pipeline: false });
+  setPrs('api-hold1', [prRow(1, 'MERGED')]);
+  const web = makeRepo('hold-web1', { plans: { 'held-plan': planText(['api-hold1 PR #1 merged']) } });
+  try {
+    register([{ name: 'api-hold1', root: api }, { name: 'hold-web1', root: web }]);
+    // no tick ran yet: the hold comes before the watcher sees the met line
+    const h = await holdOf('hold-web1', 'held-plan', true);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.match(h.body.hold, ISO_TIME);
+    await settle(async () => ofType(await events('hold-web1'), 'wait-met').length, 'wait-met');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web), [], 'the held plan does not start');
+    assert.equal((await plan('hold-web1', 'held-plan')).hold, h.body.hold);
+    assert.deepEqual(await holdOf('hold-web1', 'held-plan', false), { status: 200, body: { ok: true, hold: null } });
+    assert.equal((await plan('hold-web1', 'held-plan')).hold, null);
+    await settle(() => argsOf(web).length === 1, 'the start after the release');
+    assert.deepEqual(argsOf(web), ['--to-pr held-plan.md']);
+  } finally { unregister(['api-hold1', 'hold-web1']); }
+});
+
+test('hold: a held plan keeps its hold when its Waits for line changes', async () => {
+  const web = makeRepo('hold-web2', { plans: { 'held-plan': planText(['hold-api2 PR #1 merged']) } });
+  try {
+    register([{ name: 'hold-web2', root: web }]);
+    const h = await holdOf('hold-web2', 'held-plan', true);
+    assert.equal(h.status, 200);
+    writeFileSync(path.join(web, '.plans', 'held-plan.md'), planText(['hold-api2 PR #2 merged']));
+    const row = await plan('hold-web2', 'held-plan');
+    assert.equal(row.hold, h.body.hold, 'the hold stays with the slug');
+    assert.equal(row.waits.every((w) => w.met), false);
+  } finally { unregister(['hold-web2']); }
+});
+
+test('hold: a held plan in line keeps its place, also first in the start order; the next one starts; Release starts it', async () => {
+  const root = makeRepo('hold-q', { plans: queuePlans('first', 'second') });
+  try {
+    register([{ name: 'hold-q', root }]);
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('hold-q', ['first', 'second']), { ok: true });
+    await inLineWith('hold-q', 'second', (l) => l.position === 2);
+    // the owner put the held plan first: a held plan does not hold the plans after it
+    assert.equal((await post('/api/start-order', { order: ['hold-q/first', 'hold-q/second'] })).ok, true);
+    assert.equal((await holdOf('hold-q', 'first', true)).status, 200);
+    setLoad(CALM);
+    await settle(() => argsOf(root).length === 1, 'the start of the second plan');
+    assert.deepEqual(argsOf(root), ['--to-pr second.md']);
+    const l = await launchOf('hold-q', 'first');
+    assert.equal(l.state, 'queued');
+    assert.equal(l.position, 1);
+    assert.equal(existsSync(itemPath('hold-q', 'first')), true, 'the held item keeps its file');
+    await ticks(2);
+    await quiet();
+    assert.deepEqual(argsOf(root), ['--to-pr second.md'], 'the held plan still waits');
+    assert.equal((await holdOf('hold-q', 'first', false)).status, 200);
+    await settle(() => argsOf(root).length === 2, 'the start after the release');
+    assert.equal(argsOf(root)[1], '--to-pr first.md');
+  } finally { unregister(['hold-q']); await post('/api/start-order', { order: [] }); await resetGate(); }
+});
+
+test('hold: a Hold frees the plans after the held plan in the start order at once, with no watcher tick in between', async () => {
+  const root = makeRepo('hold-o', { plans: queuePlans('aye', 'bee') });
+  try {
+    register([{ name: 'hold-o', root }]);
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('hold-o', ['aye', 'bee']), { ok: true });
+    await inLineWith('hold-o', 'bee', (l) => l.position === 2);
+    assert.equal((await post('/api/start-order', { order: ['hold-o/aye', 'hold-o/bee'] })).ok, true);
+    // a tick with the gate closed: aye and bee are both ready to start, so aye holds bee
+    await tick();
+    assert.equal((await plan('hold-o', 'bee')).startAfter, 'hold-o/aye');
+    assert.equal((await holdOf('hold-o', 'aye', true)).status, 200);
+    assert.equal((await plan('hold-o', 'bee')).startAfter, null, 'the held plan no longer holds bee');
+    // the queue check of a Release (here of a plan that is not held) starts bee, before any watcher tick
+    setLoad(CALM);
+    assert.equal((await holdOf('hold-o', 'bee', false)).status, 200);
+    await until(() => argsOf(root).length === 1, 'the start of bee');
+    assert.deepEqual(argsOf(root), ['--to-pr bee.md']);
+  } finally { unregister(['hold-o']); await post('/api/start-order', { order: [] }); await resetGate(); }
+});
+
+test('hold: a line with only held items still drops a held item that became proposed', async () => {
+  const root = makeRepo('hold-p', { plans: queuePlans('solo') });
+  try {
+    register([{ name: 'hold-p', root }]);
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('hold-p', ['solo']), { ok: true });
+    await inLineWith('hold-p', 'solo', (l) => l.position === 1);
+    assert.equal((await holdOf('hold-p', 'solo', true)).status, 200);
+    // the status edit keeps the hold (/api/meta), so the line holds only one held item, which must leave the line
+    assert.equal((await post('/api/meta', { project: 'hold-p', slug: 'solo', status: 'proposed', tags: [] })).ok, true);
+    setLoad(CALM);
+    await tick();
+    await until(async () => !(await gateInfo()).items.some((i) => i.project === 'hold-p'), 'the drop of the proposed item');
+    assert.equal(existsSync(itemPath('hold-p', 'solo')), false);
+    assert.deepEqual(argsOf(root), [], 'nothing starts');
+  } finally { unregister(['hold-p']); await resetGate(); }
+});
+
+test('hold: a line with only held items still drops a held item whose plan runs live', async () => {
+  const root = makeRepo('hold-lv', { plans: queuePlans('holdlive') });
+  // a process with the run's mark in its command line: the plan runs live, with no worktree and no report yet
+  let helper = null;
+  try {
+    register([{ name: 'hold-lv', root }]);
+    setLoad(HIGH);
+    assert.deepEqual(await launchIn('hold-lv', ['holdlive']), { ok: true });
+    await inLineWith('hold-lv', 'holdlive', (l) => l.position === 1);
+    assert.equal((await holdOf('hold-lv', 'holdlive', true)).status, 200);
+    helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline holdlive.md'], { stdio: 'ignore' });
+    setLoad(CALM);
+    await settle(async () => !(await gateInfo()).items.some((i) => i.project === 'hold-lv'), 'the drop of the live item');
+    assert.equal(existsSync(itemPath('hold-lv', 'holdlive')), false);
+    assert.deepEqual(argsOf(root), [], 'nothing starts');
+  } finally { helper?.kill(); unregister(['hold-lv']); await resetGate(); }
+});
+
+test('hold: ▶ Launch refuses a batch with a held plan and writes no item; after Release it goes in line', async () => {
+  const root = makeRepo('hold-l', { plans: queuePlans('other', 'held') });
+  try {
+    register([{ name: 'hold-l', root }]);
+    setLoad(HIGH);
+    assert.equal((await holdOf('hold-l', 'held', true)).status, 200);
+    const r = await fetch(`http://127.0.0.1:${port}/api/launch`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'hold-l', items: [{ slug: 'other', mode: 'pr' }, { slug: 'held', mode: 'pr' }] }) });
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { ok: false, output: 'The plan held is held: click ▶ Release first.' });
+    assert.deepEqual((await gateInfo()).items.filter((i) => i.project === 'hold-l'), [], 'nothing in line');
+    assert.equal((await holdOf('hold-l', 'held', false)).status, 200);
+    assert.deepEqual(await launchIn('hold-l', ['other', 'held']), { ok: true });
+    assert.deepEqual((await gateInfo()).items.filter((i) => i.project === 'hold-l').map((i) => i.slug), ['other', 'held']);
+  } finally { unregister(['hold-l']); await resetGate(); }
+});
+
+test('hold: a held go plan shows held by you and does not start; Release starts it', async () => {
+  const r = goRepo('go-hold', 'go-holdg', { gp: goPlan() });
+  try {
+    await seen('go-hold');
+    r.push('gp'); r.validate('gp');
+    assert.equal((await holdOf('go-hold', 'gp', true)).status, 200);
+    // dash launch does not refuse a held plan: the hold wins at start time
+    assert.equal((await launchGo('go-hold', 'gp')).status, 200);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(r.root), [], 'the held go plan does not start');
+    assert.equal((await plan('go-hold', 'gp')).go.held, 'held by you');
+    assert.deepEqual((await goList('go-holdg')).map((g) => [g.slug, g.held]), [['gp', 'held by you']]);
+    assert.equal((await holdOf('go-hold', 'gp', false)).status, 200);
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the start after the release'), ['--to-pr gp.md']);
+  } finally { unregister(['go-hold']); }
+});
+
+test('hold: a released go plan first in the start order still starts before a plan in line after it', async () => {
+  const r = goRepo('go-rel', 'go-relg', { gp: goPlan(), lp: '# Plan: lp\n' });
+  try {
+    await seen('go-rel');
+    r.push('gp'); r.validate('gp');
+    setLoad(HIGH);
+    assert.equal((await holdOf('go-rel', 'gp', true)).status, 200);
+    assert.equal((await launchGo('go-rel', 'gp')).status, 200);
+    assert.deepEqual(await launchIn('go-rel', ['lp']), { ok: true });
+    await inLineWith('go-rel', 'lp', (l) => l.position === 1);
+    assert.equal((await post('/api/start-order', { order: ['go-rel/gp', 'go-rel/lp'] })).ok, true);
+    // a tick with the gate closed: the held go plan is not ready, so it does not hold lp
+    await tick();
+    assert.equal((await plan('go-rel', 'lp')).startAfter, null);
+    setLoad(CALM);
+    // the line check of the release must not start lp first: the go plan is ready again before it
+    assert.equal((await holdOf('go-rel', 'gp', false)).status, 200);
+    assert.equal((await plan('go-rel', 'lp')).startAfter, 'go-rel/gp');
+    await quiet();
+    assert.deepEqual(argsOf(r.root), [], 'lp waits for the go plan');
+    await settle(() => argsOf(r.root).length >= 1, 'the start of the go plan');
+    assert.equal(argsOf(r.root)[0], '--to-pr gp.md');
+  } finally { unregister(['go-rel']); await post('/api/start-order', { order: [] }); await resetGate(); }
+});
+
+test('hold: slotWhy names a fresh closed gate and drops an old one', async () => {
+  const h = path.join(tmp, 'home-slot');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const load = path.join(tmp, 'load-slot.json');
+  writeFileSync(load, JSON.stringify({ load: 20, cores: 8 }));
+  const api = makeRepo('api-slot', { pipeline: false });
+  setPrs('api-slot', [prRow(1, 'MERGED')]);
+  const web = makeRepo('hold-slot', { plans: { 'met-plan': planText(['api-slot PR #1 merged']) } });
+  register([{ name: 'api-slot', root: api }, { name: 'hold-slot', root: web }], h);
+  const [p, q] = [await freePort(), await freePort()];
+  const s = await startServer(envFor(h, p, q, { DASH_GATE_FRESH_MS: '1500', DASH_LOAD_FILE: load }));
+  extraServers.push(s);
+  try {
+    const row = await settle(async () => { const x = await plan('hold-slot', 'met-plan', p); return x.slotWhy && x; }, 'slotWhy', WAIT_MS, p);
+    // no memFree in the load file: no memory part
+    assert.match(row.slotWhy, /^CPU load 20\.0\/8 \(run slots \d+\/\d+, CPU load 20\.0\/8\)$/);
+    // a held plan has no gate check: the last one gets old
+    assert.equal((await holdAt(p, 'hold-slot', 'met-plan', true)).status, 200);
+    await sleep(1600);
+    assert.equal((await plan('hold-slot', 'met-plan', p)).slotWhy, null, 'an old gate check is no reason');
+    writeFileSync(load, JSON.stringify(CALM));
+    assert.equal((await holdAt(p, 'hold-slot', 'met-plan', false)).status, 200);
+    await settle(() => argsOf(web).length === 1, 'the start after the gate opens', WAIT_MS, p);
+    assert.deepEqual(argsOf(web), ['--to-pr met-plan.md']);
+  } finally { await stop(s); }
+});
+
+test('hold: the answers of /api/hold, and a status edit keeps the hold', async () => {
+  const root = makeRepo('hold-ans', { plans: queuePlans('held-plan') });
+  const gen = makeRepo('hold-gen', { pipeline: false, plans: queuePlans('held-plan') });
+  try {
+    register([{ name: 'hold-ans', root }, { name: 'hold-gen', root: gen }]);
+    assert.deepEqual(await holdOf('nope-hold', 'held-plan', true), { status: 400, body: { error: 'bad request' } });
+    assert.deepEqual(await holdOf('hold-gen', 'held-plan', true), { status: 400, body: { error: 'not a pipeline project' } });
+    assert.deepEqual(await holdOf('hold-ans', '../x', true), { status: 400, body: { error: 'bad request' } });
+    assert.deepEqual(await holdOf('hold-ans', 'held-plan', 'yes'), { status: 400, body: { error: 'bad request' } });
+    assert.deepEqual(await holdOf('hold-ans', 'no-such-plan', true), { status: 404, body: { error: 'no plan' } });
+    assert.deepEqual(await holdOf('hold-ans', 'held-plan', false), { status: 200, body: { ok: true, hold: null } });
+    assert.equal(metaOf('hold-ans')?.['held-plan'], undefined, 'a release with no entry writes nothing');
+    assert.equal((await holdOf('hold-ans', 'held-plan', true, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal(metaOf('hold-ans')?.['held-plan'], undefined, 'a refused request writes nothing');
+    let h = await holdOf('hold-ans', 'held-plan', true);
+    assert.equal(h.status, 200);
+    assert.deepEqual(await holdOf('hold-ans', 'held-plan', true), { status: 200, body: { ok: true, hold: h.body.hold } }, 'a second hold keeps its time');
+    assert.deepEqual(await holdOf('hold-ans', 'held-plan', false), { status: 200, body: { ok: true, hold: null } });
+    assert.equal(metaOf('hold-ans')?.['held-plan'], undefined, 'the release of an entry with only a hold removes the entry');
+    h = await holdOf('hold-ans', 'held-plan', true);
+    assert.equal(h.status, 200);
+    assert.deepEqual(await post('/api/meta', { project: 'hold-ans', slug: 'held-plan', status: 'ready', tags: ['x'] }), { ok: true });
+    const row = await plan('hold-ans', 'held-plan');
+    assert.equal(row.hold, h.body.hold, 'a status edit keeps the hold');
+    assert.equal(row.status, 'ready');
+    assert.deepEqual(await holdOf('hold-ans', 'held-plan', false), { status: 200, body: { ok: true, hold: null } });
+    assert.deepEqual(metaOf('hold-ans')['held-plan'], { status: 'ready', tags: ['x'] }, 'the release keeps the status and the tags');
+  } finally { unregister(['hold-ans', 'hold-gen']); }
+});
+
 test('dash launch: a plan changed after the go does not start until it is pushed and launched again', async () => {
   const r = goRepo('go4', 'go4g', { pushedagain: goPlan(), localedit: goPlan(['L1']) });
   try {
@@ -5543,7 +5792,12 @@ test('sprints: a Waits for plan of a paused sprint does not start; after Resume 
     await ticks(3);
     await quiet();
     assert.deepEqual(argsOf(web), [], 'the plan of the paused sprint did not start');
+    // the row tells the page why it waits (slot-wait.js: "sprint s1 is paused")
+    const row = await plan('web41z', 'zzz');
+    assert.equal(row.sprintPaused, true);
+    assert.equal(row.sprint, 's1');
     writeSprint('sp41z', 's1');
+    assert.equal((await plan('web41z', 'zzz')).sprintPaused, false, 'Resume clears the flag');
     const args = await settle(() => argsOf(web).length && argsOf(web), 'the start after Resume');
     assert.equal(args[0], '--to-pr zzz.md');
   } finally { unregister(['api41z', 'web41z']); }
@@ -5688,6 +5942,39 @@ test('tick on demand: DASH_TEST_QUEUE_DELAY_MS does nothing without DASH_TEST_TI
     assert.deepEqual(await launchIn('tk-qoff', ['one'], 'pr', p), { ok: true });
     await until(() => argsOf(root).length === 1, 'the start');
     assert.equal(s.out().includes('launch queue: test delay'), false, 'no test delay without the hook');
+  } finally { await stop(s); }
+});
+
+test('hold: a Hold between the gate check and the start of the watcher holds the plan (notNow)', async () => {
+  const w = metWorld('hd-w');
+  const { s, p } = await tickServer('hd-w', w.entries, { DASH_TEST_GATE_DELAY_MS: '3000' });
+  const delays = () => s.out().split('launch gate: test delay').length - 1;
+  try {
+    // the ticks run until the watcher's auto-start waits in the delay after an open gate check
+    const t = (async () => { for (let i = 0; i < 50 && !delays(); i++) await tick(p); })();
+    await until(() => delays() === 1, 'the gate delay of the auto-start');
+    assert.equal((await holdAt(p, 'hd-w-web', 'met', true)).status, 200);
+    await t;
+    await ticks(2, p);
+    await quiet();
+    assert.deepEqual(argsOf(w.web), [], 'the hold made during the awaits holds the plan');
+  } finally { await stop(s); }
+});
+
+test('hold: a Hold between the gate check and the start of the launch line holds the item; it keeps its place', async () => {
+  const root = makeRepo('hd-q', { plans: queuePlans('one') });
+  const { s, p, h } = await tickServer('hd-q', [{ name: 'hd-q', root }], { DASH_TEST_GATE_DELAY_MS: '3000' });
+  const delays = () => s.out().split('launch gate: test delay').length - 1;
+  try {
+    // ▶ Launch checks the line at once: its check waits in the delay after an open gate check
+    assert.deepEqual(await launchIn('hd-q', ['one'], 'pr', p), { ok: true });
+    await until(() => delays() === 1, 'the gate delay of the line check');
+    assert.equal((await holdAt(p, 'hd-q', 'one', true)).status, 200);
+    // a tick waits for the check that runs
+    await tick(p);
+    await quiet();
+    assert.deepEqual(argsOf(root), [], 'the hold made during the awaits holds the item');
+    assert.equal(existsSync(itemPath('hd-q', 'one', h)), true, 'the held item keeps its place');
   } finally { await stop(s); }
 });
 
