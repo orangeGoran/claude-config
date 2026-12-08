@@ -3987,6 +3987,8 @@ const watchProject = async (proj, projects, cache) => {
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
         if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
+      // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
+      else if (proj.group && sprintPaused(proj.group, nowText)) return true;
       if (['parked', 'proposed'].includes(loadMeta(proj)[p.slug]?.status)) return true;
       if (!existsSync(path.join(proj.plansDir, p.file))) return true;
       return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
@@ -6575,6 +6577,14 @@ const sprintHold = (group, text, project) => {
   if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
   return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
+};
+/**
+ * Tells if the `Sprint:` line of the plan text `text` names a paused sprint of `group`. The watcher then does not start
+ * the plan by its Waits for lines. Example: a plan with `- **Sprint**: lang-demo` while lang-demo is paused gives true.
+ */
+const sprintPaused = (group, text) => {
+  const sp = parseSprintLine(text);
+  return !!sp && sprints.load(group).some((x) => x.name === sp && x.sprint.status === 'paused');
 };
 /**
  * Gives the go records of `proj` that the watcher has not started, for the checklist: `{ project, slug, at,

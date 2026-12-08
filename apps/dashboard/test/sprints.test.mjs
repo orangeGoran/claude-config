@@ -76,7 +76,7 @@ test('parseSprint: the example file', () => {
 test('parseSprint: each error has its sentence', () => {
   const t = exampleText();
   const errs = (text) => parseSprint(text).errors;
-  assert.deepEqual(errs(t.replace('- **Status**: proposed\n', '')), ['the Status line is missing or is not proposed, active or ended']);
+  assert.deepEqual(errs(t.replace('- **Status**: proposed\n', '')), ['the Status line is missing or is not proposed, active, paused or ended']);
   assert.deepEqual(errs(t.replace('**Priority**: 1', '**Priority**: 0')), ['the Priority line is missing or is not a number from 1 to 99']);
   // a bad deadline: no deadline checkpoint and no "after the deadline" check
   assert.deepEqual(errs(t.replace('**Deadline**: 2026-12-01 18:00', '**Deadline**: tomorrow')), ['the Deadline line is missing or is not YYYY-MM-DD HH:MM']);
