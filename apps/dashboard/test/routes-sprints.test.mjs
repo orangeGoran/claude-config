@@ -205,6 +205,46 @@ test('setStatus with the watcher lock sends sprint-confirmed and wakes the condu
   done(ctx);
 });
 
+test('setStatus: Pause an active sprint, Resume it, End a paused one, each with its event; wrong moves give 409', () => {
+  const ctx = fakeCtx({ holdsLock: () => true });
+  const s = sprintsRoutes(ctx);
+  const f = path.join(sprintsOf(ctx), 'lang-demo.md');
+  const set = (status) => s.setStatus({ group: 'acme', name: 'lang-demo', status });
+  assert.equal(s.propose(proposeBody('lang-demo')).code, 200);
+  assert.equal(set('paused').code, 409, 'a proposed sprint cannot pause');
+  assert.equal(set('active').code, 200);
+  assert.deepEqual(set('paused'), { code: 200, body: { ok: true, status: 'paused' } });
+  assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: paused/);
+  assert.deepEqual(s.active('acme', new Map()), [], 'a paused sprint is not active: it holds no run slot');
+  assert.equal(set('paused').code, 409, 'a paused sprint cannot pause again');
+  // a paused sprint keeps its tickets: notes, deadline and new tickets still work
+  assert.equal(s.note({ group: 'acme', name: 'lang-demo', ref: '#41', text: 'waits for the pause' }).code, 200);
+  assert.equal(s.deadline({ group: 'acme', name: 'lang-demo', deadline: at(2) }).code, 200);
+  assert.equal(s.addTicket({ group: 'acme', name: 'lang-demo', ticket: '#42 Login' }).code, 200);
+  assert.deepEqual(set('active'), { code: 200, body: { ok: true, status: 'active' } });
+  assert.equal(s.active('acme', new Map()).length, 1);
+  assert.equal(set('paused').code, 200);
+  assert.equal(set('ended').code, 200, 'a paused sprint can end');
+  assert.equal(set('active').code, 409, 'an ended sprint cannot resume');
+  assert.deepEqual(ctx.calls.events.map((e) => e.list[0].type),
+    ['sprint-confirmed', 'sprint-paused', 'sprint-resumed', 'sprint-paused', 'sprint-ended'], 'no sprint-deadline event while paused');
+  done(ctx);
+});
+
+test('state: a paused sprint sorts after the active ones, and still counts for the overlaps', () => {
+  const ctx = fakeCtx();
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'a-new', 'proposed');
+  writeSprint(ctx, 'b-held', 'paused');
+  writeSprint(ctx, 'c-live', 'active', ['#50 Other']);
+  const list = s.state('acme', []);
+  assert.deepEqual(list.map((x) => [x.name, x.status]), [['c-live', 'active'], ['b-held', 'paused'], ['a-new', 'proposed']]);
+  const mine = list.find((x) => x.name === 'a-new');
+  assert.deepEqual(mine.tickets[0].alsoIn.map((o) => o.name), ['b-held'], 'the paused sprint still owns #41');
+  assert.deepEqual(list.find((x) => x.name === 'b-held').others, [], 'a paused sprint lists no "not active" warnings');
+  done(ctx);
+});
+
 test('note: sets and clears the "Waits for" note of a ticket', () => {
   const ctx = fakeCtx();
   const s = sprintsRoutes(ctx);

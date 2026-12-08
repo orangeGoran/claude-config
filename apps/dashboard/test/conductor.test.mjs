@@ -201,6 +201,8 @@ test('eventLine: the sprint events', () => {
   const cases = [
     [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner'],
     [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
+    [{ type: 'sprint-paused' }, '14:00 group:acme sprint lang-demo paused by the owner'],
+    [{ type: 'sprint-resumed' }, '14:00 group:acme sprint lang-demo resumed by the owner'],
     [{ type: 'sprint-discarded' }, '14:00 group:acme sprint lang-demo discarded by the owner'],
     [{ type: 'sprint-deadline', from: '2026-12-05 14:00', to: '2026-12-05 20:00' }, '14:00 group:acme sprint lang-demo: deadline moved from 2026-12-05 14:00 to 2026-12-05 20:00'],
     [{ type: 'sprint-ticket', ref: '#73', position: 2 }, '14:00 group:acme sprint lang-demo: ticket #73 added at 2'],

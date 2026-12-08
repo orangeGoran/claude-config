@@ -9,7 +9,9 @@ const SPRINT_LINE_RE = /^\s*[-*]\s*\*\*Sprint\*\*:\s*(.+?)\s*$/;
 const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else)\*\*:\s*(.*?)\s*$/;
 const TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
 const REF_RE = /^(?:([\w.-]+\/[\w.-]+))?#(\d{1,7})$/;
-const STATUSES = ['proposed', 'active', 'ended'];
+const STATUSES = ['proposed', 'active', 'paused', 'ended'];
+/** The statuses of a sprint that still owns its tickets: a paused sprint keeps them until it ends. */
+export const LIVE_STATUSES = ['proposed', 'active', 'paused'];
 const MAX_TICKETS = 50, MAX_CHECKPOINTS = 20, MAX_HOLDS = 20;
 const TEXT_MAX = 1000, ITEM_MAX = 300;
 
@@ -96,7 +98,7 @@ export function parseSprint(text) {
   // header
   const status = (head.Status || '').toLowerCase();
   if (STATUSES.includes(status)) out.status = status;
-  else err('the Status line is missing or is not proposed, active or ended');
+  else err('the Status line is missing or is not proposed, active, paused or ended');
   if (/^\d{1,2}$/.test(head.Priority || '') && +head.Priority >= 1 && +head.Priority <= 99) out.priority = +head.Priority;
   else err('the Priority line is missing or is not a number from 1 to 99');
   const dl = parseTime(head.Deadline);
@@ -391,7 +393,7 @@ export function slotOrder(plans, sprints, keysOf) {
 }
 
 /**
- * Gives the tickets of the sprint `name` that are also in another proposed or active sprint of `others`
+ * Gives the tickets of the sprint `name` that are also in another proposed, active or paused sprint of `others`
  * (`[{ name, status, tickets }]`; ended sprints and `name` itself do not count) (D18). Two refs are the same ticket
  * when both are equal (lower case), or when one is a bare `#n` and the other a full ref with the same number: that pair
  * is marked `may: true` (a bare ref can mean any repo of the group).
@@ -402,7 +404,7 @@ export function sprintOverlaps(name, tickets, others) {
   for (const t of tickets || []) {
     const hits = [];
     for (const o of others || []) {
-      if (o.name === name || (o.status !== 'proposed' && o.status !== 'active')) continue;
+      if (o.name === name || !LIVE_STATUSES.includes(o.status)) continue;
       let hit = null;
       for (const u of o.tickets || []) {
         if (refKey(t) === refKey(u)) { hit = 'same'; break; }

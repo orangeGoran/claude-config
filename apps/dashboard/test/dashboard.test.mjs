@@ -5593,8 +5593,9 @@ test('the page: a bare #123 in the conductor chat links to the repo named before
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   try {
     const t = new Function('state', 'plans', 'wts', 'inline', 'mdState', [
-      "const projLook = (n) => ({ short: n.replace('acme-', '') });", pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
-      'return { inline, chatIssues, set: (v) => { mdState.issues = v; } };'].join('\n'))(
+      "const projLook = (n) => ({ short: n.replace('acme-', '') });", pick(/^function repoNames\([\s\S]*?\n\}$/m),
+      pick(/^function planIssues\([\s\S]*?\n\}$/m), pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
+      'return { inline, chatIssues, planIssues, set: (v) => { mdState.issues = v; } };'].join('\n'))(
       [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
       [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], [], mdM.inline, mdM.mdState);
     const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
@@ -5612,10 +5613,40 @@ test('the page: a bare #123 in the conductor chat links to the repo named before
       '<a href="https://github.com/example/acme-web/pull/5" target="_blank">https://github.com/example/acme-web/pull/5</a> and ' + link(WEB, 9),
       'a name in a bare address counts');
     assert.equal(t.chatIssues({ group: 'one' })(4, 'x'), 'https://github.com/example/solo/issues/4', 'a group with one repo needs no name');
-    assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' }), API, 'a lead chat uses its project');
+    assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' })(4, 'see '), API + 4, 'a lead chat uses its project');
     assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
     assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
     assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = mdState\.issues; mdState\.issues = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
+  } finally { mdM.mdState.issues = ''; mdM.mdState.prImg = null; }
+});
+
+test('the page: a bare #123 in a plan links to the sibling repo named directly before it, else to the plan\'s own repo', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const WEB = 'https://github.com/example/acme-solver-web/issues/', API = 'https://github.com/example/acme-solver-api/issues/';
+  const SOLO = 'https://github.com/example/solo/issues/';
+  mdM.mdState.issues = ''; mdM.mdState.prImg = null;
+  try {
+    const t = new Function('state', 'plans', 'wts', 'inline', 'mdState', [
+      // the real short tags are not the last name part: "ac-web" of acme-solver-web
+      "const projLook = (n) => ({ short: n.replace('acme-solver-', 'ac-') });", pick(/^function repoNames\([\s\S]*?\n\}$/m),
+      pick(/^function planIssues\([\s\S]*?\n\}$/m), pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
+      'return { inline, chatIssues, planIssues, set: (v) => { mdState.issues = v; } };'].join('\n'))(
+      [{ name: 'acme-solver-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-solver-api', group: 'acme', issuesUrl: API },
+        { name: 'acme-old-web', group: 'acme2', issuesUrl: SOLO }, { name: 'solo', issuesUrl: SOLO }], [], [], mdM.inline, mdM.mdState);
+    const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
+    t.set(t.planIssues('acme-solver-api', API));
+    assert.equal(t.inline('key findings in 8D D4 (web #516, plan 1 of 4)'), 'key findings in 8D D4 (web ' + link(WEB, 516) + ', plan 1 of 4)', 'the last name part counts');
+    assert.equal(t.inline('Web: #7 and ac-web #8'), 'Web: ' + link(WEB, 7) + ' and ac-web ' + link(WEB, 8), 'a colon between, and the short tag');
+    assert.equal(t.inline('acme-solver-web #9'), 'acme-solver-web ' + link(WEB, 9), 'the project name');
+    assert.equal(t.inline('web #5, then #6'), 'web ' + link(WEB, 5) + ', then ' + link(API, 6), 'a name further back does not count');
+    assert.equal(t.inline('see #4, webhook #3'), 'see ' + link(API, 4) + ', webhook ' + link(API, 3), 'no name, or a name inside a word: the own repo');
+    assert.equal(t.planIssues('solo', SOLO), SOLO, 'a project with no group keeps its own address');
+    assert.equal(t.chatIssues({ project: 'acme-solver-api', issuesUrl: API })(2, 'web '), WEB + 2, 'a plan chat names a sibling the same way');
+    t.set(t.chatIssues({ group: 'acme' }));
+    assert.equal(t.inline('Web #1035 and Api #336'), 'Web ' + link(WEB, 1035) + ' and Api ' + link(API, 336), 'the conductor knows the last name part too');
+    for (const re of [/mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n  let tab = prTab/, /mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n  const title = inline\(p\.title\);/])
+      assert.match(src, re, 'the plan panel and the board cards use planIssues()');
   } finally { mdM.mdState.issues = ''; mdM.mdState.prImg = null; }
 });
 
@@ -6511,7 +6542,7 @@ const ckSprintParts = (pick) => [
   pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
-  'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m),
+  'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPlanning\(t\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
@@ -6581,6 +6612,21 @@ test('the page: the Ticket cell of a sprint row links to the GitHub issue and sh
   assert.ok(h.includes('<td class="ck-tk-ref"><a href="https://github.com/example/acme-api/issues/41" target="_blank" rel="noopener" title="example/acme-api#41">#41</a></td>'), 'a full ref links by its own repo');
   assert.ok(h.includes('<td class="ck-tk-ref"><a href="https://github.com/example/acme-web/issues/42" target="_blank" rel="noopener" title="#42">#42</a></td>'), 'a bare ref links by its project');
   assert.ok(h.includes('<td class="ck-tk-ref">#50</td>'), 'no address: plain text');
+});
+
+test('the page: an active sprint card has Pause; a paused one has Resume, its Next card, and End in the ⋯ menu', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 15, 0);
+  const h = t.sprintBoxHtml([sprintItem()], now);
+  assert.ok(h.includes('<button class="mini" data-sprint-act="paused" data-sprint="lang-demo">⏸ Pause</button>'));
+  const p = t.sprintBoxHtml([sprintItem({ status: 'paused' })], now);
+  assert.ok(p.includes('<span class="chip warn">paused</span>'));
+  assert.ok(!p.includes('data-sprint-act="paused"'), 'no Pause on a paused sprint');
+  assert.ok(p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">▶ Resume</button>'));
+  assert.ok(p.includes('<div class="ck-nx-say">Paused: its plans do not start and the conductor gives it no new work.'), 'the Next card says what the pause does');
+  assert.ok(p.includes('<table class="ck-tt">'), 'the ticket table stays');
+  assert.ok(p.includes('data-sprint-act="ended" data-sprint="lang-demo">End sprint…</button>'));
+  assert.equal(t.sprintBoxHtml([sprintItem({ status: 'ended' })], now), '', 'an ended sprint gets no card');
 });
 
 test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time line, Next card, ticket table, footer, escaped', () => {
@@ -6724,6 +6770,24 @@ test('the page: sprintBucket puts each ticket in one section', () => {
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('waiting', 'acme-web')] })), 'going');
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('done', 'acme-web')] })), 'planned');
   assert.equal(t.sprintBucket(tk({ plans: [p('done')] })), 'going', 'its plans are done, it waits for its last merge');
+});
+
+test('the page: a sprint ticket that a lead plans now says planning, not waiting', () => {
+  const t = sprintPage();
+  const tk = { ref: '#516', projects: ['acme-web', 'acme-api'], done: false, plans: [{ project: 'acme-web', slug: 's-w', step: 'waiting' }, { project: 'acme-api', slug: 's-a', step: 'planned' }] };
+  const st = (row) => row.match(/class="ck-tk-st"><span class="[^"]*">([^<]*)</)[1];
+  const proj = (name, planning) => ({ name, issuesUrl: 'https://github.com/example/' + name + '/issues/', planning });
+  t.setState([proj('acme-web', []), proj('acme-api', [])]);
+  assert.equal(st(t.sprintRowHtml(tk, 1, Date.now(), false)), 'waiting', 'no lead plans it');
+  // the acme-api lead plans example/acme-web#516: the same issue as the bare #516 of acme-web
+  t.setState([proj('acme-web', []), proj('acme-api', [{ lead: 'lead', tickets: [{ repo: 'example/acme-web', number: 516 }] }])]);
+  assert.equal(st(t.sprintRowHtml(tk, 1, Date.now(), false)), 'planning');
+  // another ticket number, or a running plan: no change
+  assert.equal(st(t.sprintRowHtml({ ...tk, ref: '#530' }, 1, Date.now(), false)), 'waiting');
+  assert.equal(st(t.sprintRowHtml({ ...tk, plans: [{ ...tk.plans[0], step: 'running' }, tk.plans[1]] }, 1, Date.now(), false)), 'running');
+  // a ticket with no plan yet: planning, not needs plan
+  assert.equal(st(t.sprintRowHtml({ ...tk, plans: [] }, 1, Date.now(), false)), 'planning');
+  t.setState([]);
 });
 
 test('the page: sprintNextHtml says what happens next and who acts, with at most one main button', () => {
