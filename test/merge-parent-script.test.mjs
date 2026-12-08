@@ -122,6 +122,35 @@ test('uncommitted changes stop before any fetch or merge', () => {
   } finally { t.done(); }
 });
 
+test('edited files inside a submodule do not stop the merge; a moved submodule pointer does', () => {
+  const t = setup();
+  try {
+    // A submodule repo with one file, added to the branch (like `contracts/`).
+    const sub = path.join(t.dir, 'sub');
+    t.sh(t.dir, 'init', '--quiet', '-b', 'main', sub);
+    writeFileSync(path.join(sub, 'openapi.yml'), 'v: 1\n');
+    t.sh(sub, 'add', '-A');
+    t.sh(sub, 'commit', '--quiet', '-m', 'sub init');
+    t.sh(t.work, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', sub, 'contracts');
+    t.put('package.json', pkg('1.5.0'));
+    t.sh(t.work, 'add', 'package.json');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'add contracts');
+    t.onMain('package.json', pkg('1.5.0'));
+    // Generated output edits a file inside the submodule; the pointer stays.
+    writeFileSync(path.join(t.work, 'contracts', 'openapi.yml'), 'v: 2\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /submodule has edited files/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(readFileSync(path.join(t.work, 'contracts', 'openapi.yml'), 'utf8'), 'v: 2\n', 'the edit stays');
+    // A moved pointer (a new commit inside the submodule) still stops.
+    t.sh(path.join(t.work, 'contracts'), 'commit', '--quiet', '-am', 'move pointer');
+    const r2 = t.runScript('main');
+    assert.equal(r2.code, 1);
+    assert.match(r2.out, /uncommitted changes/);
+  } finally { t.done(); }
+});
+
 test('already up to date: nothing to merge, the unpushed branch commits are pushed', () => {
   const t = setup();
   try {

@@ -9,7 +9,7 @@
 // The last line is `RESULT: <pushed|up-to-date|conflicts|stopped>`. The version rules are the ones of the
 // dashboard's PR update (apps/dashboard/pr-update.mjs); this script imports them through its real path.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
@@ -205,7 +205,8 @@ function filesWithMarkers() {
     ...git('diff', '--name-only', '--diff-filter=U').out.split('\n'),
     ...git('diff', '--name-only', 'HEAD').out.split('\n'),
   ].filter(Boolean));
-  return [...files].filter((f) => existsSync(f) && MARKER.test(readFileSync(f, 'utf8')));
+  // A submodule path (for example `contracts`) is a folder, not a file: skip it.
+  return [...files].filter((f) => existsSync(f) && statSync(f).isFile() && MARKER.test(readFileSync(f, 'utf8')));
 }
 
 function start(argParent) {
@@ -214,8 +215,12 @@ function start(argParent) {
   if (git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok) stop('a merge is already in progress: resolve it and run with --finish, or run git merge --abort');
   const gd = must(git('rev-parse', '--git-dir'), 'git rev-parse');
   if (existsSync(path.join(gd, 'rebase-merge')) || existsSync(path.join(gd, 'rebase-apply'))) stop('a rebase is in progress');
-  const dirty = git('status', '--porcelain', '--untracked-files=no').out;
+  // A merge never touches the files inside a submodule, so edited files there (generated output,
+  // for example `pnpm openapi:export` in `contracts/`) do not block it. A moved submodule pointer still does.
+  const dirty = git('status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty').out;
   if (dirty) stop('the working tree has uncommitted changes. Commit or discard them first (no stash):\n' + dirty);
+  const subDirty = git('status', '--porcelain', '--untracked-files=no').out;
+  if (subDirty) say('Note: a submodule has edited files; the merge leaves them as they are:\n' + subDirty);
 
   const pr = readPr();
   let parent = argParent ? argParent.replace(/^origin\//, '') : pr?.base;
