@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // run-usage.mjs — print the tokens, the cost and the minutes of each phase of one pipeline run.
 //
-//   node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>]
+//   node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>] [--top [N]]
+//
+// --top adds three tables (default 20 lines): the tool results and skill texts that the main
+// sessions carried longest in their context, the same grouped by file, skill or command, and
+// the totals per tool.
 //
 // Reads the stream-json log that auto-pipeline.sh writes (.plans/auto-runs/<slug>.log) and
 // the subagent transcripts of its sessions (<projects-dir>/*/<session id>/subagents/,
@@ -56,6 +60,25 @@ export function sumModelUsage(mu) {
     out.tokens.cacheRead += num(m.cacheReadInputTokens);
     out.tokens.output += num(m.outputTokens);
     if (typeof m.thinkingTokens === 'number') { out.thinking += m.thinkingTokens; out.hasThinking = true; }
+  }
+  return out;
+}
+
+const textLength = (c) => (typeof c === 'string' ? c.length
+  : Array.isArray(c) ? c.reduce((a, x) => a + (x && typeof x.text === 'string' ? x.text.length : 0), 0) : 0);
+const SKILL_TEXT = /^Base directory for this skill: (\S+)/;
+
+/**
+ * Returns what one user line puts into the context: [{toolUseId, chars, isError}] for a tool
+ * result, [{text, chars}] for a text block (a skill body or a prompt). Images count 0 chars.
+ */
+export function userInputs(content) {
+  if (typeof content === 'string') return [{ text: content.slice(0, 200), chars: content.length }];
+  if (!Array.isArray(content)) return [];
+  const out = [];
+  for (const c of content) {
+    if (c?.type === 'tool_result') out.push({ toolUseId: c.tool_use_id, chars: textLength(c.content), isError: c.is_error === true });
+    else if (c?.type === 'text' && typeof c.text === 'string') out.push({ text: c.text.slice(0, 200), chars: c.text.length });
   }
   return out;
 }
@@ -121,6 +144,7 @@ export function parseLog(text) {
       ev.usage = o.message.usage ? usageTokens(o.message.usage) : null;
       ev.toolUses = content.filter((c) => c && c.type === 'tool_use').map((c) => ({ id: c.id, name: c.name, input: c.input || {} }));
     }
+    if (o.type === 'user' && o.message && typeof o.message === 'object') ev.inputs = userInputs(o.message.content);
     events.push(ev);
   }
   return { events, sessionIds, results, streams, compactions, unparsable };
@@ -193,6 +217,7 @@ function markerOf(tu, current) {
  * Splits a parsed log into phase rows per session and adds the subagent tokens to the row
  * where their Agent call started. Returns {sessions: [{id, rows}], warnings}. Each row has
  * tokens, maxContext, wall (minutes or null), active (minutes or null) and lines.
+ * Also sets ev.row (the row name) on each main-session line event, for topInputs.
  */
 export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] }) {
   const warnings = [];
@@ -250,6 +275,7 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
       if (AGENT_TOOLS.has(tu.name) && typeof tu.id === 'string') agentRow.set(tu.id, { sid: ev.sid, name: s.current.name });
     }
     timed(s.current, ev.ts);
+    ev.row = s.current.name;
     if (ev.ts !== null) s.lastTs = ev.ts;
     if (ev.usage && !(ev.msgId && seenMsg.has(ev.msgId))) {
       if (ev.msgId) seenMsg.add(ev.msgId);
@@ -274,6 +300,7 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
   warnings.push(...(subagents.warnings || []));
   if (!anyMarker) {
     warnings.push('no phase marker in the log: one "whole run" row');
+    for (const ev of parsed.events) if (ev.row === 'preflight') ev.row = 'whole run';
     for (const s of state.values()) {
       const r = s.rows.get('preflight');
       if (r) { r.name = 'whole run'; s.rows.delete('preflight'); s.rows.set('whole run', r); s.order[s.order.indexOf('preflight')] = 'whole run'; }
@@ -418,18 +445,117 @@ export function formatTables(report, cost, unparsable) {
   return out.join('\n');
 }
 
+const CHARS_PER_TOKEN = 4;
+const shortPath = (p) => String(p ?? '').replace(/^.*\/worktrees\/[^/]+\/[^/]+\//, '').replace(os.homedir(), '~');
+const oneLine = (s, max = 70) => { const l = String(s ?? '').split('\n')[0].trim(); return l.length > max ? l.slice(0, max - 1) + '…' : l; };
+
+/** Returns {target, group} of one tool_use: what it read or ran, and the key that groups like calls. */
+export function targetOf(tu) {
+  const i = tu.input || {};
+  switch (tu.name) {
+    case 'Read': case 'Edit': case 'Write': case 'NotebookEdit': { const p = shortPath(i.file_path ?? i.notebook_path); return { target: p, group: p }; }
+    case 'Bash': { const c = oneLine(i.command); return { target: c, group: c.split(/\s+/).slice(0, 2).join(' ') }; }
+    case 'Grep': case 'Glob': return { target: oneLine(`${i.pattern ?? ''}${i.path ? ' in ' + shortPath(i.path) : ''}`), group: '*' };
+    case 'Agent': case 'Task': { const a = oneLine(i.subagent_type || i.description || 'agent'); return { target: a, group: a }; }
+    case 'Skill': { const s = String(i.skill ?? ''); return { target: s, group: s }; }
+    case 'WebFetch': return { target: oneLine(i.url), group: oneLine(i.url) };
+    default: { const j = oneLine(JSON.stringify(i)); return { target: j, group: '*' }; }
+  }
+}
+
+/**
+ * Lists what the main sessions put into their context: each tool result and each text input
+ * (a skill body, a prompt), with its estimated tokens (chars / 4) and the main-session turns that
+ * read it again after it came in (until the session ends or compacts). Carried = tokens × later
+ * turns: the context reads that this input caused. Call phaseRows first (it sets ev.row).
+ * Returns {items (largest carried first), byGroup, byTool, carried, contextRead}.
+ */
+export function topInputs(parsed) {
+  const seen = new Set(), turns = new Map(), comps = new Map(), uses = new Map();
+  let contextRead = 0;
+  const push = (m, sid, i) => { if (!m.has(sid)) m.set(sid, []); m.get(sid).push(i); };
+  parsed.events.forEach((ev, i) => {
+    if (ev.kind === 'compaction') { push(comps, ev.comp.sessionId ?? parsed.sessionIds[parsed.sessionIds.length - 1] ?? '(none)', i); return; }
+    for (const tu of ev.toolUses || []) if (typeof tu.id === 'string') uses.set(tu.id, tu);
+    if (!ev.usage || (ev.msgId && seen.has(ev.msgId))) return;
+    if (ev.msgId) seen.add(ev.msgId);
+    push(turns, ev.sid, i);
+    contextRead += ev.usage.input + ev.usage.cacheRead + ev.usage.cacheWrite;
+  });
+  const laterTurns = (sid, i) => {
+    const end = (comps.get(sid) || []).find((c) => c > i) ?? Infinity;
+    return (turns.get(sid) || []).filter((t) => t > i && t < end).length;
+  };
+  const items = [];
+  parsed.events.forEach((ev, i) => {
+    for (const inp of ev.inputs || []) {
+      let tool, target, group;
+      if (inp.toolUseId !== undefined) {
+        const tu = uses.get(inp.toolUseId) || { name: '(unknown)', input: {} };
+        tool = tu.name; ({ target, group } = targetOf(tu));
+      } else {
+        const m = inp.text.match(SKILL_TEXT);
+        tool = m ? 'skill text' : 'prompt';
+        target = m ? path.basename(m[1]) : oneLine(inp.text, 50);
+        group = m ? target : '*';
+      }
+      const tokens = Math.round(inp.chars / CHARS_PER_TOKEN);
+      const later = laterTurns(ev.sid, i);
+      items.push({ row: ev.row ?? 'n/a', tool, target, group, tokens, later, carried: tokens * later, error: inp.isError === true });
+    }
+  });
+  items.sort((a, b) => b.carried - a.carried || b.tokens - a.tokens);
+  const sumBy = (keyOf) => {
+    const m = new Map();
+    for (const it of items) {
+      const k = keyOf(it);
+      if (!m.has(k)) m.set(k, { tool: it.tool, group: it.group, calls: 0, errors: 0, tokens: 0, carried: 0 });
+      const g = m.get(k);
+      g.calls++; g.errors += it.error ? 1 : 0; g.tokens += it.tokens; g.carried += it.carried;
+    }
+    return [...m.values()].sort((a, b) => b.carried - a.carried);
+  };
+  return {
+    items, byGroup: sumBy((it) => it.tool + '\u0000' + it.group), byTool: sumBy((it) => it.tool),
+    carried: items.reduce((a, it) => a + it.carried, 0), contextRead,
+  };
+}
+
+const fmtM = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/`/g, "'");
+
+/** Formats the topInputs result as three Markdown tables: the top n inputs, the top n groups, every tool. */
+export function formatTop(top, n) {
+  const pct = (v) => (top.carried ? Math.round((v / top.carried) * 100) + '%' : 'n/a');
+  const out = ['## Top inputs by carried context (main sessions)', '',
+    '| # | row | tool | target | tokens | later turns | carried |', '| ---: | --- | --- | --- | ---: | ---: | ---: |'];
+  top.items.slice(0, n).forEach((it, i) => out.push(`| ${i + 1} | ${it.row} | ${it.tool}${it.error ? ' (error)' : ''} | ${cell(it.target)} | ${fmtM(it.tokens)} | ${it.later} | ${fmtM(it.carried)} |`));
+  out.push('', '## Grouped (same file, same skill, same first two words of a command)', '',
+    '| tool | group | calls | errors | tokens | carried | share |', '| --- | --- | ---: | ---: | ---: | ---: | ---: |');
+  for (const g of top.byGroup.slice(0, n)) out.push(`| ${g.tool} | ${cell(g.group)} | ${g.calls} | ${g.errors} | ${fmtM(g.tokens)} | ${fmtM(g.carried)} | ${pct(g.carried)} |`);
+  out.push('', '## By tool', '', '| tool | calls | errors | tokens | carried | share |', '| --- | ---: | ---: | ---: | ---: | ---: |');
+  for (const g of top.byTool) out.push(`| ${g.tool} | ${g.calls} | ${g.errors} | ${fmtM(g.tokens)} | ${fmtM(g.carried)} | ${pct(g.carried)} |`);
+  out.push('', `carried (all inputs): ${fmtM(top.carried)} of ${fmtM(top.contextRead)} context tokens read by the main-session turns`);
+  out.push(`caveat: tokens are estimates (characters / ${CHARS_PER_TOKEN}); carried = tokens × the later turns of the same session before it ends or compacts; subagent inputs are not counted (they never enter the main context); the rest of the context is the system prompt, the model's own messages and the tool calls.`);
+  return out.join('\n');
+}
+
 /** Runs the command line. Returns the exit code. */
 export function main(argv, { log = console.log, error = console.error } = {}) {
-  let file = null, projectsDir = path.join(os.homedir(), '.claude', 'projects');
+  let file = null, projectsDir = path.join(os.homedir(), '.claude', 'projects'), top = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--projects-dir') {
       projectsDir = argv[++i];
       if (!projectsDir) { error('run-usage: --projects-dir needs a folder'); return 1; }
+    } else if (argv[i] === '--top') {
+      top = 20;
+      if (/^\d+$/.test(argv[i + 1] ?? '')) top = Number(argv[++i]);
+      if (top < 1) { error('run-usage: --top needs a number of 1 or more'); return 1; }
     } else if (argv[i].startsWith('--')) { error(`run-usage: unknown option ${argv[i]}`); return 1; }
     else if (!file) file = argv[i];
     else { error(`run-usage: one run log only (got ${file} and ${argv[i]})`); return 1; }
   }
-  if (!file) { error('usage: node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>]'); return 1; }
+  if (!file) { error('usage: node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>] [--top [N]]'); return 1; }
   let text;
   try { text = readFileSync(file, 'utf8'); } catch (e) { error(`run-usage: cannot read ${file}: ${e.code || e.message}`); return 1; }
   const parsed = parseLog(text);
@@ -438,6 +564,7 @@ export function main(argv, { log = console.log, error = console.error } = {}) {
   const report = phaseRows(parsed, subagents);
   const cost = applyCosts(parsed, report);
   log(formatTables(report, cost, parsed.unparsable + subagents.unparsable));
+  if (top !== null) log('\n' + formatTop(topInputs(parsed), top));
   return 0;
 }
 

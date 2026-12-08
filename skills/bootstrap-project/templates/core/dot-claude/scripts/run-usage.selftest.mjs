@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { parseLog, phaseRows, loadSubagents, applyCosts, allocateCost, formatTables } from './run-usage.mjs';
+import { parseLog, phaseRows, loadSubagents, applyCosts, allocateCost, formatTables, topInputs, formatTop } from './run-usage.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-usage.mjs');
 const S1 = 'sess-acme-1', S2 = 'sess-acme-2';
@@ -488,5 +488,95 @@ test('assistant lines without timestamp give n/a minutes and exit 0', () => {
   const out = runCli([log, '--projects-dir', dir]);
   assert.equal(out.status, 0);
   assert.match(out.stdout, /^\| implement \| 2 \| 0 \| 0 \| 1 \| 1\.00 \| n\/a \| n\/a \| /m);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const userText = (text, min = null) => JSON.stringify({ type: 'user', session_id: S1, parent_tool_use_id: null, ...(min === null ? {} : { timestamp: T(min) }), message: { role: 'user', content: [{ type: 'text', text }] } });
+const toolResult = (results, min = null) => JSON.stringify({ type: 'user', session_id: S1, parent_tool_use_id: null, ...(min === null ? {} : { timestamp: T(min) }),
+  message: { role: 'user', content: results.map(([id, chars, isError = false]) => ({ type: 'tool_result', tool_use_id: id, content: 'x'.repeat(chars), is_error: isError })) } });
+const bash = (command, id) => ({ type: 'tool_use', id, name: 'Bash', input: { command } });
+
+test('--top: carried = estimated tokens × later turns; groups by file, skill and command; counts errors', () => {
+  const dir = tmp();
+  const r = analyze([
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, inp: 10, tools: [skill('skill-2-implement')] }),
+    userText('Base directory for this skill: /home/acme/acme-api/.claude/skills/skill-2-implement\n'.padEnd(400, 'p'), 1),
+    asst({ id: 'msg-2', min: 2, inp: 20, tools: [read('/home/acme/Workspace/worktrees/acme-api/acme-slug/src/a.mjs', 'toolu-acme-r1')] }),
+    toolResult([['toolu-acme-r1', 4000]], 3),
+    asst({ id: 'msg-3', min: 4, inp: 30, tools: [read('/home/acme/Workspace/worktrees/acme-api/acme-slug/src/a.mjs', 'toolu-acme-r2'), bash('npm test -- src/a.test.mjs', 'toolu-acme-b1')] }),
+    toolResult([['toolu-acme-r2', 800], ['toolu-acme-b1', 40, true]], 5),
+    asst({ id: 'msg-4', min: 6, inp: 40 }),
+    asst({ id: 'msg-4', min: 6, inp: 40 }),
+    asst({ id: 'msg-5', min: 7, inp: 50 }),
+    result({ min: 8, models: cost(1) }),
+  ], dir);
+  const top = topInputs(r.parsed);
+  const by = Object.fromEntries(top.items.map((it) => [it.tool + ' ' + it.target + ' ' + it.tokens, it]));
+  // the skill text (400 chars = 100 tokens) is read again by msg-2..msg-5: 4 later turns; msg-4 twice counts once
+  assert.deepEqual(pick(by['skill text skill-2-implement 100']), { row: 'implement', later: 4, carried: 400, error: false });
+  assert.deepEqual(pick(by['Read src/a.mjs 1000']), { row: 'implement', later: 3, carried: 3000, error: false });
+  assert.deepEqual(pick(by['Read src/a.mjs 200']), { row: 'implement', later: 2, carried: 400, error: false });
+  assert.deepEqual(pick(by['Bash npm test -- src/a.test.mjs 10']), { row: 'implement', later: 2, carried: 20, error: true });
+  assert.equal(top.items[0].carried, 3000);
+  const g = top.byGroup.find((x) => x.tool === 'Read');
+  assert.deepEqual({ group: g.group, calls: g.calls, tokens: g.tokens, carried: g.carried }, { group: 'src/a.mjs', calls: 2, tokens: 1200, carried: 3400 });
+  assert.equal(top.byGroup.find((x) => x.tool === 'Bash').group, 'npm test');
+  assert.equal(top.byTool.find((x) => x.tool === 'Bash').errors, 1);
+  assert.equal(top.carried, 3820);
+  assert.equal(top.contextRead, 150);
+  const text = formatTop(top, 2);
+  assert.match(text, /^\| 1 \| implement \| Read \| src\/a\.mjs \| 1\.0k \| 3 \| 3\.0k \|$/m);
+  assert.doesNotMatch(text, /^\| 3 \|/m);
+  assert.match(text, /^\| Bash \| 1 \| 1 \| 10 \| 20 \| 1% \|$/m);
+  rmSync(dir, { recursive: true, force: true });
+});
+const pick = (it) => ({ row: it.row, later: it.later, carried: it.carried, error: it.error });
+
+test('--top: a compaction ends the carry; the /compact prompt inside the segment is not an input', () => {
+  const dir = tmp();
+  const r = analyze([
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, inp: 10, tools: [skill('skill-2-implement'), read('src/b.mjs', 'toolu-acme-r1')] }),
+    toolResult([['toolu-acme-r1', 400]], 1),
+    asst({ id: 'msg-2', min: 2, inp: 20 }),
+    result({ min: 3, models: cost(1), total: 1 }),
+    '-> compacting session sess-acme-1 (180000 tokens)',
+    init(S1, 20),
+    JSON.stringify({ type: 'user', session_id: S1, timestamp: T(21), message: { role: 'user', content: '/compact' } }),
+    result({ min: 23, models: cost(0.1), total: 0.1 }),
+    init(S1, 30),
+    asst({ id: 'msg-3', min: 31, inp: 5 }),
+    asst({ id: 'msg-4', min: 32, inp: 5 }),
+    result({ min: 33, models: cost(1), total: 2 }),
+  ], dir);
+  const top = topInputs(r.parsed);
+  assert.deepEqual(top.items.map((it) => [it.tool, it.target, it.later, it.carried]), [['Read', 'src/b.mjs', 1, 100]]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('--top on the CLI: default 20 lines, a number limits them, 0 exits 1; without --top no top tables', () => {
+  const dir = tmp();
+  const log = path.join(dir, 'run.log');
+  const reads = Array.from({ length: 25 }, (_, i) => read(`src/f${i}.mjs`, `toolu-acme-f${i}`));
+  writeFileSync(log, [
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, tools: [skill('skill-2-implement'), ...reads] }),
+    toolResult(reads.map((tu, i) => [tu.id, 40 + i * 8]), 1),
+    asst({ id: 'msg-2', min: 2 }),
+    result({ min: 3, models: cost(1) }),
+  ].join('\n') + '\n');
+  const rows = (out) => out.split('## Grouped')[0].split('\n').filter((l) => /^\| \d+ \|/.test(l)).length;
+  const def = runCli([log, '--top', '--projects-dir', dir]);
+  assert.equal(def.status, 0, def.stderr);
+  assert.equal(rows(def.stdout), 20);
+  const three = runCli([log, '--top', '3', '--projects-dir', dir]);
+  assert.equal(rows(three.stdout), 3);
+  assert.match(three.stdout, /^\| 1 \| implement \| Read \| src\/f24\.mjs \|/m);
+  const none = runCli([log, '--projects-dir', dir]);
+  assert.doesNotMatch(none.stdout, /## Top inputs/);
+  const zero = runCli([log, '--top', '0']);
+  assert.equal(zero.status, 1);
+  assert.match(zero.stderr, /--top needs a number/);
   rmSync(dir, { recursive: true, force: true });
 });
