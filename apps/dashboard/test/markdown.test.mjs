@@ -86,7 +86,7 @@ test('app.js writes only the two mdState fields, and each caller that changes a 
   const app = code(APP_FILE);
   const fields = [...new Set([...app.matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');
-  // the open plan sets the issues address of its project (planIssues: a sibling repo's "web #516" links to that repo)
+  // the open plan sets the issues address of its project
   assert.match(appFn(app, 'async function renderDetail('), /\n {2}mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n/);
   // each swap keeps the old value and puts it back
   const swaps = { 'function chatItemHtml(': 'chatIssues(c && c.p)', 'function paintLive(': 'chatIssues(c.p)', 'function paintWaits(': 'chatIssues(c && c.p)',
