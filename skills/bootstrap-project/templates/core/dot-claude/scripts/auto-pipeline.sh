@@ -754,6 +754,16 @@ run_suite_between() {
   return 0
 }
 
+# Returns 0 when the newest cut line of the report is a suite cut and no suite run started
+# after it: the session ended at a suite cut that the launcher did not follow (no handoff file,
+# a second suite cut in the chain, the forward rule or the session cap). Else returns 1.
+suite_cut_unfollowed() { # $1 = report
+  local line
+  line="$(grep -F -e 'handoff: written; ' -e 'suite full between sessions: started' "$1" 2>/dev/null | tail -n 1 || true)"
+  case "$line" in *"suite full runs between sessions; then "*) return 0 ;; esac
+  return 1
+}
+
 # runs the headless session in the background; $1 = worktree, $2 = prompt, $3 = report,
 # $4 = log, $5 = run settings, $6 = the chain prompt (optional; empty = no chain).
 # With a chain prompt, a session that ends at a cut (next_fresh_phase) is followed at once by
@@ -807,12 +817,26 @@ start_session() {
         esac
       done
       mark_ended_if_unfinished "$3" "$rc"
+      # a suite cut with no suite run after it: the Final run did not run, so the status of
+      # its phase (for example VERIFIED in "stop at verify") must not look finished
+      if suite_cut_unfollowed "$3"; then
+        case "$(report_status "$3")" in
+          BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
+          *)
+            sed_i 's|^## Status: .*|## Status: ENDED — session ended at a suite cut that no suite run followed; Resume|' "$3"
+            echo "- $(now) — the session ended at a suite cut, but the launcher ran no suite (no handoff file, a second suite cut or the session cap); resume to continue" >> "$3"
+            sync_report_outcome "$3" ;;
+        esac
+      fi
       # now, while the prompt cache is warm; the copy below must start from the summary
       compact_session "$1" "$3" "$4" "$5" "$log_offset" "$start_mark" || true
       rm -f "$start_mark"
       # the VS Code extension hides headless sessions; fork this one into a copy it lists
       node "$REPO/.claude/scripts/vscode-session-copy.mjs" "$1" || true
+      rm -f "${3%.md}-chain.pid"
     } >> "$4" 2>&1 &
+    # --resume reads it: the chain is live also between two sessions (no claude -p, no suite)
+    echo "$!" > "${3%.md}-chain.pid"
     echo "- $(now) — pipeline session started (pid $!)" >> "$3"
   )
 }
@@ -917,6 +941,7 @@ if [ "${1:-}" = "--cleanup" ]; then
       || { echo "Branch $branch not merged. If you are sure: git -C \"$REPO\" branch -D $branch"; exit 1; }
     echo "Deleted branch $branch"
   fi
+  rm -f "$RUNS_DIR/$slug-chain.pid"
   rm -f "$RUNS_DIR/$slug-settings.json"
   drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
@@ -963,6 +988,10 @@ if [ "${1:-}" = "--resume" ]; then
   fi
   if pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A suite run between two sessions of $slug is still running."; exit 1
+  fi
+  chain_pid="$(cat "$RUNS_DIR/$slug-chain.pid" 2>/dev/null || true)"
+  if [ -n "$chain_pid" ] && kill -0 "$chain_pid" 2>/dev/null; then
+    echo "The session chain of $slug is still running (pid $chain_pid in $RUNS_DIR/$slug-chain.pid)."; exit 1
   fi
   if [ -z "$STOP_AFTER" ]; then
     if [ -t 0 ]; then

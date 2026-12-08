@@ -4324,7 +4324,7 @@ const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
   'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
-  'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'start_session'];
+  'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
 const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
@@ -4373,11 +4373,17 @@ exit 0
 // its parent process, waits FAKE_SUITE_MS and exits FAKE_SUITE_EXIT; suite-mark.mjs records each
 // call, "start" exits FAKE_START_EXIT, "record" prints "recorded 3 files" and exits FAKE_RECORD_EXIT.
 // With FAKE_SUITE_COMMIT, check-slot.mjs makes an empty commit in the worktree while it runs.
-const fakeCheckSlot = (rec) => `import { appendFileSync } from 'node:fs';
+// With FAKE_PIDFILE, check-slot.mjs records "PIDFILE <pid> alive|dead" of that file.
+const fakeCheckSlot = (rec) => `import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 let parent = '';
 try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
 appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\nPARENT ' + parent + '\\n');
+if (process.env.FAKE_PIDFILE) {
+  let pid = 'none', alive = false;
+  try { pid = readFileSync(process.env.FAKE_PIDFILE, 'utf8').trim(); process.kill(Number(pid), 0); alive = true; } catch {}
+  appendFileSync(${JSON.stringify(rec)}, 'PIDFILE ' + pid + ' ' + (alive ? 'alive' : 'dead') + '\\n');
+}
 console.log('fake suite');
 if (process.env.FAKE_SUITE_COMMIT) execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'during the suite']);
 const ms = Number(process.env.FAKE_SUITE_MS || 0);
@@ -4409,7 +4415,8 @@ function chainSetup() {
   writeFileSync(path.join(wt, '.claude/scripts/check-slot.mjs'), fakeCheckSlot(suiteRec));
   writeFileSync(path.join(wt, '.claude/scripts/suite-mark.mjs'), fakeSuiteMark(suiteRec));
   const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
-  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0 } = {}) => {
+  // pre: bash text that runs before start_session (for example a stub of next_fresh_phase)
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '' } = {}) => {
     writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
     writeFileSync(log, '');
     for (const f of [rec, handoff, suiteRec, result, suiteOut]) rmSync(f, { force: true });
@@ -4417,7 +4424,7 @@ function chainSetup() {
     // ancestor command line of the suite may hold "skill-auto-pipeline <slug>.md"
     const chainArg = chain === null ? '' : ' "$CHAIN_CHAIN"';
     const r = pipelineBash(c.repo, CHAIN_FNS,
-      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); start_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}`,
+      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); ${pre}\nstart_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}`,
       { HOME: home, PATH: `${bin}:${process.env.PATH}`, CHAIN_PROMPT: prompt, CHAIN_CHAIN: chain ?? '', CHAIN_REPORT: report, CHAIN_LOG: log, ...env });
     assert.equal(r.status, 0, r.stderr);
     for (let i = 0; i < 150 && !COMPACTION_LINE.test(readFileSync(report, 'utf8')); i++) sleepMs(100);
@@ -4432,13 +4439,14 @@ function chainSetup() {
       log: readFileSync(log, 'utf8'),
       // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
       suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
+      pidfile: suite.filter((l) => l.startsWith('PIDFILE ')).map((l) => l.slice(8)),
       parents: suite.filter((l) => l.startsWith('PARENT ')).map((l) => l.slice(7)),
       // the parent command lines of the suite-mark calls (start, record)
       markParents: suite.filter((l) => l.startsWith('MARKPARENT ')).map((l) => l.slice(11)),
       result: existsSync(result) ? readFileSync(result, 'utf8') : null,
     };
   };
-  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir };
+  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs };
 }
 const PR_FAKE = { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' };
 const freshLines = (out) => out.split('\n').filter((l) => / — fresh session for (verify|document) started$/.test(l));
@@ -4901,11 +4909,103 @@ test('fresh sessions=all: one suite cut per chain, and the chain goes only forwa
 test('fresh sessions=all: a stop state with a suite line runs no suite and starts no session', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
   t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  for (const act of ['FAILED: test;1;;test', 'BLOCKED: x;1;;document']) {
+  for (const act of ['FAILED: test;1;;test', 'BLOCKED: x;1;;document', 'NEEDS DECISION — 1 questions;1;;verify']) {
     const r = s.run({ env: { FAKE_FIRST: act } });
     assert.equal(r.prompts.length, 1, act);
     assert.deepEqual(r.suite, [], act);
+    // the stop state stays: the unfollowed suite cut does not turn it into ENDED
+    assert.ok(r.out.includes(`\n## Status: ${act.split(';')[0]}\n`), r.out);
+    assert.doesNotMatch(r.out, /suite cut that no suite run followed/);
   }
+});
+
+test('the chain pid file: written while the chain runs (also during the suite between sessions), removed at its end', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const pidFile = path.join(s.runs, `${CHAIN_SLUG}-chain.pid`);
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_PIDFILE: pidFile } });
+  const started = r.out.match(/pipeline session started \(pid (\d+)\)/);
+  assert.ok(started, r.out);
+  // between two sessions no claude -p runs, but the pid file names the live background block
+  assert.deepEqual(r.pidfile, [`${started[1]} alive`]);
+  for (let i = 0; i < 50 && existsSync(pidFile); i++) sleepMs(100);
+  assert.ok(!existsSync(pidFile), 'the block removes its pid file at its end');
+});
+
+test('the resume guard refuses a live chain: a live suite or a live chain pid; a dead pid passes', { skip: NO_JQ }, (t) => {
+  const { dir, repo } = bootstrapRepo();
+  const kids = [];
+  const stop = (pid) => { try { process.kill(pid); } catch {} };
+  t.after(() => { for (const pid of kids) stop(pid); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+  const runs = path.join(repo, '.plans/auto-runs');
+  mkdirSync(runs, { recursive: true });
+  mkdirSync(path.join(dir, 'worktrees', 'acme-api', CHAIN_SLUG), { recursive: true });
+  writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume'));
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // no mode flag and no terminal: a resume that passes the guard stops at the mode question
+  const resume = () => spawnSync('bash', [script, '--resume', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+  // an orphan process, as the launcher's background block is after the launcher exits (no zombie
+  // after a kill: launchd or init reaps it); its own pid is printed
+  const live = (cmd) => {
+    const pid = Number(spawnSync('sh', ['-c', `${cmd} >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' }).stdout.trim());
+    kids.push(pid);
+    sleepMs(300);
+    return pid;
+  };
+  const PASSED = /No terminal to ask for mode/;
+  // positive control: nothing live → the guard passes
+  let r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, PASSED, r.stdout + r.stderr);
+  // a live suite between two sessions (its sh carries the mark)
+  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${CHAIN_SLUG}.md'`);
+  r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /A suite run between two sessions of .* is still running\./, r.stdout + r.stderr);
+  stop(pid);
+  // a live chain between two sessions: no claude -p and no suite, only the pid file of the block
+  pid = live('sleep 30');
+  const pidFile = path.join(runs, `${CHAIN_SLUG}-chain.pid`);
+  writeFileSync(pidFile, `${pid}\n`);
+  r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /The session chain of .* is still running \(pid \d+/, r.stdout + r.stderr);
+  // the chain ended: a pid file with a dead pid does not block the resume
+  stop(pid);
+  for (let i = 0; i < 50 && spawnSync('kill', ['-0', String(pid)]).status === 0; i++) sleepMs(100);
+  r = resume();
+  assert.match(r.stdout, PASSED, r.stdout + r.stderr);
+});
+
+test('stop at verify: a suite cut that no suite run follows ends ENDED, not VERIFIED; a followed one keeps VERIFIED', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // no handoff file: the launcher does not follow the suite cut
+  let r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;0;;verify' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.deepEqual(r.suite, []);
+  assert.match(r.out, /^## Status: ENDED — session ended at a suite cut that no suite run followed; Resume$/m);
+  assert.match(r.out, /^- \*\*Outcome\*\*: failed$/m);
+  // positive control: the suite runs, the session after it ends at VERIFIED — AWAITING REVIEW
+  r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;1;;verify', FAKE_AFTER_SUITE: 'VERIFIED — AWAITING REVIEW;;' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.suite.includes('SLOT full'));
+  assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+});
+
+test('the session cap: a chain stops after 12 sessions, also when every cut would go on', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const count = path.join(s.dir, 'cap-count');
+  // a stub that always asks for one more session (it gives up after 20, so a broken cap cannot loop forever)
+  const pre = `next_fresh_phase() { echo x >> "$CAP_COUNT"; [ "$(wc -l < "$CAP_COUNT")" -le 20 ] && echo test; return 0; }`;
+  const r = s.run({ pre, env: { CAP_COUNT: count } });
+  assert.equal(r.prompts.length, 12, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED/m);
 });
 
 test('cleanup removes the handoff file and the suite output and result', { skip: NO_JQ }, () => {
@@ -4915,7 +5015,7 @@ test('cleanup removes the handoff file and the suite output and result', { skip:
     const runs = path.join(repo, '.plans/auto-runs');
     mkdirSync(runs, { recursive: true });
     writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'TESTED'));
-    const gone = ['-handoff.md', '-suite-full.out', '-suite-result.txt'].map((e) => path.join(runs, `${CHAIN_SLUG}${e}`));
+    const gone = ['-handoff.md', '-suite-full.out', '-suite-result.txt', '-chain.pid'].map((e) => path.join(runs, `${CHAIN_SLUG}${e}`));
     for (const f of gone) writeFileSync(f, 'x\n');
     const r = spawnSync('bash', [script, '--cleanup', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
