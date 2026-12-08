@@ -101,4 +101,4 @@ Goran Tubic ([@orangeGoran](https://github.com/orangeGoran))
 
 ## License
 
-[MIT](LICENSE)
+[FSL-1.1-ALv2](LICENSE) (Functional Source License 1.1, Apache 2.0 future license, a [Fair Source](https://fair.io/) licence). You can read, use, change and share the code for any purpose except a competing commercial product or service. Each version becomes available under Apache 2.0 two years after its release. Versions published before 2026-12-08 stay available under the MIT licence.
