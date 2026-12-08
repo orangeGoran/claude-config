@@ -68,14 +68,24 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 - No resume into a big session after a background test (cause 4): about −10M per run.
 - Together about 85–95M per run. A pilot like the handoff pilot (`.plans/done/20261204-001650-handoff-pilot.md`) checks the numbers.
 
+## Measurement
+
+- Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
+- The report of a measurement shows the step table and the `--top` list of each run next to each other, so a saving (or a new cost) can be traced to a step and to a file, skill or command.
+
 ## Decisions taken by the owner
 
 - 2026-12-08, in chat, 1A: the target is 60–75M per run. Every step runs in a fresh session with a handoff file, so no session grows past about 150–200k. Two plans that run at the same time: plan 1 (a fresh session at every step, finish included, + no wake-ups; all change the session logic of `auto-pipeline.sh`) and plan 2 (bookkeeping by script). The measurement waits until both are merged.
 
 ## Plans
 
-1. **A fresh session at every step + no wake-ups** — not written yet. Implement, test, verify, ship and finish each start in a fresh session with a handoff file, like verify and ship today (`.plans/done/20261206-151536-handoff-default.md`); the browser-test fix rounds run in the test session, and skill-6-finish starts with `--start-at` and the handoff file. `auto-pipeline.sh` runs the full suite between two sessions, and the next session reads only a short result file, so no session is resumed to read one test result. Keeps the current path behind a switch. Ends with a measurement on 2 API + 2 web runs against the numbers above, after plan 2 is merged too. Bar: at least −25% tokens per run, and no new test failures or missed findings.
-2. **Bookkeeping by script** — not written yet. One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
+1. **A fresh session at every step + no wake-ups** — `.plans/20261208-162824-fresh-session-every-step.md` (ticket orangeGoran/claude-config#96). Implement, test, verify, ship and finish each start in a fresh session with a handoff file, like verify and ship today (`.plans/done/20261206-151536-handoff-default.md`); the browser-test fix rounds run in the test session, and skill-6-finish starts with `--start-at` and the handoff file. `auto-pipeline.sh` runs the full suite between two sessions, and the next session reads only a short result file, so no session is resumed to read one test result. Keeps the current path behind a switch. Ends with a measurement on 2 API + 2 web runs against the numbers above, after plan 2 is merged too. Bar: at least −25% tokens per run, and no new test failures or missed findings.
+2. **Bookkeeping by script** — `.plans/20261208-162759-bookkeeping-by-script.md` (ticket orangeGoran/claude-config#97). One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
+
+## Later (not a plan yet)
+
+- **Repeated reads inside one step.** A fresh session at every step does not remove this cost. Example: run `20261206-114058-tick-on-demand` of claude-config: the implement session read `apps/dashboard/test/watcher.test.mjs` 22 times, and that file is 49% of all carried input (9.7M of 19.9M). A later plan decides between: (a) the handoff file names the files and line ranges that the next step needs, or (b) a skill rule asks for a Grep with line ranges before a whole-file Read.
+- **Wake-ups after the end-to-end suite.** Plan 1 does not cover them. A later plan decides between: (a) a cut between sessions, like plan 1 does for the full unit suite, or (b) a bounded foreground wait: the session waits inside one tool call with a time limit, so it is not resumed to read the result.
 
 ## Open decisions
 
