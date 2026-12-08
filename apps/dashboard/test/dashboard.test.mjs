@@ -6580,7 +6580,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
   'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPlanning\(t\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintNeed\(t\) \{[\s\S]*?\n\}$/m),   pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
@@ -6617,7 +6617,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6720,8 +6720,8 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
     'the plan shows its short name (no time stamp), the title as tooltip, and links its PR');
   assert.ok(titled.includes('<td class="ck-tk-st"><span class="chip warn">running</span></td>'), 'in progress names the step');
-  // #41 of two repos with only the api plan done: needs a plan, and the Plan cell names the repo with no plan
-  const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false }] })], now);
+  // #41 of two repos with only an api plan that is not done yet: needs a plan, and the Plan cell names the repo with no plan
+  const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false, plans: [{ project: 'acme-api', slug: 'a41', step: 'planned', pr: null }] }] })], now);
   assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
   assert.ok(half.includes('<td class="ck-tk-w"><span class="dim">a plan from the acme-web lead</span></td>'));
   // plans all done, ticket not done: waits for merge; done plans with PRs show the merged PR links
@@ -6798,7 +6798,7 @@ test('the page: sprintStatus says the runs left, the plans to write and the PRs 
   const open = { number: 86, state: 'OPEN', url: '#' };
   const s = sprintItem({ tickets: [
     { ref: '#1', projects: ['acme-api', 'acme-web'], done: false, plans: [p('planned'), p('waiting', 'acme-web')] },
-    { ref: '#2', projects: ['acme-api', 'acme-web'], done: false, plans: [p('planned')] },
+    { ref: '#2', projects: ['acme-api', 'acme-web'], done: false, plans: [{ ...p('planned'), slug: 's-planned-2' }] },
     { ref: '#3', projects: ['acme-web'], done: false, plans: [] },
     { ref: '#4', projects: ['acme-api'], done: false, plans: [p('needs-you', 'acme-api', open)] },
     { ref: '#5', projects: ['acme-api'], done: false, plans: [p('running')] },
@@ -6812,6 +6812,20 @@ test('the page: sprintStatus says the runs left, the plans to write and the PRs 
   assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#4', projects: ['acme-api'], done: false, plans: [p('needs-you', 'acme-api', open), p('needs-you', 'acme-web', open)] }] })),
     'No more runs to start. 2 PRs from finished runs are waiting for your merge.');
   assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#1', projects: [], done: true, plans: [] }] })), 'All tickets are done.');
+  // one plan under 3 tickets counts once, a parent plan is no run, and a two-repo ticket whose only plan is done needs no plan
+  const shared = p('planned'), master = { ...p('planned'), slug: 'parent', parent: true };
+  const twoRepo = { ref: '#9', projects: ['acme-api', 'acme-web'], done: false, plans: [p('done')] };
+  const dedup = sprintItem({ tickets: [
+    { ref: '#6', projects: ['acme-api'], done: false, plans: [shared, master] },
+    { ref: '#7', projects: ['acme-api'], done: false, plans: [shared, master] },
+    { ref: '#8', projects: ['acme-api'], done: false, plans: [shared] },
+    twoRepo,
+  ] });
+  assert.equal(t.sprintStatus(dedup), 'The sprint needs 1 more run. 1 plan is already written.');
+  assert.deepEqual(t.sprintNeed(twoRepo), [], 'a done plan: the other repo needs no plan');
+  assert.deepEqual(t.sprintNeed({ ...twoRepo, plans: [{ ...p('done'), parent: true }] }), ['acme-web'], 'a done parent plan does not count');
+  assert.deepEqual(t.sprintNeed({ ...twoRepo, plans: [p('running')] }), ['acme-web'], 'no done plan yet: the other repo still needs one');
+  assert.notEqual(t.sprintBucket({ ...twoRepo, done: false }), 'plan', 'not "needs plan" once a plan is done');
   assert.equal(t.sprintStatus(sprintItem({ tickets: [] })), '');
 });
 

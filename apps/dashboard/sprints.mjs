@@ -315,7 +315,9 @@ export function plansSprintTicket(tickets, planTickets, project) {
  * Gives the view of the sprint `name` (a parseSprint() result) for the checklist. `rows` are the planRows() rows of the
  * group. A row counts for a ticket when it names the ticket and its `sprint` is `name`, or when it has no Sprint line
  * and is in a repo of the ticket (`@project`; a ticket with no `@project` takes every repo) (D10). A row of another
- * sprint never counts. Each ticket gets `done` and `plans`; each checkpoint gets
+ * sprint never counts. Each ticket gets `done` and `plans` (each with `parent`); a ticket is done when its plans that
+ * count (the plans that are not parent plans, as workRows() of groups.mjs) are all done; a repo of the ticket with no plan does not keep it
+ * open. Each checkpoint gets
  * `reached`, `missed`, `reachedAt` and `missedAt` (from `saved`, the sprint's entry of sprint-state.json, or null).
  * A checkpoint with a `reachedAt` is never `missed`: it was reached once.
  * The sprint is `done` when its deadline checkpoint is reached.
@@ -328,9 +330,10 @@ export function sprintView(name, sprint, rows, saved, now) {
     // a parent plan is never launched: like buildChain(), only its child plans count when the ticket has them
     const work = match.filter((r) => !r.parent);
     const counted = work.length ? work : match;
-    const done = counted.length > 0 && counted.every((r) => r.step === 'done')
-      && (t.projects || []).every((p) => counted.some((r) => r.project === p));
-    return { ...t, done, plans: match.map(({ project, slug, title, step, pr, archived }) => ({ project, slug, title: title || '', step, pr, archived })) };
+    // a repo of the ticket with no plan keeps it open only while no plan of the ticket is done: tickets often name
+    // both repos when only one needs work (the page's sprintNeed() uses the same rule)
+    const done = counted.length > 0 && counted.every((r) => r.step === 'done');
+    return { ...t, done, plans: match.map(({ project, slug, title, step, pr, archived, parent }) => ({ project, slug, title: title || '', step, pr, archived, parent: !!parent })) };
   });
   const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
   const s = saved || {};

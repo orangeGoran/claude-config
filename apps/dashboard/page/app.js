@@ -7329,6 +7329,16 @@ const CK_STEP_BUCKET = { 'needs-you': 'you', failed: 'failed', closed: 'failed',
 // the filter of each sprint card (sprint name → CK_TK_BUCKETS key or 'all'), for the open page only
 const ckSprintTab = new Map();
 /**
+ * Gives the repos of the sprint ticket `t` that still need a plan: its `@project` names with no plan, but none once a
+ * plan of the ticket that is not a parent plan is done (tickets often name both repos when only one needs work; the
+ * server's done rule in sprintView() is the same). Example: `@acme-api @acme-web` with one done acme-api plan gives [].
+ */
+function sprintNeed(t) {
+  const plans = t.plans || [];
+  if (plans.some((p) => !p.parent && p.step === 'done')) return [];
+  return (t.projects || []).filter((p) => !plans.some((x) => x.project === p));
+}
+/**
  * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; review PR when each plan that needs you has an
  * open PR (it waits for the owner's review and merge); needs you or failed when a plan is in that step;
  * needs plan when a repo of the ticket has no plan; in progress when a plan runs or waits; planned when its plans are
@@ -7341,7 +7351,7 @@ function sprintBucket(t) {
   const you = plans.filter((p) => p.step === 'needs-you');
   if (you.length) return you.every((p) => p.pr && p.pr.state === 'OPEN') ? 'review' : 'you';
   if (steps.includes('failed') || steps.includes('closed')) return 'failed';
-  if (!plans.length || (t.projects || []).some((p) => !plans.some((x) => x.project === p))) return 'plan';
+  if (!plans.length || sprintNeed(t).length) return 'plan';
   if (steps.includes('planned') && !steps.some((s) => s === 'running' || s === 'waiting')) return 'planned';
   return 'going';
 }
@@ -7387,7 +7397,7 @@ function sprintPlanning(t) {
 function sprintRowHtml(t, n, now, next) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
-  const missing = projects.filter((p) => !plans.some((x) => x.project === p));
+  const missing = sprintNeed(t);
   const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
   // the short name of a plan: its slug without the time stamp; the title is the tooltip
   const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
@@ -7459,7 +7469,7 @@ function sprintNext(s, now, cond) {
   const i = tickets.findIndex((x) => !x.done);
   if (i < 0) return null;
   const plans = tickets[i].plans || [];
-  const need = (tickets[i].projects || []).filter((p) => !plans.some((x) => x.project === p));
+  const need = sprintNeed(tickets[i]);
   if (!plans.length || need.length) return sprintNeedPlan(tickets[i], i, need, cond);
   const live = plans.filter((x) => x.step !== 'done').sort((a, b) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(b.step));
   if (!live.length) return { i, who: 'waits for merge', cls: 'dim', text: 'Its plans are done; the ticket waits for its last merge.', btns: '', note: '' };
@@ -7535,8 +7545,9 @@ function ckPillsHtml(items, cur, attr, extra, right) {
 }
 /**
  * Gives the status sentence of the sprint `s` (an item of GET /api/ledger `sprints`), or '' when it has no ticket. It
- * counts the plans of the tickets that are not done: the runs still needed (plans written but not run, planned or
- * waiting, plus the repos of a ticket with no plan yet, which a lead must write first), the plans that run now, and the
+ * counts the plans of the tickets that are not done, each plan once (a plan under several tickets) and no parent plan
+ * (it is never launched): the runs still needed (plans written but not run, planned or waiting, plus the repos of a
+ * ticket that still need a plan, sprintNeed(), which a lead must write first), the plans that run now, and the
  * open PRs that wait for the owner's merge (a needs-you plan with an open PR). Example: 7 planned plans, 3 repos with no
  * plan and 4 open PRs give "The sprint needs 10 more runs. 7 plans are already written, and 3 still have to be written.
  * 4 PRs from finished runs are also waiting for your merge."
@@ -7545,11 +7556,17 @@ function sprintStatus(s) {
   const tickets = s.tickets || [], open = tickets.filter((t) => !t.done);
   if (!tickets.length) return '';
   if (!open.length) return 'All tickets are done.';
-  const plans = open.flatMap((t) => t.plans || []);
+  // one plan can be under several tickets: count it once; a parent plan is never launched, so it is no run
+  const seen = new Set(), plans = open.flatMap((t) => t.plans || []).filter((p) => {
+    const k = p.project + '/' + p.slug;
+    if (p.parent || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
   const written = plans.filter((p) => p.step === 'planned' || p.step === 'waiting').length;
   const running = plans.filter((p) => p.step === 'running').length;
   const merge = plans.filter((p) => p.step === 'needs-you' && p.pr && p.pr.state === 'OPEN').length;
-  const write = open.reduce((n, t) => n + (t.projects || []).filter((p) => !(t.plans || []).some((x) => x.project === p)).length, 0);
+  const write = open.reduce((n, t) => n + sprintNeed(t).length, 0);
   const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const out = [];
   const runs = written + write;

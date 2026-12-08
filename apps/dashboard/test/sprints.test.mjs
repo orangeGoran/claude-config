@@ -184,19 +184,23 @@ test('sprintView: done tickets, the sprint filter, @project, ref matches and che
   assert.equal(by('#42').done, false);
   assert.equal(by('#50').done, false);
   assert.deepEqual(by('#50').plans, []);
-  assert.deepEqual(by('#42').plans, [{ project: 'acme-api', slug: 'a42', title: '', step: 'needs-you', pr: null, archived: false }], 'a plan with no title gives an empty title');
+  assert.deepEqual(by('#42').plans, [{ project: 'acme-api', slug: 'a42', title: '', step: 'needs-you', pr: null, archived: false, parent: false }], 'a plan with no title gives an empty title');
   assert.equal(sprintView('lang-demo', s, [{ ...rows[2], title: 'Language picker' }], null, at - 1).tickets[1].plans[0].title, 'Language picker');
   assert.equal(v.checkpoints[0].reached, true);
   assert.equal(v.checkpoints[0].reachedAt, null);
   assert.equal(v.done, false);
-  // #41 with @acme-web and only the acme-api row: not done
+  // #41 with @acme-web and only a done acme-api row: done (tickets often name both repos when only one needs work)
   const v2 = sprintView('lang-demo', s, rows.filter((r) => r.slug !== 'w41'), null, at - 1);
-  assert.equal(v2.tickets[0].done, false);
-  assert.equal(v2.checkpoints[0].reached, false);
-  assert.equal(v2.checkpoints[0].missed, false);
+  assert.equal(v2.tickets[0].done, true);
+  // #41 with an acme-web plan that is not done: not done
+  const open41 = rows.map((r) => (r.slug === 'w41' ? { ...r, step: 'running' } : r));
+  const v4 = sprintView('lang-demo', s, open41, null, at - 1);
+  assert.equal(v4.tickets[0].done, false);
+  assert.equal(v4.checkpoints[0].reached, false);
+  assert.equal(v4.checkpoints[0].missed, false);
   // after the time, not reached → missed; the saved times come through
   const saved = { reached: {}, missed: { '2026-12-01 14:00 #41': '2026-12-01T13:01:00.000Z' } };
-  const v3 = sprintView('lang-demo', s, rows.filter((r) => r.slug !== 'w41'), saved, at + 1);
+  const v3 = sprintView('lang-demo', s, open41, saved, at + 1);
   assert.equal(v3.checkpoints[0].missed, true);
   assert.equal(v3.checkpoints[0].missedAt, '2026-12-01T13:01:00.000Z');
   // a bare #41 matches a full key and a project key; a full ref only its own key

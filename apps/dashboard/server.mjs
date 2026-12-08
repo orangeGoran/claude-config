@@ -58,7 +58,7 @@ import {
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, runEtaNow, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
@@ -728,6 +728,7 @@ const listPlans = async (proj) => {
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
+        master: hasMasterMarker(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
         summary: summaries[slug] || null,
@@ -770,8 +771,10 @@ const listPlans = async (proj) => {
       let parent = null;
       let todo = 0;
       let sprint = null;
+      let master = false;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
+        master = hasMasterMarker(content);
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
         parent = planParent(content);
@@ -781,7 +784,7 @@ const listPlans = async (proj) => {
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint,
+        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
@@ -1806,6 +1809,24 @@ const fileState = (f) => {
 };
 
 /**
+ * Adds `run` to each `running` row of `chain` (of buildChain()), from the plan of `projs`: `{ startedAt, phase, eta }`,
+ * with the phase name and place (`Verify 3/5`) and, for a "to PR" run, runEtaNow() (the expected end, or null). The
+ * conductor reads it in dash ledger, so it can tell the owner when a PR opens. Gives `chain`.
+ */
+const withRunTimes = (chain, projs) => {
+  const now = Date.now();
+  for (const row of [...chain.tickets.flatMap((t) => t.plans), ...chain.untracked]) {
+    if (row.step !== 'running' || row.run) continue;
+    const run = projs.find((p) => p.name === row.project)?.plans?.find((p) => p.slug === row.slug)?.run;
+    if (!run || !run.startedAt) continue;
+    const ph = run.phase;
+    row.run = { startedAt: run.startedAt, phase: ph && ph.name ? ph.name + ' ' + ph.n + '/' + ph.of : null,
+      eta: run.mode === 'pr' ? runEtaNow({ project: row.project, startedAt: run.startedAt }, now) : null };
+  }
+  return chain;
+};
+
+/**
  * Gives the answer of GET /api/ledger for `group`: the group's projects, its ledger file (at most LEDGER_MAX bytes),
  * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the PO questions of the group's tickets (questionsState).
  * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
@@ -1875,7 +1896,7 @@ const ledgerState = async (group) => {
       upgradeRun: p.bootstrapRun ? { state: p.bootstrapRun.state || null, pr: p.bootstrapRun.pr?.number ?? null,
         prState: p.bootstrapRun.prState || null } : null })),
     ledger,
-    chain: buildChain(projs, Date.now(), STALE_RUN_MS),
+    chain: withRunTimes(buildChain(projs, Date.now(), STALE_RUN_MS), projs),
     triage,
     questions: questionsState(group, projs),
     contracts: await jumpCards(projs),

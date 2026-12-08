@@ -202,6 +202,13 @@ test('buildChain: a parent plan (one with child plans) does not keep its ticket 
   assert.deepEqual(workRows(undefined), []);
 });
 
+test('buildChain and planRows: a plan with the Master plan header is a parent plan, also with no child plan yet', () => {
+  const t41 = { tickets: [{ repo: null, number: 41 }] };
+  const projects = [{ name: 'acme-web', issuesUrl: '', plans: [plan('20261201-090000-parent', { ...t41, master: true }), plan('20261201-100000-child', t41)] }];
+  assert.deepEqual(buildChain(projects, NOW, STALE).tickets[0].plans.map((r) => r.parent), [true, false]);
+  assert.deepEqual(planRows(projects, NOW, STALE).map((r) => r.parent), [true, false]);
+});
+
 test('planRows: archived rows always, one key per ticket, the same key for #41 and owner/repo#41', () => {
   const projects = [
     { name: 'acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/', plans: [
