@@ -2279,7 +2279,8 @@ test('the suite-mark start lines take --version-file only with a version bump; n
   const def = bootstrapRepo();
   const noBump = bootstrapRepo((p) => { p.changelog.versionFile = ''; return p; });
   try {
-    const startOf = (r, s) => skillOf(r, s).split('\n').filter((l) => l.includes('suite-mark.mjs start'));
+    // the command lines only (with their --base), not the prose that names the command
+    const startOf = (r, s) => skillOf(r, s).split('\n').filter((l) => /suite-mark\.mjs start \S+ --report/.test(l));
     for (const s of ['skill-3-test', 'skill-auto-pipeline']) {
       const withBump = startOf(def.repo, s);
       const without = startOf(noBump.repo, s);
@@ -4322,14 +4323,15 @@ const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto
   `- **Plan**: .plans/${CHAIN_SLUG}.md`, `- **Mode**: ${mode} (made-up label)`, '- **Outcome**: running', '',
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
-  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'next_fresh_phase', 'context_tokens', 'compact_skip',
-  'compact_session', 'start_session'];
+  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
+  'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
 const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
-// and for each kind of prompt does what FAKE_FIRST, FAKE_VERIFY or FAKE_DOCUMENT say:
-// "<status>;<1 = write the handoff file>;<Verify|Document = add the cut line>", with no wait.
-// A /compact prompt records only the --resume id. With FAKE_TRANSCRIPT_DIR it writes a transcript.
+// and for each kind of prompt does what FAKE_FIRST, FAKE_TEST, FAKE_VERIFY, FAKE_DOCUMENT or
+// FAKE_FINISH say (a prompt with --suite-result= uses FAKE_AFTER_SUITE):
+// "<status>;<1 = write the handoff file>;<Test|Verify|Document|Finish = add the cut line>;<test|verify|document|finish = add the suite cut line>",
+// with no wait. A /compact prompt records only the --resume id. With FAKE_TRANSCRIPT_DIR it writes a transcript.
 const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
 if [ "\${2#/compact}" != "$2" ]; then
   while [ $# -gt 0 ]; do
@@ -4351,16 +4353,51 @@ if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
     '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5000,"cache_creation_input_tokens":0}}}' > "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
 fi
 case "$2" in
+  *--suite-result=*) act="\${FAKE_AFTER_SUITE:-}" ;;
+  *--start-at=test*) act="\${FAKE_TEST:-}" ;;
   *--start-at=verify*) act="\${FAKE_VERIFY:-}" ;;
   *--start-at=document*) act="\${FAKE_DOCUMENT:-}" ;;
+  *--start-at=finish*) act="\${FAKE_FINISH:-}" ;;
   *) act="\${FAKE_FIRST:-}" ;;
 esac
 [ -n "$act" ] || exit 0
-IFS=';' read -r st file cut <<< "$act"
+IFS=';' read -r st file cut suite <<< "$act"
 if [ -n "$st" ]; then sed -i.bak "s|^## Status: .*|## Status: $st|" "${report}"; rm -f "${report}.bak"; fi
 if [ "$file" = 1 ]; then echo "# Handoff of session $n" > "${handoff}"; fi
 if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut starts in a new session" >> "${report}"; fi
+if [ -n "$suite" ]; then echo "- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: final unit-suite run)" >> "${report}"; fi
 exit 0
+`;
+
+// The fake core scripts of the worktree: check-slot.mjs records its argv and the command line of
+// its parent process, waits FAKE_SUITE_MS and exits FAKE_SUITE_EXIT; suite-mark.mjs records each
+// call, "start" exits FAKE_START_EXIT, "record" prints "recorded 3 files" and exits FAKE_RECORD_EXIT.
+// With FAKE_SUITE_COMMIT, check-slot.mjs makes an empty commit in the worktree while it runs.
+// With FAKE_PIDFILE, check-slot.mjs records "PIDFILE <pid> alive|dead" of that file.
+const fakeCheckSlot = (rec) => `import { appendFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+let parent = '';
+try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
+appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\nPARENT ' + parent + '\\n');
+if (process.env.FAKE_PIDFILE) {
+  let pid = 'none', alive = false;
+  try { pid = readFileSync(process.env.FAKE_PIDFILE, 'utf8').trim(); process.kill(Number(pid), 0); alive = true; } catch {}
+  appendFileSync(${JSON.stringify(rec)}, 'PIDFILE ' + pid + ' ' + (alive ? 'alive' : 'dead') + '\\n');
+}
+console.log('fake suite');
+if (process.env.FAKE_SUITE_COMMIT) execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'during the suite']);
+const ms = Number(process.env.FAKE_SUITE_MS || 0);
+if (ms) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+process.exit(Number(process.env.FAKE_SUITE_EXIT || 0));
+`;
+const fakeSuiteMark = (rec) => `import { appendFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const args = process.argv.slice(2);
+let parent = '';
+try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
+appendFileSync(${JSON.stringify(rec)}, 'MARK ' + args.join(' ') + '\\nMARKPARENT ' + parent + '\\n');
+if (args[0] === 'start') process.exit(Number(process.env.FAKE_START_EXIT || 0));
+if (args[0] === 'record') { console.log('recorded 3 files'); process.exit(Number(process.env.FAKE_RECORD_EXIT || 0)); }
 `;
 
 // a rendered repo, a worktree, a run folder and the fake claude; run() calls start_session and
@@ -4370,39 +4407,53 @@ function chainSetup() {
   const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin'), wt = path.join(c.dir, 'wt'), runs = path.join(c.dir, 'runs');
   for (const d of [home, bin, wt, runs]) mkdirSync(d);
   const report = path.join(runs, `${CHAIN_SLUG}.md`), log = path.join(runs, `${CHAIN_SLUG}.log`);
-  const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec');
+  const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec'), suiteRec = path.join(c.dir, 'suite-rec');
+  const result = path.join(runs, `${CHAIN_SLUG}-suite-result.txt`), suiteOut = path.join(runs, `${CHAIN_SLUG}-suite-full.out`);
   const tdir = path.join(home, '.claude/projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
   writeFileSync(path.join(bin, 'claude'), fakeClaude(rec, report, handoff), { mode: 0o755 });
+  mkdirSync(path.join(wt, '.claude/scripts'), { recursive: true });
+  writeFileSync(path.join(wt, '.claude/scripts/check-slot.mjs'), fakeCheckSlot(suiteRec));
+  writeFileSync(path.join(wt, '.claude/scripts/suite-mark.mjs'), fakeSuiteMark(suiteRec));
   const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
-  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0 } = {}) => {
+  // pre: bash text that runs before start_session (for example a stub of next_fresh_phase)
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '' } = {}) => {
     writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
     writeFileSync(log, '');
-    rmSync(rec, { force: true });
-    rmSync(handoff, { force: true });
-    const chainArg = chain === null ? '' : ` "${chain}"`;
+    for (const f of [rec, handoff, suiteRec, result, suiteOut]) rmSync(f, { force: true });
+    // the prompts and the report path go in through the environment, not the bash -c text: no
+    // ancestor command line of the suite may hold "skill-auto-pipeline <slug>.md"
+    const chainArg = chain === null ? '' : ' "$CHAIN_CHAIN"';
     const r = pipelineBash(c.repo, CHAIN_FNS,
-      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); start_session "${wt}" "${prompt}" "${report}" "${log}" /dev/null${chainArg}`,
-      { HOME: home, PATH: `${bin}:${process.env.PATH}`, ...env });
+      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); ${pre}\nstart_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}`,
+      { HOME: home, PATH: `${bin}:${process.env.PATH}`, CHAIN_PROMPT: prompt, CHAIN_CHAIN: chain ?? '', CHAIN_REPORT: report, CHAIN_LOG: log, ...env });
     assert.equal(r.status, 0, r.stderr);
     for (let i = 0; i < 150 && !COMPACTION_LINE.test(readFileSync(report, 'utf8')); i++) sleepMs(100);
     const out = readFileSync(report, 'utf8');
     assert.match(out, COMPACTION_LINE, `the background block ended\n${readFileSync(log, 'utf8')}`);
     const lines = existsSync(rec) ? readFileSync(rec, 'utf8').split('\n') : [];
+    const suite = existsSync(suiteRec) ? readFileSync(suiteRec, 'utf8').split('\n') : [];
     return {
       out,
       prompts: lines.filter((l) => l.startsWith('PROMPT ')).map((l) => l.slice(7)),
       compacts: lines.filter((l) => l.startsWith('COMPACT ')).map((l) => l.slice(8)),
       log: readFileSync(log, 'utf8'),
+      // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
+      suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
+      pidfile: suite.filter((l) => l.startsWith('PIDFILE ')).map((l) => l.slice(8)),
+      parents: suite.filter((l) => l.startsWith('PARENT ')).map((l) => l.slice(7)),
+      // the parent command lines of the suite-mark calls (start, record)
+      markParents: suite.filter((l) => l.startsWith('MARKPARENT ')).map((l) => l.slice(11)),
+      result: existsSync(result) ? readFileSync(result, 'utf8') : null,
     };
   };
-  return { ...c, run, base, handoff, report, tdir };
+  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs };
 }
 const PR_FAKE = { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' };
 const freshLines = (out) => out.split('\n').filter((l) => / — fresh session for (verify|document) started$/.test(l));
 
 test('fresh sessions, mode pr: three sessions in order (verify, then document), and the run ends at PR OPEN, not ENDED', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const r = s.run({ env: PR_FAKE });
   assert.deepEqual(r.prompts, [s.base, `${s.base} --start-at=verify --handoff=${s.handoff}`, `${s.base} --start-at=document --handoff=${s.handoff}`]);
   assert.equal(freshLines(r.out).length, 2, r.out);
@@ -4414,7 +4465,7 @@ test('fresh sessions, mode pr: three sessions in order (verify, then document), 
 
 test('fresh sessions, mode verify: two sessions, no document session', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const r = s.run({ mode: 'verify', env: { ...PR_FAKE, FAKE_VERIFY: 'VERIFIED — AWAITING REVIEW;1;Document' } });
   assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
   assert.ok(r.prompts[1].endsWith(`--start-at=verify --handoff=${s.handoff}`));
@@ -4425,7 +4476,7 @@ test('fresh sessions, mode verify: two sessions, no document session', { skip: N
 
 test('fresh sessions: an early exit (a cut line but status RUNNING) starts no third session and ends ENDED', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const r = s.run({ env: { ...PR_FAKE, FAKE_VERIFY: 'RUNNING;1;Document' } });
   assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
   assert.match(r.out, /^## Status: ENDED — session exited before finishing; Resume$/m);
@@ -4433,7 +4484,7 @@ test('fresh sessions: an early exit (a cut line but status RUNNING) starts no th
 
 test('fresh sessions: the first session with no earlier cut line still starts the verify session', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const r = s.run({ env: { FAKE_FIRST: 'TESTED;1;Verify' } });
   assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
   assert.ok(r.prompts[1].includes('--start-at=verify'));
@@ -4441,7 +4492,7 @@ test('fresh sessions: the first session with no earlier cut line still starts th
 
 test('fresh sessions: no new cut line, no handoff file, or no chain prompt → one session only', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   // an old cut line of an earlier session stays in the report; this session adds none
   let r = s.run({ timeline: ['- 08:00:00 — handoff: written; Verify starts in a new session'], env: { FAKE_FIRST: 'TESTED;1;' } });
   assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
@@ -4457,7 +4508,7 @@ test('fresh sessions: no new cut line, no handoff file, or no chain prompt → o
 
 test('fresh sessions go only forward: verify once, and document never twice', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   let r = s.run({ env: { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'TESTED;1;Verify' } });
   assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
   assert.match(r.out, /^## Status: ENDED/m);
@@ -4470,7 +4521,7 @@ test('fresh sessions go only forward: verify once, and document never twice', { 
 
 test('fresh sessions: only the last session of the chain is compacted', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const r = s.run({ compact: 1, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir } });
   assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
   assert.deepEqual(r.compacts, ['sess-3']);
@@ -4479,12 +4530,12 @@ test('fresh sessions: only the last session of the chain is compacted', { skip: 
 
 test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
-  t.after(() => rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const cut = (p) => `- 09:30:00 — handoff: written; ${p} starts in a new session`;
   const phase = (mode, status, timeline, { before = 0, started = '', file = true } = {}) => {
     writeFileSync(s.report, chainReport(mode, status, timeline));
     if (file) writeFileSync(s.handoff, '# Handoff\n'); else rmSync(s.handoff, { force: true });
-    const r = pipelineBash(s.repo, ['report_status', 'report_mode', 'handoff_cuts', 'next_fresh_phase'],
+    const r = pipelineBash(s.repo, ['report_status', 'report_mode', 'handoff_cuts', 'phase_rank', 'next_fresh_phase'],
       `next_fresh_phase "${s.report}" "${s.handoff}" ${before} "${started}"; echo "|rc=$?"`);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
@@ -4500,10 +4551,33 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
   assert.equal(phase('pr', 'BLOCKED: x', [cut('Verify')]), '|rc=0');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: 1 }), '|rc=0', 'count not up');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { file: false }), '|rc=0', 'no handoff file');
+  // the cuts of every step and the suite cut
+  const suiteCut = (p) => `- 09:40:00 — handoff: written; suite full runs between sessions; then ${p} continues (gate: final unit-suite run)`;
+  assert.equal(phase('pr', 'IMPLEMENTED', [cut('Test')]), 'test\n|rc=0');
+  assert.equal(phase('pr', 'TESTED', [cut('Test')]), '|rc=0', 'Test starts with status TESTED');
+  assert.equal(phase('pr', 'PR OPEN — https://github.com/acme/acme-api/pull/812', [cut('Finish')], { started: 'test verify document' }), 'finish\n|rc=0');
+  assert.equal(phase('commit', 'PR OPEN — x', [cut('Finish')]), '|rc=0', 'Finish starts in mode commit');
+  assert.equal(phase('pr', 'RUNNING', [cut('Finish')]), '|rc=0', 'Finish starts with a status that is not PR OPEN');
+  assert.equal(phase('verify', 'VERIFIED', [cut('Document')]), '|rc=0', 'Document starts in mode verify');
+  assert.equal(phase('verify', 'RUNNING', [suiteCut('verify')], { started: 'test verify' }), 'suite:verify\n|rc=0');
+  assert.equal(phase('pr', 'VERIFIED', [suiteCut('document')], { started: 'test verify document' }), 'suite:document\n|rc=0');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'document suite:document' }), '|rc=0', 'one suite cut per chain');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('test')], { started: 'document' }), '|rc=0', 'a suite cut never goes back');
+  for (const st of ['FAILED: test', 'BLOCKED: x', 'NEEDS DECISION — 1 questions', 'ENDED — session exited before finishing; Resume']) {
+    assert.equal(phase('pr', st, [suiteCut('document')]), '|rc=0', st);
+  }
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { before: 1 }), '|rc=0', 'suite cut: count not up');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { file: false }), '|rc=0', 'suite cut: no handoff file');
+  // the newest cut line wins over an older line of another kind
+  assert.equal(phase('pr', 'VERIFIED', [cut('Verify'), cut('Document')], { started: 'verify' }), 'document\n|rc=0');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify'), cut('Document')]), '|rc=0', 'the newest line is Document starts, the status is TESTED');
+  assert.equal(phase('pr', 'VERIFIED', [cut('Document'), suiteCut('document')], { started: 'document' }), 'suite:document\n|rc=0');
+  // a step after a suite re-entry of an earlier phase goes on forward
+  assert.equal(phase('pr', 'PR OPEN — x', [cut('Finish')], { started: 'document suite:document' }), 'finish\n|rc=0');
 
   // an empty value counts as unset (${...:-1}), so the caller's environment cannot change the default
   const fresh = (args, env = {}) => {
-    const r = pipelineBash(s.repo, ['fresh_args'], `printf '[%s]' "$(fresh_args ${args})"`, { AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
+    const r = pipelineBash(s.repo, ['fresh_flag', 'fresh_args'], `printf '[%s]' "$(fresh_args ${args})"`, { AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
   };
@@ -4511,17 +4585,34 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
   const gone = path.join(s.dir, 'none-handoff.md');
   const unset = { ...process.env };
   delete unset.AUTO_PIPELINE_FRESH_SESSIONS;
-  assert.equal(fresh(`"${s.handoff}"`), '[ --fresh-sessions]');
-  assert.equal(fresh(`"${s.handoff}" resume`), `[ --fresh-sessions --handoff=${s.handoff}]`);
-  assert.equal(fresh(`"${gone}" resume`), '[ --fresh-sessions]');
+  assert.equal(fresh(`"${s.handoff}"`), '[ --fresh-sessions=all]');
+  assert.equal(fresh(`"${s.handoff}" resume`), `[ --fresh-sessions=all --handoff=${s.handoff}]`);
+  assert.equal(fresh(`"${gone}" resume`), '[ --fresh-sessions=all]');
   assert.equal(fresh(`"${s.handoff}" resume`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' }), '[]');
   assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' }), '[]');
-  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: 'yes' }), '[ --fresh-sessions]', 'any other value keeps the default');
+  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: 'yes' }), '[ --fresh-sessions=all]', 'any other value keeps the default');
+  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '1' }), '[ --fresh-sessions=all]');
+  assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '3' }), '[ --fresh-sessions]', '3 = the three-session chain');
+  assert.equal(fresh(`"${s.handoff}" resume`, { AUTO_PIPELINE_FRESH_SESSIONS: '3' }), `[ --fresh-sessions --handoff=${s.handoff}]`);
+  // no old suite result on a resume: only the chain's next session gets --suite-result
+  writeFileSync(s.result, 'exit: 1\n');
+  assert.doesNotMatch(fresh(`"${s.handoff}" resume`), /--suite-result/);
   // the variable unset and one argument only: no unbound variable under set -u
-  const r = spawnSync('bash', ['-c', `set -euo pipefail\n${readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8').match(/^fresh_args\(\) \{[\s\S]*?^\}/m)[0]}\nprintf '[%s]' "$(fresh_args "${s.handoff}")"`],
+  const src = readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+  const fn = (name) => src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0];
+  const r = spawnSync('bash', ['-c', `set -euo pipefail\n${fn('fresh_flag')}\n${fn('fresh_args')}\nprintf '[%s]' "$(fresh_args "${s.handoff}")"`],
     { encoding: 'utf8', env: unset });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '[ --fresh-sessions]');
+  assert.equal(r.stdout, '[ --fresh-sessions=all]');
+  const flag = (v) => {
+    const f = pipelineBash(s.repo, ['fresh_flag'], `printf '[%s]' "$(fresh_flag)"; echo "|rc=$?"`, { AUTO_PIPELINE_FRESH_SESSIONS: v });
+    assert.equal(f.status, 0, f.stderr);
+    return f.stdout.trim();
+  };
+  assert.equal(flag(''), '[ --fresh-sessions=all]|rc=0');
+  assert.equal(flag('1'), '[ --fresh-sessions=all]|rc=0');
+  assert.equal(flag('3'), '[ --fresh-sessions]|rc=0');
+  assert.equal(flag('0'), '[]|rc=0');
 
   const cuts = (timeline) => {
     writeFileSync(s.report, chainReport('pr', 'TESTED', timeline));
@@ -4550,10 +4641,38 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     assert.ok(resume.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"'));
     assert.ok(launch.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"'));
     assert.ok(launch.includes('  drop_suite_marks "$slug"\n  # a run never reads the handoff file of an earlier run\n  rm -f "$RUNS_DIR/$slug-handoff.md"\n'));
+    assert.ok(launch.includes('  rm -f "$RUNS_DIR/$slug-handoff.md"\n  rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"\n'), 'the launch drops an old suite result');
+    const cleanup = src.slice(src.indexOf('# --- subcommand: cleanup'), src.indexOf('# --- subcommand: resume'));
+    assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"'));
     for (const part of [resume, launch]) assert.match(part, /"\$report" "\$log" "\$run_settings" "\$chain"/);
     // the launch chain prompt is the launch prompt itself, set only when fresh sessions are on
     assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"\n'));
-    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg --fresh-sessions"'), 'the resume chain prompt has no --resume and no --handoff');
+    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg$(fresh_flag)"'), 'the resume chain prompt has no --resume and no --handoff');
+    // the resume guard sees a live session and a live suite between two sessions
+    assert.ok(resume.includes('pgrep -f "claude -p /skill-auto-pipeline $plan_base"'));
+    assert.ok(resume.includes('pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base"'));
+    assert.ok(resume.includes('A suite run between two sessions of $slug is still running.'));
+    // the suite keeps sh (and its mark) in ps
+    const suiteFn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
+    assert.ok(suiteFn.includes(`local tag="auto-pipeline suite: /skill-auto-pipeline $(basename "$2")"`));
+    assert.ok(suiteFn.includes(`sh -c 'node .claude/scripts/check-slot.mjs full; exit $?' "$tag"`));
+    // the rendered answers have a version file: the start line carries it, and no @@ is left
+    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" --version-file "package.json"'));
+    assert.doesNotMatch(src, /@@/);
+    const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without a version bump the suite-mark start line of run_suite_between has no --version-file', () => {
+  const { dir, repo } = bootstrapRepo((p) => { delete p.changelog.versionFile; return p; });
+  try {
+    const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(f, 'utf8');
+    const suiteFn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
+    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" )'), suiteFn);
+    assert.doesNotMatch(suiteFn, /--version-file/);
+    assert.doesNotMatch(src, /@@/);
     const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
     assert.equal(n.status, 0, n.stderr);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -4579,7 +4698,9 @@ test('the pilot parts are gone: no pilot text in the rendered files, no pilot sc
     assert.doesNotMatch(readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /handoff-pilot/);
     assert.ok(!existsSync(path.join(root, 'scripts/handoff-pilot.mjs')));
     const usage = spawnSync('bash', [path.join(on.repo, '.claude/scripts/auto-pipeline.sh'), '--help'], { cwd: on.repo, encoding: 'utf8' });
-    assert.match(usage.stdout, /AUTO_PIPELINE_FRESH_SESSIONS: 1 \(default\)/);
+    assert.match(usage.stdout, /AUTO_PIPELINE_FRESH_SESSIONS: unset or 1 \(default\) = every step starts in a fresh session/);
+    assert.match(usage.stdout, /; 3 = three sessions \(verify and ship fresh, the suite in the session\);/);
+    assert.match(usage.stdout, /^0 = one session for the whole run\.$/m);
     const last = usage.stdout.trimEnd().split('\n').pop();
     assert.equal(last, 'A failure stops the launch with the reason, before the headless session starts.', 'the sed range ends at the last header line');
   } finally { for (const d of [on.dir, noLog.dir]) rmSync(d, { recursive: true, force: true }); }
@@ -4590,10 +4711,11 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
   try {
     const sap = skillOf(repo, 'skill-auto-pipeline');
     const hint = sap.match(/^argument-hint: .*$/m)[0];
-    for (const o of ['[--fresh-sessions]', '[--start-at=verify|document]', '[--handoff=<abs-path>]']) assert.ok(hint.includes(o), o);
+    for (const o of ['[--fresh-sessions[=all]]', '[--start-at=test|verify|document|finish]', '[--handoff=<abs-path>]', '[--suite-result=<abs-path>]']) assert.ok(hint.includes(o), o);
     const step0 = between(sap, '## Step 0', '**Resume:**');
-    for (const o of ['see **Fresh sessions** below', '`--fresh-sessions`', '`--start-at=verify|document`', '`--handoff=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
-    assert.ok(sap.includes('nobody is there to say "continue". Only exception: the two cuts of **Fresh sessions**.'));
+    for (const o of ['see **Fresh sessions** below', '`--fresh-sessions` or `--fresh-sessions=all`', '`--start-at=test|verify|document|finish`', '`--handoff=<path>`', '`--suite-result=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
+    assert.ok(sap.includes('nobody is there to say "continue". Only exception: the cuts of **Fresh sessions** (also the suite cut).'));
+    assert.ok(sap.includes('`--suite-result` means a resume: apply these rules, then see **Fresh sessions**.'));
     assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file'));
     assert.ok(sap.includes('a cut comes only after a phase that ran in this session'));
     const fresh = between(sap, '## Fresh sessions', '## Report protocol');
@@ -4605,17 +4727,299 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('cleanup removes the handoff file', { skip: NO_JQ }, () => {
+test('the rendered skill-auto-pipeline has the cuts of every step, the suite cut and the suite result', () => {
+  const on = bootstrapRepo(), off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const sap = skillOf(on.repo, 'skill-auto-pipeline');
+    const fresh = between(sap, '## Fresh sessions', '## Report protocol');
+    for (const s of ['`handoff: written; Test starts in a new session`', '`handoff: written; Verify starts in a new session`',
+      '`handoff: written; Document starts in a new session`', '`handoff: written; Finish starts in a new session`',
+      '`--fresh-sessions=all`', 'AUTO_PIPELINE_FRESH_SESSIONS=3', '`- **Suite gate**: <gate>`',
+      '`--start-at=test` skips the Implement phase', '`--start-at=finish` skips items 1–7 and starts at item 7.5',
+      'With `--suite-result`, the entry point of (e) wins over "run from that phase".',
+      'to the section **If `--stop-after=verify`**', 'to item 6 (Commit)', 'to item 5.2 (Which case)',
+      'A session with plain `--fresh-sessions` writes no cut (0), (d) or (e) line']) assert.ok(fresh.includes(s), s);
+    const final = between(sap, '- **Final run**', '- **Flaky rule**');
+    const suiteResult = final.indexOf('**Suite result**'), suiteCut = final.indexOf('**Suite cut**'), before = final.indexOf('Right before it, run:');
+    assert.ok(suiteResult > 0 && suiteCut > suiteResult && before > suiteCut, 'both paragraphs come before "Right before it, run:"');
+    for (const s of ['`suite result read: exit 1`', 'its `exit:` is exactly 1', 'its `head:` equals `git rev-parse HEAD`',
+      '`git status --porcelain` lists no file that ships (a clean tree', 'a result already read',
+      'the suite is green only when that `record` exits 0',
+      'the gate is `final unit-suite run`', 'the report has no line with `suite full runs between sessions` yet',
+      'the command of the AGENTS.md "Test (full)" row is `node .claude/scripts/check-slot.mjs full`',
+      'in `--stop-after=pr`, `git status --porcelain` lists no file that ships',
+      'do not run `suite-mark.mjs start` or "Test (full)" yourself',
+      '`handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)`']) assert.ok(final.includes(s), s);
+    // without the decision-sheet module: no finish cut, and the pr entry point is the Ship item
+    const sapOff = skillOf(off.repo, 'skill-auto-pipeline');
+    assert.doesNotMatch(sapOff, /Finish starts/);
+    assert.doesNotMatch(sapOff, /--start-at=finish` skips/);
+    assert.ok(sapOff.includes('in `--stop-after=pr`, to item 7 (Ship)'));
+    for (const t of [sap, sapOff]) assert.doesNotMatch(t, /@@/);
+  } finally { for (const d of [on.dir, off.dir]) rmSync(d, { recursive: true, force: true }); }
+});
+
+const STEP_FAKE = {
+  FAKE_FIRST: 'IMPLEMENTED;1;Test', FAKE_TEST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document',
+  FAKE_DOCUMENT: 'PR OPEN — https://github.com/acme/acme-api/pull/812;1;Finish', FAKE_FINISH: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;',
+};
+// the document session ends at the suite cut; the session after the suite opens the PR and cuts to finish
+const SUITE_FAKE = { ...STEP_FAKE, FAKE_DOCUMENT: 'VERIFIED;1;;document', FAKE_AFTER_SUITE: 'PR OPEN — https://github.com/acme/acme-api/pull/812;1;Finish' };
+const ALL = (s) => s.base.replace(/--fresh-sessions$/, '--fresh-sessions=all');
+
+test('fresh sessions=all, mode pr: five sessions in order (test, verify, document, finish), and the run ends at PR OPEN', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const b = ALL(s);
+  const r = s.run({ prompt: b, chain: b, env: STEP_FAKE });
+  assert.deepEqual(r.prompts, [b, ...['test', 'verify', 'document', 'finish'].map((p) => `${b} --start-at=${p} --handoff=${s.handoff}`)]);
+  assert.deepEqual(r.out.split('\n').filter((l) => / — fresh session for \w+ started$/.test(l)).map((l) => l.replace(/.* for (\w+) started$/, '$1')), ['test', 'verify', 'document', 'finish']);
+  assert.match(r.out, /^## Status: PR OPEN — https:\/\/github\.com\/acme\/acme-api\/pull\/812$/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+  assert.deepEqual(r.suite, [], 'no suite cut, no suite run');
+});
+
+test('suite cut, green: the launcher wraps check-slot.mjs full in suite-mark start and record, then re-enters document with --suite-result', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const answers = JSON.parse(readFileSync(path.join(s.repo, '.claude/bootstrap.json'), 'utf8'));
+  const r = s.run({ env: SUITE_FAKE });
+  const vf = answers.changelog?.versionFile ? ` --version-file ${answers.changelog.versionFile}` : '';
+  assert.deepEqual(r.suite, [`MARK start full --report ${s.report} --base origin/${answers.git.base}${vf}`, 'SLOT full', `MARK record full --report ${s.report}`]);
+  for (const l of ['suite full between sessions: started', 'suite mark: full recorded (recorded 3 files)', `suite full between sessions: exit 0 — ${s.result}`, 'fresh session for document started (suite result)']) {
+    assert.ok(r.out.includes(l), l);
+  }
+  assert.match(r.result, /^exit: 0$/m);
+  assert.ok(r.result.includes(`output: ${s.suiteOut}\n`));
+  assert.match(r.result, /^mark: recorded 3 files$/m);
+  assert.match(r.result, /^head: /m);
+  assert.match(r.result, /^fake suite$/m, 'the last output lines');
+  assert.equal(r.prompts.length, 6, r.prompts.join('\n'));
+  assert.equal(r.prompts[4], `${s.base} --start-at=document --handoff=${s.handoff} --suite-result=${s.result}`);
+  assert.equal(r.prompts[5], `${s.base} --start-at=finish --handoff=${s.handoff}`);
+  assert.match(r.out, /^## Status: PR OPEN/m);
+});
+
+test('suite cut, red: no record call, the result says exit 1, and the next session still gets --suite-result', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_SUITE_EXIT: '1' } });
+  assert.ok(!r.suite.some((l) => l.startsWith('MARK record')), r.suite.join('\n'));
+  assert.ok(r.suite.includes('SLOT full'));
+  assert.match(r.result, /^exit: 1$/m);
+  assert.match(r.result, /^mark: none \(failed run\)$/m);
+  assert.ok(r.out.includes(`suite full between sessions: exit 1 — ${s.result}`));
+  assert.ok(r.prompts[4].endsWith(`--suite-result=${s.result}`));
+});
+
+test('suite cut: the result names the commit the suite started on, not a commit made while it ran', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', ...a], { cwd: s.wt, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'before the suite');
+  const before = git('rev-parse', 'HEAD');
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_SUITE_EXIT: '1', FAKE_SUITE_COMMIT: '1' } });
+  const after = git('rev-parse', 'HEAD');
+  assert.notEqual(after, before, 'the fake suite made a commit');
+  assert.ok(r.result.includes(`head: ${before}\n`), r.result);
+});
+
+test('suite cut: the suite between sessions runs under caffeinate -i, so the Mac stays awake', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const caff = path.join(s.dir, 'caff-rec');
+  // a fake caffeinate first on PATH: it records its arguments and runs the command after -i
+  writeFileSync(path.join(s.dir, 'bin', 'caffeinate'), `#!/bin/bash\necho "CAFF $*" >> "${caff}"\nshift\nexec "$@"\n`, { mode: 0o755 });
+  const r = s.run({ env: SUITE_FAKE });
+  assert.ok(r.suite.includes('SLOT full'), r.suite.join('\n'));
+  const calls = readFileSync(caff, 'utf8').split('\n');
+  assert.ok(calls.some((l) => l.startsWith('CAFF -i sh -c node .claude/scripts/check-slot.mjs full; exit $?')), calls.join('\n'));
+});
+
+test('suite cut: a failed suite-mark start runs no suite, and the chain goes on', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_START_EXIT: '2' } });
+  assert.ok(!r.suite.some((l) => l.startsWith('SLOT')), r.suite.join('\n'));
+  assert.match(r.result, /^exit: not run \(suite-mark start exit 2\)$/m);
+  assert.match(r.result, /^mark: none \(start failed\)$/m);
+  assert.ok(r.out.includes(`suite full between sessions: exit not run — ${s.result}`));
+  assert.ok(r.prompts[4].endsWith(`--suite-result=${s.result}`));
+  assert.ok(r.prompts[5].includes('--start-at=finish'), 'the background block did not stop under set -e');
+  assert.match(r.out, /^## Status: PR OPEN/m);
+});
+
+test('suite cut: a failed record writes "not recorded", and the chain goes on', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_RECORD_EXIT: '2' } });
+  assert.ok(r.out.includes('suite mark: full not recorded (recorded 3 files)'));
+  assert.match(r.result, /^exit: 0$/m);
+  assert.match(r.result, /^mark: none \(record exit 2\)$/m);
+  assert.ok(r.prompts[5].includes('--start-at=finish'));
+});
+
+test('the suite between sessions is live for the dashboard: its parent sh carries the pipelineLive() mark', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const mark = `skill-auto-pipeline ${CHAIN_SLUG}.md`;
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_SUITE_MS: '500' } });
+  assert.equal(r.parents.length, 1, r.suite.join('\n'));
+  assert.match(r.parents[0], /^sh -c /);
+  assert.ok(r.parents[0].includes(`auto-pipeline suite: /${mark}`), r.parents[0]);
+  // suite-mark start and record run under the same mark, so no gap shows the run as stopped
+  assert.equal(r.markParents.length, 2, r.suite.join('\n'));
+  for (const p of r.markParents) assert.ok(p.includes(`auto-pipeline suite: /${mark}`), p);
+  // negative control: without "; exit $?" sh replaces itself with node, and the mark is gone
+  const src = readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+  const fn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
+  const broken = fn.replace("check-slot.mjs full; exit $?'", "check-slot.mjs full'");
+  assert.notEqual(broken, fn, 'the copy changed');
+  const config = src.slice(src.indexOf('# ============================ CONFIG'), src.indexOf('usage() {'));
+  const now = src.match(/^now\(\) \{.*\}$/m)[0];
+  writeFileSync(s.report, chainReport('pr', 'RUNNING'));
+  rmSync(s.suiteRec, { force: true });
+  const n = spawnSync('bash', ['-c', `set -euo pipefail\n${config}\n${now}\n${broken}\nrun_suite_between "$CHAIN_WT" "$CHAIN_REPORT"`],
+    { encoding: 'utf8', env: { ...process.env, CHAIN_WT: s.wt, CHAIN_REPORT: s.report } });
+  assert.equal(n.status, 0, n.stderr);
+  const parents = readFileSync(s.suiteRec, 'utf8').split('\n').filter((l) => l.startsWith('PARENT ')).map((l) => l.slice(7));
+  assert.equal(parents.length, 1);
+  assert.ok(!parents[0].includes(mark), parents[0]);
+});
+
+test('fresh sessions=all: one suite cut per chain, and the chain goes only forward', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // the re-entry writes the suite line again: no second suite run, no further session
+  let r = s.run({ env: { ...SUITE_FAKE, FAKE_AFTER_SUITE: 'VERIFIED;1;;document' } });
+  assert.equal(r.suite.filter((l) => l === 'SLOT full').length, 1, r.suite.join('\n'));
+  assert.equal(r.prompts.length, 5, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED/m);
+  // Verify starts again after the verify session: no second verify session
+  r = s.run({ env: { ...STEP_FAKE, FAKE_VERIFY: 'TESTED;1;Verify' } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED/m);
+  // a suite line that names test after a document session: no session, no suite run
+  r = s.run({ prompt: `${s.base} --resume — RESUME MODE`, env: { FAKE_FIRST: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'VERIFIED;1;;test' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.deepEqual(r.suite, []);
+});
+
+test('fresh sessions=all: a stop state with a suite line runs no suite and starts no session', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  for (const act of ['FAILED: test;1;;test', 'BLOCKED: x;1;;document', 'NEEDS DECISION — 1 questions;1;;verify']) {
+    const r = s.run({ env: { FAKE_FIRST: act } });
+    assert.equal(r.prompts.length, 1, act);
+    assert.deepEqual(r.suite, [], act);
+    // the stop state stays: the unfollowed suite cut does not turn it into ENDED
+    assert.ok(r.out.includes(`\n## Status: ${act.split(';')[0]}\n`), r.out);
+    assert.doesNotMatch(r.out, /suite cut that no suite run followed/);
+  }
+});
+
+test('the chain pid file: written while the chain runs (also during the suite between sessions), removed at its end', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const pidFile = path.join(s.runs, `${CHAIN_SLUG}-chain.pid`);
+  const r = s.run({ env: { ...SUITE_FAKE, FAKE_PIDFILE: pidFile } });
+  const started = r.out.match(/pipeline session started \(pid (\d+)\)/);
+  assert.ok(started, r.out);
+  // between two sessions no claude -p runs, but the pid file names the live background block
+  assert.deepEqual(r.pidfile, [`${started[1]} alive`]);
+  for (let i = 0; i < 50 && existsSync(pidFile); i++) sleepMs(100);
+  assert.ok(!existsSync(pidFile), 'the block removes its pid file at its end');
+});
+
+test('the resume guard refuses a live chain: a live suite or a live chain pid; a dead pid passes', { skip: NO_JQ }, (t) => {
+  const { dir, repo } = bootstrapRepo();
+  const kids = [];
+  const stop = (pid) => { try { process.kill(pid); } catch {} };
+  t.after(() => { for (const pid of kids) stop(pid); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+  const runs = path.join(repo, '.plans/auto-runs');
+  mkdirSync(runs, { recursive: true });
+  mkdirSync(path.join(dir, 'worktrees', 'acme-api', CHAIN_SLUG), { recursive: true });
+  writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume'));
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // no mode flag and no terminal: a resume that passes the guard stops at the mode question
+  const resume = () => spawnSync('bash', [script, '--resume', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+  // an orphan process, as the launcher's background block is after the launcher exits (no zombie
+  // after a kill: launchd or init reaps it); its own pid is printed
+  const live = (cmd) => {
+    const pid = Number(spawnSync('sh', ['-c', `${cmd} >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' }).stdout.trim());
+    kids.push(pid);
+    sleepMs(300);
+    return pid;
+  };
+  const PASSED = /No terminal to ask for mode/;
+  // positive control: nothing live → the guard passes
+  let r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, PASSED, r.stdout + r.stderr);
+  // a live suite between two sessions (its sh carries the mark)
+  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${CHAIN_SLUG}.md'`);
+  r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /A suite run between two sessions of .* is still running\./, r.stdout + r.stderr);
+  stop(pid);
+  // a live chain between two sessions: no claude -p and no suite, only the pid file of the block
+  pid = live('sleep 30');
+  const pidFile = path.join(runs, `${CHAIN_SLUG}-chain.pid`);
+  writeFileSync(pidFile, `${pid}\n`);
+  r = resume();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /The session chain of .* is still running \(pid \d+/, r.stdout + r.stderr);
+  // the chain ended: a pid file with a dead pid does not block the resume
+  stop(pid);
+  for (let i = 0; i < 50 && spawnSync('kill', ['-0', String(pid)]).status === 0; i++) sleepMs(100);
+  r = resume();
+  assert.match(r.stdout, PASSED, r.stdout + r.stderr);
+});
+
+test('stop at verify: a suite cut that no suite run follows ends ENDED, not VERIFIED; a followed one keeps VERIFIED', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // no handoff file: the launcher does not follow the suite cut
+  let r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;0;;verify' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.deepEqual(r.suite, []);
+  assert.match(r.out, /^## Status: ENDED — session ended at a suite cut that no suite run followed; Resume$/m);
+  assert.match(r.out, /^- \*\*Outcome\*\*: failed$/m);
+  // positive control: the suite runs, the session after it ends at VERIFIED — AWAITING REVIEW
+  r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;1;;verify', FAKE_AFTER_SUITE: 'VERIFIED — AWAITING REVIEW;;' } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.suite.includes('SLOT full'));
+  assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+});
+
+test('the session cap: a chain stops after 12 sessions, also when every cut would go on', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const count = path.join(s.dir, 'cap-count');
+  // a stub that always asks for one more session (it gives up after 20, so a broken cap cannot loop forever)
+  const pre = `next_fresh_phase() { echo x >> "$CAP_COUNT"; [ "$(wc -l < "$CAP_COUNT")" -le 20 ] && echo test; return 0; }`;
+  const r = s.run({ pre, env: { CAP_COUNT: count } });
+  assert.equal(r.prompts.length, 12, r.prompts.join('\n'));
+  assert.match(r.out, /^## Status: ENDED/m);
+});
+
+test('cleanup removes the handoff file and the suite output and result', { skip: NO_JQ }, () => {
   const { dir, repo } = bootstrapRepo();
   try {
     const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
     const runs = path.join(repo, '.plans/auto-runs');
     mkdirSync(runs, { recursive: true });
     writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'TESTED'));
-    writeFileSync(path.join(runs, `${CHAIN_SLUG}-handoff.md`), '# Handoff\n');
+    const gone = ['-handoff.md', '-suite-full.out', '-suite-result.txt', '-chain.pid'].map((e) => path.join(runs, `${CHAIN_SLUG}${e}`));
+    for (const f of gone) writeFileSync(f, 'x\n');
     const r = spawnSync('bash', [script, '--cleanup', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.ok(!existsSync(path.join(runs, `${CHAIN_SLUG}-handoff.md`)));
+    for (const f of gone) assert.ok(!existsSync(f), f);
     assert.ok(existsSync(path.join(runs, `${CHAIN_SLUG}.md`)), 'positive control: the report stays');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

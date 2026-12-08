@@ -1,0 +1,23 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A pipeline run now starts every step in a fresh session that reads the handoff file:
+  implement, test, verify, document + ship, and finish. The full unit suite runs between two
+  sessions, so no session waits for it and is resumed to read one test result. The owner can go
+  back to the old three-session chain with AUTO_PIPELINE_FRESH_SESSIONS=3, or to one session with 0.
+  Projects get the change with their bootstrap upgrade.
+internal: |
+  Template `auto-pipeline.sh`: new `fresh_flag()` (` --fresh-sessions=all` by default,
+  ` --fresh-sessions` for `3`, nothing for `0`), `phase_rank()` and `run_suite_between()`;
+  `next_fresh_phase()` reads the newest `handoff: written; ` line (`Test|Verify|Document|Finish starts`,
+  or the suite cut `suite full runs between sessions; then <phase> continues (gate: <gate>)`) and
+  goes only forward, with one suite cut per chain. `start_session()` allows up to 12 sessions; after
+  a suite cut it runs `suite-mark.mjs start full`, `sh -c 'node .claude/scripts/check-slot.mjs full; exit $?'`
+  (the `sh` keeps the `skill-auto-pipeline <slug>.md` mark in `ps`) and `suite-mark.mjs record full`,
+  writes `<slug>-suite-full.out` and `<slug>-suite-result.txt`, and starts the next session with
+  `--suite-result=<file>`. Every command of the suite step is guarded. A fresh launch and `--cleanup`
+  delete the two suite files; `--resume` refuses while a suite runs. Template `skill-auto-pipeline`:
+  new options `--fresh-sessions=all`, `--start-at=test|finish`, `--suite-result`; cuts (0) Test,
+  (d) Finish (decision-sheet module only) and (e) the suite cut; the Final run of `## Unit-suite runs`
+  gets the **Suite result** and **Suite cut** paragraphs; the handoff file gets `- **Suite gate**:`.
