@@ -7,7 +7,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions] [--start-at=verify|document] [--handoff=<abs-path>]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--suite-result=<abs-path>]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
@@ -34,7 +34,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 @@END@@
 - **Never** switch branches, touch `<base>` or `@@PROD_BRANCH@@`, or change other worktrees.
 - **Never** use AskUserQuestion. Nobody can answer it.
-- **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue". Only exception: the two cuts of **Fresh sessions**.
+- **Never end your turn between two phases.** Continue until the run reaches the stop point of its mode (`--stop-after`) or a stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`). When a phase ends, update the report and start the next phase in the same turn. A turn that ends early stops the run silently: nobody is there to say "continue". Only exception: the cuts of **Fresh sessions** (also the suite cut).
 - **Never** delete or reset anything on failure. Leave the worktree as it is.
 - **Never** edit files under `.claude/`, `.vscode/` or `~/.claude/`. A headless run cannot write there (Claude Code protects these folders). If the plan needs such a file, do the other steps and list the file under Open items for the owner.
 
@@ -54,7 +54,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions`, `--start-at=verify|document` and `--handoff=<path>` (see **Fresh sessions** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions` or `--fresh-sessions=all`, `--start-at=test|verify|document|finish`, `--handoff=<path>` and `--suite-result=<path>` (see **Fresh sessions** below; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see "Defects in other repos").
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
@@ -69,7 +69,7 @@ Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 - **Submodules.** A new worktree does not initialize its submodules, and a command that writes into an empty submodule folder leaves stray files. When the worktree has a `.gitmodules` file, read the `path = …` lines and run `ls <path>` for each one (headless runs deny `git submodule status`). A folder that is empty or missing → run `git submodule update --init`, then check it again. When stray files block the update, list them under `## Diagnosis` and set status `BLOCKED: submodule <path> is not initialized`. Never delete the stray files yourself.
 - Set the report status to `RUNNING` and add a Timeline entry.
 
-**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file: a session can change code and stop before it rewrites the file.
+**Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file: a session can change code and stop before it rewrites the file. `--suite-result` means a resume: apply these rules, then see **Fresh sessions**.
 @@IF MOD_DECISION_SHEET@@
 Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
 A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
@@ -80,16 +80,42 @@ The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So befo
 
 ## Fresh sessions
 
-Verify and ship start in a fresh session that reads the handoff file, not in the long session of Implement and Test. The launcher passes `--fresh-sessions` (the owner turns it off with `AUTO_PIPELINE_FRESH_SESSIONS=0`) and starts the next session itself. With `--fresh-sessions`, a cut comes only after a phase that ran in this session (a session that starts at `TESTED` or `VERIFIED`, for example a resume after the launcher died between two sessions, first runs the next phase and does not cut before it):
+Each step starts in a fresh session that reads the handoff file, not in one long session. The launcher passes `--fresh-sessions=all` (every step, and the full unit suite runs between two sessions), or `--fresh-sessions` with `AUTO_PIPELINE_FRESH_SESSIONS=3` (only cuts (a) and (b): verify and ship start fresh, the suite runs in the session); the owner turns both off with `AUTO_PIPELINE_FRESH_SESSIONS=0`. The launcher starts the next session itself, and a cut comes only after a phase that ran in this session (a session that starts at `TESTED` or `VERIFIED`, for example a resume after the launcher died between two sessions, first runs the next phase and does not cut before it):
 
+@@IF MOD_DECISION_SHEET@@
+- (0) With `--fresh-sessions=all` only: after the Implement phase (status `IMPLEMENTED`), when no question is left for **Needs decision** item 2 (after its item 1, the policy): write the handoff file (below), write the Timeline line `handoff: written; Test starts in a new session`, and end the session.
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+- (0) With `--fresh-sessions=all` only: after the Implement phase (status `IMPLEMENTED`), when `/skill-2-implement` reported no open question: write the handoff file (below), write the Timeline line `handoff: written; Test starts in a new session`, and end the session.
+@@END@@
 - (a) After the Test phase (status `TESTED`), when the run goes on to Verify: write the handoff file (below), write the Timeline line `handoff: written; Verify starts in a new session`, and end the session.
 - (b) In `--stop-after=commit` or `pr`, after the Verify phase (status `VERIFIED`): rewrite the handoff file, write the Timeline line `handoff: written; Document starts in a new session`, and end the session.
 - (c) In `--stop-after=verify`, after the Verify phase: rewrite the handoff file before the "Take over" text (no cut), so a later resume in "to PR" mode reads the Verify findings.
-- A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the two Timeline lines exactly as above: the launcher and the dashboard read `Verify starts` and `Document starts`.
+@@IF MOD_DECISION_SHEET@@
+- (d) With `--fresh-sessions=all` only, in `--stop-after=pr`, after item 7 reached `PR OPEN`: rewrite the handoff file (add the PR URL), write the Timeline line `handoff: written; Finish starts in a new session`, and end the session. Items 7.5, 7.6 and 8 run in the next session.
+@@END@@
+- (e) With `--fresh-sessions=all` only: the **Suite cut** of `## Unit-suite runs`. The launcher runs the suite, and the next session starts with `--start-at=<phase> --handoff=<file> --suite-result=<file>`. It follows the Resume rules (the preflight sets `RUNNING`, so take the finished phases from the Timeline, not from the status) and goes straight to the Final run of its mode, from item 1 (`check full` exits 0 after a green suite): in `--stop-after=verify`, to the section **If `--stop-after=verify`** (the Verify phase is done: do not run it again); in `--stop-after=commit`, to item 6 (Commit) (the Document phase is done: the plan is in `.plans/done/`; do not run item 4 again);
+@@IF MOD_DECISION_SHEET@@
+  in `--stop-after=pr`, to item 5.2 (Which case), which finds the commit and `decision sheet: done` and goes to item 7 (Ship), whose Step 3 runs the Final run.
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+  in `--stop-after=pr`, to item 7 (Ship) (the commit is done: `git log --format=%s <base>..HEAD` lists it), whose Step 3 runs the Final run.
+@@END@@
+- A session with plain `--fresh-sessions` writes no cut (0), (d) or (e) line: it cuts as (a) and (b) say.
+@@IF MOD_DECISION_SHEET@@
+- A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the Timeline lines exactly as above: the launcher and the dashboard read `Test starts`, `Verify starts`, `Document starts`, `Finish starts` and `suite full runs between sessions; then <phase> continues`.
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+- A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the Timeline lines exactly as above: the launcher and the dashboard read `Test starts`, `Verify starts`, `Document starts` and `suite full runs between sessions; then <phase> continues`.
+@@END@@
 - When the handoff file and the report differ, the report wins.
 - An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement` (**Needs decision**): the Verify session applies that section after the Verify phase, so it sets `NEEDS DECISION`, not cut (b), when a question is left.
-- `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify. Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report.
-- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; each rewrite replaces the whole file.
+- `--start-at=test` skips the Implement phase; `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify.
+@@IF MOD_DECISION_SHEET@@
+  `--start-at=finish` skips items 1–7 and starts at item 7.5, as a resume with a `PR: <url>` line.
+@@END@@
+  Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report. With `--suite-result`, the entry point of (e) wins over "run from that phase".
+- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. At a suite cut only, add the line `- **Suite gate**: <gate>`. Write it with the Write tool; each rewrite replaces the whole file.
 
 ## Report protocol
 
@@ -126,7 +152,11 @@ The full unit suite ("Test (full)") runs once per run, at the end, on the final 
   3. Exit 1 or 2 of `scope full`, or "Test (one file)" "not available yet" → the full run of the **Final run** below, with the same `<gate>`.
 - **Final run** (`<gate>` = `final unit-suite run`, unless the caller names another):
   1. Run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → no run; Timeline `<gate>: reused — <its output>`; Verification row `Test (full): reused — green run at <HH:MM>, no counted file changed (suite-mark)`.
-  2. Else the full run. Right before it, run:
+  2. Else the full run. First the two cases of a run with fresh sessions:
+     - **Suite result** (with `--suite-result=<file>`): when the file exists, its `exit:` is exactly 1 (a test failure; any other code, for example 2 = usage or no command, 126 or 127 = the command could not start, 128 and above = a signal, is no usable result), its `head:` equals `git rev-parse HEAD`, `git status --porcelain` lists no file that ships (a clean tree, so `HEAD` names the whole tree that the suite ran on; in "stop at verify" and "full" modes the work is uncommitted, so a failed result there is never used), and no `suite result read` Timeline line comes after the report's newest `suite full between sessions: exit` line, that result is this run's failed run: write the Timeline line `suite result read: exit 1`, do not run `suite-mark.mjs start` or "Test (full)", and go to the **Flaky rule** with the `.out` file named in the result file (`output:`) as the saved output (search it with the Grep tool; the Verification row takes the counts from it). The launcher's `start` left the pending mark of the suite's tree, so a later `record` (after a Flaky pass) exits 2 when a counted file changed since that tree. After a Flaky pass on a used suite result, the suite is green only when that `record` exits 0; a non-zero `record` → not green: the ordinary path below runs "Test (full)" in the session (it counts as the Fix round's next Final run, within the failure budget). Any other case (no file, `exit: 0` (with or without a recorded mark: item 1 decides), another exit code, `exit: not run (…)`, another `head:`, a result already read) → the ordinary path below.
+     - **Suite cut** (with `--fresh-sessions=all`, when no suite result was used): when all of these hold, do not run `suite-mark.mjs start` or "Test (full)" yourself: the gate is `final unit-suite run`; the report has no line with `suite full runs between sessions` yet; the command of the AGENTS.md "Test (full)" row is `node .claude/scripts/check-slot.mjs full` (the row may have a note after the command); and, in `--stop-after=pr`, `git status --porcelain` lists no file that ships. Rewrite the handoff file with `- **Suite gate**: <gate>`, write the Timeline line `handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)` (`<phase>`: `verify` in `--stop-after=verify`, else `document`), and end the session. Do not edit a file after that line. Else the ordinary path below.
+
+     The ordinary path is the full run in the session. Right before it, run:
 @@IF HAS_VERSION_BUMP@@
      `node .claude/scripts/suite-mark.mjs start full --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@`
 @@END@@
