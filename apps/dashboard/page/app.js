@@ -7,6 +7,7 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
+import { slotWaiting, slotReason, slotLabel } from './js/slot-wait.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -405,16 +406,15 @@ const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
 // in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
 const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
-// a plan that waits for a plan before it in the owner's start order says so first
-const orderWhy = (p) => p.startAfter ? 'waits for ' + p.startAfter.split('/').pop().replace(/\.md$/, '') + ' (start order)' : '';
-const lineWhy = (p) => orderWhy(p) || (p.launch && p.launch.reason) || 'starts at the next check';
+// the reason a plan in line waits: held, start order, its chat, the last gate check (page/js/slot-wait.js)
+const lineWhy = (p) => slotReason(p);
 // a dash launch of the conductor (a go record) that the watcher has not started yet
 const goWaits = (p) => !p.live && !p.launch && !p.run && !!p.go;
-const goWhy = (p) => (p.go && p.go.held) || orderWhy(p) || 'starts at the next watcher check';
+const goWhy = (p) => slotReason(p);
 // a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
 const waitsStart = (p) => inLine(p) || goWaits(p);
 const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
-// the keys of the Starting rows on the screen: a move under a project pick or a search changes only their places
+// the keys of the waiting rows on the screen (🚦 Ready, waiting for a run slot): a move under a project pick or a search changes only their places
 const shownStartKeys = () => [...byId('runstrip').querySelectorAll('[data-drag-start]')].map((el) => el.dataset.dragStart);
 // the waiting plans of all projects in start order: the owner's order, then the place in the line
 const startKeys = () => plans.filter(waitsStart)
@@ -445,6 +445,7 @@ const autoChips = (p) => {
   else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
   else if (p.run) c += '<span class="chip ' + OUT_CLASS[outOf(p)] +
     '">' + esc(String(p.run.status || outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
+  if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held</span>';
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + escA('Starts by itself when: ' + p.waits.map((w) =>
@@ -631,7 +632,7 @@ let lastItemClick = {};
 const itemHtml = (p, withProject, row = ROW0) => `
     <div class="item ${selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${selected === p.key ? ' aria-current="true"' : ''}>${treeGuides(row)}
       <input type="checkbox" aria-label="queue this plan" data-check="${p.key}" ${picked.has(p.key) ? 'checked' : ''}
-             ${p.live || starting(p) || inLine(p) || p.worktree || p.archived ? 'disabled' : ''}>
+             ${p.live || starting(p) || inLine(p) || p.worktree || p.archived || p.hold ? 'disabled' : ''}>
       <div class="t">
         <div class="name">${p.pr ? prNumChip(p.pr) : ''}${selected === p.key ? openMark : ''}${withProject ? projPill(p.project) : ''}${p.file}</div>
         <div class="chiprow">
@@ -745,11 +746,14 @@ function renderList() {
   const live = inPick.filter((p) => p.live);
   const inflight = inPick.filter(isInflight);
   const ready = inPick.filter(isReady);
-  // starting plans first, then the plans in the launch line by their place in it
+  // the place of a plan in the launch line
   const linePos = (p) => (inLine(p) ? p.launch.position || 0 : 0);
   // the waiting plans in the owner's start order, then the rest by their place in the line
   const startSort = (a, b) => (starting(b) ? 1 : 0) - (starting(a) ? 1 : 0) || startRank(a) - startRank(b) || linePos(a) - linePos(b);
-  const launching = inPick.filter((p) => starting(p) || inLine(p) || goWaits(p)).sort(startSort);
+  // ⏳ Starting: only the plans whose launcher sets up now
+  const launching = inPick.filter(starting);
+  // 🚦 Ready, waiting for a run slot: in line, conductor go, Waits for met and held plans (page/js/slot-wait.js)
+  const waiting = inPick.filter(slotWaiting).sort(startSort);
   const failed = inPick.filter(notStarted);
   const bad = inPick.filter(isBad);
   const rs = byId('runstrip');
@@ -765,8 +769,8 @@ function renderList() {
   const planning = state.filter((s) => scopeHas(projScope, s.name, state)).flatMap((s) => (s.planning || []).map((l) => ({ ...l, project: s.name, issuesUrl: s.issuesUrl })))
     .filter((l) => !sq || (l.project + ' ' + l.lead + ' ' + l.text).toLowerCase().includes(sq));
   const sLive = strip(live), sInflight = strip(inflight), sReady = strip(ready),
-    sLaunching = strip(launching), sFailed = strip(failed), sBad = strip(bad);
-  rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sFailed.length ||
+    sLaunching = strip(launching), sWaiting = strip(waiting), sFailed = strip(failed), sBad = strip(bad);
+  rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sWaiting.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
   // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
@@ -849,7 +853,7 @@ function renderList() {
   sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
   sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   // ↑ ↓ on each waiting row move it past the waiting row next to it on the screen (docs/plans-dashboard.md, "Start order")
-  const sWait = sLaunching.filter(waitsStart);
+  const sWait = sWaiting.filter(waitsStart);
   const ordBtns = (p) => {
     const i = sWait.indexOf(p);
     if (i < 0 || sWait.length < 2) return '';
@@ -864,20 +868,19 @@ function renderList() {
     '<button class="ordx" data-ordclear="1" title="Clear your order: the plans start in the line and conductor order again" aria-label="Clear your start order">✕</button></span>' : '';
   // the place of a plan in the order of all projects, so a project pick or a search does not change the numbers
   const allKeys = ordered ? startKeys() : [];
-  const startText = (p) => {
-    const n = ordered && waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '';
-    return n + (inLine(p) ? '🚦 in line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)
-      : goWaits(p) ? '🚦 queued by the conductor — ' + goWhy(p) : 'setting up…');
-  };
+  const startText = (p) => (ordered && waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '') + slotLabel(p);
+  // ⏸ Hold on a row that is not held, ▶ Release on a held row (POST /api/hold)
+  const holdBtn = (p) => '<button class="mini" data-hold="' + escA(p.key) + '" data-on="' + (p.hold ? '0' : '1') + '">' + (p.hold ? '▶ Release' : '⏸ Hold') + '</button>';
   // a waiting row can be dragged (data-drag-start); the drag code after renderList moves it
-  const startRow = (p) => {
-    const html = stripRow(p, 'warn', startText(p), '');
+  const waitRow = (p) => {
+    const html = stripRow(p, 'warn', startText(p), holdBtn(p));
     if (!waitsStart(p) || sWait.length < 2) return html;
     // the ↑ ↓ buttons go at the end of the row (outside its text column), the row gets the drag attributes
     return html.replace('<div class="rp" ', '<div class="rp" draggable="true" title="Drag to change the start order" data-drag-start="' + escA(p.key) + '" ')
       .replace(/<\/div><\/div>$/, '</div>' + ordBtns(p) + '</div>');
   };
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, startRow, [], ordNote);
+  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
+  sh += stripGroup('wc', '🚦 Ready, waiting for a run slot', sWaiting, waitRow, [], ordNote);
   sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
   sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
   sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
@@ -927,6 +930,15 @@ function renderList() {
       }));
     rs.querySelectorAll('[data-why]').forEach((el) =>
       el.addEventListener('click', (e) => { e.stopPropagation(); showLaunchError(find(el.dataset.why)); }));
+    rs.querySelectorAll('[data-hold]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = find(el.dataset.hold);
+        if (!p) return;
+        // a held plan leaves the ▶ Launch queued pick (the server refuses a batch with a held plan)
+        if (el.dataset.on === '1' && picked.delete(p.key)) renderBar();
+        post('/api/hold', { project: p.project, slug: p.slug, hold: el.dataset.on === '1' }, true);
+      }));
     rs.querySelectorAll('[data-log]').forEach((el) =>
       el.addEventListener('click', (e) => { e.stopPropagation(); openLog(el.dataset.log, 'log'); }));
     rs.querySelectorAll('[data-url]').forEach((el) =>
@@ -1362,7 +1374,8 @@ async function renderDetail(loadPlan) {
     } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
       if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
       else {
-        btn('▶ Launch', () => {
+        // a held plan cannot launch (the server answers 409): its ▶ Release below comes first
+        if (!p.hold) btn('▶ Launch', () => {
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
@@ -1387,6 +1400,13 @@ async function renderDetail(loadPlan) {
       btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
     }
   }
+  // ▶ Release on a held plan (also one that ran since); ⏸ Hold on a plan that waits for a run slot (docs/plans-dashboard.md, "Launch queue")
+  if (p.hold || slotWaiting(p))
+    btn(p.hold ? '▶ Release' : '⏸ Hold', () => {
+      // a held plan leaves the ▶ Launch queued pick (the server refuses a batch with a held plan)
+      if (!p.hold && picked.delete(p.key)) renderBar();
+      post('/api/hold', { project: p.project, slug: p.slug, hold: !p.hold }, true);
+    });
   // "⋯ more" also unfolds status, tags and session history: the plan tab opens on the summary
   const showMore = (on) => {
     moreWrap.style.display = on ? 'inline-flex' : 'none';
@@ -4866,7 +4886,7 @@ function renderLanes(scope) {
 function queueBatches(keys) {
   for (const k of keys) {
     const pl = find(k);
-    if (pl && !pl.live && !pl.worktree && !starting(pl) && !inLine(pl)) picked.add(pl.key);
+    if (pl && !pl.live && !pl.worktree && !starting(pl) && !inLine(pl) && !pl.hold) picked.add(pl.key);
   }
   renderBar(); renderList(); closeLog();
 }
@@ -6585,7 +6605,8 @@ function openFromBoard(key) {
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
 }
 const boardCard = (p, col) => {
-  const noQueue = p.live || starting(p) || inLine(p) || p.worktree;
+  // a held plan cannot launch (POST /api/launch answers 409 for the whole batch): no queue box for it
+  const noQueue = p.live || starting(p) || inLine(p) || p.worktree || p.hold;
   const own = STATUSES.includes(p.status) && p.status !== 'ready' ? '<span class="chip st">' + esc(p.status) + '</span>' : '';
   const unval = (col === 'backlog' || col === 'ready') && !p.validations ? '<span class="chip" title="No validation round in .validations yet">not validated</span>' : '';
   const d = slugDate(p.slug);
@@ -6600,7 +6621,7 @@ const boardCard = (p, col) => {
     '<div class="bctop">' + projPill(p.project) + '<span class="bcfile" title="' + escA(p.file) + '">' + esc(when) + '</span></div>' +
     '<div class="bctitle">' + title + '</div>' +
     '<div class="chiprow">' + own + unval + p.tags.map((t) => '<span class="chip">' + esc(t) + '</span>').join('') + autoChips(p) + '</div>' +
-    (col === 'ready' ? '<div class="bcacts"><label title="' + (noQueue ? 'It has a worktree or runs already' : 'Queue it for ▶ Launch queued') +
+    (col === 'ready' ? '<div class="bcacts"><label title="' + (p.hold ? 'Held: click ▶ Release first' : noQueue ? 'It has a worktree or runs already' : 'Queue it for ▶ Launch queued') +
       '"><input type="checkbox" data-bq="' + escA(p.key) + '"' + (picked.has(p.key) ? ' checked' : '') + (noQueue ? ' disabled' : '') + '> queue</label></div>' : '') +
     (col === 'proposed' ? '<div class="bcacts"><button class="mini primary" data-sc="confirm" data-k="' + escA(p.key) +
       '" title="Start /skill-1-plan in a new chat that turns this proposal into a plan">✓ Confirm</button>' +

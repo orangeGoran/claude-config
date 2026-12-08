@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason } from '../launch-gate.mjs';
+import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText } from '../launch-gate.mjs';
 
 test('launch-gate.mjs has no imports: pure helpers', () => {
   const src = readFileSync(new URL('../launch-gate.mjs', import.meta.url), 'utf8');
@@ -126,4 +126,32 @@ test('itemAction: a marked item whose plan has a report from after the mark did 
   // an unmarked item with an old report starts, as ▶ Launch does
   assert.equal(itemAction(item(), plan({ ...finished, reportAt: NOW - 1000 }), null, NOW, PEND, false), 'start');
   assert.equal(dropReason(plan({ ...finished, reportAt: mark + 5000 })), 'the plan has a run report from this start');
+});
+
+const HOLD = '2026-12-07T12:00:00Z';
+
+test('itemAction: a held unmarked item waits; a held marked item past pendingMs retries; a held plan with a worktree drops', () => {
+  assert.equal(itemAction(item(), plan({ hold: HOLD }), null, NOW, PEND, false), 'wait');
+  assert.equal(itemAction(item(), plan({ hold: HOLD, status: 'parked' }), null, NOW, PEND, false), 'wait');
+  assert.equal(itemAction(item({ startedAt: NOW - 11 * 60 * 1000 }), plan({ hold: HOLD }), null, NOW, PEND, false), 'retry');
+  assert.equal(itemAction(item(), plan({ hold: HOLD, worktree: true }), null, NOW, PEND, false), 'drop');
+  assert.equal(itemAction(item(), plan({ hold: null }), null, NOW, PEND, false), 'start');
+});
+
+test('gateText: null for no gate and an open gate', () => {
+  assert.equal(gateText(null), null);
+  assert.equal(gateText(undefined), null);
+  assert.equal(gateText({ open: true, reason: null, running: 1, maxRuns: 3, load: 1, cores: 8, memFree: 50 }), null);
+});
+
+test('gateText: all slots in use gives the full text', () => {
+  assert.equal(gateText({ open: false, reason: 'runs 3/3', running: 3, maxRuns: 3, load: 4.12, cores: 14, memFree: 42 }),
+    'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)');
+});
+
+test('gateText: a null memFree leaves the memory part out; another reason is the lead', () => {
+  assert.equal(gateText({ open: false, reason: 'CPU load 20.0/8', running: 0, maxRuns: 3, load: 20, cores: 8, memFree: null }),
+    'CPU load 20.0/8 (run slots 0/3, CPU load 20.0/8)');
+  assert.equal(gateText({ open: false, reason: 'next start in 12 s', running: 1, maxRuns: 3, load: 2, cores: 8, memFree: 60 }),
+    'next start in 12 s (run slots 1/3, CPU load 2.0/8, memory 60% free)');
 });
