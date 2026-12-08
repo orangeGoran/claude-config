@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: run-usage
+summary: |
+  `run-usage.mjs --top [N]` shows what filled the context of a pipeline run: the tool results and skill texts that the main sessions carried longest, the same grouped by file, skill or command, and the totals per tool with their failed calls. Use it to find the reads that make a session grow (for example one test file read 22 times).
+internal: |
+  run-usage.mjs: new userInputs(content) (tool_result and text blocks of a user line), targetOf(toolUse), topInputs(parsed) and formatTop(top, n); parseLog() keeps ev.inputs on user lines, phaseRows() sets ev.row on each main-session line. Tokens are characters / 4; carried = tokens × the later main-session turns before the session ends or compacts; a message id counts once; the lines of a compaction segment are not inputs; subagent inputs are left out. Without --top the output does not change. The bootstrap template copy is the same file. Three new self-tests.

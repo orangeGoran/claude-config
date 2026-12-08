@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  You can pause a sprint. Click ⏸ Pause on an active sprint card in the checklist. While the sprint is paused, its plans do not start, and the conductor gives it no new work. Runs that are already going finish. Click ▶ Resume to go on.
+internal: |
+  New sprint status `paused` (sprints.mjs LIVE_STATUSES). POST /api/sprint/status takes `paused` (active only) and `active` from paused (Resume), and sends the events `sprint-paused` and `sprint-resumed`. A paused sprint holds no run slot and no "everything else waits", keeps its tickets for the overlaps, and gets no checkpoint checks. The watcher holds a Waits for plan of a paused sprint (sprintPaused() in notNow), and dash launch and go plans use the sprintHold() check that was already there. The conductor prompt says that a paused sprint gets no new work.
+customer:
+  en: Sprints can now be paused and resumed from the checklist. A paused sprint starts no new plans and gets no new work from the conductor. Runs that are already going finish.

@@ -5781,6 +5781,28 @@ for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
   });
 }
 
+test('sprints: a Waits for plan of a paused sprint does not start; after Resume it starts', async () => {
+  const api = makeRepo('api41z', { pipeline: false });
+  setPrs('api41z', [prRow(1, 'MERGED')]);
+  const web = makeRepo('web41z', { plans: { zzz: sprintPlanText(['api41z PR #1 merged'], ['- **Sprint**: s1', '- **Tickets**: #41']) } });
+  writeSprint('sp41z', 's1', { status: 'paused' });
+  try {
+    register([{ name: 'api41z', root: api }, { name: 'web41z', root: web, group: 'sp41z' }]);
+    await settle(async () => ofType(await events('web41z'), 'wait-met').length === 1, 'the wait is met');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web), [], 'the plan of the paused sprint did not start');
+    // the row tells the page why it waits (slot-wait.js: "sprint s1 is paused")
+    const row = await plan('web41z', 'zzz');
+    assert.equal(row.sprintPaused, true);
+    assert.equal(row.sprint, 's1');
+    writeSprint('sp41z', 's1');
+    assert.equal((await plan('web41z', 'zzz')).sprintPaused, false, 'Resume clears the flag');
+    const args = await settle(() => argsOf(web).length && argsOf(web), 'the start after Resume');
+    assert.equal(args[0], '--to-pr zzz.md');
+  } finally { unregister(['api41z', 'web41z']); }
+});
+
 test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
   const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
   const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2'),
@@ -5790,6 +5812,8 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
     r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan');
     writeSprint('gosg', 's9', { status: 'proposed' });
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
+    writeSprint('gosg', 's9', { status: 'paused' });
+    assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is paused" } });
     rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'gosg', 'sprints', 's9.md'));
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is missing" } });
     writeSprint('gosg', 's2', { checkpoints: ['#99'] });

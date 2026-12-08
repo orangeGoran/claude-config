@@ -1238,7 +1238,7 @@ async function renderDetail(loadPlan) {
   drawSessionTabs();
   paintMergedCard(p);
   markDetailProject(p.project);
-  mdState.issues = p.issuesUrl || '';
+  mdState.issues = planIssues(p.project, p.issuesUrl);
   let tab = prTab[p.key] || 'plan';
   // the Ask tab is now the chat panel: an old ?tab=ask link opens it beside the diff
   if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
@@ -2100,15 +2100,42 @@ const selChip = (label, text) => text
  * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
  * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
  */
+/**
+ * Gives one `{ sp, re }` per name of each repo of `repos`: its project name, its short tag and the last part of its name
+ * ("web" of acme-solver-web; only when no other repo of `group` ends the same way). `re` finds the name as a whole word,
+ * followed by `after` (a regex source). Example: `repoNames([web], group, '')` finds "Web" in "Web #1035".
+ */
+function repoNames(repos, group, after) {
+  const tail = (nm) => nm.split('-').pop().toLowerCase();
+  return repos.flatMap((x) => [...new Set([x.name, projLook(x.name).short,
+    group.filter((o) => tail(o.name) === tail(x.name)).length === 1 ? tail(x.name) : ''].filter(Boolean).map((nm) => nm.toLowerCase()))]
+    .map((nm) => ({ sp: x, re: new RegExp('(^|[^\\w-])' + nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])' + after, after ? '' : 'g') })));
+}
+/**
+ * Gives the mdState.issues value of a plan of the project `project` with the issues address `own`. A plan can name a
+ * ticket of a sibling repo of its group ("web #516" in a plan of the api repo): a bare #123 goes to the sibling repo whose
+ * project name, short tag or last name part stands directly before it (only spaces or a colon between), else to `own`. A project with
+ * no sibling repo gives `own` as it is.
+ */
+function planIssues(project, own) {
+  const sp = state.find((x) => x.name === project);
+  const sibs = sp && sp.group ? state.filter((x) => x.group === sp.group && x.name !== project && x.issuesUrl) : [];
+  if (!sibs.length) return own || '';
+  const names = repoNames(sibs, state.filter((x) => x.group === sp.group), '[\\s:]*$');
+  return (n, before) => {
+    const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
+    const hit = names.find(({ re }) => re.test(text));
+    return hit ? hit.sp.issuesUrl + n : own ? own + n : '';
+  };
+}
 function chatIssues(p) {
   if (!p) return '';
-  if (p.issuesUrl) return p.issuesUrl;
-  if (p.lead) return (state.find((sp) => sp.name === p.lead) || {}).issuesUrl || '';
+  if (p.issuesUrl) return p.project ? planIssues(p.project, p.issuesUrl) : p.issuesUrl;
+  if (p.lead) return planIssues(p.lead, (state.find((sp) => sp.name === p.lead) || {}).issuesUrl || '');
   if (!p.group) return '';
   const repos = state.filter((sp) => sp.group === p.group && sp.issuesUrl);
   if (!repos.length) return '';
-  const names = repos.flatMap((sp) => [sp.name, projLook(sp.name).short].filter(Boolean).map((nm) => ({ sp,
-    re: new RegExp('(^|[^\\w-])' + nm.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])', 'g') })));
+  const names = repoNames(repos, repos, '');
   return (n, before) => {
     const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
     let best = null, at = -1;
@@ -6585,7 +6612,7 @@ const boardCard = (p, col) => {
   const d = slugDate(p.slug);
   const when = d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
   // #123 in a title links to the card's own repo, not to the repo of the plan open in the panel
-  const keep = mdState.issues; mdState.issues = p.issuesUrl || '';
+  const keep = mdState.issues; mdState.issues = planIssues(p.project, p.issuesUrl);
   const title = inline(p.title);
   mdState.issues = keep;
   // an article, not a button: it holds links and the queue box (a button may not hold controls)
@@ -7348,6 +7375,20 @@ function sprintRefHtml(t) {
   if (!url) return esc(ref);
   return '<a href="' + escA(url) + '" target="_blank" rel="noopener" title="' + escA(ref) + '">#' + m[2] + '</a>';
 }
+/**
+ * Gives true when a lead chat of a project of the sprint ticket `t` writes a plan for it now (the "Planning now" group
+ * of the run strip, `planning` of /api/state). The ticket and the lead's tickets match by their GitHub issue address.
+ * Example: ticket `#516` of acme-web (issues at `example/acme-web`) and a planning acme-api lead with
+ * `example/acme-web#516` give true.
+ */
+function sprintPlanning(t) {
+  const m = String(t.ref || '').match(/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/);
+  if (!m) return false;
+  const projects = t.projects || [], first = state.find((x) => x.name === projects[0]);
+  const url = ticketUrl({ repo: m[1] || null, number: +m[2] }, first && first.issuesUrl).toLowerCase();
+  return !!url && state.some((s) => projects.includes(s.name) && (s.planning || [])
+    .some((l) => (l.tickets || []).some((k) => ticketUrl(k, s.issuesUrl).toLowerCase() === url)));
+}
 function sprintRowHtml(t, n, now, next) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
@@ -7366,6 +7407,8 @@ function sprintRowHtml(t, n, now, next) {
   if (!plan) plan = '<span class="dim">no plan yet</span>';
   let [state, cls] = CK_TK_STATE[b];
   if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
+  // a lead writes a plan for the ticket now: it is planning, not waiting (a running plan still says running)
+  if ((b === 'plan' || (b === 'going' && (!open.length || open[0].step !== 'running'))) && sprintPlanning(t)) [state, cls] = ['planning', 'chip warn'];
   const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
   const auto = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
     planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
@@ -7380,7 +7423,7 @@ function sprintRowHtml(t, n, now, next) {
  * Gives what happens next in the sprint `s` at `now` (ms) and who acts, or null (an ended sprint, nothing open):
  * `{ i, who, cls, text, btns, note }`. `i` is the index of the ticket it is about (-1: the whole sprint), `btns` holds at
  * most one main button. `cond` is the conductor of GET /api/ledger (or null: no conductor field). The first rule that
- * fits wins: proposed (Confirm, with the info line of sprintConfirmHtml()); errors (✎ Edit); every ticket done (End
+ * fits wins: proposed (Confirm, with the info line of sprintConfirmHtml()); paused (Resume); errors (✎ Edit); every ticket done (End
  * sprint); the conductor is off (Turn on the conductor); a plan of the sprint needs you (Open plan); a missed checkpoint
  * (the cut rule); the first open ticket has no plan for one of its projects (sprintNeedPlan(): what the leads and the
  * conductor do now, and whether you must act); else the step of that ticket's plans. All text is escaped.
@@ -7400,6 +7443,9 @@ function sprintNext(s, now, cond) {
     return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
       '<button class="mini primary" data-sprint-act="active" data-sprint="' + escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
   }
+  // a paused sprint starts no plan and gets no new work from the conductor; runs that are already going finish
+  if (s.status === 'paused') return you('Paused: its plans do not start and the conductor gives it no new work. Runs that are already going finish. Other plans can run' +
+    (s.everythingElse === 'runs' ? '.' : ', also while the sprint says everything else waits.'), act('active', '▶ Resume'));
   if (s.status !== 'active') return null;
   if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
   const f = sprintFacts(s, now);
@@ -7536,7 +7582,8 @@ function sprintDetailHtml(s, now, nxI, next) {
  */
 function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
-  if (!Array.isArray(list) || !list.some((s) => s.status === 'active' || s.status === 'proposed' || (s.others || []).length)) return '';
+  const card = (s) => s.status === 'active' || s.status === 'paused' || s.status === 'proposed';
+  if (!Array.isArray(list) || !list.some((s) => card(s) || (s.others || []).length)) return '';
   const btn = (act, name, label, cls = 'mini') => '<button class="' + cls + '" data-sprint-act="' + act + '" data-sprint="' + escA(name) + '">' + label + '</button>';
   // a plan that names a proposed sprint waits for its Confirm; a plan that names a missing or ended sprint is a warning
   const warn = (s) => {
@@ -7552,7 +7599,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
   let h = '<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3>';
   for (const s of list) {
     const name = String(s.name || '');
-    if (s.status === 'missing' || (s.status !== 'active' && s.status !== 'proposed')) {
+    if (s.status === 'missing' || !card(s)) {
       if (s.status === 'missing' || (s.others || []).length) {
         h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
           '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) +
@@ -7570,12 +7617,15 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
       '<span class="ck-sp-meta">priority ' + esc(String(s.priority ?? '?')) + (left ? ' · ' + esc(left) : '') + '</span>' +
       (f.missed.length ? '<span class="ck-sp-meta bad">' + esc(f.missed.map(cpName).join(', ')) + ' missed</span>'
         : f.soon ? '<span class="ck-sp-meta ck-soon">' + esc(cpName(f.next)) + ' due in ' + esc(ckSpan(f.next.at - now)) + '</span>' : '') +
-      '<span class="ck-sp"></span>' + btn('open', name, '✎ Edit') +
+      '<span class="ck-sp"></span>' +
+      // Pause holds the sprint's plans and the conductor's work on it; Resume makes it active again (POST /api/sprint/status)
+      (s.status === 'active' ? btn('paused', name, '⏸ Pause') : s.status === 'paused' ? btn('active', name, '▶ Resume', 'mini primary') : '') +
+      btn('open', name, '✎ Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
         : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
-    const nx = s.status === 'active' ? sprintNext(s, now, cond) : null;
+    const nx = s.status === 'active' || s.status === 'paused' ? sprintNext(s, now, cond) : null;
     h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond));
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
@@ -7618,7 +7668,7 @@ function sprintHistoryHtml(list, now = Date.now()) {
     }).join('') + '</details>';
 }
 /**
- * Binds the Confirm, End, ✎ Edit and "Turn on the conductor" buttons and the filter pills of the sprints of `group` in
+ * Binds the Confirm, Pause, Resume, End, ✎ Edit and "Turn on the conductor" buttons and the filter pills of the sprints of `group` in
  * `body`, after each paint of the checklist.
  */
 /**
@@ -7882,7 +7932,9 @@ function checklistHtml(d, ckChat) {
         : ahead ? stat('in ' + ckSpan(ahead.f.next.at - now), 'next checkpoint · ' + cpName(ahead.f.next), ahead.f.soon ? 'hot' : '')
         : stat('—', 'no checkpoint ahead', '');
     } else {
+      const paused = (d.sprints || []).filter((s) => s.status === 'paused');
       strip += proposed.length ? stat(String(proposed.length), proposed.length === 1 ? 'sprint proposed' : 'sprints proposed', 'hot')
+        : paused.length ? stat('paused', 'sprint ' + paused[0].name + (paused.length > 1 ? ' and ' + (paused.length - 1) + ' more' : ''), '')
         : stat('—', 'no active sprint', '');
     }
     h += '<div class="ck-strip">' + strip + '</div>' +
@@ -7897,7 +7949,7 @@ function checklistHtml(d, ckChat) {
       // the pills show one kind (ckYouTab) or all of them
       // the place of a plan in the active and proposed sprints: the Merge rows follow the sprint's ticket order
       const inSprint = new Map();
-      (d.sprints || []).filter((s) => s.status === 'active' || s.status === 'proposed').forEach((s, si) => (s.tickets || []).forEach((t, ti) =>
+      (d.sprints || []).filter((s) => s.status === 'active' || s.status === 'paused' || s.status === 'proposed').forEach((s, si) => (s.tickets || []).forEach((t, ti) =>
         (t.plans || []).forEach((p) => { const k = p.project + '/' + p.slug; if (!inSprint.has(k)) inSprint.set(k, { name: s.name, n: ti + 1, rank: si * 1000 + ti }); })));
       const where = (r) => inSprint.get(r.project + '/' + r.slug);
       const yRow = (r, act) => {

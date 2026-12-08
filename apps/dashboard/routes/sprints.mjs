@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlink
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
-  checkpointChanges, sprintOverlaps, sprintRefKey, SPRINT_NOTE_MAX,
+  checkpointChanges, sprintOverlaps, sprintRefKey, SPRINT_NOTE_MAX, LIVE_STATUSES,
 } from '../sprints.mjs';
 import { safeGroup, planRows } from '../groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
@@ -124,7 +124,7 @@ export function sprintsRoutes(ctx) {
     if (text == null || text.length > SPRINT_NOTE_MAX || /[\r\n]/.test(text)) return no(400, 'bad text: one line of at most ' + SPRINT_NOTE_MAX + ' characters');
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
-    if (s.sprint.status !== 'proposed' && s.sprint.status !== 'active') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+    if (!LIVE_STATUSES.includes(s.sprint.status)) return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
     if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
     const all = loadSprintNotes(group);
     const mine = { ...(all[name] || {}) };
@@ -149,15 +149,15 @@ export function sprintsRoutes(ctx) {
    * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
    * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
-   * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active by priority and
-   * name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
+   * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
+   * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
    */
   const sprintsState = (group, st, { all = false } = {}) => {
     const now = Date.now();
     const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
     const saved = loadSprintState(group), notes = loadSprintNotes(group);
     const files = loadSprints(group);
-    const live = files.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+    const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
     // a done plan of an ended sprint is history, not a warning: only the plans that can still run count
     const open = (r) => !r.archived && r.step !== 'done';
@@ -168,7 +168,7 @@ export function sprintsRoutes(ctx) {
       return {
         ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
         tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
-        others: s.sprint.status === 'active' ? [] : othersOf(s.name),
+        others: s.sprint.status === 'active' || s.sprint.status === 'paused' ? [] : othersOf(s.name),
         // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
         endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
       };
@@ -177,10 +177,11 @@ export function sprintsRoutes(ctx) {
     for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
         goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
-    const rank = (s) => (s.status === 'active' ? 0 : s.status === 'proposed' ? 1 : s.status === 'ended' ? 3 : 2);
+    const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
+    const rank = (s) => RANK[s.status] ?? 3;
     const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-    list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 3 ? b.mtime - a.mtime : 0)
-      || (rank(a) === 0 ? (a.priority ?? 100) - (b.priority ?? 100) : 0) || byName(a, b));
+    list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 4 ? b.mtime - a.mtime : 0)
+      || (rank(a) <= 1 ? (a.priority ?? 100) - (b.priority ?? 100) : 0) || byName(a, b));
     const ended = list.filter((s) => s.status === 'ended');
     const cut = all ? list : [...list.filter((s) => s.status !== 'ended'), ...ended.slice(0, ENDED_SHOWN)];
     return cut.map(({ mtime, ...s }) => s);
@@ -219,7 +220,7 @@ export function sprintsRoutes(ctx) {
     if (priority == null) {
       if (old && old.priority) priority = old.priority;
       else {
-        const ps = others.filter((s) => s.sprint.status === 'active' || s.sprint.status === 'proposed').map((s) => s.sprint.priority || 0);
+        const ps = others.filter((s) => LIVE_STATUSES.includes(s.sprint.status)).map((s) => s.sprint.priority || 0);
         priority = ps.length ? Math.min(99, Math.max(...ps) + 1) : 1;
       }
     }
@@ -235,16 +236,19 @@ export function sprintsRoutes(ctx) {
       try { writeFileSync(f, text, { flag: 'wx' }); }
       catch (e) { if (e && e.code === 'EEXIST') return no(409, 'sprint changed, try again'); throw e; }
     }
-    const live = others.filter((s) => s.sprint.status === 'proposed' || s.sprint.status === 'active')
+    const live = others.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
     return { code: 200, body: { ok: true, path: ctx.tilde(f), priority, replaced: !!stamp, overlaps: sprintOverlaps(name, parsed.tickets, live) } };
   };
 
   /**
-   * Sets the status of a sprint for the owner's Confirm (`active`) or End (`ended`) in the checklist (D7). Confirm needs a
-   * proposed sprint with no errors whose deadline and checkpoint times are in the future. Only the Status line changes
-   * (writeIfUnchanged()). The event `sprint-confirmed` or `sprint-ended` goes to the group only in the dashboard that
-   * holds the watcher lock (D8). Returns `{ code, body }`.
+   * Sets the status of a sprint for the owner's Confirm (`active`), Pause (`paused`), Resume (`active`) or End (`ended`)
+   * in the checklist (D7). Confirm needs a proposed sprint with no errors whose deadline and checkpoint times are in the
+   * future. Pause needs an active sprint; Resume needs a paused sprint (its deadline may have passed: the missed
+   * checkpoints then give their events). End needs a proposed, active or paused sprint. Only the Status line changes
+   * (writeIfUnchanged()). The event `sprint-confirmed`, `sprint-paused`, `sprint-resumed` or `sprint-ended` goes to the
+   * group only in the dashboard that holds the watcher lock (D8). Returns `{ code, body }`.
+   * Example: `{ group: 'acme', name: 'demo', status: 'paused' }` on an active sprint gives `{ ok: true, status: 'paused' }`.
    */
   const sprintStatus = (b) => {
     const no = (code, error) => ({ code, body: { error } });
@@ -253,25 +257,32 @@ export function sprintsRoutes(ctx) {
     const name = b.name;
     if (!safeSprintName(name)) return no(400, 'bad name');
     const to = b.status;
-    if (to !== 'active' && to !== 'ended') return no(400, 'bad status');
+    if (to !== 'active' && to !== 'paused' && to !== 'ended') return no(400, 'bad status');
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     const cur = s.sprint.status;
-    if (to === 'active') {
+    let type = to === 'ended' ? 'sprint-ended' : 'sprint-confirmed';
+    if (to === 'paused') {
+      if (cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only an active sprint can pause');
+      type = 'sprint-paused';
+    } else if (to === 'active' && cur === 'paused') {
+      if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
+      type = 'sprint-resumed';
+    } else if (to === 'active') {
       if (cur !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed sprint can be confirmed');
       if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
       const now = Date.now();
       if (!(s.sprint.deadline > now)) return no(409, 'the deadline has passed: edit it first');
       const late = s.sprint.checkpoints.find((c) => c.at != null && c.at <= now);
       if (late) return no(409, 'checkpoint ' + late.text + ' has passed: edit it first');
-    } else if (cur !== 'proposed' && cur !== 'active') {
-      return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint can end');
+    } else if (!LIVE_STATUSES.includes(cur)) {
+      return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint can end');
     }
     const text = setSprintStatus(s.text, to);
     if (text == null || !writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
-        ctx.addEvents(ctx.groupChatProj(group), [{ type: to === 'active' ? 'sprint-confirmed' : 'sprint-ended', sprint: name }]);
+        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name }]);
         ctx.conductorSoon(group);
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
     }
@@ -299,7 +310,7 @@ export function sprintsRoutes(ctx) {
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     const cur = s.sprint.status;
-    if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new deadline');
+    if (!LIVE_STATUSES.includes(cur)) return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint gets a new deadline');
     const text = setSprintHeader(s.text, 'Deadline', to);
     if (text == null) return no(409, 'the sprint has no Deadline line: the owner edits it with ✎ Edit');
     const parsed = parseSprint(text);
@@ -335,7 +346,7 @@ export function sprintsRoutes(ctx) {
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     const cur = s.sprint.status;
-    if (cur !== 'proposed' && cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed or active sprint gets a new ticket');
+    if (!LIVE_STATUSES.includes(cur)) return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint gets a new ticket');
     const text = addSprintTicket(s.text, b.ticket, b.after || '');
     if (typeof text !== 'string') return no(text.error === 'bad ticket' ? 400 : 409, text.error);
     const parsed = parseSprint(text);

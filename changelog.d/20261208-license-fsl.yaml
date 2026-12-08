@@ -1,0 +1,9 @@
+kind: changed
+audience: both
+scope: license
+summary: |
+  The repo licence changes from MIT to FSL-1.1-ALv2 (Functional Source License 1.1, Apache 2.0 future license). You can still read, use, change and share the code for any purpose except a competing commercial product or service, and each version becomes Apache 2.0 two years after its release. Versions published before this change stay under MIT.
+internal: |
+  LICENSE: the official FSL-1.1-ALv2 template (github.com/getsentry/fsl.software), year 2026, licensor Goran Tubic. README.md License section and package.json "license" field updated. The MIT notice in skill-4-verify/security-checklist.md is about the Cloudflare skill it credits and stays.
+customer:
+  en: claude-config is now under the Functional Source License (FSL-1.1-ALv2). You can use, change and share it for anything except a competing commercial product, and each version becomes Apache 2.0 after two years. Earlier versions stay under MIT.

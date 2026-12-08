@@ -1,0 +1,92 @@
+# Plan: Pipeline diet 3 (tokens per run back below the November level) — parent plan
+
+> **Master plan.** This file holds no implementation steps. Each plan below gets its own child plan through `/skill-1-plan`, and only those child plans are implemented. Each child plan names this file in its `- **Parent**:` line.
+
+- **Base**: main
+
+## Goal
+
+An unattended "to PR" run uses fewer tokens than in the second half of November (about 94M per run), and keeps every step that it has today (finish, the fixed deferred findings, the browser test). Today a run uses about 120M.
+
+## Findings (2026-12-08)
+
+Data: the insights run log (`~/.claude/pipeline-dashboard/insights.jsonl`) and the stream-json logs (`.plans/auto-runs/<slug>.log`) of the API and web repos; only runs that opened a PR. Tokens = input + cache write + cache read + output of the main sessions (`.claude/scripts/run-usage.mjs`, the rows of each session summed); about 97% of them are cache reads. Model: Opus in every run, so the model is not a cause.
+
+### Tokens per run, three periods
+
+| Period | Runs | Tokens per run (average) | Cost per run (average) |
+| --- | ---: | ---: | ---: |
+| Nov 16–29 | 119 | 94M | $33 |
+| Dec 2–6 | 30 | 149M (+58%) | $45 |
+| Dec 7 12:00 – Dec 8 (handoff default) | 13 | 120M (+28% against Nov, −19% against Dec 2–6) | $37 |
+
+Median per week: 87M (weeks of Nov 16 and Nov 23), 135M (Nov 30), 119M (Dec 7). Turns per run: about 380 → 470. Average context per turn: 225k → 257k. Output tokens per run: 250k → 350k.
+
+The plans did not get bigger: median plan file 38–53 KB in every week. Tokens per KB of plan: 1.7–2.0 (Nov 16–29) → 2.9–3.2 (Nov 30 and later).
+
+### Tokens per step (average per run)
+
+| Step (run-usage row) | Nov 16–29 | Dec 2–6 | Handoff |
+| --- | ---: | ---: | ---: |
+| implement | 18.6M | 22.5M | 24.5M |
+| test | 15.9M | 29.2M | 20.0M |
+| verify › code-review | 8.3M | 11.8M | 13.0M |
+| verify › test-review | 19.3M | 24.4M | 15.9M |
+| ship (includes finish) | 18.1M | 48.3M | 34.3M |
+| unattributed | 12.5M | 11.1M | 9.9M |
+| total | 94M | 149M | 120M |
+
+### Causes
+
+1. **The handoff worked; new work took its saving.** The pilot measured −50% on verify + ship only, which were about half of a run; for the whole run that is at most about −25%. The handoff default took the run from 149M to 120M (about −29M), and verify + ship together dropped about 25%. In the same days, the steps below added about the same amount.
+2. **skill-6-finish (added 2026-12-02): about +12M per run.** Work after `gh pr create`: 1.8M and 4 turns per run in November; 17.0M and 32 turns (Dec 2–6); 13.6M and 41 turns (handoff). In Dec 2–6 it ran at the end of one session of 800–950k context (example: a web run with 5 tickets, 266M tokens: browser test round 3 used 36M at 786–881k context, finish used 38M at 882–966k context). The handoff moved it into the ship session (average 331k context per turn).
+3. **About half of the finish tokens are bookkeeping.** After the PR opens, per run (handoff runs): edits of the run report and the PR body files (Timeline lines, `finish part …` lines with hashes) 5.0M in 12 turns; GitHub (PR body, comments, tickets) 2.1M in 5 turns; fixes of deferred findings (edits + reading code) 3.6M in 12 turns; tests 2.0M in 6 turns; other 3.6M in 10 turns. Each small report edit is a full model turn that reads the whole session again: one Timeline line costs about 0.4M tokens.
+4. **Wake-ups after a background test: about +10M per run.** Since the full suite runs in the background (2026-11-30, check slots 2026-12-07), the session ends its turn while the suite runs and is resumed 2–3 times per run; each resume reads the whole session again (480–700k) to read one test result. November: 0.2M per run. Example: an API run of 2026-12-08, 158M: the implement + test session grew from 62k to 706k context (79M alone), then 2 resumes at 706k used 7.8M for 11 turns. The cache stays warm (the first turn of a resume writes about 1k), so this is read volume, not cache misses.
+5. **The implement + test session is the biggest single cost.** It still holds the implement step, the test step and the browser-test fix rounds in one session, and it reaches 500–700k context (85M in a web run of 2026-12-07, 374 turns). The browser test itself runs in a Sonnet subagent and was 1 round in the runs of 2026-12-08; the Opus cost is the fixes and the round control in the big session. Not measured on its own.
+6. **Plan 5 of Pipeline diet 2 (one full unit-suite run per run, merge only on conflict) reached the API and web repos on 2026-12-07 at about 21:00.** Only the 5 runs of 2026-12-08 have it (119M, 35M, 173M, 158M, 100M); too few to measure its effect.
+
+### Context size is the main lever
+
+Tokens per run are about turns × context per turn. Handoff runs (13 runs, 453 turns per run), turns by the context they read:
+
+| Context per turn | Turns per run | Tokens per run |
+| --- | ---: | ---: |
+| under 100k | 57 | 3.9M |
+| 100–200k | 168 | 24.9M |
+| 200–300k | 93 | 22.9M |
+| 300–500k | 76 | 29.0M |
+| 500k and more | 59 | 38.4M |
+
+The 135 turns above 300k (30% of the turns) use 67M (57%) of the tokens. If no turn read more than a cap, with the same turns: cap 300k → 92M, 200k → 74M, 150k → 61M, 100k → 43M per run. This is an upper bound of the saving: it leaves out the cost of the summaries and of the files that a fresh session reads again.
+
+History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100M, Nov 23 92M, Nov 30 136M, Dec 7 113M.
+
+### Estimates (not measured)
+
+- Bookkeeping by a script (cause 3): −5 to −7M per run.
+- Finish in a fresh session from the handoff file (cause 2): −6 to −8M per run.
+- No resume into a big session after a background test (cause 4): about −10M per run.
+- Together about 85–95M per run. A pilot like the handoff pilot (`.plans/done/20261204-001650-handoff-pilot.md`) checks the numbers.
+
+## Measurement
+
+- Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
+- The report of a measurement shows the step table and the `--top` list of each run next to each other, so a saving (or a new cost) can be traced to a step and to a file, skill or command.
+
+## Decisions taken by the owner
+
+- 2026-12-08, in chat, 1A: the target is 60–75M per run. Every step runs in a fresh session with a handoff file, so no session grows past about 150–200k. Two plans that run at the same time: plan 1 (a fresh session at every step, finish included, + no wake-ups; all change the session logic of `auto-pipeline.sh`) and plan 2 (bookkeeping by script). The measurement waits until both are merged.
+
+## Plans
+
+1. **A fresh session at every step + no wake-ups** — `.plans/20261208-162824-fresh-session-every-step.md` (ticket orangeGoran/claude-config#96). Implement, test, verify, ship and finish each start in a fresh session with a handoff file, like verify and ship today (`.plans/done/20261206-151536-handoff-default.md`); the browser-test fix rounds run in the test session, and skill-6-finish starts with `--start-at` and the handoff file. `auto-pipeline.sh` runs the full suite between two sessions, and the next session reads only a short result file, so no session is resumed to read one test result. Keeps the current path behind a switch. Ends with a measurement on 2 API + 2 web runs against the numbers above, after plan 2 is merged too. Bar: at least −25% tokens per run, and no new test failures or missed findings.
+2. **Bookkeeping by script** — `.plans/20261208-162759-bookkeeping-by-script.md` (ticket orangeGoran/claude-config#97). One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
+
+## Later (not a plan yet)
+
+- **Repeated reads inside one step.** A fresh session at every step does not remove this cost. Example: run `20261206-114058-tick-on-demand` of claude-config: the implement session read `apps/dashboard/test/watcher.test.mjs` 22 times, and that file is 49% of all carried input (9.7M of 19.9M). A later plan decides between: (a) the handoff file names the files and line ranges that the next step needs, or (b) a skill rule asks for a Grep with line ranges before a whole-file Read.
+- **Wake-ups after the end-to-end suite.** Plan 1 does not cover them. A later plan decides between: (a) a cut between sessions, like plan 1 does for the full unit suite, or (b) a bounded foreground wait: the session waits inside one tool call with a time limit, so it is not resumed to read the result.
+
+## Open decisions
+
+- None yet.

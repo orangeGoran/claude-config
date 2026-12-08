@@ -705,6 +705,9 @@ const listPlans = async (proj) => {
   // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
   const goBy = new Map();
   if (proj.group && proj.hasPipeline) try { for (const g of await goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
+  // the paused sprints of the group: the watcher does not start their plans by Waits for lines (sprintPaused())
+  let pausedSprints = new Set();
+  if (proj.group) try { pausedSprints = new Set(sprints.load(proj.group).filter((x) => x.sprint.status === 'paused').map((x) => x.name)); } catch {}
   // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
   const order = loadOrder();
   const active = await Promise.all(
@@ -739,6 +742,8 @@ const listPlans = async (proj) => {
         status: meta[slug]?.status || null,
         // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
         hold: meta[slug]?.hold || null,
+        // the plan's Sprint line names a paused sprint: the watcher does not start it by its Waits for lines
+        sprintPaused: pausedSprints.has(parseSprintLine(content)),
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !lastGate || Date.now() - lastGate.at > GATE_FRESH_MS ? null : gateText(lastGate),
         tags: meta[slug]?.tags || [],
@@ -4003,6 +4008,8 @@ const watchProject = async (proj, projects, cache) => {
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
         if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
+      // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
+      else if (proj.group && sprintPaused(proj.group, nowText)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
@@ -6619,6 +6626,14 @@ const sprintHold = (group, text, project) => {
   if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
   return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
+};
+/**
+ * Tells if the `Sprint:` line of the plan text `text` names a paused sprint of `group`. The watcher then does not start
+ * the plan by its Waits for lines. Example: a plan with `- **Sprint**: lang-demo` while lang-demo is paused gives true.
+ */
+const sprintPaused = (group, text) => {
+  const sp = parseSprintLine(text);
+  return !!sp && sprints.load(group).some((x) => x.name === sp && x.sprint.status === 'paused');
 };
 /**
  * Gives the go records of `proj` that the watcher has not started, for the checklist: `{ project, slug, at,
