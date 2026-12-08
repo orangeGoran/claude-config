@@ -1,0 +1,21 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The finish step and the ship step of a "to PR" run no longer write the run report and the
+  finish PR body by hand, one small edit per model turn. A new script writes the Timeline and
+  Finish lines with the real time and the file hashes, and builds the finish PR body from the
+  live body, the new decision sheet and the report, with the owner's ticks kept. When the live
+  body cannot be read safely, the script stops and the model writes the body by hand as before.
+  Projects get this with their bootstrap upgrade.
+internal: |
+  New core script `.claude/scripts/run-report.mjs` (`timeline`, `edit`, `finish`, `pr-body`)
+  and its self-test `run-report.selftest.mjs`, with two Commands rows, two allow rules and a
+  run overlay rule (`render.mjs` `RUN_REPORT_RULE`). Exit 0 done, 1 fallback (`pr-body` only,
+  nothing written), 2 a bad call or an error (the report does not change). `--report` must be
+  a regular `.md` file in a real `.plans/auto-runs` folder; `--out` must be
+  `<report dir>/<slug>-pr-body.md`; no argument may hold `|`, a quote, a backtick or `$`.
+  skill-6-finish uses it for every Timeline and `## Finish` line and for the Part 4 body
+  (fallback line `pr body: by hand (<reason>)`); skill-5-ship uses `timeline` for its Timeline
+  lines. This repo's own `.claude/` copies and Commands rows come with its bootstrap upgrade
+  after the merge.

@@ -87,10 +87,10 @@ test('app.js writes only the two mdState fields, and each caller that changes a 
   const fields = [...new Set([...app.matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');
   // the open plan sets the issues address of its project
-  assert.match(appFn(app, 'async function renderDetail('), /\n {2}mdState\.issues = p\.issuesUrl \|\| '';\n/);
+  assert.match(appFn(app, 'async function renderDetail('), /\n {2}mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n/);
   // each swap keeps the old value and puts it back
   const swaps = { 'function chatItemHtml(': 'chatIssues(c && c.p)', 'function paintLive(': 'chatIssues(c.p)', 'function paintWaits(': 'chatIssues(c && c.p)',
-    'const boardCard = (': "p.issuesUrl || ''", 'function checklistHtml(': "''" };
+    'const boardCard = (': 'planIssues(p.project, p.issuesUrl)', 'function checklistHtml(': "''" };
   for (const [head, value] of Object.entries(swaps)) {
     const fn = appFn(app, head);
     assert.ok(fn.includes('const keep = mdState.issues; mdState.issues = ' + value + ';'), head + ' sets mdState.issues to ' + value);
