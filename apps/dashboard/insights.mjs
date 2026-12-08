@@ -219,12 +219,54 @@ let minutesRead = { stamp: '', map: new Map() };
  * (the wall time of its sessions, without the pauses between them), or null when the log has no number.
  */
 export function runMinutes(key, file = LEDGER) {
+  const m = cachedLedger(file)?.get(key)?.minutes;
+  return typeof m === 'number' && m >= 0 ? m : null;
+}
+
+// the Map of readLedger(file), read again only when the size or change time of the file changes; null: no file
+const cachedLedger = (file) => {
   let st;
   try { st = statSync(file); } catch { return null; }
   const stamp = file + ':' + st.size + ':' + st.mtimeMs;
   if (minutesRead.stamp !== stamp) minutesRead = { stamp, map: readLedger(file) };
-  const m = minutesRead.map.get(key)?.minutes;
-  return typeof m === 'number' && m >= 0 ? m : null;
+  return minutesRead.map;
+};
+
+/** The fewest past runs that an ETA uses; a project with fewer uses the runs of all projects. */
+export const ETA_MIN_RUNS = 5;
+// the value at the fraction q of the sorted numbers `s` (nearest rank)
+const quantile = (s, q) => s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))];
+
+/**
+ * Gives the expected end of a "to PR" run that runs now, from the past runs of the run log: `run` is
+ * `{ project, startedAt }` (an ISO time), `runs` are run log records, `now` is ms. A past run counts when its mode is
+ * `pr`, it has a PR, a launch time and an end time, and it ran longer than this run has run until now (so a slow run
+ * gets a later ETA). The runs of the same project count when there are at least ETA_MIN_RUNS of them, else the runs of
+ * all projects. Gives `{ at, from, to, n, scope }` (`at` the median end, `from`/`to` the 25 % and 75 % ends, as ms;
+ * `n` the runs used; `scope` 'project' or 'all'), or null when no time is known or fewer than ETA_MIN_RUNS runs count.
+ */
+export function runEta(run, runs, now) {
+  const start = Date.parse(run && run.startedAt);
+  if (Number.isNaN(start)) return null;
+  const ran = now - start;
+  const past = [];
+  for (const r of runs || []) {
+    if (!r || r.mode !== 'pr' || !r.pr || !r.launched) continue;
+    const d = Date.parse(r.ended) - Date.parse(r.launched);
+    if (d > 0 && d > ran) past.push({ project: r.project, d });
+  }
+  const own = past.filter((p) => p.project === run.project);
+  const use = own.length >= ETA_MIN_RUNS ? own : past;
+  if (use.length < ETA_MIN_RUNS) return null;
+  const s = use.map((p) => p.d).sort((a, b) => a - b);
+  return { at: start + quantile(s, 0.5), from: start + quantile(s, 0.25), to: start + quantile(s, 0.75), n: s.length,
+    scope: use === own ? 'project' : 'all' };
+}
+
+/** Gives runEta() of `run` from the run log `file` (read through the same cache as runMinutes()). */
+export function runEtaNow(run, now = Date.now(), file = LEDGER) {
+  const map = cachedLedger(file);
+  return map ? runEta(run, map.values(), now) : null;
 }
 
 // the token count of a tokens object: input, cache write, cache read and output together (insTokens() of the page)

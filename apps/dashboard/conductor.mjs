@@ -180,6 +180,21 @@ export function conductorSkips(e) {
 }
 
 /**
+ * Gives the `dash ledger` text of the `run` of one running chain row (`{ startedAt, phase, eta }`, see withRunTimes()
+ * in server.mjs), or '': `, started 00:14, Verify 3/5, PR expected 01:26 (01:04-02:05, 40 past runs of the project)`.
+ * With no ETA it says `PR time unknown`; an ETA that is past says `late` (the run takes longer than most past runs).
+ */
+export function runTimesText(run, now = Date.now()) {
+  if (!run || !run.startedAt) return '';
+  let t = ', started ' + hhmm(run.startedAt) + (run.phase ? ', ' + run.phase : '');
+  const e = run.eta;
+  if (!e) return t + ', PR time unknown';
+  t += ', PR expected ' + hhmm(e.at) + ' (' + hhmm(e.from) + '-' + hhmm(e.to) + ', ' + e.n + ' past runs of '
+    + (e.scope === 'project' ? 'the project' : 'all projects') + ')';
+  return e.to < now ? t + ', late' : t;
+}
+
+/**
  * Gives the `dash ledger` line of the upgrade state of one project of GET /api/ledger `projects[]` (`{ name,
  * bootstrap, upgradeRun }`, plan 3e D10), or null: `upgrade <name>: outdated[, run <state>][, PR #n[ closed|merged]]`
  * for `outdated` (the one state that dash upgrade acts on), `upgrade <name>: error (by hand)` for `error`, else null.
@@ -292,7 +307,7 @@ export function introText({ group, projects, dashCmd }) {
     'Sprints: work the active sprints in priority order and their tickets in order. Send one /skill-1-plan request per plan group and repo. In each, ask for the header lines - **Tickets**: (all tickets of the group) and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message. A paused sprint gets no new work: send no plan request for its tickets, and do not push or launch its plans, until a sprint resumed event; runs that are already going finish.',
     'Act on your own: push and launch each plan whose lead report says READY with no questions, and run upgrade, jump and merge-parent when the ledger or an event line calls for them. A jump plan has no validation: push it as the server wrote it. A jump plan with Waits for lines: push it, never launch it; the watcher starts it when its PRs are merged. An event line with needs /merge-parent: merge-parent <project> <slug>, with the slug of the line (never guessed from the PR number). To validate a plan again, send its lead: Run /skill-auto-validate-plan .plans/<file>.md --max-rounds <n>. Note each step: note ' + group + ' "<step> (HH:MM): …".',
     'Write to the owner only for a merge, a failure, a version stop, or a decision with big consequences that the ticket and the plan do not answer (data loss, security or access, a breaking contract, production impact). Decide a simple question with low consequences yourself, or let the lead decide it. A plan with questions for the owner goes into your owner message and is not pushed.',
-    'Never end a reply with only "nothing to do": end it with a Next for you: line: the next step of the owner (for example: review and merge the PR of the #515 run), the event before it, and when, as a time or a range from the ledger (run started, step; else unknown).',
+    'Never end a reply with only "nothing to do": end it with a Next for you: line: the next step of the owner (for example: review and merge the PR of the #515 run), the event before it, and when: copy the PR expected time and range of its run line in dash ledger (late: say so; PR time unknown: say that). Never write soon.',
     'When your owner message holds such a decision, end it with numbered steps, each marked [conductor] (you do it with a dash command) or [you] (the owner does it, for example a merge). When a step needs an earlier step, end it with (after n). Then: Reply go all, go 1,3 or go 1-3, skip 4. At the go, run only the approved [conductor] steps, each after the steps it needs, and note the go: note ' + group + ' "go 1-3 (HH:MM): …". A step that waits for a merge goes on by itself at its pr-merged event.',
     'You act only with these dash commands. You never merge, and never change a repo yourself. The only push is dash push of plan files. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
     'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',

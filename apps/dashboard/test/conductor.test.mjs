@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug,
-  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, leadIntroText, createdTickets, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
   conductorSkips, upgradeLine, contractsLine,
 } from '../conductor.mjs';
 
@@ -173,7 +173,20 @@ test('introText: a parent plan is pushed with no validation log and never launch
 
 test('introText: a reply names when the owner acts next', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
-  for (const s of ['Never end a reply with only "nothing to do"', 'Next for you:', 'the event before it', 'else unknown']) assert.ok(t.includes(s), s);
+  for (const s of ['Never end a reply with only "nothing to do"', 'Next for you:', 'the event before it', 'PR expected time and range of its run line in dash ledger', 'Never write soon.']) assert.ok(t.includes(s), s);
+});
+
+test('runTimesText: the start, the phase and the PR time of a running row', () => {
+  const at = (h, m) => new Date(2026, 11, 9, h, m).getTime();
+  const iso = (h, m) => new Date(at(h, m)).toISOString();
+  assert.equal(runTimesText(null), '');
+  assert.equal(runTimesText({ startedAt: null }), '');
+  assert.equal(runTimesText({ startedAt: iso(0, 14), phase: 'Verify 3/5', eta: null }, at(0, 50)), ', started 00:14, Verify 3/5, PR time unknown');
+  const eta = { at: at(1, 26), from: at(1, 4), to: at(2, 5), n: 40, scope: 'project' };
+  assert.equal(runTimesText({ startedAt: iso(0, 14), phase: 'Verify 3/5', eta }, at(0, 50)),
+    ', started 00:14, Verify 3/5, PR expected 01:26 (01:04-02:05, 40 past runs of the project)');
+  assert.equal(runTimesText({ startedAt: iso(0, 14), phase: null, eta: { ...eta, scope: 'all' } }, at(2, 6)),
+    ', started 00:14, PR expected 01:26 (01:04-02:05, 40 past runs of all projects), late');
 });
 
 test('introText: names the board command and the board column rule', () => {

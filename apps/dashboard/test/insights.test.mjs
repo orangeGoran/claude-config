@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runRecord, readLedger, syncLedger, takeLedgerLock, releaseLedgerLock, registryProjects, pgrepLive, DEFAULT_STALE_MS,
-  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, chatTurnLine, appendChatTurn, insightsChats,
+  isParentPlan, planCounts, planStamps, insightsRuns, runMinutes, runEta, ETA_MIN_RUNS, planUsage, liveRunUsage, chatTurnLine, appendChatTurn, insightsChats,
   sessionMessages, backfillSources, backfillChats, transcriptDir,
 } from '../insights.mjs';
 
@@ -1229,4 +1229,32 @@ test('planUsage: a given run takes the place of the run of the run log, the plan
     assert.deepEqual(planUsage('demo/a', { runFile, chatFile, run: live }), { tokens: 60, cost: 0.1, run: live, chat: { tokens: 10, cost: 0.1, turns: 1 } });
     assert.equal(planUsage('demo/b', { runFile, chatFile, run: null }), null, 'no live usage and no chat');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('runEta: the expected end of a running run from the past runs that ran longer', () => {
+  const t0 = Date.parse('2026-12-09T00:00:00.000Z'), min = 60000;
+  // a past "to PR" run of `project` that ran `m` minutes
+  const past = (project, m, extra = {}) => ({ project, mode: 'pr', pr: { number: 1 }, launched: new Date(t0).toISOString(),
+    ended: new Date(t0 + m * min).toISOString(), ...extra });
+  const own = [40, 50, 60, 70, 80, 90, 100].map((m) => past('acme-web', m));
+  const run = { project: 'acme-web', startedAt: new Date(t0).toISOString() };
+  // 10 minutes in: all 7 runs count; median 70, 25 % 60 (rank 1.5 rounds to 2), 75 % 90
+  let e = runEta(run, own, t0 + 10 * min);
+  assert.deepEqual(e, { at: t0 + 70 * min, from: t0 + 60 * min, to: t0 + 90 * min, n: 7, scope: 'project' });
+  // 55 minutes in: only the 5 runs above 55 count, so the ETA moves later
+  e = runEta(run, own, t0 + 55 * min);
+  assert.equal(e.n, 5);
+  assert.equal(e.at, t0 + 80 * min);
+  // 75 minutes in: 3 own runs are too few, so the runs of all projects count
+  const other = [120, 130, 140].map((m) => past('acme-api', m));
+  e = runEta(run, [...own, ...other], t0 + 75 * min);
+  assert.equal(e.scope, 'all');
+  assert.equal(e.n, 6);
+  // too few runs in all: no ETA
+  assert.equal(runEta(run, own, t0 + 85 * min), null);
+  // runs that do not count: another mode, no PR, no launch time
+  const bad = [past('acme-web', 60, { mode: 'verify' }), past('acme-web', 60, { pr: null }), past('acme-web', 60, { launched: null })];
+  assert.equal(runEta(run, [...bad, ...own.slice(0, ETA_MIN_RUNS - 1)], t0), null);
+  // no start time: no ETA
+  assert.equal(runEta({ project: 'acme-web', startedAt: null }, own, t0), null);
 });
