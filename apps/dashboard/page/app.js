@@ -1245,7 +1245,7 @@ async function renderDetail(loadPlan) {
   if (tab === 'pr') prTab[p.key] = tab = 'plan';   // the plan and its PR are one tab
   if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
   syncChat(p);
-  drawHdTabs(p);
+  drawHdTabs(p, tab);
   if (p.kind === 'chat') { lastPrDraw = null; return renderProjectChatDetail(p); }
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
   lastPrDraw = null;
@@ -1601,13 +1601,14 @@ const prTabs = (p, tab, inBar) => !p.pr && !hasChat(p) && !localOnly(p) ? '' : '
   localOnly(p) && ['files', 'Files' + (localOn(prLocal[p.key]) ? ' <span class="n">' + prLocal[p.key].base.length + '</span>' : ''),
     'Files the run changed in its worktree (no PR yet)'],
 ].filter(Boolean).map(([id, label, title]) => '<button class="' + (id === tab ? 'on' : '') + '" data-tab="' + id + '" title="' + title + '">' + label + '</button>').join('') + '</div>';
-// the same switch in the main header, so the plan view has it where Files changed has it
-function drawHdTabs(p) {
+// the Plan / Files switch: it is only in the main header, which stays in Files changed too, so the switch never moves.
+// `tab` is the open tab ('plan' or 'files').
+function drawHdTabs(p, tab) {
   setSelTitle(p);
   const h = byId('hdtabs');
   if (!h) return;
   // an open plan with no PR gets the switch greyed out: its place in the row stays filled, and the tabs do not move
-  h.innerHTML = p && (p.pr || localOnly(p)) ? prTabs(p, 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
+  h.innerHTML = p && (p.pr || localOnly(p)) ? prTabs(p, tab === 'files' ? 'files' : 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
     '<button class="on" disabled>' + kindName(p) + '</button><button disabled>Files</button></div>'
     // no plan open: the switch shows greyed, so the open-plan tabs keep their place
     : '<div class="prtabs off" title="No plan open"><button disabled>Plan</button><button disabled>Files</button></div>';
@@ -1731,12 +1732,13 @@ function chatBind(p) {
       '<button id="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
-    '<div class="csyncl" id="csyncl" role="status" hidden><span class="ic" id="csyncic" aria-hidden="true"></span><span class="tx" id="csynctx"></span>' +
-      '<button id="csync" hidden>/merge-parent</button></div>' +
     '<div class="ctabs" id="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
     '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
       '<div id="clive"></div></div>' +
     '<div id="cwaits"></div>' +
+    // the branch status sits right above the box, so its /merge-parent button is next to where you type
+    '<div class="csyncl" id="csyncl" role="status" hidden><span class="ic" id="csyncic" aria-hidden="true"></span><span class="tx" id="csynctx"></span>' +
+      '<button id="csync" hidden>/merge-parent</button></div>' +
     '<div class="cbox"><div id="cmenu" class="cmenu" role="listbox" hidden></div><div id="csel"></div><div id="cimgs" class="cimgs"></div>' +
       '<div class="cinw"><textarea id="cin" rows="3" aria-label="Message for the agent" placeholder="Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line."></textarea>' +
         '<button id="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>' +
@@ -1882,7 +1884,7 @@ function paintIdle() {
 setInterval(paintIdle, 30000);
 // a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
-// The status line under the chat header: is the PR's branch up to date with its base? It reads the plan row's
+// The status line above the chat box: is the PR's branch up to date with its base? It reads the plan row's
 // prUpdate (the watcher's PR update: running, queued or stopped) and the PR's behindBy and mergeable. The
 // /merge-parent button sends /merge-parent <base>: the agent merges the base in, fixes the conflicts, checks and pushes.
 const syncLoading = new Set();
@@ -2573,21 +2575,16 @@ function setSideWidth(px, save) {
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
 /** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
  *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
- *  or with the plan list hidden, the group fits its content. */
+ *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps the last
+ *  width, so the switch stays at the same x when you switch between Plan and Files. */
 function alignHeaderSwitch() {
   const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
-  if (!hdl || !side) return;
+  if (!hdl || !side || (document.body && document.body.classList.contains('review'))) return;
   const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
   const room = side.offsetWidth && window.innerWidth > 600 ? side.getBoundingClientRect().right - hdl.getBoundingClientRect().left - gap : 0;
   const min = room > 0 ? Math.round(room) + 'px' : '';
   if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
 }
-// --hdl gets the left group's real width, so the Files bar's switch starts at the same x. A hidden header (review mode)
-// measures 0 and keeps the last width.
-new ResizeObserver(([e]) => {
-  const w = e.target.offsetWidth;
-  if (w) document.documentElement.style.setProperty('--hdl', w + 'px');
-}).observe(document.querySelector('.mainhd .hdl'));
 // the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
 new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
 new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
@@ -2614,6 +2611,7 @@ byId('asplit').addEventListener('keydown', (e) => {
 async function loadPr(p) {
   const r = await answer(await fetch('/api/pr?project=' + p.project + '&number=' + p.pr.number));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
+  if (selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
   paintSync();
 }
 // Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
@@ -2627,12 +2625,10 @@ async function renderLocalTab(p) {
   byId('detail').innerHTML = `
     <div class="rbar">
       <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
-      <div class="rsw">${prTabs(p, 'files', 'hd')}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>
     <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the worktree…</div>`;
   byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });
-  bindPrTabs(p);
   const vs = document.createElement('button');
   vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = 'Open the plan’s worktree in VS Code';
   vs.setAttribute('aria-label', 'Open the plan’s worktree in VS Code');
@@ -2642,7 +2638,7 @@ async function renderLocalTab(p) {
   busy(true);
   try {
     await loadLocal(p);
-    if (lastPrDraw === sig) drawFilesView(p);
+    if (lastPrDraw === sig) { drawHdTabs(p, 'files'); drawFilesView(p); }
   } finally { busy(false); }
 }
 async function renderPrTab(p, tab, force) {
@@ -2670,7 +2666,6 @@ async function renderPrTab(p, tab, force) {
   if (!again) byId('detail').innerHTML = (review ? `
     <div class="rbar">
       <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
-      <div class="rsw">${prTabs(p, tab, 'hd')}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>` : `
     <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>

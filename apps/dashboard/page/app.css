@@ -48,18 +48,17 @@
      tabs, then the status on the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
      the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
-  /* the Plan / Files switch starts at the same x in the header and in the Files changed bar (.rbar):
-     both bars have the same padding and gap, and a left group of the same width (--hdl, measured from the header's
-     left group), so the switch x does not move when the pick changes (the picker has a fixed width). The switch starts
+  /* the Plan / Files switch is in the header, in the plan and in Files changed. Its x does not move when the pick
+     changes (the picker has a fixed width) or when Files changed hides the plan list. The switch starts
      at the plan list's right edge and follows it when the list is dragged; the open-plan tabs start right after it.
      The switch stays (greyed) with no plan open or no PR, so the tabs never move */
-  :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); --hdl:calc(380px * var(--fs)); }
+  :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); }
   /* a window of 1200 px or less: the picker is narrower */
   @media (max-width:1200px) {
-    :root { --scw:calc(128px * var(--fs)); --hdl:calc(310px * var(--fs)); }
+    :root { --scw:calc(128px * var(--fs)); }
   }
   /* the left group fits its content; alignHeaderSwitch() in app.js gives it a min-width that reaches the plan list's right edge, so
-     the switch starts in line with that edge; with no room it is as wide as its content. app.js copies its width into --hdl */
+     the switch starts in line with that edge; with no room it is as wide as its content */
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:max-content; flex-shrink:0; white-space:nowrap; }
   /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */
   .scopebox { width:var(--scw); flex-shrink:0; display:flex; min-width:0; }
@@ -671,26 +670,25 @@
   body.dragging { cursor:col-resize; user-select:none; }
   .dtab tr.hk td { background:var(--thbg); color:var(--dim); padding:3px 8px; }
   .dtab td.a { background:var(--addbg); } .dtab td.d { background:var(--delbg); } .dtab td.e { background:var(--codebg); }
-  /* review mode: the PR tabs take the whole window; one thin toolbar: back and title, the tabs in the middle, the actions on the right */
-  body.review > header, body.review aside, body.review #asplit { display:none; }
+  /* review mode: Files changed takes the whole width under the main header (the header keeps the Plan / Files switch and
+     the usage, and the chat stays under it); one thin toolbar: back and title, the actions on the right */
+  body.review aside, body.review #asplit { display:none; }
   body.review #detail { padding:0; display:flex; flex-direction:column; }
-  .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:var(--hdl) auto minmax(0,1fr) max-content;
+  .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:auto minmax(0,1fr) max-content;
           align-items:center; gap:10px; padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-shrink:0; }
   .rbar { min-height:calc(40px * var(--fs)); }
-  /* a narrow window: the left group gives up its fixed width (--hdl), as in the header, so the bar fits the window */
-  @media (max-width:600px) { .rbar { grid-template-columns:minmax(0,auto) auto minmax(0,1fr) max-content; } }
-  .rbar .rsw { display:flex; justify-self:start; }
+  @media (max-width:600px) { .rbar { grid-template-columns:minmax(0,auto) minmax(0,1fr) max-content; } }
   #hdtabs .prtabs.off button { opacity:.55; cursor:default; }
   .rbar .rleft { display:flex; align-items:center; gap:4px; min-width:0; }
   .rbar .rright { display:flex; align-items:center; justify-content:flex-end; gap:2px; }
   .rbar .rname { font-weight:600; font-size:calc(13px * var(--fs)); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rbar #rback { color:var(--accent); flex-shrink:0; white-space:nowrap; }
   .rbar .ppill { flex-shrink:0; margin:0 2px 0 4px; }
-  .rbar .prtabs, #hdtabs .prtabs { margin:0; border:0; gap:2px; padding:2px; border-radius:8px; background:var(--input); }
-  .rbar .prtabs button, #hdtabs .prtabs button { padding:3px 12px; border:0; border-radius:6px; white-space:nowrap; }
-  .rbar .prtabs button:hover, #hdtabs .prtabs button:hover { color:var(--fg); }
-  .rbar .prtabs button.on, #hdtabs .prtabs button.on { background:var(--sel); }
-  .rbar .prtabs .n, #hdtabs .prtabs .n { font:inherit; background:none; padding:0; margin-left:2px; color:var(--dim); }
+  #hdtabs .prtabs { margin:0; border:0; gap:2px; padding:2px; border-radius:8px; background:var(--input); }
+  #hdtabs .prtabs button { padding:3px 12px; border:0; border-radius:6px; white-space:nowrap; }
+  #hdtabs .prtabs button:hover { color:var(--fg); }
+  #hdtabs .prtabs button.on { background:var(--sel); }
+  #hdtabs .prtabs .n { font:inherit; background:none; padding:0; margin-left:2px; color:var(--dim); }
   .rbar .seen { font-size:calc(12px * var(--fs)); font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; margin-right:8px; }
   .rbar .btns { margin:0; flex-wrap:nowrap; gap:2px; }
   .rbar #ract button.merge, .rbar #ract button.primary { padding:4px 12px; margin-left:6px; }
@@ -799,7 +797,7 @@
   .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
   .cbase[hidden] { display:none; }
   /* the status line under the header: is the branch up to date with its base? */
-  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-bottom:1px solid var(--line); flex-shrink:0;
+  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-top:1px solid var(--line); flex-shrink:0;
             font-size:calc(12.5px * var(--fs)); }
   .csyncl[hidden] { display:none; }
   .csyncl .ic { font-weight:700; flex-shrink:0; }
@@ -1655,7 +1653,6 @@
   .stab kbd, .pali kbd { font:calc(11px * var(--fs)) ui-monospace,monospace; color:var(--dim); }
   .stabx { color:var(--dim); border-radius:5px; padding:1px 6px; }
   .stabx:hover { color:var(--fg); background:var(--sel); }
-  body.review #stabs { display:none; }
   /* the open tabs that the project picker hides: one button at the end of the strip brings them back */
   .stabmore { flex-shrink:0; border:1px dashed var(--line); border-radius:7px; background:none; color:var(--dim);
               font-size:calc(12px * var(--fs)); padding:2px 8px; cursor:pointer; white-space:nowrap; }

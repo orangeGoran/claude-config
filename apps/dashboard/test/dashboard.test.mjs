@@ -826,16 +826,16 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 
-test('the header switch starts at the plan list\'s right edge, and --hdl copies the group width for the Files bar', () => {
+test('the header switch starts at the plan list\'s right edge and keeps its x in Files changed', () => {
   const dir = path.join(path.dirname(SCRIPT), 'page');
   const css = readFileSync(path.join(dir, 'app.css'), 'utf8'), js = readFileSync(path.join(dir, 'app.js'), 'utf8');
   assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
   // alignHeaderSwitch with made-up boxes: the switch (group right edge + gap) lands on the plan list's right edge
   const src = pageBlock(js, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
-  const run = (hdlLeft, sideRight, sideW, winW) => {
-    const hdl = { style: { minWidth: '' }, parentElement: {}, getBoundingClientRect: () => ({ left: hdlLeft }) };
+  const run = (hdlLeft, sideRight, sideW, winW, review = false) => {
+    const hdl = { style: { minWidth: review ? '382px' : '' }, parentElement: {}, getBoundingClientRect: () => ({ left: hdlLeft }) };
     const side = { offsetWidth: sideW, getBoundingClientRect: () => ({ right: sideRight }) };
-    const document = { querySelector: (q) => (q === 'aside' ? side : hdl) };
+    const document = { body: { classList: { contains: (c) => c === 'review' && review } }, querySelector: (q) => (q === 'aside' ? side : hdl) };
     new Function('document', 'getComputedStyle', 'window', src)(document, () => ({ columnGap: '10px' }), { innerWidth: winW })();
     return hdl.style.minWidth;
   };
@@ -845,7 +845,15 @@ test('the header switch starts at the plan list\'s right edge, and --hdl copies 
   assert.equal(run(14, 406, 400, 500), '', 'narrow window: the header wraps');
   assert.equal(run(500, 406, 400, 1400), '', 'no room: the group fits its content');
   assert.match(css, /#dashCodeBtn \{ background:transparent; border-color:transparent; \}/, 'Code has no fill');
-  assert.match(js, /new ResizeObserver\([^]*?setProperty\('--hdl'[^]*?\.observe\(document\.querySelector\('\.mainhd \.hdl'\)\)/, 'the Files bar gets the measured width');
+  assert.equal(run(14, 406, 0, 1400, true), '382px', 'Files changed hides the plan list: the switch keeps its x');
+  // Files changed keeps the main header (switch, usage) and its bar has no second switch
+  assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
+  assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
+  assert.match(js, /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
+  assert.match(js, /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
+  // the branch status line sits right above the chat box, under the waits
+  const bind = pageBlock(js, 'function chatBind(', '\n}\n');
+  assert.ok(bind.indexOf('id="cwaits"') < bind.indexOf('id="csyncl"') && bind.indexOf('id="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
 });
 
 test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
@@ -970,7 +978,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
   // the window never scrolls sideways: each pane scrolls inside itself
   assert.match(page, /html, body \{ overflow:hidden; \}/);
-  assert.match(page, /body\.review #stabs \{ display:none; \}/);
+  assert.ok(!/body\.review #stabs \{ display:none; \}/.test(page), 'Files changed keeps the open-plan tabs');
   const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page);
   assert.ok(hooks, 'window.dashboard = { … }');
   // each hook calls its own function, and each goes through the gate that the keyboard path uses
