@@ -7518,7 +7518,38 @@ function ckPillsHtml(items, cur, attr, extra, right) {
     (right ? '<span class="ck-pills-r">' + right + '</span>' : '') + '</div>';
 }
 /**
- * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, the filter pills of its sections
+ * Gives the status sentence of the sprint `s` (an item of GET /api/ledger `sprints`), or '' when it has no ticket. It
+ * counts the plans of the tickets that are not done: the runs still needed (plans written but not run, planned or
+ * waiting, plus the repos of a ticket with no plan yet, which a lead must write first), the plans that run now, and the
+ * open PRs that wait for the owner's merge (a needs-you plan with an open PR). Example: 7 planned plans, 3 repos with no
+ * plan and 4 open PRs give "The sprint needs 10 more runs. 7 plans are already written, and 3 still have to be written.
+ * 4 PRs from finished runs are also waiting for your merge."
+ */
+function sprintStatus(s) {
+  const tickets = s.tickets || [], open = tickets.filter((t) => !t.done);
+  if (!tickets.length) return '';
+  if (!open.length) return 'All tickets are done.';
+  const plans = open.flatMap((t) => t.plans || []);
+  const written = plans.filter((p) => p.step === 'planned' || p.step === 'waiting').length;
+  const running = plans.filter((p) => p.step === 'running').length;
+  const merge = plans.filter((p) => p.step === 'needs-you' && p.pr && p.pr.state === 'OPEN').length;
+  const write = open.reduce((n, t) => n + (t.projects || []).filter((p) => !(t.plans || []).some((x) => x.project === p)).length, 0);
+  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  const out = [];
+  const runs = written + write;
+  if (runs) {
+    out.push('The sprint needs ' + pl(runs, 'more run', 'more runs') + '.');
+    const parts = [];
+    if (written) parts.push(pl(written, 'plan is', 'plans are') + ' already written');
+    if (write) parts.push((written ? write + ' still ' + (write === 1 ? 'has' : 'have') : pl(write, 'plan still has', 'plans still have')) + ' to be written');
+    out.push(parts.join(', and ').replace(/^./, (c) => c.toUpperCase()) + '.');
+  } else out.push('No more runs to start.');
+  if (running) out.push(pl(running, 'run is', 'runs are') + ' going now.');
+  if (merge) out.push(pl(merge, 'PR', 'PRs') + ' from finished runs ' + (merge === 1 ? 'is' : 'are') + (runs || running ? ' also' : '') + ' waiting for your merge.');
+  return out.join(' ');
+}
+/**
+ * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, its status sentence (sprintStatus()), the filter pills of its sections
  * (ckSprintTab) with the done count and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
  * card, or ''), the Copy image and Copy text buttons, and the table of its tickets in the sprint's order (the row `nxI`
  * is marked as next; -1 marks none). An active sprint and the fold of an ended sprint both use it. All text is escaped.
@@ -7526,6 +7557,8 @@ function ckPillsHtml(items, cur, attr, extra, right) {
 function sprintDetailHtml(s, now, nxI, next) {
   const name = String(s.name || ''), tickets = s.tickets || [], f = sprintFacts(s, now);
   let h = s.goal ? '<div class="ck-sprint-goal">' + esc(s.goal) + '</div>' : '';
+  const status = sprintStatus(s);
+  if (status) h += '<div class="ck-sprint-status">' + esc(status) + '</div>';
   // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
   const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
   tickets.forEach((t, i) => by.get(sprintBucket(t)).push(i));
@@ -7661,24 +7694,25 @@ function ckCellText(td) {
   return c.textContent.replace(/\s+/g, ' ').replace(/ ,/g, ',').trim();
 }
 /**
- * Gives what Copy image and Copy text of the sprint card `card` share: `{ title, sub, head, rows }`. `title` is the
- * sprint name, `sub` the done count and the time left, `head` the column names, and `rows` one `{ cells, bucket, next }`
+ * Gives what Copy image and Copy text of the sprint card `card` share: `{ title, sub, status, head, rows }`. `title` is
+ * the sprint name, `sub` the done count and the time left, `status` the status sentence (sprintStatus()), `head` the column names, and `rows` one `{ cells, bucket, next }`
  * per table row shown now (the pill filter applies): the cell texts, the sprintBucket() key and the Next card mark.
  */
 function sprintShareData(card) {
   const txt = (sel) => { const e = card.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim() : ''; };
   const sub = [txt('.ck-pills-r'), ...[...card.querySelectorAll('.ck-sp-head .ck-sp-meta')].map((e) => e.textContent.trim())].filter(Boolean).join(' · ');
-  return { title: 'Sprint ' + txt('.ck-sp-name'), sub, head: [...card.querySelectorAll('.ck-tt thead th')].map((th) => th.textContent),
+  return { title: 'Sprint ' + txt('.ck-sp-name'), sub, status: txt('.ck-sprint-status'), head: [...card.querySelectorAll('.ck-tt thead th')].map((th) => th.textContent),
     rows: [...card.querySelectorAll('.ck-tt tbody tr')].map((tr) => ({ cells: [...tr.cells].map(ckCellText),
       bucket: ((tr.className.match(/ck-tr-(\w+)/) || [])[1]) || '', next: tr.classList.contains('ck-tr-next') })) };
 }
 /**
- * Gives the sprint table `d` (sprintShareData()) as plain text for a chat: the title line, then per ticket one line
+ * Gives the sprint table `d` (sprintShareData()) as plain text for a chat: the title line, the status sentence, then per ticket one line
  * `<#>. <ticket> <item> <repos> — <state>`, and indented lines for its plan and what it waits for. The Next ticket
  * gets "👉". Empty parts are left out.
  */
 function sprintShareText(d) {
   const out = [d.title + (d.sub ? ' — ' + d.sub : '')];
+  if (d.status) out.push(d.status, '');
   for (const r of d.rows) {
     const [n, item, ref, repo, plan, state, waits] = r.cells;
     out.push((r.next ? '👉 ' : '') + n + '. ' + [ref, item, repo].filter(Boolean).join(' ') + (state ? ' — ' + state : ''));
@@ -7692,7 +7726,7 @@ const SHARE_COLS = [30, 230, 70, 150, 280, 100, 250];
 const SHARE_STATE = { you: '#cb2431', review: '#9a6700', failed: '#cb2431', plan: '#9a6700', going: '#0366d6', planned: '#586069', done: '#116329' };
 /**
  * Gives a canvas with the sprint table `d` (sprintShareData()) drawn as a light picture at 2x: the title, the sub line,
- * the column names and one row per ticket. Long cell text wraps inside its column; the # column never wraps. The Next
+ * the status sentence (bold, wrapped), the column names and one row per ticket. Long cell text wraps inside its column; the # column never wraps. The Next
  * row has a yellow background, and the State text has the color of its sprintBucket() key.
  */
 function sprintShareCanvas(d) {
@@ -7709,9 +7743,12 @@ function sprintShareCanvas(d) {
     if (line) lines.push(line);
     return lines.length ? lines : [''];
   };
+  // the status sentence wraps over the width of the picture, in bold, under the sub line
+  const status = d.status ? wrap(d.status, W - pad * 2, true) : [];
   const layout = d.rows.map((r) => r.cells.map((c, k) => (k === 0 ? [c] : wrap(c, SHARE_COLS[k] - cellPad * 2, k === 2))));
   const rowH = layout.map((cells) => Math.max(...cells.map((l) => l.length)) * lh + cellPad * 2);
-  const top = pad + 26 + (d.sub ? 20 : 0) + 8, headH = 26;
+  const stTop = pad + 26 + (d.sub ? 20 : 0) + (status.length ? 6 : 0);
+  const top = stTop + status.length * lh + 8, headH = 26;
   const H = top + headH + rowH.reduce((a, b) => a + b, 0) + pad;
   cv.width = W * 2; cv.height = H * 2;
   g.scale(2, 2);
@@ -7719,6 +7756,8 @@ function sprintShareCanvas(d) {
   g.textBaseline = 'top';
   g.fillStyle = '#24292e'; g.font = '600 17px ' + font; g.fillText(d.title, pad, pad);
   if (d.sub) { g.fillStyle = '#586069'; g.font = '13px ' + font; g.fillText(d.sub, pad, pad + 26); }
+  g.fillStyle = '#24292e'; g.font = '600 13px ' + font;
+  status.forEach((l, j) => g.fillText(l, pad, stTop + j * lh));
   let x = pad;
   g.fillStyle = '#586069'; g.font = '600 12px ' + font;
   d.head.forEach((h, k) => { g.fillText(h, x + cellPad, top + 6); x += SHARE_COLS[k]; });

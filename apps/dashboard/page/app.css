@@ -1389,6 +1389,7 @@
   .ck-sp-meta { color:var(--dim); font-size:calc(12.5px * var(--fs)); }
   .ck-sp-meta.bad { color:var(--bad); }
   .ck-sprint-goal { color:var(--dim); margin:4px 0 0; }
+  .ck-sprint-status { font-weight:600; margin:6px 0 0; }
   .ck-sp-foot { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px 12px; margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
   .ck-sp-foot > details { flex:1 1 180px; min-width:0; }
   .ck-sp-foot > details > summary { cursor:pointer; }

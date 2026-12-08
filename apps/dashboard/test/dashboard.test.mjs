@@ -6547,6 +6547,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintStatus\(s\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
@@ -6579,7 +6580,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6594,6 +6595,7 @@ test('the page: sprintShareText gives the sprint table as chat text, and the car
   assert.equal(share(d), ['Sprint lang-demo — 1/2 done · 3 h left', '1. #41 Picker @acme-web — ✓ done', '   Plan: picker',
     '👉 10. #42 Login @acme-api — needs plan', '   Plan: no plan: @acme-api', '   Waits for: a plan from the acme-api lead'].join('\n'));
   assert.equal(share({ ...d, sub: '', rows: [] }), 'Sprint lang-demo');
+  assert.equal(share({ ...d, rows: [], status: 'The sprint needs 1 more run.' }), 'Sprint lang-demo — 1/2 done · 3 h left\nThe sprint needs 1 more run.\n');
   // the buttons sit above the table of an active sprint
   const h = sprintPage().sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 15, 0));
   assert.ok(h.includes('<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img"') && h.includes('data-sprint-copy="text"'));
@@ -6751,6 +6753,29 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   // no checkpoint with a time, or only the deadline (the header names it): no time line
   assert.equal(t.sprintLineHtml(sprintItem({ checkpoints: [] }), now), '');
   assert.equal(t.sprintLineHtml(sprintItem({ checkpoints: sprintItem().checkpoints.filter((c) => String(c.id).startsWith('deadline ')) }), now), '');
+});
+
+test('the page: sprintStatus says the runs left, the plans to write and the PRs to merge', () => {
+  const t = sprintPage();
+  const p = (step, project = 'acme-api', pr = null) => ({ project, slug: 's-' + step, step, pr });
+  const open = { number: 86, state: 'OPEN', url: '#' };
+  const s = sprintItem({ tickets: [
+    { ref: '#1', projects: ['acme-api', 'acme-web'], done: false, plans: [p('planned'), p('waiting', 'acme-web')] },
+    { ref: '#2', projects: ['acme-api', 'acme-web'], done: false, plans: [p('planned')] },
+    { ref: '#3', projects: ['acme-web'], done: false, plans: [] },
+    { ref: '#4', projects: ['acme-api'], done: false, plans: [p('needs-you', 'acme-api', open)] },
+    { ref: '#5', projects: ['acme-api'], done: false, plans: [p('running')] },
+    { ref: '#6', projects: ['acme-api'], done: true, plans: [p('planned')] },
+  ] });
+  assert.equal(t.sprintStatus(s), 'The sprint needs 5 more runs. 3 plans are already written, and 2 still have to be written. 1 run is going now. 1 PR from finished runs is also waiting for your merge.');
+  const html = t.sprintBoxHtml([s], +new Date(2026, 11, 1, 12, 0));
+  assert.ok(html.includes('<div class="ck-sprint-status">The sprint needs 5 more runs.'), 'the card shows the sentence');
+  assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#3', projects: ['acme-web'], done: false, plans: [] }] })),
+    'The sprint needs 1 more run. 1 plan still has to be written.');
+  assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#4', projects: ['acme-api'], done: false, plans: [p('needs-you', 'acme-api', open), p('needs-you', 'acme-web', open)] }] })),
+    'No more runs to start. 2 PRs from finished runs are waiting for your merge.');
+  assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#1', projects: [], done: true, plans: [] }] })), 'All tickets are done.');
+  assert.equal(t.sprintStatus(sprintItem({ tickets: [] })), '');
 });
 
 test('the page: sprintBucket puts each ticket in one section', () => {
