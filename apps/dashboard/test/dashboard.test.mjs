@@ -718,7 +718,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   assert.match(page, /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) drawScopeMenu\(\);/);
   assert.match(fn('drawScopeMenu'), /const had = [^\n]*\n[^\n]*list\.innerHTML = [^\n]*\n\s*if \(had != null\)[^\n]*\.focus\(\);/);
   // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
-  const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n  };');
+  const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n    };');
   assert.ok(ck.indexOf("u.delete('checklist')") >= 0 && ck.indexOf('history.replaceState') < ck.indexOf("scopeSet('group:' + ckq)"));
   // a "PO answered" link (&q=<id>) shows the Sprint view with the Questions fold open, before the checklist paints
   assert.match(ck, /if \(u\.get\('q'\)\) \{ ckView = 'sprint'; ckFolds\.set\('questions', true\); \}\n\s*showChecklist\(ckq\);/);

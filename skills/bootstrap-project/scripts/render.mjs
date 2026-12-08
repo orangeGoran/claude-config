@@ -494,6 +494,8 @@ const CODEX_ALLOW = ['Bash(command -v codex)', 'Bash(test -x ~/.local/bin/codex)
 const CODEX_RUN_ALLOW = [...CODEX_ALLOW, 'Bash($HOME/.local/bin/codex exec*)', 'Bash($HOME/.local/bin/codex login status*)'];
 // the suite-mark commands of a run: in the shared allow list and in the run overlay
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
+// the run-report commands of finish and ship: in the shared allow list and in the run overlay
+const RUN_REPORT_RULE = 'Bash(node .claude/scripts/run-report.mjs *)';
 // the "Test (full)" and "Test (end to end)" rows run through the check slot: in the shared allow list and in the run overlay
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 
@@ -618,7 +620,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage, suite-mark and check-slot scripts: fixed rows, not project commands
+  // the core run-usage, suite-mark, run-report and check-slot scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
@@ -628,6 +630,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
     '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
+    '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or pr-body> --report <report .md>` |',
+    '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];
   // the two suite rows run their command in a machine-wide check slot; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
@@ -660,6 +664,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(gh issue view*)', 'Bash(gh issue list*)', 'Bash(gh run view*)',
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
     SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
+    RUN_REPORT_RULE, 'Bash(node --test .claude/scripts/run-report.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
@@ -693,6 +698,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   const runExtra = [...(installWords ? [`Bash(${installWords}*)`] : []), ...arr(p.pipeline?.runAllow)];
   // the suite marks of a run (skill-3-test, skill-auto-pipeline, skill-5-ship); the launch preflight checks it
   runExtra.push(SUITE_MARK_RULE);
+  // the report lines and the finish PR body of a run (skill-6-finish, skill-5-ship)
+  runExtra.push(RUN_REPORT_RULE);
   // the check slot of the "Test (full)" and "Test (end to end)" rows; the launch preflight checks it
   runExtra.push(CHECK_SLOT_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
