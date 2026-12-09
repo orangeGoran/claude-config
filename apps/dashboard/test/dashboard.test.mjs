@@ -1800,6 +1800,12 @@ test('a chat with a background task still running counts as working, not as your
   const mid = await until(async () => { const st = await chat(); return !st.busy && st.bg === 1 && st; }, 'the end of the first turn');
   assert.equal(mid.bg, 1, 'the turn ended, the background task runs');
   assert.equal((await onlyPlan()).chatting, true, 'the plan shows working while the task runs');
+  // a switch, a Fork or a New chat would close claude and its background task: refused
+  const busyText = { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  assert.deepEqual(await post('/api/chat/switch', { ...who, id: mid.tabs[0]?.id || 'ses-mine' }), busyText, 'switch');
+  assert.deepEqual(await post('/api/chat/fork', who), busyText, 'fork');
+  assert.deepEqual(await post('/api/chat/new', who), busyText, 'new chat');
+  assert.equal((await chat()).bg, 1, 'the background task still runs');
   await until(async () => { const st = await chat(); return !st.busy && st.bg === 0; }, 'the end of the background task');
   assert.equal((await onlyPlan()).chatting, false, 'done: the plan is idle again');
   assert.deepEqual(await post('/api/chat/new', who), { ok: true });

@@ -5890,7 +5890,7 @@ const chatEnd = (proj, slug) => {
 // starts again from the run's latest session. Both close the open claude.
 const chatRestart = (proj, slug, fork) => {
   const key = proj.name + '/' + slug, ch = chats.get(key);
-  if (ch && ch.busy) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
   if (ch) { chats.delete(key); ch.child.kill(); }
   const a = loadChat(proj, slug);
   if (fork) a.fork = true;
@@ -5973,7 +5973,7 @@ const chatTabs = (a, ps) => {
  */
 const chatSwitch = (proj, slug, id) => {
   const key = proj.name + '/' + slug, ch = chats.get(key);
-  if (ch && ch.busy) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
   const a = followVscodeCopy(proj, slug, loadChat(proj, slug));
   const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), run = tabs.find((t) => t.kind === 'run');
   const tab = tabs.find((t) => t.id === id);
