@@ -5837,6 +5837,19 @@ test('the page: a Needs you question keeps its indented "Why" fold in its sectio
   assert.ok(!t.md('</details>', true).includes('</details>'));
 });
 
+test('the page: an open "Why" fold of the PR text stays open after a repaint', async () => {
+  // two folds with the same title get their own keys, so each one keeps its state
+  assert.deepEqual(mdM.foldKeys(['Why', 'Why', 'More']), ['Why\n1', 'Why\n2', 'More\n1']);
+  assert.deepEqual(mdM.foldKeys([]), []);
+  // drawPr opens the remembered folds again and records each toggle
+  const app = (await (await get('/app.js')).text());
+  const draw = app.slice(app.indexOf('function drawPr('), app.indexOf('\n}\n', app.indexOf('function drawPr(')));
+  assert.match(draw, /querySelectorAll\('details\.mdfold'\)/);
+  assert.match(draw, /foldKeys\(/);
+  assert.match(draw, /if \(prMdOpen\[key\]\) el\.open = true/);
+  assert.match(draw, /prMdOpen\[key\] = el\.open/);
+});
+
 test('the page: checksTone colors the Checks: line', () => {
   const t = prPage();
   assert.equal(t.checksTone('Checks: all passed'), 'ok');

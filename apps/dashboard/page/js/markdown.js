@@ -164,3 +164,12 @@ export function mdLive(src) {
   if (stars()) { last = last.replace(/\*+$/, ''); if (stars()) last += '**'; }
   return md(src.slice(0, cut) + last);
 }
+/**
+ * Gives one key for each fold title, in the order of the titles: the title and its count so far.
+ * Two folds with the same title ("Why, with an example") get different keys, so a repaint can open each one again.
+ * Example: ['Why', 'Why', 'More'] gives ['Why\n1', 'Why\n2', 'More\n1'].
+ */
+export function foldKeys(titles) {
+  const seen = new Map();
+  return titles.map((t) => { const n = (seen.get(t) || 0) + 1; seen.set(t, n); return t + '\n' + n; });
+}

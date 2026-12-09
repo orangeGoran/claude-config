@@ -47,6 +47,7 @@ These rules apply in every repository unless the project's own CLAUDE.md says ot
 - Keep READMEs and CLAUDE.md files lean: current state only, no change history, no session logs.
 - Don't add sections "for completeness" — only what a new developer actually needs.
 
-## Frontend debugging
+## Debugging
 
+- **Root cause before fix.** Before you change code for a bug, find the trigger, not only the place where it shows. Ask "why does this happen at all?", then "why does it look wrong?". Example: a fold closes every few seconds → first find what redraws the page every few seconds, then why a redraw loses the open state. In the reply, name the root cause (file:line) and the chain from it to the symptom, then propose the fix at the root. When you fix only the symptom (for example, the root cause is in another repo), say so and say why.
 - For "still not fixed" visual issues (favicons, colors, assets), check browser/CDN caching as a hypothesis before rewriting code.

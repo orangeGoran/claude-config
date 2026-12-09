@@ -338,6 +338,16 @@
   .hdlink { color:var(--fg); text-decoration:none; border:1px solid var(--line); border-radius:8px; padding:7px 13px; font-size:calc(13px * var(--fs)); }
   button.primary { background:var(--accent); border-color:var(--accent); color:var(--accentfg); font-weight:600; }
   button.danger:hover { border-color:var(--bad); color:var(--bad); }
+  /* the standard button states: filled buttons get lighter on hover, every button moves down 1px while pressed,
+     a keyboard focus ring, and a disabled or not-ready button looks off. A not-ready button (aria-disabled) stays
+     clickable, and its click says what to do first (page/js/not-ready.js). */
+  button.primary:hover, button.merge:hover { filter:brightness(1.1); }
+  button:active:not(:disabled):not([aria-disabled=true]) { transform:translateY(1px); filter:brightness(.92); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button:disabled, button[aria-disabled=true] { opacity:.45; cursor:not-allowed; filter:none; }
+  .whyoff { flex-basis:100%; color:var(--warn); font-size:calc(12.5px * var(--fs)); }
+  .nudge { animation:nudge .9s ease-out 2; border-radius:6px; }
+  @keyframes nudge { 0% { box-shadow:0 0 0 0 var(--warn); } 100% { box-shadow:0 0 0 7px transparent; } }
   .planview { margin-top:18px; border-top:1px solid var(--line); padding-top:14px; }
   .mdc { max-width:calc(820px * var(--fs)); }
   .mdc h1, .mdc h2, .mdc h3, .mdc h4 { margin:20px 0 8px; line-height:1.3; }
