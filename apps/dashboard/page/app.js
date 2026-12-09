@@ -2051,14 +2051,19 @@ function sentLanded(s, it) {
 }
 // Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
 // Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
+// A tab whose claude works (`t.working`) gets a dot, one that asks for a permission (`t.asks`) a "?",
+// and with two or more working tabs the row ends with their count.
 function chatTabsHtml(tabs, on, busy, runWord = 'run') {
   if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
+  const working = tabs.filter((t) => t.working).length;
   return tabs.map((t) => {
     const id = String(t.id), open = id === on;
-    const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '');
+    const state = t.asks ? '\nAsks for a permission: open this tab to answer.' : t.working ? '\nThe agent works in this tab.' : '';
+    const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '') + state;
+    const mark = t.asks ? '<span class="ctabask" aria-label="asks">?</span> ' : t.working ? '<span class="ctabdot" aria-label="working">●</span> ' : '';
     return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
-      ' title="' + escA(title) + '">' + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) + '</button>';
-  }).join('');
+      ' title="' + escA(title) + '">' + mark + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) + '</button>';
+  }).join('') + (working > 1 ? '<span class="ctabsn">' + working + ' working</span>' : '');
 }
 // Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
 function tabsTitlesOnly(was, now) {
@@ -2195,7 +2200,9 @@ function chatState(st) {
   byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
-  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy,
+  // a plan chat's tabs stay open while its agent works: the working claude goes on in its own tab.
+  // A conductor or a lead chat has one claude, so its tabs wait for the turn.
+  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy && chatNoPlan(c.p),
     // a conductor or a lead chat has no runs: its newest own session is its main tab
     chatNoPlan(c.p) ? 'session' : 'run');
   // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.

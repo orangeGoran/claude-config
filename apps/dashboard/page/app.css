@@ -823,6 +823,9 @@
     background:none; color:var(--dim); white-space:nowrap; }
   .ctab:hover { background:var(--hover); border-color:transparent; }
   .ctab.on, .ctab.on:hover { background:var(--card); border-color:var(--line); color:var(--fg); }
+  .ctabdot { color:var(--ok); font-size:.8em; }
+  .ctabask { color:var(--warn); font-weight:600; }
+  .ctabsn { align-self:center; margin-left:auto; padding:0 6px; font-size:calc(11px * var(--fs)); color:var(--dim); white-space:nowrap; }
   .clog { flex:1; min-height:0; overflow:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
   #citems, #clive { display:flex; flex-direction:column; gap:8px; }
   .cmore { text-align:center; font-size:calc(11px * var(--fs)); }

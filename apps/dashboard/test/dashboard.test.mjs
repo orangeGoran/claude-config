@@ -1728,14 +1728,23 @@ test("the chat continues the plan's session live: history, permission prompts, s
   assert.equal((await chat()).live, true);
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-copy' }), { ok: true });
   assert.equal((await chat()).live, true, 'the open tab does not close claude');
-  // a switch is refused while the agent works
+  // a switch while the agent works: the copy's claude goes on in its tab, and the run tab gets a claude of its own
   assert.deepEqual(await send({ text: 'step one' }), { ok: true });
   await until(async () => (await chat()).busy, 'the agent at work');
-  const refused = await post('/api/chat/switch', { ...who, id: 'ses-mine' });
-  assert.deepEqual(refused, { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' });
-  assert.equal((await chat()).session, 'ses-copy');
-  await until(async () => !(await chat()).busy, 'the end of the step');
-  // back to the run tab: the copy is still not a run session
+  assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
+  st = await chat();
+  assert.deepEqual([st.session, st.live, st.busy], ['ses-mine', false, false], 'the run tab is open, with no claude yet');
+  assert.deepEqual(st.tabs.map((t) => [t.id, t.working]), [['ses-mine', false], ['ses-copy', true]], 'the copy tab still works');
+  assert.equal((await onlyPlan()).chatting, true, 'the plan shows working while a tab that is not open works');
+  const spawned = spawns().length;
+  assert.deepEqual(await send({ text: 'while the copy works' }), { ok: true });
+  await until(async () => (await history()).items.some((i) => i.text === 'answer: while the copy works'), 'the answer in the run tab');
+  assert.equal(spawns().length, spawned + 1, 'the run tab has its own claude');
+  assert.match(spawns().at(-1), /--resume ses-mine$/);
+  await until(async () => !(await chat()).tabs.find((t) => t.id === 'ses-copy').working, 'the end of the step in the copy tab');
+  assert.equal((await history()).items.some((i) => /step one/.test(i.text || '')), false, 'the copy tab never wrote into the run tab');
+  await until(async () => !(await chat()).busy, 'the end of the turn in the run tab');
+  // back to the run tab (open already): the copy is still not a run session
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
   st = await chat();
   assert.deepEqual([st.session, pin(st.current)], ['ses-mine', { id: 'ses-mine', base: 'ses-mine', copy: false }]);
@@ -1800,14 +1809,19 @@ test('a chat with a background task still running counts as working, not as your
   const mid = await until(async () => { const st = await chat(); return !st.busy && st.bg === 1 && st; }, 'the end of the first turn');
   assert.equal(mid.bg, 1, 'the turn ended, the background task runs');
   assert.equal((await onlyPlan()).chatting, true, 'the plan shows working while the task runs');
-  // a switch, a Fork or a New chat would close claude and its background task: refused
-  const busyText = { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
-  assert.deepEqual(await post('/api/chat/switch', { ...who, id: mid.tabs[0]?.id || 'ses-mine' }), busyText, 'switch');
-  assert.deepEqual(await post('/api/chat/fork', who), busyText, 'fork');
-  assert.deepEqual(await post('/api/chat/new', who), busyText, 'new chat');
-  assert.equal((await chat()).bg, 1, 'the background task still runs');
   await until(async () => { const st = await chat(); return !st.busy && st.bg === 0; }, 'the end of the background task');
   assert.equal((await onlyPlan()).chatting, false, 'done: the plan is idle again');
+  // a Fork while a background task runs: the claude goes on in its tab with the task, it is not closed
+  assert.deepEqual(await post('/api/chat/send', { ...who, text: 'background again' }), { ok: true });
+  const open = await until(async () => { const st = await chat(); return !st.busy && st.bg === 1 && st; }, 'the second background task');
+  assert.deepEqual(await post('/api/chat/fork', who), { ok: true });
+  let st = await chat();
+  assert.deepEqual([st.live, st.fork], [false, true], 'the next message forks');
+  assert.equal(st.tabs.find((t) => t.id === open.session)?.working, true, 'the tab of the task still works');
+  assert.equal((await onlyPlan()).chatting, true, 'the plan shows working while the task runs');
+  await until(async () => (await onlyPlan()).chatting === false, 'the end of the task in its tab');
+  st = await chat();
+  assert.equal(st.tabs.some((t) => t.working), false, 'no tab works any more');
   assert.deepEqual(await post('/api/chat/new', who), { ok: true });
 });
 
@@ -4963,6 +4977,15 @@ test("the page: the chat's session tabs", () => {
   assert.doesNotMatch(html, / disabled/);
   const busy = chatTabsHtml([run, copy], 'ses-copy', true).match(/<button[^>]*>/g);
   assert.ok(busy.length === 2 && busy.every((b) => / disabled/.test(b)), 'busy disables every tab');
+  // a tab whose claude works gets a dot, one that asks a "?", and two working tabs show their count
+  assert.doesNotMatch(html, /ctabdot|ctabask|ctabsn/, 'no tab works: no marks');
+  const one = chatTabsHtml([run, { ...copy, working: true }], 'ses-mine', false);
+  assert.match(one, /<span class="ctabdot" aria-label="working">●<\/span> copy ses-copy<\/button>/);
+  assert.doesNotMatch(one, /ctabsn/, 'one working tab: no count');
+  const two = chatTabsHtml([{ ...run, working: true }, { ...copy, working: true, asks: true }], 'ses-mine', false);
+  assert.match(two, /<span class="ctabask" aria-label="asks">\?<\/span> copy ses-copy<\/button>/);
+  assert.match(two, /Asks for a permission: open this tab to answer\./);
+  assert.match(two, /<span class="ctabsn">2 working<\/span>$/);
   assert.doesNotMatch(src, /id="cnew"/);
   // during a turn only the open tab's last change time moves: the buttons stay, only the titles change
   const t = src.match(/^function tabsTitlesOnly\(was, now\) \{[\s\S]*?\n\}$/m);

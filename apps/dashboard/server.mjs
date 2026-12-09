@@ -589,7 +589,7 @@ const pipelineLive = async (proj, slug) => {
   const mark = 'skill-auto-pipeline ' + slug + '.md';
   if ((await processLines())?.some((l) => l.includes(mark))) return true;
   // the chat panel's own claude runs there too, and chatting is not running the plan
-  return !chats.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+  return !chats.has(proj.name + '/' + slug) && !parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
 };
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
@@ -750,7 +750,7 @@ const listPlans = async (proj) => {
         tags: meta[slug]?.tags || [],
         ...planSessions(proj, slug),
         asked: existsSync(chatFile(proj, slug)),
-        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size),
+        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size || parkedWorking(key)),
         chatWaits: chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
         prUpdate: prUpdateOf(slug, prOf(slug)),
@@ -791,7 +791,7 @@ const listPlans = async (proj) => {
         status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
         ...planSessions(proj, slug),
         asked: existsSync(chatFile(proj, slug)),
-        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size),
+        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size || parkedWorking(key)),
         chatWaits: chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
       };
@@ -1402,7 +1402,7 @@ const upgradeChatOf = (proj) => {
     endedAt: run.endedAt || null, runFolderGone: !existsSync(up.runDir),
     // a merged or closed PR cannot change any more: the chat goes to the archived list (search finds it)
     archived: run.hash === up.hash && ['MERGED', 'CLOSED'].includes(run.prState),
-    asked: existsSync(chatFile(proj, slug)), chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 };
+    asked: existsSync(chatFile(proj, slug)), chatting: !!(ch?.busy || ch?.bg.size || parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 };
 };
 
 // root -> the upgrade child this server started and that has not exited: between the spawn and
@@ -2248,7 +2248,7 @@ const projectChatsOf = (proj) => {
     const id = ch?.session || a.current?.id;
     if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); } catch {}
     out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
-      chatting: !!(ch?.busy || ch?.bg.size), chatWaits: ch?.waits.size || 0 });
+      chatting: !!(ch?.busy || ch?.bg.size || parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 });
   }
   return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
 };
@@ -2299,7 +2299,7 @@ const projectChatArchive = (proj, slug, archived) => {
   const a = loadChat(proj, slug);
   if (!a.chat) return null;
   const ch = chats.get(proj.name + '/' + slug);
-  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  if ((ch && (ch.busy || ch.bg.size)) || parkedWorking(proj.name + '/' + slug)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
   saveChat(proj, slug, { ...a, archived });
   return { ok: true };
 };
@@ -3510,7 +3510,7 @@ const prUpdateBusy = async (proj, slug, plan, now) => {
   const key = proj.name + '/' + slug, ch = chats.get(key);
   if (await pipelineLive(proj, slug)) return true;
   return !!((plan && isRunning(plan, now)) || launches.get(key)?.state === 'starting'
-    || (ch && (ch.busy || ch.waits.size)) || localLocks.has(key));
+    || (ch && (ch.busy || ch.waits.size)) || parkedWorking(key) || localLocks.has(key));
 };
 /**
  * Updates one open auto/ PR (`item` = `{ branch, number, base, head }`): merges origin/<base> into its head in a
@@ -4015,7 +4015,7 @@ const watchProject = async (proj, projects, cache) => {
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chats.get(key);
-      if (launches.get(key) || (ch && (ch.busy || ch.waits.size)) || prUpdateHeld(proj, p.slug)) return true;
+      if (launches.get(key) || (ch && (ch.busy || ch.waits.size)) || parkedWorking(key) || prUpdateHeld(proj, p.slug)) return true;
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
@@ -4130,7 +4130,7 @@ const refreshOrder = async (projects) => {
       // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
       const qp = projects.find((p) => p.name === q.project);
       if (qp && loadMeta(qp)[q.slug]?.hold) continue;
-      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size))) ready.add(key);
+      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !parkedWorking(key)) ready.add(key);
     }
     for (const proj of projects) {
       if (!proj.group || !proj.hasPipeline) continue;
@@ -4495,7 +4495,7 @@ const startFromLine = async (projects) => {
     const row = (gate.rowsBy.get(proj.name) || []).find((r) => r.slug === item.slug && !r.archived) || null;
     const p = row && { ...row, running: runningCount([row], Date.now(), STALE_RUN_MS) === 1 };
     const ch = chats.get(key);
-    const act = itemAction(item, p, ch && { busy: ch.busy, bg: ch.bg.size, waits: ch.waits.size }, Date.now(), PENDING_MS, alive.get(item.slug) || false);
+    const act = itemAction(item, p, ch ? { busy: ch.busy, bg: ch.bg.size, waits: ch.waits.size } : parkedWorking(key) && { busy: true, bg: 0, waits: 0 }, Date.now(), PENDING_MS, alive.get(item.slug) || false);
     if (act === 'drop') { queueDrop(item, dropReason(p), true); continue; }
     if (act === 'wait') continue;
     if (act === 'retry') {
@@ -4514,7 +4514,7 @@ const startFromLine = async (projects) => {
     if (!existsSync(path.join(proj.plansDir, item.slug + '.md'))) return null;
     const c2 = chats.get(key);
     if (existsSync(worktreeOf(proj, item.slug)) || loadMeta(proj)[item.slug]?.status === 'proposed'
-      || (c2 && (c2.busy || c2.bg.size || c2.waits.size))) return null;      // the next check drops or waits for it
+      || (c2 && (c2.busy || c2.bg.size || c2.waits.size)) || parkedWorking(key)) return null;      // the next check drops or waits for it
     writeJsonFile(itemFile(item.project, item.slug), { ...cur, startedAt: Date.now() });
     noteStart();
     try { launchPipeline(proj, [{ slug: item.slug, mode: cur.mode }]); }
@@ -4571,7 +4571,7 @@ const queuedLaunch = (queue, key) => {
   const i = queue.findIndex((q) => q.project + '/' + q.slug === key);
   if (i < 0) return null;
   const ch = chats.get(key);
-  const reason = ch && (ch.busy || ch.bg.size || ch.waits.size) ? 'waits for its chat'
+  const reason = (ch && (ch.busy || ch.bg.size || ch.waits.size)) || parkedWorking(key) ? 'waits for its chat'
     : lastGate && !lastGate.open ? lastGate.reason : null;
   return { state: 'queued', at: queue[i].at, position: i + 1, reason };
 };
@@ -4724,7 +4724,7 @@ const localGuard = async (proj, slug, b) => {
   if ((await localFor(proj, slug, '')).sig !== b.sig)
     return { error: 'The worktree changed since the page showed it. Look at the new changes first, then try again.' };
   const ch = chats.get(proj.name + '/' + slug);
-  if (ch && ch.busy) return { error: 'The agent is working. Try again when it has stopped.' };
+  if ((ch && ch.busy) || parkedWorking(proj.name + '/' + slug)) return { error: 'The agent is working. Try again when it has stopped.' };
   if (await pipelineLive(proj, slug)) return { error: 'A run is working in this plan. Try again when it has stopped.' };
   const [br, head] = await Promise.all([gitRaw(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD']), gitRaw(t.wt, ['rev-parse', 'HEAD'])]);
   if (br.out.trim() !== t.branch) return { error: 'The worktree is on ' + br.out.trim() + ', not ' + t.branch + '.' };
@@ -4886,6 +4886,28 @@ const usageClaudeRefresh = () => {
 const usageState = () => ({ claude: usageClaude(), codex: usageCodex() });
 
 const chats = new Map();         // plan key -> the open claude
+// plan key -> the claudes of the session tabs that are not open: a tab you leave while it works goes on
+// here, and comes back to `chats` when you open its tab again (chatSwitch). Plan chats only, never a
+// conductor or a lead chat.
+const parked = new Map();
+/** Gives the claudes of the tabs of `key` that are not open (an empty array when there are none). */
+const parkedOf = (key) => [...(parked.get(key) || [])];
+/** Tells if `ch` is the claude of a tab that is not open. */
+const isParked = (ch) => !!parked.get(ch.key)?.has(ch);
+/** Moves the open claude `ch` of its chat to the tabs that are not open; it goes on with its work. */
+const chatPark = (ch) => {
+  if (chats.get(ch.key) === ch) chats.delete(ch.key);
+  if (!parked.has(ch.key)) parked.set(ch.key, new Set());
+  parked.get(ch.key).add(ch);
+  ch.partial = ''; ch.landing = [];
+};
+/** Takes `ch` out of the tabs that are not open (it closed, or its tab opens again). */
+const chatUnpark = (ch) => {
+  const s = parked.get(ch.key);
+  if (s && s.delete(ch) && !s.size) parked.delete(ch.key);
+};
+/** Tells if a claude of a tab that is not open still works: a turn, a permission ask or a background task. */
+const parkedWorking = (key) => parkedOf(key).some((c) => !c.closing && (c.busy || c.waits.size || c.bg.size));
 const chatClients = new Map();   // plan key -> the pages listening (server-sent events)
 const chatNotes = new Map();     // plan key -> how the last claude ended, when it failed
 // Each chat's claude runs under apps/dashboard/chat-relay.mjs, detached, so a restart of this server
@@ -4965,9 +4987,16 @@ const chatReattach = () => {
     const mp = String(m.project);
     const proj = mp.startsWith('group:') ? groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? leadChatProj(mp.slice(5)) : projByName(m.project);
     const key = proj && proj.name + '/' + m.slug;
-    // a chat of a project no longer registered, or a second one for a plan: nobody can talk to it
-    if (!proj || chats.has(key)) { relayChild(m.sock).kill(); try { unlinkSync(metaFile); } catch {} continue; }
-    chatAttach(proj, m.slug, relayChild(m.sock), { ...m, metaFile, fresh: false });
+    // a plan chat's claude of a tab that is not open comes back as a tab that is not open
+    let away = false;
+    if (proj && !proj.isGroup && !proj.isLead && m.session && !m.fork) {
+      const a = loadChat(proj, m.slug);
+      away = m.session !== (a.current ? a.current.id : defaultSession(planSessions(proj, m.slug)));
+    }
+    const twin = away ? parkedOf(key).some((c) => c.session === m.session) : chats.has(key);
+    // a chat of a project no longer registered, or a second one for a plan or a tab: nobody can talk to it
+    if (!proj || twin) { relayChild(m.sock).kill(); try { unlinkSync(metaFile); } catch {} continue; }
+    chatAttach(proj, m.slug, relayChild(m.sock), { ...m, metaFile, fresh: false, park: away });
     console.log('Chat ' + key + ' reconnected.');
   }
 };
@@ -5383,7 +5412,8 @@ const chatIdle = (ch) => {
   clearTimeout(ch.idleTimer);
   ch.idleTimer = setTimeout(async () => {
     if (ch.busy || ch.waits.size || ch.bg.size || await shellsRunning(ch.child.pid)) return chatIdle(ch);
-    if (chats.get(ch.key) !== ch || ch.busy) return;
+    // an idle claude of a tab that is not open closes too: its next message opens it again
+    if ((chats.get(ch.key) !== ch && !isParked(ch)) || ch.busy) return;
     chatKill(ch);
   }, CHAT_IDLE_MS);
 };
@@ -5503,7 +5533,20 @@ const chatOnLine = (ch, j) => {
   // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
   if (j.type !== 'control_response') ch.lastLineAt = Date.now();
   if (j.type === 'rate_limit_event') usageClaudeSave(j.rate_limit_info);
-  if (j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
+  // the claude of a tab that is not open: its lines change its tab's state, never the open tab's view
+  const away = isParked(ch);
+  if (away && j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
+    // its session got a new id: its tab follows it
+    const a = loadChat(proj, slug), from = ch.session;
+    ch.session = j.session_id;
+    if ((a.copies || []).includes(from)) {
+      a.copies = a.copies.map((id) => (id === from ? j.session_id : id));
+      a.bases = { ...(a.bases || {}), [j.session_id]: (a.bases || {})[from] || from };
+      saveChat(proj, slug, a);
+    }
+    chatMetaSave(ch);
+    chatEmitState(proj, slug);
+  } else if (j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
     ch.session = j.session_id;
     const a = loadChat(proj, slug);
     if (ch.fork && a.current && j.session_id !== a.current.id) {
@@ -5538,12 +5581,14 @@ const chatOnLine = (ch, j) => {
     if (j.parent_tool_use_id) return;   // a subagent's words: its tool line says enough
     const e = j.event || {};
     if (e.type === 'message_start') {
-      ch.partial = ''; chatEmit(ch.key, 'delta', { reset: true });
+      ch.partial = '';
+      if (away) return;
+      chatEmit(ch.key, 'delta', { reset: true });
       chatHistorySoon(ch);   // a queued message the agent has just read moves up, above this new step
     }
     else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
       ch.partial += e.delta.text;
-      chatEmit(ch.key, 'delta', { text: e.delta.text });
+      if (!away) chatEmit(ch.key, 'delta', { text: e.delta.text });
     }
   } else if (j.type === 'control_request' && j.request?.subtype === 'can_use_tool') {
     ch.waits.set(j.request_id, j.request);
@@ -5570,6 +5615,8 @@ const chatOnLine = (ch, j) => {
     const f = ch.pending.get(j.response?.request_id);
     if (f) { ch.pending.delete(j.response.request_id); f(j.response); }
   } else if (j.type === 'assistant' || j.type === 'user') {
+    // a tab that is not open reads its history from the transcript when you open it again
+    if (away) { if (!j.parent_tool_use_id) ch.partial = ''; return; }
     if (!j.parent_tool_use_id) {
       if (j.type === 'assistant') for (const b of j.message?.content || [])
         if (b.type === 'text' && b.text?.trim()) ch.landing.push({ id: ++chatLandSeq, mid: j.message.id, text: b.text.trim() });
@@ -5673,13 +5720,13 @@ const chatStart = (proj, slug, b) => {
 };
 // the chat's state around its claude. fresh: claude has just started; otherwise this is a
 // reconnect after a restart, and the relay replays the turn running now through chatOnLine.
-const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, fresh }) => {
+const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, fresh, park }) => {
   const key = proj.name + '/' + slug, { wtPath } = planSessions(proj, slug);
   const ch = { key, proj, slug, child, metaFile, session, fork: !!fork, mode, model: model || 'default', busy: false,
     closing: false, turnsEnded: 0, partial: '', landing: [], landed: 0, waits: new Map(), pending: new Map(), bg: new Set(), err: '', last: null,
     lastLineAt: 0, carrying: null, stoppedByOwner: false, introSent: false, leadAsked: false };
-  chats.set(key, ch);
-  chatNotes.delete(key);
+  if (park) chatPark(ch);
+  else { chats.set(key, ch); chatNotes.delete(key); }
   const gone = () => { try { unlinkSync(metaFile); } catch {} };
   child.on('exit', gone);
   child.on('error', gone);
@@ -5701,6 +5748,14 @@ const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, f
   const done = (code) => {
     // a conductor batch that this claude carried goes back to the queue (a replaced chat only drops it)
     if (proj.isGroup) try { conductorAck(ch, false, 'claude ended'); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+    if (isParked(ch)) {
+      // the claude of a tab that is not open ended: its tab shows it is no longer working
+      chatUnpark(ch);
+      clearTimeout(ch.idleTimer);
+      for (const f of ch.pending.values()) f(null);
+      chatEmitState(proj, slug);
+      return;
+    }
     if (chats.get(key) !== ch) return;
     chats.delete(key);
     clearTimeout(ch.idleTimer);
@@ -5740,6 +5795,8 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     if (chats.get(key) === ch) chats.delete(key);
     ch = chats.get(key);
   }
+  // the open tab's claude may still run as a tab that is not open: it takes the message
+  if (!ch) { chatTakeParked(proj, slug); ch = chats.get(key); }
   if (!ch) {
     if (!existsSync(wtPath)) return { ok: false, output: 'The folder ' + tilde(wtPath) + ' is gone, so the session cannot run there.' };
     if (existsSync(path.join(proj.plansDir, slug + '.md'))
@@ -5830,7 +5887,9 @@ const selectionTag = (proj, slug, wtPath, s) => {
     '\n\nThis may or may not be related to the current task.</ide_selection>';
 };
 const chatAnswer = (proj, slug, b) => {
-  const ch = chats.get(proj.name + '/' + slug), req = ch && ch.waits.get(b.id);
+  // the ask can come from the claude of a tab that is not open (an Allow in a notification)
+  const key = proj.name + '/' + slug;
+  const ch = [chats.get(key), ...parkedOf(key)].find((c) => c && c.waits.has(b.id)), req = ch && ch.waits.get(b.id);
   if (!req) return { ok: false, output: 'The agent no longer waits for this answer.' };
   ch.waits.delete(b.id);
   // "for this chat": the rules claude suggested, kept for this session only
@@ -5881,17 +5940,52 @@ const chatStop = (proj, slug) => {
 const chatEnd = (proj, slug) => {
   const ch = chats.get(proj.name + '/' + slug);
   if (ch) chatKill(ch);
+  for (const c of parkedOf(proj.name + '/' + slug)) chatKill(c);
   const a = loadChat(proj, slug);
   if (a.root || (!a.current && !a.fork)) return;   // a root chat moves on by itself in chatStart
   a.current = null; a.fork = false;
   saveChat(proj, slug, a);
 };
+/**
+ * Tells why the open claude `ch` of a chat cannot leave its tab, or '' when it can. A claude that works
+ * (a turn, a permission ask or a background task) can leave only in a plan chat, with its session known.
+ */
+const chatLeaveBlock = (proj, ch) => {
+  if (!ch || ch.closing || !(ch.busy || ch.waits.size || ch.bg.size)) return '';
+  return proj.isGroup || proj.isLead || ch.fork || !ch.session ? 'The agent is still working. Stop it or wait for the answer first.' : '';
+};
+/**
+ * Leaves the open claude `ch` of the chat `key`: one that works goes on as a tab that is not open
+ * (chatPark), an idle one closes. Call chatLeaveBlock first.
+ */
+const chatLeave = (key, ch) => {
+  if (!ch) return;
+  if (!ch.closing && (ch.busy || ch.waits.size || ch.bg.size)) return chatPark(ch);
+  chats.delete(key);
+  ch.child.kill();
+};
+/**
+ * Makes the claude of the open tab the open claude again when it still runs as a tab that is not open,
+ * so one session never gets two claudes. Does nothing while a Fork is pending (it makes a new session).
+ */
+const chatTakeParked = (proj, slug) => {
+  const key = proj.name + '/' + slug, a = loadChat(proj, slug);
+  if (chats.has(key) || a.fork || !parked.has(key)) return;
+  const open = a.current ? a.current.id : defaultSession(planSessions(proj, slug));
+  const c = parkedOf(key).find((p) => p.session === open && !p.closing);
+  if (!c) return;
+  chatUnpark(c);
+  chats.set(key, c);
+  chatNotes.delete(key);
+  chatIdle(c);
+};
 // Fork: the next message goes on in a copy of this session. New chat: the next message
-// starts again from the run's latest session. Both close the open claude.
+// starts again from the run's latest session. Both leave the open claude (chatLeave).
 const chatRestart = (proj, slug, fork) => {
   const key = proj.name + '/' + slug, ch = chats.get(key);
-  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
-  if (ch) { chats.delete(key); ch.child.kill(); }
+  const block = chatLeaveBlock(proj, ch);
+  if (block) return { ok: false, output: block };
+  chatLeave(key, ch);
   const a = loadChat(proj, slug);
   if (fork) a.fork = true;
   else { a.current = null; a.fork = false; }
@@ -5901,6 +5995,7 @@ const chatRestart = (proj, slug, fork) => {
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
   chatNotes.delete(key);
+  chatTakeParked(proj, slug);
   chatEmitState(proj, slug);
   chatEmit(key, 'history', {});
   return { ok: true };
@@ -5965,7 +6060,8 @@ const chatTabs = (a, ps) => {
 };
 /**
  * Switch the chat to one of its session tabs: the next message continues that session.
- * A click on the open tab only cancels a pending Fork. Closes the open claude, as Fork does.
+ * A click on the open tab only cancels a pending Fork. Leaves the open claude, as Fork does (chatLeave),
+ * and opens the claude of the picked tab again when it still runs.
  * @param {object} proj the project
  * @param {string} slug the plan slug
  * @param {string} id the session id of the tab
@@ -5973,7 +6069,8 @@ const chatTabs = (a, ps) => {
  */
 const chatSwitch = (proj, slug, id) => {
   const key = proj.name + '/' + slug, ch = chats.get(key);
-  if (ch && (ch.busy || ch.bg.size)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
+  const block = chatLeaveBlock(proj, ch);
+  if (block) return { ok: false, output: block };
   const a = followVscodeCopy(proj, slug, loadChat(proj, slug));
   const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), run = tabs.find((t) => t.kind === 'run');
   const tab = tabs.find((t) => t.id === id);
@@ -5985,7 +6082,8 @@ const chatSwitch = (proj, slug, id) => {
     chatEmitState(proj, slug);
     return { ok: true };
   }
-  if (ch) { chats.delete(key); ch.child.kill(); }
+  // a claude that works goes on in its tab, which is not open any more
+  chatLeave(key, ch);
   // the open session you leave: the pinned one, or the VS Code copy the chat opened by itself
   const leave = open;
   if (leave && tabs.some((t) => t.id === leave) && !runSessions(ps).some((s) => s.id === leave) && !(a.copies || []).includes(leave)) {
@@ -6002,6 +6100,7 @@ const chatSwitch = (proj, slug, id) => {
   if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
   saveChat(proj, slug, a);
   chatNotes.delete(key);
+  chatTakeParked(proj, slug);
   chatEmitState(proj, slug);
   chatEmit(key, 'history', {});
   return { ok: true };
@@ -6036,7 +6135,12 @@ const chatState = (proj, slug) => {
   const key = proj.name + '/' + slug, ch = chats.get(key), a = followVscodeCopy(proj, slug, loadChat(proj, slug));
   const ps = planSessions(proj, slug);
   const latest = defaultSession(ps);
-  const tabs = chatTabs(a, ps);
+  // each tab says if its claude works and if it asks for a permission: the open tab's claude, or one of a tab that is not open
+  const away = parkedOf(key);
+  const tabs = chatTabs(a, ps).map((t) => {
+    const c = away.find((p) => p.session === t.id) || (ch && ch.session === t.id ? ch : null);
+    return { ...t, working: !!(c && !c.closing && (c.busy || c.bg.size || c.waits.size)), asks: !!(c && c.waits.size) };
+  });
   return {
     live: !!ch, busy: !!(ch && ch.busy), bg: ch ? ch.bg.size : 0, mode: ch ? ch.mode : null, model: ch ? ch.model : null,
     session: ch && ch.session ? ch.session : a.current ? a.current.id : latest,
@@ -6948,7 +7052,7 @@ const conductorMergeParent = async (b) => {
   mergeParentBusy.add(key);
   try {
     const working = (c) => !!(c && (c.busy || c.waits.size || c.bg.size));
-    if (working(chats.get(key))) return busy;
+    if (working(chats.get(key)) || parkedWorking(key)) return busy;
     // chatMessage() checks a live run only when no chat is open
     if (await pipelineLive(proj, slug)) return busy;
     // the chat can have started a turn during that await
