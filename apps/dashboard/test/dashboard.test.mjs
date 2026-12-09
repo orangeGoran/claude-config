@@ -845,7 +845,28 @@ test('the header switch starts at the plan list\'s right edge and keeps its x in
   assert.equal(run(14, 406, 400, 500), '', 'narrow window: the header wraps');
   assert.equal(run(500, 406, 400, 1400), '', 'no room: the group fits its content');
   assert.match(css, /#dashCodeBtn \{ background:transparent; border-color:transparent; \}/, 'Code has no fill');
-  assert.equal(run(14, 406, 0, 1400, true), '382px', 'Files changed hides the plan list: the switch keeps its x');
+  assert.equal(run(14, 406, 0, 1400, true), '382px', 'Files changed with no edge measured yet: the width stays');
+  // one page: Plan measures the edge, then Files changed hides the plan list and the header padding changes
+  const box = { left: 80, review: false, sideW: 400, winW: 1400 };
+  const hdl = { style: { minWidth: '' }, parentElement: {}, getBoundingClientRect: () => ({ left: box.left }) };
+  const side = { get offsetWidth() { return box.sideW; }, getBoundingClientRect: () => ({ right: box.sideW ? 406 : 0 }) };
+  const doc = { body: { classList: { contains: (c) => c === 'review' && box.review } }, querySelector: (q) => (q === 'aside' ? side : hdl) };
+  const win = { get innerWidth() { return box.winW; } };
+  const align = new Function('document', 'getComputedStyle', 'window', src)(doc, () => ({ columnGap: '10px' }), win);
+  align();
+  assert.equal(hdl.style.minWidth, '316px', 'Shipyard Plan: 80px room for the window buttons');
+  Object.assign(box, { review: true, sideW: 0 });
+  align();
+  assert.equal(hdl.style.minWidth, '316px', 'Files changed hides the plan list: the switch keeps its x');
+  box.left = 14;
+  align();
+  assert.equal(hdl.style.minWidth, '382px', 'Files changed, full screen (14px padding): the switch still ends at the old plan list edge');
+  box.winW = 500;
+  align();
+  assert.equal(hdl.style.minWidth, '', 'Files changed, narrow window: the header wraps');
+  Object.assign(box, { review: false, sideW: 400, winW: 1400, left: 80 });
+  align();
+  assert.equal(hdl.style.minWidth, '316px', 'back to Plan: measured again');
   // Files changed keeps the main header (switch, usage) and its bar has no second switch
   assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
   assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
