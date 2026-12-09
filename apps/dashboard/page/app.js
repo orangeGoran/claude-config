@@ -958,15 +958,6 @@ function renderList() {
         openLog(el.dataset.rep, p && p.hasPipeline ? 'report' : 'log');
       }));
   }
-  const hd = byId('hdrun');
-  // the header counters count the upgrade runs of the pick too (not narrowed by the search box)
-  const upAll = (g) => state.filter((s) => scopeHas(projScope, s.name, state) && (upgradeStripOf(s) || {}).group === g).length;
-  const liveN = live.length + upAll('live'), readyN = ready.length + upAll('ok');
-  hd.style.display = liveN ? '' : 'none';
-  hd.textContent = '● ' + liveN + ' running';
-  const ho = byId('hdok');
-  ho.style.display = readyN ? '' : 'none';
-  ho.textContent = '✓ ' + readyN + ' to review';
   // grouped list: client → project → plans; project sections collapse on header click
   const vis = visiblePlans();
   // Unfiltered, every registered project shows — an empty one included, so a project
@@ -1894,6 +1885,15 @@ function paintIdle() {
   E.setAttribute('aria-label', E.title);
 }
 setInterval(paintIdle, 30000);
+
+/** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
+function paintHdClock() {
+  const d = new Date();
+  byId('hdclock').textContent = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) +
+    ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+paintHdClock();
+setInterval(paintHdClock, 10000);
 // a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
 // The status line above the chat box: is the PR's branch up to date with its base? It reads the plan row's
