@@ -594,7 +594,9 @@ test('after a run, compaction picks the session from this run, compacts above th
     const log = path.join(dir, 'x.log'), report = path.join(dir, 'x.md');
     writeFileSync(log, before + 'not json\n' + JSON.stringify({ type: 'system', subtype: 'init', session_id: 'new' }) + '\n');
     // a fake claude: appends a compact_boundary to the --resume session, or fails when FAIL is set
+    const endedRec = path.join(dir, 'ended');
     writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash
+echo "ENDED \${AUTO_PIPELINE_RUN_ENDED:-unset}" >> "${endedRec}"
 [ -z "\${FAIL:-}" ] || exit 3
 while [ $# -gt 0 ]; do [ "$1" = --resume ] && id="$2"; shift; done
 echo '{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":200000,"postTokens":81234}}' >> "${sdir}/$id.jsonl"
@@ -612,6 +614,8 @@ echo '{"type":"system","subtype":"compact_boundary","compactMetadata":{"preToken
     assert.match(run({ AUTO_PIPELINE_COMPACT_MIN_TOKENS: '250000' }), /compaction skipped: context 200k is under the 250k threshold \(session new\)/);
     assert.match(run({ FAIL: '1' }), /compaction failed \(exit code 3\): session new keeps its full context/);
     assert.match(run({}), /compacting session new \(200k\)[\s\S]*session compacted 200k -> 81k \(session new\)/);
+    // the end-of-run /compact runs with AUTO_PIPELINE_RUN_ENDED=1 (the SessionStart hook reads it)
+    assert.deepEqual([...new Set(readFileSync(endedRec, 'utf8').trim().split('\n'))], ['ENDED 1']);
     assert.doesNotMatch(readFileSync(path.join(sdir, 'old.jsonl'), 'utf8'), /compact_boundary/, 'the older session is never compacted');
     // compacted already: the size is the one after the compaction, so it is not compacted again
     assert.match(run({}), /compaction skipped: context 81k is under the 150k threshold/);
@@ -1647,7 +1651,7 @@ test('the diet texts: one lint and drift check after the loop, a third stop rule
     const t2 = skillOf(def.repo, 'skill-2-implement');
     assert.ok(t2.includes('skip the full "Test (full)"'));
     assert.ok(t2.includes('With `--unattended`'));
-    assert.match(t2, /argument-hint: "<plan file> \[--unattended\]"/);
+    assert.match(t2, /argument-hint: "<plan file> \[--unattended\] \[--report=<abs-path>\]"/);
     assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3), when one exists'));
     const pipe = skillOf(def.repo, 'skill-auto-pipeline');
     // one full unit-suite run per run: the plan's "Test (full)" is met by the final run
@@ -3613,7 +3617,7 @@ test('local_git_rules gives exact-path rules: ref verbs for the checkouts and si
 
 test('the run overlay: exact push rules of the slug, worktree rules, and lsof only with a browser test', { skip: NO_JQ }, () => {
   const slug = '20261201-090000-invoice-filter';
-  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'];
+  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'write_run_settings'];
   const web = bootstrapRepo(webUi), plain = bootstrapRepo();
   const pw = permWork();
   try {
@@ -4324,16 +4328,21 @@ const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
   'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
-  'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
+  'compact_window', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
 const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
 // and for each kind of prompt does what FAKE_FIRST, FAKE_TEST, FAKE_VERIFY, FAKE_DOCUMENT or
 // FAKE_FINISH say (a prompt with --suite-result= uses FAKE_AFTER_SUITE):
 // "<status>;<1 = write the handoff file>;<Test|Verify|Document|Finish = add the cut line>;<test|verify|document|finish = add the suite cut line>",
-// with no wait. A /compact prompt records only the --resume id. With FAKE_TRANSCRIPT_DIR it writes a transcript.
+// with no wait. A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
+// Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_TRANSCRIPT_DIR it
+// writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
+// compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
+// to its transcript.
 const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
 if [ "\${2#/compact}" != "$2" ]; then
+  echo "ENDED \${AUTO_PIPELINE_RUN_ENDED:-unset}" >> "${rec}"
   while [ $# -gt 0 ]; do
     if [ "$1" = --resume ]; then
       echo "COMPACT $2" >> "${rec}"
@@ -4344,13 +4353,20 @@ if [ "\${2#/compact}" != "$2" ]; then
   exit 0
 fi
 printf 'PROMPT %s\\n' "$2" >> "${rec}"
+printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
 n="$(grep -c '^PROMPT ' "${rec}")"
 id="sess-$n"
+boundary='{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":200000,"postTokens":30000}}'
 echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+if [ "\${FAKE_AUTO_COMPACT:-}" = "$n" ]; then
+  echo "$boundary"
+  echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+fi
 if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
   mkdir -p "$FAKE_TRANSCRIPT_DIR"
   printf '%s\\n' "{\\"type\\":\\"user\\",\\"entrypoint\\":\\"sdk-cli\\",\\"message\\":{\\"content\\":\\"$2\\"}}" \\
     '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5000,"cache_creation_input_tokens":0}}}' > "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
+  [ "\${FAKE_AUTO_COMPACT:-}" != "$n" ] || echo "$boundary" >> "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
 fi
 case "$2" in
   *--suite-result=*) act="\${FAKE_AFTER_SUITE:-}" ;;
@@ -4436,6 +4452,9 @@ function chainSetup() {
       out,
       prompts: lines.filter((l) => l.startsWith('PROMPT ')).map((l) => l.slice(7)),
       compacts: lines.filter((l) => l.startsWith('COMPACT ')).map((l) => l.slice(8)),
+      // CLAUDE_CODE_AUTO_COMPACT_WINDOW of each prompt, AUTO_PIPELINE_RUN_ENDED of each /compact call
+      windows: lines.filter((l) => l.startsWith('WINDOW ')).map((l) => l.slice(7)),
+      ended: lines.filter((l) => l.startsWith('ENDED ')).map((l) => l.slice(6)),
       log: readFileSync(log, 'utf8'),
       // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
       suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
@@ -4526,6 +4545,53 @@ test('fresh sessions: only the last session of the chain is compacted', { skip: 
   assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
   assert.deepEqual(r.compacts, ['sess-3']);
   assert.match(r.out, /session compacted 5k -> 1k \(session sess-3\)/);
+});
+
+const windowLines = (out) => out.split('\n').filter((l) => / — compaction window: /.test(l));
+
+test('compaction window: every session gets 200000 by default, and one Timeline line per launch; 0 turns it off', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const off = { AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '' };
+  let r = s.run({ env: { ...PR_FAKE, ...off } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  assert.deepEqual(r.windows, ['200000', '200000', '200000']);
+  assert.deepEqual(windowLines(r.out).map((l) => l.replace(/^.* — /, '')), ['compaction window: 200k (AUTO_PIPELINE_COMPACT_WINDOW)']);
+  // the window line comes before "pipeline session started", not in a race with it
+  assert.ok(r.out.indexOf('compaction window: ') < r.out.indexOf('pipeline session started'), r.out);
+  // off: no env var, also when the caller's shell has one
+  r = s.run({ env: { ...PR_FAKE, ...off, AUTO_PIPELINE_COMPACT_WINDOW: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '500000' } });
+  assert.deepEqual(r.windows, ['unset', 'unset', 'unset']);
+  assert.deepEqual(windowLines(r.out).map((l) => l.replace(/^.* — /, '')), ['compaction window: off (AUTO_PIPELINE_COMPACT_WINDOW=0)']);
+});
+
+test('an automatic compaction inside a session keeps its id: the end-of-run compaction resumes it, with AUTO_PIPELINE_RUN_ENDED=1', { skip: NO_JQ }, (t) => {
+  // regression guards: they pass on the code before the compaction window, and fail when the id
+  // logic reads the compact_boundary or the second init line as a new session
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  let r = s.run({ compact: 1, env: { FAKE_AUTO_COMPACT: '1', FAKE_TRANSCRIPT_DIR: s.tdir } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.match(r.log, /"subtype":"compact_boundary"/);
+  assert.deepEqual(r.compacts, ['sess-1']);
+  assert.deepEqual(r.ended, ['1']);
+  // a chain of two sessions: the first one compacts itself, the end-of-run compaction resumes the second
+  r = s.run({ mode: 'verify', compact: 1, env: { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED — AWAITING REVIEW;1;', FAKE_AUTO_COMPACT: '1', FAKE_TRANSCRIPT_DIR: s.tdir } });
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.deepEqual(r.compacts, ['sess-2']);
+});
+
+test('the rendered skills: skill-2-implement writes Step lines with --report, and skill-auto-pipeline passes --report to it', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const impl = readFileSync(path.join(repo, '.claude/skills/skill-2-implement/SKILL.md'), 'utf8');
+    for (const want of ['--report=<abs-path>', "run-report.mjs timeline --report <report> --line 'Step <n>: done", "--line 'Step <n>: skipped"]) assert.ok(impl.includes(want), want);
+    const pipe = readFileSync(path.join(repo, '.claude/skills/skill-auto-pipeline/SKILL.md'), 'utf8');
+    assert.ok(pipe.includes('/skill-2-implement <plan-file> --unattended --report=<report>'));
+    assert.ok(pipe.includes('A compaction is no cut'));
+    // the decided-in-the-plan steps of the policy also write their Step lines
+    assert.ok(pipe.includes('write the `Step <n>: done` line of each such step'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t) => {

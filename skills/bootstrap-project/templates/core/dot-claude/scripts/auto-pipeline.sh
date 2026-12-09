@@ -29,6 +29,8 @@
 # AUTO_PIPELINE_FRESH_SESSIONS: unset or 1 (default) = every step starts in a fresh session that reads the handoff file,
 # and the full unit suite runs between two sessions; 3 = three sessions (verify and ship fresh, the suite in the session);
 # 0 = one session for the whole run.
+# AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
+# with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -108,7 +110,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -311,7 +313,17 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # rules derived from RUN_EXTRA_ALLOW and local facts, one per line (a rule can hold spaces and *)
   local derived=() rule
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
-  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --args '($repo | ltrimstr("/")) as $r | {
+  # the compaction hooks (compact-hooks.mjs of the main checkout, not the worktree copy that the
+  # run edits): only for a run with a slug and the compaction window on (compact_window). The window
+  # also goes into env: an env value of the user settings would else override the exported one
+  local hooks=off window=""
+  if [ -n "${4:-}" ]; then
+    window="$(compact_window)"
+    case "$window" in off*) ;; *) hooks=on ;; esac
+  fi
+  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
+    --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
+    --args '($repo | ltrimstr("/")) as $r | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -323,7 +335,10 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       ("Read(//" + $r + "/.plans/auto-runs/**)"),
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
-  }' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window }, hooks: {
+    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+  } } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -649,6 +664,31 @@ fresh_args() { # $1 = handoff file, $2 = "resume" on a resume
   return 0
 }
 
+# Prints the compaction window of a session for AUTO_PIPELINE_COMPACT_WINDOW: a whole number from
+# 100000 to 9999999 (unset or empty = 200000), or "off: <reason>". The reasons, the first that
+# matches wins: AUTO_PIPELINE_FRESH_SESSIONS=0, AUTO_PIPELINE_COMPACT_WINDOW=0, not a whole number,
+# under 100000, over 9999999. A pure case on the values: it never fails under set -e. Returns 0.
+compact_window() {
+  local w="${AUTO_PIPELINE_COMPACT_WINDOW:-200000}"
+  case "${AUTO_PIPELINE_FRESH_SESSIONS:-1}" in
+    0) echo "off: AUTO_PIPELINE_FRESH_SESSIONS=0"; return 0 ;;
+  esac
+  case "$w" in
+    *[!0-9]*) echo "off: AUTO_PIPELINE_COMPACT_WINDOW is not a whole number ($w)"; return 0 ;;
+  esac
+  # leading zeros (for example 0150000 or 00): left out, so the value is base 10, not octal,
+  # and the length check below sees only the real digits
+  local n="${w#"${w%%[!0]*}"}"
+  case "$n" in
+    '') echo "off: AUTO_PIPELINE_COMPACT_WINDOW=0"; return 0 ;;
+  esac
+  # more than 7 digits: over 9999999, checked by the length before any number test
+  if [ "${#n}" -gt 7 ]; then echo "off: AUTO_PIPELINE_COMPACT_WINDOW $w is over 9999999"; return 0; fi
+  if [ "$n" -lt 100000 ]; then echo "off: AUTO_PIPELINE_COMPACT_WINDOW $w is under 100000"; return 0; fi
+  echo "$n"
+  return 0
+}
+
 # the context size of a transcript, in tokens: what the last main-thread answer reported,
 # or the size after the last compaction when no answer came after it
 context_tokens() { # $1 = transcript
@@ -686,7 +726,8 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   boundaries="$(grep -cF '"subtype":"compact_boundary"' "$file")"
   echo "-> compacting session $id ($before tokens)"
   add_dir_args
-  ( cd "$1" && claude -p "/compact $(compact_instructions)" --resume "$id" \
+  # AUTO_PIPELINE_RUN_ENDED=1: the SessionStart hook (compact-hooks.mjs post) says "the run has ended"
+  ( cd "$1" && AUTO_PIPELINE_RUN_ENDED=1 claude -p "/compact $(compact_instructions)" --resume "$id" \
       --permission-mode acceptEdits --settings "$4" ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
       --verbose --output-format stream-json ) || rc=$?
   if [ "$(grep -cF '"subtype":"compact_boundary"' "$file")" -le "$boundaries" ]; then
@@ -773,6 +814,18 @@ suite_cut_unfollowed() { # $1 = report
 start_session() {
   (
     cd "$1"
+    # each session compacts itself at about this context, with the hooks of the run settings;
+    # written before the background block, so the line comes before "pipeline session started"
+    local window
+    window="$(compact_window)"
+    case "$window" in
+      off*)
+        unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+        echo "- $(now) — compaction window: off (${window#off: })" >> "$3" ;;
+      *)
+        export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$window"
+        echo "- $(now) — compaction window: $(( window / 1000 ))k (AUTO_PIPELINE_COMPACT_WINDOW)" >> "$3" ;;
+    esac
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
