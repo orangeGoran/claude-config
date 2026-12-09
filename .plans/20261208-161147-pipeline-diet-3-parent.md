@@ -76,11 +76,23 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 - Hooks (docs: https://code.claude.com/docs/en/hooks.md): `PreCompact` (matcher `auto`; its stdout becomes the summary instructions, max 10,000 characters) and `SessionStart` with matcher `compact` (its stdout or `additionalContext` is added after the compaction).
 - Estimate: B (a fresh session at every step, today 120M per run) + compaction at 200k inside a step = about 74M per run (65–85M), about −50% against Dec 2–6 (149M). The pilot measured A (compacted session) −45.6% and B −49.7% on verify + ship, so A adds its saving mainly where B does not reach: the implement + test session, the wake-ups, long reviews.
 
+## Findings of the token and ETA audit (2026-12-09)
+
+- Source: a Codex audit of 234 draft-PR runs since 2026-11-01 (the owner's local audit file, not in the repo). Median 87.2M tokens and 68.9 min per run; p75 124.6M and 97.3 min. 98.2% of the tokens are cache reads.
+- The first run with a fresh session at every step: 95.4M, 104 min, 6 sessions, peak context 280k (plan 39 KB, 13 files). 2.4M tokens per plan KB, against 2.9–3.2 (Dec) and 1.7–2.0 (Nov). One run: no proof yet.
+- Finish is now the most expensive session in that run: 25.8M (27%). It ran a second full suite and woke once at about 200k.
+- ETA: the worst runs were blocked, not slow. 13 runs had more than 30 min between elapsed time and worked time; the worst lost 5–15 hours (a permission prompt waited 925 min; a session ended with status RUNNING and resumed 13 hours later).
+- Cost predictors (rank correlation with tokens): plan KB 0.66, PR lines 0.64, changed files 0.62, ticket count 0.15. Split plans by size, not by ticket count.
+- Repeated work: 17% of file reads repeat the same file and range in a run (the run report was read 8 times in one run). 78 runs ran Codex more than once; round 2 often found nothing new, once it found a real race.
+- Measurement: 2 API + 2 web runs is a smoke test only. A fair comparison needs about 12 ordinary runs per arm, matched by plan KB, planned files and browser scope.
+- Target (estimate): 65–85M and 55–75 min per ordinary single-ticket run, through finish.
+
 ## Measurement
 
 - Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
 - The report of a measurement shows the step table and the `--top` list of each run next to each other, so a saving (or a new cost) can be traced to a step and to a file, skill or command.
 - The measurement ticket (orangeGoran/claude-config#101) measures two variants: B only (plans 1 and 2, compaction at 200k off) and B + A (plans 1, 2 and 3, compaction at 200k on). `AUTO_PIPELINE_FRESH_SESSIONS=0` turns B and A off together; `AUTO_PIPELINE_COMPACT_WINDOW=0` (plan 3) turns only A off, so B only runs on the same code. The Timeline line `compaction window: …` of each run says which variant it was.
+- #101 (2 API + 2 web runs) is a smoke test only: it shows that the runs work and gives a first number, not a proof of the saving. A fair comparison needs about 12 ordinary runs per arm (B only, B + A), matched by plan KB, planned files and browser scope (**Findings of the token and ETA audit (2026-12-09)**).
 
 ## Decisions taken by the owner
 
@@ -92,6 +104,13 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 1. **A fresh session at every step + no wake-ups** — `.plans/done/20261208-162824-fresh-session-every-step.md`, built (ticket orangeGoran/claude-config#96). Implement, test, verify, ship and finish each start in a fresh session with a handoff file, like verify and ship today (`.plans/done/20261206-151536-handoff-default.md`); the browser-test fix rounds run in the test session, and skill-6-finish starts with `--start-at` and the handoff file. `auto-pipeline.sh` runs the full suite between two sessions, and the next session reads only a short result file, so no session is resumed to read one test result. Keeps the current path behind a switch. Ends with a measurement on 2 API + 2 web runs against the numbers above, after plan 2 is merged too. Bar: at least −25% tokens per run, and no new test failures or missed findings.
 2. **Bookkeeping by script** — `.plans/done/20261208-162759-bookkeeping-by-script.md`, built (ticket orangeGoran/claude-config#97). One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
 3. **Compaction at 200k inside a step** — `.plans/20261209-024005-compaction-inside-a-step.md` (ticket orangeGoran/claude-config#102). `auto-pipeline.sh` starts each session with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`; a `PreCompact` hook gives the summary instructions and a `SessionStart` hook (matcher `compact`) adds the plan path, the run report path, the last `Step N:` line and the handoff file after the compaction. `AUTO_PIPELINE_FRESH_SESSIONS=0` turns it off with B. Saves mainly where B does not reach: the implement + test session, the wake-ups, long reviews.
+
+Sprint pipeline-diet-3b (from the token and ETA audit). Items 4–7 share no files and have no `Waits for` line, unless a lead chat finds a real shared file. Their plan files and tickets come from other lead chats.
+
+4. **Finish without a wake-up or a second full suite** — not written yet. The finish suite runs between sessions with a short result file, like plan 1 does for ship; a green full run is reused when the tested files did not change (`suite-mark.mjs check`).
+5. **A BLOCKED run state** — not written yet. A run that waits for a permission, a prompt or a lost session gets the status `BLOCKED` with its reason, and the owner gets a message at once.
+6. **A plan-size check in `/skill-1-plan`** — not written yet. Above about 40 KB or about 40 planned files, the skill proposes a split by size, not by ticket count.
+7. **Codex round 2 only after a behaviour change** — not written yet. Codex round 2 runs only when round 1 led to a behaviour change; a docs-only or test-only fix skips it.
 
 ## Later (not a plan yet)
 
