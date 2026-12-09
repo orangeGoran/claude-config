@@ -8,6 +8,7 @@ import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
 import { slotWaiting, slotReason, slotLabel } from './js/slot-wait.js';
+import { setReady, stopIfNotReady, clearHint } from './js/not-ready.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -2268,9 +2269,12 @@ function paintWaits(waits) {
       askReady(Q.closest('[data-w]'));
     });
   });
+  W.querySelectorAll('[data-w]').forEach((card) => { if (card.querySelector('.cask')) askReady(card); });
   W.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
     const id = b.closest('[data-w]').dataset.w, a = +b.dataset.a, inp = byId('cin');
     if (a === 4) {
+      const card = b.closest('[data-w]');
+      if (stopIfNotReady(b, card.querySelector('.whyoff'), askOpen(card))) return;
       W.querySelectorAll('button').forEach((x) => (x.disabled = true));
       post('/api/chat/answer', { ...chatWho(c.p), id, allow: true, answers: askAnswers(b.closest('[data-w]')) })
         .then((r) => { if (!r.ok) { W.dataset.sig = ''; paintWaits(waits); } });
@@ -2294,8 +2298,9 @@ function askHtml(w) {
         (o.description ? '<span class="dim">' + esc(o.description) + '</span>' : '') + '</button>').join('') +
       '<input class="cother" placeholder="Other: type your own answer">' +
     '</div>').join('') +
-    '<div class="crow"><button class="primary" data-a="4" disabled>Send answers</button><button data-a="0">Deny</button>' +
-      '<span class="dim">To stop and say something else, type it below and click Deny.</span></div></div>';
+    '<div class="crow"><button class="primary" data-a="4">Send answers</button><button data-a="0">Deny</button>' +
+      '<span class="dim">To stop and say something else, type it below and click Deny.</span>' +
+      '<div class="whyoff" role="status" hidden></div></div></div>';
 }
 function askAnswers(card) {
   const out = {};
@@ -2306,8 +2311,15 @@ function askAnswers(card) {
   });
   return out;
 }
+/** Gives the first question of the card that has no answer yet, or null. */
+function askOpen(card) {
+  const got = askAnswers(card);
+  return [...card.querySelectorAll('.cask')].find((Q) => !Object.hasOwn(got, Q.dataset.q)) || null;
+}
 function askReady(card) {
-  card.querySelector('[data-a="4"]').disabled = Object.keys(askAnswers(card)).length < card.querySelectorAll('.cask').length;
+  const b = card.querySelector('[data-a="4"]'), n = card.querySelectorAll('.cask').length;
+  setReady(b, askOpen(card) ? (n > 1 ? 'Answer every question first: pick an option or type your own answer.' : 'Pick an option or type your own answer first.') : '');
+  clearHint(b, card.querySelector('.whyoff'));
 }
 // a command from a button goes as it is: the draft and the selected lines stay for the next message
 async function chatSendMsg(command) {
@@ -3032,8 +3044,9 @@ function drawPr(p) {
       (canMerge ? '<div class="mfoot">' +
         '<select id="mmethod" aria-label="merge method">' + methods.map((m) => '<option value="' + m + '"' + (m === pick ? ' selected' : '') + '>' + LABEL[m] + '</option>').join('') + '</select>' +
         '<label><input type="checkbox" id="mdel" checked> Delete the branch on GitHub</label><span style="flex:1"></span>' +
-        (rules ? '<label title="You are an admin of this repo: gh pr merge --admin"><input type="checkbox" id="madmin"> Merge as admin, past the branch rules</label>' : '') +
-        '<button class="merge" id="mgo"' + (rules ? ' disabled' : '') + '>Merge into ' + esc(d.baseRefName) + '</button></div>' : '') +
+        (rules ? '<label id="madminl" title="You are an admin of this repo: gh pr merge --admin"><input type="checkbox" id="madmin"> Merge as admin, past the branch rules</label>' : '') +
+        '<button class="merge" id="mgo" aria-describedby="mwhy">Merge into ' + esc(d.baseRefName) + '</button>' +
+        '<div class="whyoff" id="mwhy" role="status" hidden></div></div>' : '') +
       '</div>' : '') +
     (secs ? '<div class="prhead">' + meta + '<div class="prsize">' + size('') + '</div></div>' +
       '<div class="mdc prbody" id="prbody"></div>'
@@ -3054,9 +3067,16 @@ function drawPr(p) {
     if (!d.isDraft) btn('Back to draft', () => prAct(p, { action: 'draft' }));
     btn('Close PR', () => closePr(p).then(() => drawPr(p)), 'danger');
   }
-  const go = byId('mgo'), adm = byId('madmin');
-  if (adm) adm.addEventListener('change', () => { go.disabled = !adm.checked; });
+  // GitHub blocks a normal merge: the button waits for the admin box, and a click on it points at the box
+  const go = byId('mgo'), adm = byId('madmin'), mwhy = byId('mwhy');
+  const mergeReady = () => {
+    setReady(go, adm && !adm.checked ? 'GitHub blocks a normal merge. Tick "Merge as admin" first, or get an approval on GitHub.' : '');
+    clearHint(go, mwhy);
+  };
+  if (go) mergeReady();
+  if (adm) adm.addEventListener('change', mergeReady);
   if (go) go.addEventListener('click', async () => {
+    if (stopIfNotReady(go, mwhy, byId('madminl'))) return;
     const method = byId('mmethod').value, del = byId('mdel').checked, asAdmin = !!(adm && adm.checked);
     if (!confirm('Merge PR #' + d.number + ' into ' + d.baseRefName + ' (' + LABEL[method].toLowerCase() + ')' +
       (asAdmin ? ' as admin, past the branch rules' : '') + '?' +
