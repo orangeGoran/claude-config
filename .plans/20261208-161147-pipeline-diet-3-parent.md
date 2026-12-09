@@ -68,19 +68,30 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 - No resume into a big session after a background test (cause 4): about −10M per run.
 - Together about 85–95M per run. A pilot like the handoff pilot (`.plans/done/20261204-001650-handoff-pilot.md`) checks the numbers.
 
+## Findings (2026-12-09)
+
+- `~/.claude/settings.json` (the owner's dotfiles, since 2026-12-03) sets `modelSettings.<model>.autoCompactWindow = 1000000` for every model. Without it, Claude Code 2.1.337 compacts a 1M model at about 400k.
+- The pipeline logs have only 5 automatic compactions in total. The other 183 are the manual compaction at the end of a run. So no run session compacts while it works, and sessions reach 500–970k.
+- The env var `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (a token count, at least 100000) beats the settings key and works in `claude -p` (docs: https://code.claude.com/docs/en/model-config.md#set-the-auto-compact-window).
+- Hooks (docs: https://code.claude.com/docs/en/hooks.md): `PreCompact` (matcher `auto`; its stdout becomes the summary instructions, max 10,000 characters) and `SessionStart` with matcher `compact` (its stdout or `additionalContext` is added after the compaction).
+- Estimate: B (a fresh session at every step, today 120M per run) + compaction at 200k inside a step = about 74M per run (65–85M), about −50% against Dec 2–6 (149M). The pilot measured A (compacted session) −45.6% and B −49.7% on verify + ship, so A adds its saving mainly where B does not reach: the implement + test session, the wake-ups, long reviews.
+
 ## Measurement
 
 - Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
 - The report of a measurement shows the step table and the `--top` list of each run next to each other, so a saving (or a new cost) can be traced to a step and to a file, skill or command.
+- The measurement ticket (orangeGoran/claude-config#101) measures two variants: B only (plans 1 and 2, compaction at 200k off) and B + A (plans 1, 2 and 3, compaction at 200k on). `AUTO_PIPELINE_FRESH_SESSIONS=0` turns B and A off together; `AUTO_PIPELINE_COMPACT_WINDOW=0` (plan 3) turns only A off, so B only runs on the same code. The Timeline line `compaction window: …` of each run says which variant it was.
 
 ## Decisions taken by the owner
 
 - 2026-12-08, in chat, 1A: the target is 60–75M per run. Every step runs in a fresh session with a handoff file, so no session grows past about 150–200k. Two plans that run at the same time: plan 1 (a fresh session at every step, finish included, + no wake-ups; all change the session logic of `auto-pipeline.sh`) and plan 2 (bookkeeping by script). The measurement waits until both are merged.
+- 2026-12-09, in chat: add A (compaction inside a step). `auto-pipeline.sh` starts each session with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` (pipeline runs only; the owner's chats keep 1M; the owner's settings file is not changed). A `PreCompact` hook prints what the summary keeps (plan step number, files changed, decisions and their reasons, open test failures). A `SessionStart` hook (matcher `compact`) adds the plan path, the run report path, the last `Step N:` line of the report and the handoff file. A test checks that the session id stays the same after an automatic compaction (`auto-pipeline.sh` resumes by id) and that a compaction in the middle of a plan step loses no work. The same switch (`AUTO_PIPELINE_FRESH_SESSIONS`) turns B and A off. The measurement compares B only against B + A.
 
 ## Plans
 
 1. **A fresh session at every step + no wake-ups** — `.plans/done/20261208-162824-fresh-session-every-step.md`, built (ticket orangeGoran/claude-config#96). Implement, test, verify, ship and finish each start in a fresh session with a handoff file, like verify and ship today (`.plans/done/20261206-151536-handoff-default.md`); the browser-test fix rounds run in the test session, and skill-6-finish starts with `--start-at` and the handoff file. `auto-pipeline.sh` runs the full suite between two sessions, and the next session reads only a short result file, so no session is resumed to read one test result. Keeps the current path behind a switch. Ends with a measurement on 2 API + 2 web runs against the numbers above, after plan 2 is merged too. Bar: at least −25% tokens per run, and no new test failures or missed findings.
-2. **Bookkeeping by script** — `.plans/20261208-162759-bookkeeping-by-script.md` (ticket orangeGoran/claude-config#97). One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
+2. **Bookkeeping by script** — `.plans/done/20261208-162759-bookkeeping-by-script.md`, built (ticket orangeGoran/claude-config#97). One command writes the Timeline lines (and the `finish part …` lines with their hashes) of a step at once; one command builds the PR body from the run report. The model makes 1–2 calls in place of about 15 turns. Shares no files with plan 1 (a new script and the finish and ship skill texts, not the session logic of `auto-pipeline.sh`), so it runs at the same time as plan 1, with no `Waits for` line.
+3. **Compaction at 200k inside a step** — `.plans/20261209-024005-compaction-inside-a-step.md` (ticket orangeGoran/claude-config#102). `auto-pipeline.sh` starts each session with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`; a `PreCompact` hook gives the summary instructions and a `SessionStart` hook (matcher `compact`) adds the plan path, the run report path, the last `Step N:` line and the handoff file after the compaction. `AUTO_PIPELINE_FRESH_SESSIONS=0` turns it off with B. Saves mainly where B does not reach: the implement + test session, the wake-ups, long reviews.
 
 ## Later (not a plan yet)
 
