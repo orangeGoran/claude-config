@@ -1769,6 +1769,17 @@ test("the chat continues the plan's session live: history, permission prompts, s
   assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-mine' }), { ok: true });
   assert.deepEqual(pin((await chat()).current), { id: 'ses-mine', base: 'ses-mine', copy: false });
   writeFileSync(askFile, JSON.stringify({ ...ask(), copies: ask().copies.filter((id) => id !== 'ses-gone') }));
+  // × closes a copy tab: the run tab cannot be closed; an open copy goes back to the run tab first
+  assert.deepEqual(await post('/api/chat/close-tab', { ...who, id: 'ses-mine' }), { ok: false, output: 'The run tab cannot be closed.' });
+  assert.deepEqual(await post('/api/chat/switch', { ...who, id: 'ses-copy' }), { ok: true });
+  const kept = { copies: ask().copies, bases: ask().bases };
+  assert.deepEqual(await post('/api/chat/close-tab', { ...who, id: 'ses-copy' }), { ok: true });
+  st = await chat();
+  assert.deepEqual(st.tabs.map((t) => t.id), ['ses-mine'], 'the copy tab is gone');
+  assert.deepEqual([st.session, pin(st.current)], ['ses-mine', { id: 'ses-mine', base: 'ses-mine', copy: false }]);
+  assert.equal(ask().copies.includes('ses-copy'), false);
+  assert.equal((await post('/api/chat/close-tab', { ...who, id: 'ses-copy' })).ok, false, 'a closed tab is no tab any more');
+  writeFileSync(askFile, JSON.stringify({ ...ask(), ...kept }));
 });
 
 test('Stop ends the running turn only: the turn its queued messages start stays alive', async () => {
@@ -4964,10 +4975,10 @@ test("the page: the chat's session tabs", () => {
   assert.match(cond, />session ses-mine<\/button>/);
   assert.doesNotMatch(cond, />run /);
   assert.match(html, />run ses-mine<\/button>/, 'a plan chat keeps "run"');
-  const btns = html.match(/<button[^>]*>[^<]*<\/button>/g);
+  const btns = html.match(/<button[^>]*>.*?<\/button>/g);
   assert.equal(btns.length, 2);
-  assert.match(btns[0], />run ses-mine<\/button>$/);
-  assert.match(btns[1], />copy ses-copy<\/button>$/);
+  assert.match(btns[0], />run ses-mine<\/button>$/, 'the run tab has no ×');
+  assert.match(btns[1], />copy ses-copy <span class="ctabx" data-close="ses-copy" [^>]*>×<\/span><\/button>$/, 'a copy tab has a ×');
   assert.match(btns[0], /class="ctab" [^>]*aria-pressed="false"/);
   assert.match(btns[1], /class="ctab on" [^>]*aria-pressed="true"/);
   assert.match(btns[0], /data-id="ses-mine"/);
@@ -4980,10 +4991,10 @@ test("the page: the chat's session tabs", () => {
   // a tab whose claude works gets a dot, one that asks a "?", and two working tabs show their count
   assert.doesNotMatch(html, /ctabdot|ctabask|ctabsn/, 'no tab works: no marks');
   const one = chatTabsHtml([run, { ...copy, working: true }], 'ses-mine', false);
-  assert.match(one, /<span class="ctabdot" aria-label="working">●<\/span> copy ses-copy<\/button>/);
+  assert.match(one, /<span class="ctabdot" aria-label="working">●<\/span> copy ses-copy <span class="ctabx"/);
   assert.doesNotMatch(one, /ctabsn/, 'one working tab: no count');
   const two = chatTabsHtml([{ ...run, working: true }, { ...copy, working: true, asks: true }], 'ses-mine', false);
-  assert.match(two, /<span class="ctabask" aria-label="asks">\?<\/span> copy ses-copy<\/button>/);
+  assert.match(two, /<span class="ctabask" aria-label="asks">\?<\/span> copy ses-copy <span class="ctabx"/);
   assert.match(two, /Asks for a permission: open this tab to answer\./);
   assert.match(two, /<span class="ctabsn">2 working<\/span>$/);
   assert.doesNotMatch(src, /id="cnew"/);

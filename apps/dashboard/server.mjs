@@ -6105,6 +6105,34 @@ const chatSwitch = (proj, slug, id) => {
   chatEmit(key, 'history', {});
   return { ok: true };
 };
+/**
+ * Close a copy tab of the chat: its tab goes away and its claude stops, also when it still works.
+ * Its transcript stays. When the copy is the open tab, the chat goes back to the run tab first (chatSwitch).
+ * The run tab cannot be closed.
+ * @param {object} proj the project
+ * @param {string} slug the plan slug
+ * @param {string} id the session id of the copy tab
+ * @returns {{ ok: boolean, output?: string }}
+ */
+const chatCloseTab = (proj, slug, id) => {
+  const key = proj.name + '/' + slug, a = followVscodeCopy(proj, slug, loadChat(proj, slug));
+  const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), tab = tabs.find((t) => t.id === id);
+  if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
+  if (tab.kind === 'run') return { ok: false, output: 'The run tab cannot be closed.' };
+  const run = tabs.find((t) => t.kind === 'run');
+  if (id === (a.current ? a.current.id : defaultSession(ps))) {
+    if (!run) return { ok: false, output: 'Open another tab first.' };
+    const r = chatSwitch(proj, slug, run.id);
+    if (!r.ok) return r;
+  }
+  for (const c of parkedOf(key)) if (c.session === id) chatKill(c);
+  const b = loadChat(proj, slug);
+  b.copies = (b.copies || []).filter((x) => x !== id);
+  if (b.bases) delete b.bases[id];
+  saveChat(proj, slug, b);
+  chatEmitState(proj, slug);
+  return { ok: true };
+};
 const chatSetMode = (proj, slug, b) => {
   const ch = chats.get(proj.name + '/' + slug);
   if (!ch || ch.closing) return { ok: true };   // the next message starts the session with them
@@ -7794,6 +7822,7 @@ const ROUTES = [
   { method: 'POST', path: '/api/chat/fork', handler: chatPost((p, s) => chatRestart(p, s, true)) },
   { method: 'POST', path: '/api/chat/new', handler: chatPost((p, s) => chatRestart(p, s, false)) },
   { method: 'POST', path: '/api/chat/switch', handler: chatPost((p, s, b) => chatSwitch(p, s, String(b.id || ''))) },
+  { method: 'POST', path: '/api/chat/close-tab', handler: chatPost((p, s, b) => chatCloseTab(p, s, String(b.id || ''))) },
   // the per-plan POST paths: planPost() checks the project and the plan slug of the body
   { method: 'POST', path: '/api/launch-generic', handler: planPost(async ({ res, b, proj }) =>
     json(res, 200, launchGeneric(proj, b.slug, +b.launcher || 0))) },

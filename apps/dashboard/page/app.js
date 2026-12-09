@@ -1792,6 +1792,13 @@ function chatBind(p) {
   // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
   byId('crefresh').addEventListener('click', () => { if (ch === c) chatBind(find(c.key) || c.p); });
   byId('ctabs').addEventListener('click', (e) => {
+    // × on a copy tab closes it; its claude stops, so a working copy asks first
+    const x = e.target.closest('.ctabx');
+    if (x) {
+      const working = x.closest('.ctab')?.querySelector('.ctabdot, .ctabask');
+      if (!working || confirm('This copy is still working. Close it and stop its agent?')) post('/api/chat/close-tab', { ...chatWho(c.p), id: x.dataset.close });
+      return;
+    }
     const b = e.target.closest('.ctab');
     if (b && !b.disabled) post('/api/chat/switch', { ...chatWho(c.p), id: b.dataset.id });
   });
@@ -2052,7 +2059,7 @@ function sentLanded(s, it) {
 // Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
 // Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
 // A tab whose claude works (`t.working`) gets a dot, one that asks for a permission (`t.asks`) a "?",
-// and with two or more working tabs the row ends with their count.
+// and with two or more working tabs the row ends with their count. A copy tab gets a × that closes it.
 function chatTabsHtml(tabs, on, busy, runWord = 'run') {
   if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
   const working = tabs.filter((t) => t.working).length;
@@ -2062,7 +2069,8 @@ function chatTabsHtml(tabs, on, busy, runWord = 'run') {
     const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '') + state;
     const mark = t.asks ? '<span class="ctabask" aria-label="asks">?</span> ' : t.working ? '<span class="ctabdot" aria-label="working">●</span> ' : '';
     return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
-      ' title="' + escA(title) + '">' + mark + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) + '</button>';
+      ' title="' + escA(title) + '">' + mark + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) +
+      (t.kind === 'copy' && !busy ? ' <span class="ctabx" data-close="' + escA(id) + '" role="button" aria-label="Close this copy" title="Close this copy">×</span>' : '') + '</button>';
   }).join('') + (working > 1 ? '<span class="ctabsn">' + working + ' working</span>' : '');
 }
 // Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
