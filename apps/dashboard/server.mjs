@@ -5271,7 +5271,7 @@ const assistantItems = (t, j, cwd) => {
     else if (b.type === 'thinking' && b.thinking?.trim()) t.items.push({ k: 'think', text: clip(b.thinking.trim(), 6000), at });
     else if (b.type === 'tool_use') {
       const i = b.input || {};
-      const it = { k: 'tool', name: b.name, sum: toolSummary(b.name, i, cwd), input: toolInput(b.name, i), done: false, at };
+      const it = { k: 'tool', id: b.id, name: b.name, sum: toolSummary(b.name, i, cwd), input: toolInput(b.name, i), done: false, at };
       t.tools.set(b.id, it);
       t.items.push(it);
     }
@@ -5938,6 +5938,23 @@ const chatStop = (proj, slug) => {
   // be followed at once by a new one for the queued messages, and that one stays.
   const turns = ch.turnsEnded;
   setTimeout(() => { if (chats.get(ch.key) === ch && ch.busy && ch.turnsEnded === turns) chatKill(ch); }, 8000);
+  return { ok: true };
+};
+/**
+ * Moves one running tool call of the chat (a Bash command or an Agent) to the background, as Ctrl+B does in the
+ * terminal and "Run in background" does in the VS Code extension. It sends the control request background_tasks with
+ * the tool_use_id `b.id`; claude then goes on with the turn while the task runs. Gives { ok } and a message when
+ * the call was not moved (it ended, it already runs in the background, or the session turns background tasks off).
+ */
+const chatBackground = async (proj, slug, b) => {
+  const ch = chats.get(proj.name + '/' + slug), id = String(b.id || '');
+  if (!/^[\w-]{1,200}$/.test(id)) return { ok: false, output: 'bad tool call' };
+  if (!ch || !ch.busy) return { ok: false, output: 'Nothing runs in this chat now.' };
+  const r = await chatControl(ch, { subtype: 'background_tasks', tool_use_id: id });
+  if (!r) return { ok: false, output: 'Claude did not answer. Try again.' };
+  if (r.subtype !== 'success') return { ok: false, output: 'Could not move this to the background: ' + String(r.error || 'unknown error').slice(0, 300) };
+  if (r.response && r.response.backgrounded === false)
+    return { ok: false, output: 'Could not move this to the background. It may have just finished or already run in the background.' };
   return { ok: true };
 };
 // a run is starting in this folder: the chat gives way (its transcript stays) and lets go of
@@ -7823,6 +7840,7 @@ const ROUTES = [
   { method: 'POST', path: '/api/chat/send', handler: chatPost(chatMessage) },
   { method: 'POST', path: '/api/chat/answer', handler: chatPost(chatAnswer) },
   { method: 'POST', path: '/api/chat/stop', handler: chatPost(chatStop) },
+  { method: 'POST', path: '/api/chat/background', handler: chatPost(chatBackground) },
   { method: 'POST', path: '/api/chat/mode', handler: chatPost(chatSetMode) },
   { method: 'POST', path: '/api/chat/fork', handler: chatPost((p, s) => chatRestart(p, s, true)) },
   { method: 'POST', path: '/api/chat/new', handler: chatPost((p, s) => chatRestart(p, s, false)) },

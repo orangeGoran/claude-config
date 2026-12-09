@@ -1798,6 +1798,15 @@ function chatBind(p) {
   const L = byId('clog');
   L.addEventListener('click', async (e) => {
     const j = e.target.closest && e.target.closest('.cjump');
+    if (j && j.dataset.bg) {
+      e.preventDefault();
+      j.disabled = true;
+      j.textContent = 'Moving…';
+      const r = await post('/api/chat/background', { ...chatWho(c.p), id: j.dataset.bg });
+      if (r.ok) j.remove();
+      else { j.disabled = false; j.textContent = 'Run in background'; }
+      return;
+    }
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
     // a link to the PR of a local plan opens that plan; Cmd or Ctrl-click still opens GitHub
     const a = e.target.closest && e.target.closest('a[href]');
@@ -2185,6 +2194,9 @@ function chatItemBody(it, c) {
   if (it.k === 'think') return '<details class="cnote" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
   if (it.k === 'tool') return '<details class="ctool' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b> ' +
     '<span>' + esc(it.sum) + '</span>' + (it.done ? '' : ' <i class="dim">running…</i>') +
+    // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
+    (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
+      ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
     (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && (c.p.pr || localOnly(c.p))
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
     (it.input ? '<pre>' + esc(it.input) + '</pre>' : '') + (it.out ? '<pre class="out">' + esc(it.out) + '</pre>' : '') + '</details>' +

@@ -95,6 +95,12 @@ const handle = (j) => {
     out({ type: 'stream_event', session_id: id, parent_tool_use_id: null, event: { type: 'message_start' } });
     setTimeout(() => answer('answer: ' + queued.join(' + ')), 9500);
   }
+  // like claude: a running call moves to the background; a call it does not know stays where it is
+  if (j.type === 'control_request' && j.request.subtype === 'background_tasks') {
+    note('control background_tasks ' + j.request.tool_use_id);
+    return out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id,
+      response: { backgrounded: j.request.tool_use_id === 'tl1' } } });
+  }
   if (j.type === 'control_request') {
     note('control ' + j.request.subtype + ' ' + (j.request.mode || j.request.model || ''));
     if (j.request.subtype === 'set_permission_mode') mode = j.request.mode;
@@ -116,6 +122,11 @@ const handle = (j) => {
     q = c[c.length - 1].text;
     if (/^hold/.test(q)) { held = []; return; }
     if (/^hang/.test(q)) return;   // a turn that never ends, even on an interrupt
+    // a long shell command: its tool call is in the transcript and the turn runs on
+    if (/^longbash/.test(q)) {
+      log({ type: 'user', message: { role: 'user', content: c } });
+      return log({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tl1', name: 'Bash', input: { command: 'sleep 600' } }] } });
+    }
     // like claude with a background agent: the turn ends while the task runs, and its end starts a new turn
     if (/^background/.test(q)) {
       out({ type: 'system', subtype: 'task_started', task_id: 'bg-1', tool_use_id: 'tb1', is_backgrounded: true, session_id: id });
@@ -1803,6 +1814,35 @@ test('Stop ends the running turn only: the turn its queued messages start stays 
 
   // a turn that ignores the interrupt still ends with the process
   assert.deepEqual(await post('/api/chat/send', { ...who, text: 'hang here' }), { ok: true });
+  assert.deepEqual(await post('/api/chat/stop', who), { ok: true });
+  await until(async () => !(await chat()).live, 'the process to be closed');
+  assert.deepEqual(await post('/api/chat/new', who), { ok: true });
+});
+
+test('Run in background moves a running call of the chat to the background', async () => {
+  const q = 'project=demo&slug=demo-plan', who = { project: 'demo', slug: 'demo-plan' };
+  const chat = async () => (await get('/api/chat?' + q)).json();
+  const history = async () => (await get('/api/chat/history?' + q)).json();
+  const calls = () => readFileSync(path.join(ghDir, 'claude-calls.log'), 'utf8');
+  const until = async (fn, what) => {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) { const v = await fn(); if (v) return v; await sleep(100); }
+    assert.fail('timed out waiting for ' + what);
+  };
+
+  assert.deepEqual(await post('/api/chat/background', { ...who, id: 'tl1' }),
+    { ok: false, output: 'Nothing runs in this chat now.' }, 'an idle chat has nothing to move');
+  assert.deepEqual(await post('/api/chat/send', { ...who, text: 'longbash please' }), { ok: true });
+  const tool = await until(async () => (await history()).items.find((i) => i.k === 'tool' && /sleep 600/.test((i.sum || '') + (i.input || ''))), 'the running Bash row');
+  assert.deepEqual([tool.id, tool.done], ['tl1', false], 'the row carries its tool call id for the button');
+  assert.equal((await chat()).busy, true);
+  assert.equal((await post('/api/chat/background', { ...who, id: 'a b' })).output, 'bad tool call');
+  assert.deepEqual(await post('/api/chat/background', { ...who, id: 'tl1' }), { ok: true });
+  assert.match(calls(), /control background_tasks tl1/, 'claude got the control request with the tool call id');
+  const gone = await post('/api/chat/background', { ...who, id: 'tl-gone' });
+  assert.equal(gone.ok, false, 'a call claude did not move is reported');
+  assert.match(gone.output, /may have just finished/);
+
   assert.deepEqual(await post('/api/chat/stop', who), { ok: true });
   await until(async () => !(await chat()).live, 'the process to be closed');
   assert.deepEqual(await post('/api/chat/new', who), { ok: true });
