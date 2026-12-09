@@ -2575,13 +2575,17 @@ function setSideWidth(px, save) {
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
 /** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
  *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
- *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps the last
- *  width, so the switch stays at the same x when you switch between Plan and Files. */
+ *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
+ *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
+ *  when the header padding changes there (full screen, zoom). */
 function alignHeaderSwitch() {
   const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
-  if (!hdl || !side || (document.body && document.body.classList.contains('review'))) return;
+  if (!hdl || !side) return;
+  if (!(document.body && document.body.classList.contains('review'))) alignHeaderSwitch.edge = side.offsetWidth ? side.getBoundingClientRect().right : 0;
+  else if (alignHeaderSwitch.edge === undefined) return;
   const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
-  const room = side.offsetWidth && window.innerWidth > 600 ? side.getBoundingClientRect().right - hdl.getBoundingClientRect().left - gap : 0;
+  const edge = alignHeaderSwitch.edge || 0;
+  const room = edge && window.innerWidth > 600 ? edge - hdl.getBoundingClientRect().left - gap : 0;
   const min = room > 0 ? Math.round(room) + 'px' : '';
   if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
 }
