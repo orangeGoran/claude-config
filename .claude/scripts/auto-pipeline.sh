@@ -26,8 +26,11 @@
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
 #   --chat-rules <slug>  print the allow rules of a run's overlay (read by the plans dashboard chat)
-# AUTO_PIPELINE_FRESH_SESSIONS: 1 (default) = verify and ship start in a fresh session that reads the handoff file;
+# AUTO_PIPELINE_FRESH_SESSIONS: unset or 1 (default) = every step starts in a fresh session that reads the handoff file,
+# and the full unit suite runs between two sessions; 3 = three sessions (verify and ship fresh, the suite in the session);
 # 0 = one session for the whole run.
+# AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
+# with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -105,7 +108,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -308,7 +311,17 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # rules derived from RUN_EXTRA_ALLOW and local facts, one per line (a rule can hold spaces and *)
   local derived=() rule
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
-  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --args '($repo | ltrimstr("/")) as $r | {
+  # the compaction hooks (compact-hooks.mjs of the main checkout, not the worktree copy that the
+  # run edits): only for a run with a slug and the compaction window on (compact_window). The window
+  # also goes into env: an env value of the user settings would else override the exported one
+  local hooks=off window=""
+  if [ -n "${4:-}" ]; then
+    window="$(compact_window)"
+    case "$window" in off*) ;; *) hooks=on ;; esac
+  fi
+  jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
+    --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
+    --args '($repo | ltrimstr("/")) as $r | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -320,7 +333,10 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       ("Read(//" + $r + "/.plans/auto-runs/**)"),
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
-  }' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window }, hooks: {
+    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+  } } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -549,10 +565,13 @@ run_session_id() { # $1 = log, $2 = log offset, $3 = session dir, $4 = start mar
 }
 
 # --- fresh sessions -------------------------------------------------------------
-# A run is a chain of up to three headless sessions: implement + test, then verify, then
-# document + ship. The skill (with --fresh-sessions) ends its session at a cut: it writes the
-# handoff file and the Timeline line "handoff: written; <Phase> starts in a new session".
-# AUTO_PIPELINE_FRESH_SESSIONS=0 gives one session for the whole run.
+# A run is a chain of up to 12 headless sessions per launch or resume: implement, test, verify,
+# document + ship, finish, and one re-entry after the full unit suite ran between two sessions.
+# The skill (with --fresh-sessions=all) ends its session at a cut: it writes the handoff file and
+# the Timeline line "handoff: written; <Phase> starts in a new session", or at the suite cut
+# "handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)".
+# AUTO_PIPELINE_FRESH_SESSIONS=3 gives three sessions (the cuts before verify and document, the
+# suite in the session); 0 gives one session for the whole run.
 
 # Prints the count of the report's lines that mark a cut ("handoff: written; " anywhere in the
 # line, so a Timeline line with other text before it counts too). Prints 0 when there is none
@@ -563,34 +582,106 @@ handoff_cuts() { # $1 = report
   printf '%s\n' "${n:-0}"
 }
 
-# Prints the phase of the next fresh session (verify or document), or nothing.
-# A cut needs a new "handoff: written; " line in this session and the handoff file. The chain
-# goes only forward: verify once and never after document, document once (modes commit and pr).
-# Returns 0.
+# Prints the rank of a chain phase (test 1, verify 2, document 3, finish 4); a "suite:<phase>"
+# entry has the rank of its phase. Prints 0 for an unknown phase. Returns 0.
+phase_rank() { # $1 = phase
+  case "${1#suite:}" in
+    test) echo 1 ;; verify) echo 2 ;; document) echo 3 ;; finish) echo 4 ;; *) echo 0 ;;
+  esac
+}
+
+# Prints the phase of the next fresh session (test, verify, document, finish or
+# suite:<phase>), or nothing. A cut needs a new "handoff: written; " line in this session and
+# the handoff file. The phase comes from the newest cut line, and the status must fit its kind.
+# The chain goes only forward (test < verify < document < finish): a step phase needs a rank
+# above every phase this chain started; a suite cut re-enters its own phase, needs a rank equal
+# to or above every started phase, and comes once per chain. Returns 0.
 next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the count of "handoff: written; " Timeline lines before the session, $4 = the phases this chain started (space-separated)
-  local status count
+  local status count line phase="" suite="" rank max=0 p
   status="$(report_status "$1")"
   count="$(handoff_cuts "$1")"
-  if [ "$count" -gt "${3:-0}" ] && [ -f "$2" ]; then
-    case "$status" in
-      TESTED)
-        case " ${4:-} " in *" verify "*|*" document "*) ;; *) echo verify ;; esac ;;
-      VERIFIED)
-        case "$(report_mode "$1")" in
-          commit|pr) case " ${4:-} " in *" document "*) ;; *) echo document ;; esac ;;
-        esac ;;
-    esac
+  { [ "$count" -gt "${3:-0}" ] && [ -f "$2" ]; } || return 0
+  line="$(grep -F -- 'handoff: written; ' "$1" 2>/dev/null | tail -n 1 || true)"
+  case "$line" in
+    *"suite full runs between sessions; then "*" continues"*)
+      p="${line#*suite full runs between sessions; then }"
+      p="${p%% continues*}"
+      case "$status" in
+        BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
+        *) case "$p" in test|verify|document|finish) phase="$p"; suite=1 ;; esac ;;
+      esac ;;
+    *"Test starts"*) [ "$status" = IMPLEMENTED ] && phase=test ;;
+    *"Verify starts"*) [ "$status" = TESTED ] && phase=verify ;;
+    *"Document starts"*)
+      if [ "$status" = VERIFIED ]; then
+        case "$(report_mode "$1")" in commit|pr) phase=document ;; esac
+      fi ;;
+    *"Finish starts"*)
+      case "$status" in
+        "PR OPEN"*) [ "$(report_mode "$1")" = pr ] && phase=finish ;;
+      esac ;;
+  esac
+  [ -n "$phase" ] || return 0
+  for p in ${4:-}; do
+    rank="$(phase_rank "$p")"
+    [ "$rank" -le "$max" ] || max="$rank"
+    if [ -n "$suite" ]; then case "$p" in suite:*) return 0 ;; esac; fi
+  done
+  rank="$(phase_rank "$phase")"
+  if [ -n "$suite" ]; then
+    [ "$rank" -ge "$max" ] && echo "suite:$phase"
+  else
+    [ "$rank" -gt "$max" ] && echo "$phase"
   fi
   return 0
 }
 
-# Prints the skill options of a fresh-sessions run: " --fresh-sessions", and on a resume with
-# an existing handoff file also " --handoff=<file>". Prints nothing when
+# Prints the fresh-sessions option of the skill for AUTO_PIPELINE_FRESH_SESSIONS: nothing for 0,
+# " --fresh-sessions" for 3 (three sessions), else " --fresh-sessions=all" (every step).
+# Returns 0.
+fresh_flag() {
+  case "${AUTO_PIPELINE_FRESH_SESSIONS:-1}" in
+    0) ;;
+    3) printf ' --fresh-sessions' ;;
+    *) printf ' --fresh-sessions=all' ;;
+  esac
+  return 0
+}
+
+# Prints the skill options of a fresh-sessions run: the option of fresh_flag, and on a resume
+# with an existing handoff file also " --handoff=<file>". Prints nothing when
 # AUTO_PIPELINE_FRESH_SESSIONS is 0. Returns 0.
 fresh_args() { # $1 = handoff file, $2 = "resume" on a resume
-  [ "${AUTO_PIPELINE_FRESH_SESSIONS:-1}" != 0 ] || return 0
-  printf ' --fresh-sessions'
+  local flag
+  flag="$(fresh_flag)"
+  [ -n "$flag" ] || return 0
+  printf '%s' "$flag"
   if [ "${2:-}" = resume ] && [ -f "${1:-}" ]; then printf ' --handoff=%s' "$1"; fi
+  return 0
+}
+
+# Prints the compaction window of a session for AUTO_PIPELINE_COMPACT_WINDOW: a whole number from
+# 100000 to 9999999 (unset or empty = 200000), or "off: <reason>". The reasons, the first that
+# matches wins: AUTO_PIPELINE_FRESH_SESSIONS=0, AUTO_PIPELINE_COMPACT_WINDOW=0, not a whole number,
+# under 100000, over 9999999. A pure case on the values: it never fails under set -e. Returns 0.
+compact_window() {
+  local w="${AUTO_PIPELINE_COMPACT_WINDOW:-200000}"
+  case "${AUTO_PIPELINE_FRESH_SESSIONS:-1}" in
+    0) echo "off: AUTO_PIPELINE_FRESH_SESSIONS=0"; return 0 ;;
+  esac
+  case "$w" in
+    *[!0-9]*) echo "off: AUTO_PIPELINE_COMPACT_WINDOW is not a whole number ($w)"; return 0 ;;
+  esac
+  # leading zeros (for example 0150000 or 00): left out, so the value is base 10, not octal,
+  # and the length check below sees only the real digits
+  local n="${w#"${w%%[!0]*}"}"
+  case "$n" in
+    '') echo "off: AUTO_PIPELINE_COMPACT_WINDOW=0"; return 0 ;;
+  esac
+  # more than 7 digits: over 9999999, checked by the length before any number test
+  if [ "${#n}" -gt 7 ]; then echo "off: AUTO_PIPELINE_COMPACT_WINDOW $w is over 9999999"; return 0; fi
+  if [ "$n" -lt 100000 ]; then echo "off: AUTO_PIPELINE_COMPACT_WINDOW $w is under 100000"; return 0; fi
+  echo "$n"
   return 0
 }
 
@@ -631,7 +722,8 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   boundaries="$(grep -cF '"subtype":"compact_boundary"' "$file")"
   echo "-> compacting session $id ($before tokens)"
   add_dir_args
-  ( cd "$1" && claude -p "/compact $(compact_instructions)" --resume "$id" \
+  # AUTO_PIPELINE_RUN_ENDED=1: the SessionStart hook (compact-hooks.mjs post) says "the run has ended"
+  ( cd "$1" && AUTO_PIPELINE_RUN_ENDED=1 claude -p "/compact $(compact_instructions)" --resume "$id" \
       --permission-mode acceptEdits --settings "$4" ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
       --verbose --output-format stream-json ) || rc=$?
   if [ "$(grep -cF '"subtype":"compact_boundary"' "$file")" -le "$boundaries" ]; then
@@ -643,14 +735,88 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   echo "- $(now) — session compacted $(( before / 1000 ))k -> ${after:-?}k (session $id)" >> "$2"
 }
 
+# Runs the full unit suite between two sessions, after a suite cut of the skill. It wraps
+# "node .claude/scripts/check-slot.mjs full" in suite-mark start and record, writes the output to
+# <report>-suite-full.out, the result to <report>-suite-result.txt (exit, output, mark, the head
+# that the suite started on, the last 30 output lines) and the Timeline lines. It runs inside the `set -euo pipefail` background
+# block of start_session, so every command is guarded: a failure never stops the chain.
+# The suite runs under `sh -c '...; exit $?' "auto-pipeline suite: /skill-auto-pipeline <plan>"`:
+# the `; exit $?` keeps sh and its mark in ps, so the dashboard and --resume see the run as live.
+# suite-mark start and record run under the same mark (`sh -c '"$@"; exit $?' <mark> <command>`),
+# so the run stays live while they read the tree.
+# $1 = worktree, $2 = report. Returns 0.
+run_suite_between() {
+  local result="${2%.md}-suite-result.txt" out="${2%.md}-suite-full.out"
+  local rc=0 start_rc=0 rec_rc=0 rec_line="" exit_text mark head
+  local tag="auto-pipeline suite: /skill-auto-pipeline $(basename "$2")"
+  rm -f "$result" "$out" || true
+  # the commit the suite starts on: a commit made while the suite runs must not get its result
+  head="$(git -C "$1" rev-parse HEAD 2>/dev/null || true)"
+  echo "- $(now) — suite full between sessions: started" >> "$2" || true
+  ( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" ) || start_rc=$?
+  if [ "$start_rc" -ne 0 ]; then
+    exit_text="not run (suite-mark start exit $start_rc)"
+    mark="none (start failed)"
+  else
+    ( cd "$1" && ${awake[@]+"${awake[@]}"} sh -c 'node .claude/scripts/check-slot.mjs full; exit $?' "$tag" ) > "$out" 2>&1 || rc=$?
+    exit_text="$rc"
+    if [ "$rc" -eq 0 ]; then
+      rec_line="$( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs record full --report "$2" 2>&1 )" || rec_rc=$?
+      rec_line="$(printf '%s\n' "$rec_line" | head -n 1 || true)"
+      if [ "$rec_rc" -eq 0 ]; then
+        echo "- $(now) — suite mark: full recorded ($rec_line)" >> "$2" || true
+        mark="$rec_line"
+      else
+        echo "- $(now) — suite mark: full not recorded ($rec_line)" >> "$2" || true
+        mark="none (record exit $rec_rc)"
+      fi
+    else
+      mark="none (failed run)"
+    fi
+  fi
+  {
+    echo "exit: $exit_text"
+    echo "output: $out"
+    echo "mark: $mark"
+    echo "head: ${head:-unknown}"
+    [ ! -f "$out" ] || tail -n 30 "$out"
+  } > "$result" 2>/dev/null || true
+  [ "$start_rc" -eq 0 ] || exit_text="not run"
+  echo "- $(now) — suite full between sessions: exit $exit_text — $result" >> "$2" || true
+  return 0
+}
+
+# Returns 0 when the newest cut line of the report is a suite cut and no suite run started
+# after it: the session ended at a suite cut that the launcher did not follow (no handoff file,
+# a second suite cut in the chain, the forward rule or the session cap). Else returns 1.
+suite_cut_unfollowed() { # $1 = report
+  local line
+  line="$(grep -F -e 'handoff: written; ' -e 'suite full between sessions: started' "$1" 2>/dev/null | tail -n 1 || true)"
+  case "$line" in *"suite full runs between sessions; then "*) return 0 ;; esac
+  return 1
+}
+
 # runs the headless session in the background; $1 = worktree, $2 = prompt, $3 = report,
 # $4 = log, $5 = run settings, $6 = the chain prompt (optional; empty = no chain).
 # With a chain prompt, a session that ends at a cut (next_fresh_phase) is followed at once by
-# a fresh session with "<chain prompt> --start-at=<phase> --handoff=<handoff file>"; at most
-# three sessions. Only the last session is compacted.
+# a fresh session with "<chain prompt> --start-at=<phase> --handoff=<handoff file>"; after a
+# suite cut, the launcher first runs the full unit suite (run_suite_between) and adds
+# " --suite-result=<result file>". At most 12 sessions. Only the last session is compacted.
 start_session() {
   (
     cd "$1"
+    # each session compacts itself at about this context, with the hooks of the run settings;
+    # written before the background block, so the line comes before "pipeline session started"
+    local window
+    window="$(compact_window)"
+    case "$window" in
+      off*)
+        unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+        echo "- $(now) — compaction window: off (${window#off: })" >> "$3" ;;
+      *)
+        export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$window"
+        echo "- $(now) — compaction window: $(( window / 1000 ))k (AUTO_PIPELINE_COMPACT_WINDOW)" >> "$3" ;;
+    esac
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
@@ -679,20 +845,42 @@ start_session() {
           --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
           --verbose \
           --output-format stream-json || rc=$?
-        { [ -n "$chain" ] && [ "$pass" -lt 3 ]; } || break
+        { [ -n "$chain" ] && [ "$pass" -lt 12 ]; } || break
         phase="$(next_fresh_phase "$3" "$handoff" "$cuts_before" "$started")"
         [ -n "$phase" ] || break
         started="${started:+$started }$phase"
-        echo "- $(now) — fresh session for $phase started" >> "$3"
-        prompt="$chain --start-at=$phase --handoff=$handoff"
+        case "$phase" in
+          suite:*)
+            phase="${phase#suite:}"
+            run_suite_between "$1" "$3"
+            echo "- $(now) — fresh session for $phase started (suite result)" >> "$3"
+            prompt="$chain --start-at=$phase --handoff=$handoff --suite-result=${3%.md}-suite-result.txt" ;;
+          *)
+            echo "- $(now) — fresh session for $phase started" >> "$3"
+            prompt="$chain --start-at=$phase --handoff=$handoff" ;;
+        esac
       done
       mark_ended_if_unfinished "$3" "$rc"
+      # a suite cut with no suite run after it: the Final run did not run, so the status of
+      # its phase (for example VERIFIED in "stop at verify") must not look finished
+      if suite_cut_unfollowed "$3"; then
+        case "$(report_status "$3")" in
+          BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
+          *)
+            sed_i 's|^## Status: .*|## Status: ENDED — session ended at a suite cut that no suite run followed; Resume|' "$3"
+            echo "- $(now) — the session ended at a suite cut, but the launcher ran no suite (no handoff file, a second suite cut or the session cap); resume to continue" >> "$3"
+            sync_report_outcome "$3" ;;
+        esac
+      fi
       # now, while the prompt cache is warm; the copy below must start from the summary
       compact_session "$1" "$3" "$4" "$5" "$log_offset" "$start_mark" || true
       rm -f "$start_mark"
       # the VS Code extension hides headless sessions; fork this one into a copy it lists
       node "$REPO/.claude/scripts/vscode-session-copy.mjs" "$1" || true
+      rm -f "${3%.md}-chain.pid"
     } >> "$4" 2>&1 &
+    # --resume reads it: the chain is live also between two sessions (no claude -p, no suite)
+    echo "$!" > "${3%.md}-chain.pid"
     echo "- $(now) — pipeline session started (pid $!)" >> "$3"
   )
 }
@@ -797,12 +985,14 @@ if [ "${1:-}" = "--cleanup" ]; then
       || { echo "Branch $branch not merged. If you are sure: git -C \"$REPO\" branch -D $branch"; exit 1; }
     echo "Deleted branch $branch"
   fi
+  rm -f "$RUNS_DIR/$slug-chain.pid"
   rm -f "$RUNS_DIR/$slug-settings.json"
   drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
   rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
-  # the handoff file of the run
+  # the handoff file of the run, and the output and result of a suite between two sessions
   rm -f "$RUNS_DIR/$slug-handoff.md"
+  rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"
   rm -rf "$RUNS_DIR/$slug-gh"
   if [ -f "$RUNS_DIR/$slug.md" ]; then
     # the commit that put the plan in .plans/done/ on the base branch, when there is one
@@ -840,6 +1030,13 @@ if [ "${1:-}" = "--resume" ]; then
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A pipeline session for $slug is already running."; exit 1
   fi
+  if pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
+    echo "A suite run between two sessions of $slug is still running."; exit 1
+  fi
+  chain_pid="$(cat "$RUNS_DIR/$slug-chain.pid" 2>/dev/null || true)"
+  if [ -n "$chain_pid" ] && kill -0 "$chain_pid" 2>/dev/null; then
+    echo "The session chain of $slug is still running (pid $chain_pid in $RUNS_DIR/$slug-chain.pid)."; exit 1
+  fi
   if [ -z "$STOP_AFTER" ]; then
     if [ -t 0 ]; then
       printf 'Stop at verify for hands-on review? [Y/n] '
@@ -869,7 +1066,7 @@ if [ "${1:-}" = "--resume" ]; then
   # fresh sessions: the resume reads the handoff file when there is one; the chain adds its own --handoff
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"
   chain=""
-  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg --fresh-sessions"
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$(fresh_flag)"
   start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
     "$report" "$log" "$run_settings" "$chain"
   echo "Resumed $slug."
@@ -966,6 +1163,7 @@ for plan in "${PLANS[@]}"; do
   drop_suite_marks "$slug"
   # a run never reads the handoff file of an earlier run
   rm -f "$RUNS_DIR/$slug-handoff.md"
+  rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
