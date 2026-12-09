@@ -1,0 +1,11 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  In Shipyard, the Files changed bar no longer gets the 80 px room for the window buttons, and a drag or a double-click on it no longer moves or zooms the window. The page header now stays above this bar, so only the header is the title bar. The Mac app's title-bar test is green again. Run npm run build-app after the pull to get the change in the installed app.
+internal: |
+  main.swift headerScript: the style text is only `.shipyard header.mainhd { padding-left: var(--macinset, 80px); }`; it drops `.rbar`, `.rsw`, `--hdl` and the dead `.shipyard #hdtabs { min-width: … }` rule (the undefined `--hdl` made it invalid; the page's alignHeaderSwitch() aligns the switch). `empty()` matches only `.hdl, #hdtabs, #stabs, .hright` and the header itself.
+  apps/plans-mac/test/build.test.mjs: the title-bar test pins the new lines, keeps the page.html parts check and checks that headerScript reads no `.rbar`, `.rsw`, `--hdl` or `--asw`. apps/plans-mac/AGENTS.md and docs/plans-dashboard.md ("Pull requests") describe the header that stays in Files changed.
+  apps/dashboard/test/conductor.test.mjs: readJson() reads a file again when it exists but does not parse, because the server writes its JSON files in place; this ends the flaky `w.ask().current` failures of the fresh-session tests. The title-bar test also pins the double-click zoom line.
+customer:
+  en: "Shipyard: in Files changed, the bar under the header no longer has an empty space on the left, and dragging it no longer moves the window."
