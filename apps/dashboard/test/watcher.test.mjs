@@ -1008,6 +1008,29 @@ test('run outcome events, and one notification per outcome change with a link to
   unregister(['web19']);
 });
 
+test('a run event names the issues the run opened, once per issue; the plan state lists them', async () => {
+  const web = makeRepo('web77', { plans: { a: '# Plan: a\n' } });
+  const opened = (...n) => n.map((k) => '- 13:06:30 — ticket opened: D' + k + ' https://github.com/Example/acme-api/issues/' + (380 + k) + '\n').join('');
+  const write = (status, lines = '') => writeFileSync(path.join(web, '.plans', 'auto-runs', 'a.md'),
+    '# Auto-run: a\n\n## Status: ' + status + '\n\n## Timeline\n\n- 13:00:00 — pipeline session started\n' + lines);
+  write('RUNNING', opened(1));
+  register([{ name: 'web77', root: web }]);
+  try {
+    await settle(() => watchJson('web77')?.outcomes, 'the first tick');
+    assert.deepEqual(watchJson('web77').runTickets, { a: ['example/acme-api#381'] }, 'the first tick is a baseline');
+    write('RUNNING', opened(1, 2));
+    write('PR OPEN — https://example.test/pr/3', opened(1, 2));
+    const out = async () => ofType(await events('web77'), 'run-outcome').filter((e) => e.slug === 'a');
+    await settle(async () => (await out()).length === 1, 'needs-you');
+    assert.deepEqual((await out())[0].tickets, [{ ref: 'example/acme-api#382', project: null }], 'only the issue after the baseline');
+    // the same outcome again (a status change): no ticket again
+    write('PR OPEN — finished', opened(1, 2));
+    await settle(async () => (await out()).length === 2, 'the second event');
+    assert.equal((await out())[1].tickets, undefined);
+    assert.deepEqual((await plan('web77', 'a')).run.opened, ['example/acme-api#381', 'example/acme-api#382']);
+  } finally { unregister(['web77']); }
+});
+
 test('no flood on the first tick: a PR merged before the watcher saw the project makes no event', async () => {
   const api = makeRepo('api20', { pipeline: false });
   setPrs('api20', [prRow(1, 'MERGED', { mergedAt: ago(60000) }), prRow(2, 'OPEN')]);

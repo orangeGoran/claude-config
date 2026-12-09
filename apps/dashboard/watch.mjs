@@ -94,6 +94,28 @@ export function outcomeEvents(prev, next) {
 }
 
 /**
+ * Adds to each `run-outcome` event of `events` that leaves `running` the issues that its run opened and that no
+ * earlier event named: `tickets: [<owner/repo#n>]`. `opened` maps each slug with a run now to its refs (openedTickets()
+ * of its run report); `seen` maps each slug to the refs that an event named already, or is null on the first tick: then
+ * every ref counts as seen and no event gets tickets, so an old run does not send its tickets again. Gives
+ * `{ events, seen }`; the new `seen` keeps only the slugs of `opened`. Example: opened `{ a: ['x/y#1'] }`, seen `{}`,
+ * an event a: running → needs-you → that event gets `tickets: ['x/y#1']`, and seen becomes `{ a: ['x/y#1'] }`.
+ */
+export function runTicketEvents(events, opened, seen) {
+  const now = opened || {};
+  if (seen == null) return { events, seen: Object.fromEntries(Object.entries(now).map(([s, r]) => [s, [...r]])) };
+  const next = Object.fromEntries(Object.keys(now).map((s) => [s, [...(seen[s] || [])]]));
+  const out = events.map((e) => {
+    if (e.type !== 'run-outcome' || e.outcome === 'running' || !next[e.slug]) return e;
+    const fresh = now[e.slug].filter((r) => !next[e.slug].includes(r));
+    if (!fresh.length) return e;
+    next[e.slug].push(...fresh);
+    return { ...e, tickets: fresh };
+  });
+  return { events: out, seen: next };
+}
+
+/**
  * Counts the plans of a project that run now: live, starting, or with a fresh `running` report.
  * A report counts only when it is newer than `staleMs` and its status does not start with CLEANED or unknown.
  */

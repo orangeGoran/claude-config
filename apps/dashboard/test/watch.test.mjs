@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 
@@ -137,6 +137,28 @@ test('prMap and prEvents: a later tick sees an old number merged after since onc
   assert.deepEqual(prEvents(prev, rows, SINCE).map((e) => [e.type, e.number]), [['pr-merged', 2]]);
   prev = prMap(rows, prev);
   assert.deepEqual(prEvents(prev, rows, SINCE), []);
+});
+
+test('runTicketEvents: the issues of a run go into its first event that leaves running, once', () => {
+  const ev = (outcome, previous = 'running') => ({ type: 'run-outcome', slug: 'a', outcome, status: 'x', previous });
+  // first tick: a baseline, old tickets are not sent
+  let r = runTicketEvents([], { a: ['x/y#1'] }, null);
+  assert.deepEqual(r, { events: [], seen: { a: ['x/y#1'] } });
+  // a ticket opened while the run still runs waits for the event that leaves running
+  r = runTicketEvents([ev('running', 'running')], { a: ['x/y#1', 'x/y#2'] }, r.seen);
+  assert.equal(r.events[0].tickets, undefined);
+  assert.deepEqual(r.seen, { a: ['x/y#1'] });
+  r = runTicketEvents([ev('needs-you')], { a: ['x/y#1', 'x/y#2'] }, r.seen);
+  assert.deepEqual(r.events[0].tickets, ['x/y#2']);
+  // the same state again (a status change, a resume) does not send the ticket again
+  r = runTicketEvents([ev('needs-you', 'needs-you')], { a: ['x/y#1', 'x/y#2'] }, r.seen);
+  assert.equal(r.events[0].tickets, undefined);
+  r = runTicketEvents([ev('failed', 'needs-you')], { a: ['x/y#1', 'x/y#2', 'x/y#3'] }, r.seen);
+  assert.deepEqual(r.events[0].tickets, ['x/y#3'], 'a later finish opens one more');
+  // a run with no tickets, other events, and a slug with no run any more
+  r = runTicketEvents([ev('needs-you'), { type: 'pr-opened', number: 7 }], { a: [] }, { a: [], gone: ['x/y#9'] });
+  assert.deepEqual(r.events, [ev('needs-you'), { type: 'pr-opened', number: 7 }]);
+  assert.deepEqual(r.seen, { a: [] });
 });
 
 test('outcomeEvents: first tick, a change, and no change', () => {

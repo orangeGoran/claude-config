@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug,
-  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
+  conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
   conductorSkips, upgradeLine, contractsLine,
 } from '../conductor.mjs';
 
@@ -162,8 +162,9 @@ test('introText: names the group, the projects and the commands', () => {
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
-  // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300
-  assert.ok(big.length < 10300, String(big.length));
+  // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
+  // events and the sprint-add rule for them add at most 200
+  assert.ok(big.length < 10500, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
@@ -344,6 +345,39 @@ test('createdTickets: the refs of the last Tickets created line, lower case, onc
   assert.deepEqual(createdTickets(null), []);
   const many = 'Tickets created: ' + Array.from({ length: 12 }, (_, i) => 'example/r#' + (i + 1)).join(', ');
   assert.equal(createdTickets(many).length, 10);
+});
+
+test('openedTickets: the issues of the ticket opened lines of a run report, lower case, once, at most 10', () => {
+  const report = [
+    '## Defects in other repos', '',
+    '- D1. Example/acme-api: the list has no total. Ticket: https://github.com/Example/acme-api/issues/382',
+    '- D2. [follow-up] example/acme-web — old defect — ticket: https://github.com/example/acme-web/issues/1113 (existing)', '',
+    '## Timeline', '',
+    '- 13:06:00 — ticket creating: D1 Example/acme-api',
+    '- 13:06:30 — ticket opened: D1 https://github.com/Example/acme-api/issues/382',
+    '- 13:07:30 — ticket opened: D3 https://github.com/example/acme-web/issues/1116',
+    '- 13:08:00 — ticket opened: D1 https://github.com/Example/acme-api/issues/382',
+  ].join('\n');
+  assert.deepEqual(openedTickets(report), ['example/acme-api#382', 'example/acme-web#1116'], 'an existing issue (D2) has no ticket opened line');
+  assert.deepEqual(openedTickets(report.replace(/^- 13:0[678].*$/gm, '')), [], 'no ticket opened line');
+  assert.deepEqual(openedTickets('Ticket opened: D1 https://github.com/example/a/issues/1'), [], 'only a Timeline list item');
+  assert.deepEqual(openedTickets(null), []);
+  const many = Array.from({ length: 12 }, (_, i) => '- 13:00:00 — ticket opened: D' + i + ' https://github.com/example/r/issues/' + (i + 1)).join('\n');
+  assert.equal(openedTickets(many).length, 10);
+  assert.equal(openedText(['example/acme-api#382', 'example/acme-web#1116']), '\n    tickets created: example/acme-api#382, example/acme-web#1116');
+  assert.equal(openedText([]), '');
+  assert.equal(openedText(undefined), '');
+});
+
+test('eventLine: a run event names the issues the run opened, in the form of a lead reply; the conductor intro routes them', () => {
+  assert.equal(eventLine({ at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running',
+    tickets: [{ ref: 'example/acme-web#1116', project: 'acme-web' }, { ref: 'other/lib#3', project: null }] }),
+  '13:24 acme-web plan a-b: needs-you (was running) (tickets created: example/acme-web#1116 for acme-web, other/lib#3 for no project of the group)');
+  assert.equal(eventLine({ at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }),
+    '13:24 acme-web plan a-b: needs-you (was running)', 'no tickets: no tickets created part');
+  const i = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  assert.ok(i.includes('A lead-reply or run event can name tickets created'), 'the rule covers run events');
+  assert.ok(i.includes('A ticket that blocks an active sprint ticket: sprint-add it before that ticket and tell the owner'), 'the sprint rule');
 });
 
 test('eventLine: a lead reply names its tickets before the reply text; the conductor intro says how to route them', () => {

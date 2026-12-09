@@ -102,6 +102,13 @@ export const hhmm = (at) => {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 
+// the ` (tickets created: <ref> for <project>, …)` part of a lead-reply or run-outcome event, or '' with no tickets
+const madeText = (tickets) => {
+  const made = (Array.isArray(tickets) ? tickets : []).slice(0, TICKETS_MAX)
+    .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
+  return made.length ? ' (tickets created: ' + made.join(', ') + ')' : '';
+};
+
 /**
  * Gives the text of one watcher event `e` (a line of events.jsonl): its local time HH:MM and one text per event type
  * (docs/plans-dashboard.md, "Waits for and the event watcher"). Each value is cut to 200 characters and has no line ends.
@@ -116,7 +123,7 @@ export function eventLine(e) {
       t = p + ' PR #' + val(x.number) + ' ' + x.type.slice(3) + ': ' + val(x.title)
         + (x.type === 'pr-merged' && x.pull ? ' (pull: ' + val(x.pull) + ')' : '');
       break;
-    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')'; break;
+    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')' + madeText(x.tickets); break;
     case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met'; break;
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
@@ -126,11 +133,8 @@ export function eventLine(e) {
     case 'lead-reply': {
       // the tickets that the lead created and the parent plans it changed come before the reply text,
       // so a long reply never hides them
-      const made = (Array.isArray(x.tickets) ? x.tickets : []).slice(0, TICKETS_MAX)
-        .map((k) => val(k && k.ref) + ' for ' + (k && k.project ? val(k.project) : 'no project of the group'));
       const parents = (Array.isArray(x.parents) ? x.parents : []).slice(0, TICKETS_MAX).map(val);
-      t = p + ' ' + leadName(x) + (x.ok ? ' chat done' : ' chat failed (' + val(x.subtype) + ')')
-        + (made.length ? ' (tickets created: ' + made.join(', ') + ')' : '')
+      t = p + ' ' + leadName(x) + (x.ok ? ' chat done' : ' chat failed (' + val(x.subtype) + ')') + madeText(x.tickets)
         + (parents.length ? ' (parent plans changed: ' + parents.join(', ') + ')' : '') + ': ' + val(x.text);
       break;
     }
@@ -192,6 +196,16 @@ export function runTimesText(run, now = Date.now()) {
   t += ', PR expected ' + hhmm(e.at) + ' (' + hhmm(e.from) + '-' + hhmm(e.to) + ', ' + e.n + ' past runs of '
     + (e.scope === 'project' ? 'the project' : 'all projects') + ')';
   return e.to < now ? t + ', late' : t;
+}
+
+/**
+ * Gives the `dash ledger` line under a plan line that names the issues its run opened (`opened`, openedTickets()),
+ * with its line end first, or '' when there are none. Example: ['example/acme-api#382'] →
+ * `\n    tickets created: example/acme-api#382`.
+ */
+export function openedText(opened) {
+  const refs = (Array.isArray(opened) ? opened : []).slice(0, TICKETS_MAX).map(val);
+  return refs.length ? '\n    tickets created: ' + refs.join(', ') : '';
 }
 
 /**
@@ -310,7 +324,7 @@ export function introText({ group, projects, dashCmd }) {
     'Never end a reply with only "nothing to do": end it with a Next for you: line: the next step of the owner (for example: review and merge the PR of the #515 run), the event before it, and when: copy the PR expected time and range of its run line in dash ledger (late: say so; PR time unknown: say that). Never write soon.',
     'When your owner message holds such a decision, end it with numbered steps, each marked [conductor] (you do it with a dash command) or [you] (the owner does it, for example a merge). When a step needs an earlier step, end it with (after n). Then: Reply go all, go 1,3 or go 1-3, skip 4. At the go, run only the approved [conductor] steps, each after the steps it needs, and note the go: note ' + group + ' "go 1-3 (HH:MM): …". A step that waits for a merge goes on by itself at its pr-merged event.',
     'You act only with these dash commands. You never merge, and never change a repo yourself. The only push is dash push of plan files. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',
-    'A lead-reply event can name tickets created: for each ticket for a project of the group, send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
+    'A lead-reply or run event can name tickets created. A ticket that blocks an active sprint ticket: sprint-add it before that ticket and tell the owner. Else, for a project of the group when the sprints allow: send that project the plan request (send <project> --new "Run /skill-1-plan for: <owner/repo#n> --max-rounds <n>"), one request at a time per lead chat. A ticket for no project of the group goes into your owner message.',
     'A lead-asks event means that a lead chat waits for a permission answer in its own chat. The owner sees it in Needs you now: do not put it in your owner message.',
     'In an event, <project> lead chat is lead chat 1; lead-2 and lead-3 are 2 and 3.',
     'Questions in a lead\'s plan (## Questions for the owner): when an active sprint (goal, tickets, holds, cut rule), an earlier owner answer in the ledger notes or the owner\'s request decides one, and it is not about data loss, security or access, a breaking contract, production impact, or a fact that only the owner or the PO knows, answer it yourself: send <project> --lead <n> "Answer for <plan file>, question <k>: <choice>. Conductor decision, <source>: <one-line reason>.", note ' + group + ' "decided: <ticket> <question> — <choice> (<source>)", and list it in your next owner message under Decided by me:. Else ask the owner, and send the answer back the same way.',
@@ -373,7 +387,24 @@ export function createdTickets(text) {
   return refs.slice(0, TICKETS_MAX);
 }
 
-const PARENT_PATH_RE = /\.plans\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\.md\b/g;
+const OPENED_RE = /^- [^\n]*\bticket opened: D\d+ https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9._-]{1,100})\/issues\/(\d{1,7})\b/gm;
+
+/**
+ * Gives the issues that a pipeline run opened, from the Timeline lines `ticket opened: D<n> <issue url>` of its run
+ * report `text` (skill-auto-pipeline item 7.5.5; skill-6-finish Part 2 uses the same item). An existing issue that
+ * the run only commented on has no such line. Each `owner/repo#n` once, in lower case, at most TICKETS_MAX. Example:
+ * `- 13:06:30 — ticket opened: D1 https://github.com/Example/acme-api/issues/382` → ['example/acme-api#382'].
+ */
+export function openedTickets(text) {
+  const refs = [];
+  for (const m of String(text || '').matchAll(OPENED_RE)) {
+    const ref = m[1].toLowerCase() + '#' + m[2];
+    if (!refs.includes(ref)) refs.push(ref);
+  }
+  return refs.slice(0, TICKETS_MAX);
+}
+
+const PARENT_PATH_RE =/\.plans\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}\.md\b/g;
 
 /**
  * Gives the open parent plans that the lead reply `text` names on its `Parent plan changed:` lines (any case, also as

@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard-conductor
+summary: |
+  The conductor now learns about the issues that a pipeline run opens at Ship. The run event names them, and dash ledger lists them under the plan line.
+internal: |
+  openedTickets() reads the "ticket opened: D<n> <url>" Timeline lines of the run report. The first run-outcome event that leaves running gets `tickets` ([{ ref, project }]), once per issue (watch.json `runTickets`). The conductor intro routes them: a blocker of an active sprint ticket goes in with sprint-add, else a plan request.

@@ -36,7 +36,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason, gateText } from './launch-gate.mjs';
 import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
@@ -53,7 +53,7 @@ import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, changedParents, conductorSkips,
+  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, openedTickets, changedParents, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -542,7 +542,7 @@ const pipelineRunInfo = (proj, slug) => {
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
     phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
-    minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
+    opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
 };
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
@@ -1811,13 +1811,15 @@ const fileState = (f) => {
 /**
  * Adds `run` to each `running` row of `chain` (of buildChain()), from the plan of `projs`: `{ startedAt, phase, eta }`,
  * with the phase name and place (`Verify 3/5`) and, for a "to PR" run, runEtaNow() (the expected end, or null). The
- * conductor reads it in dash ledger, so it can tell the owner when a PR opens. Gives `chain`.
+ * conductor reads it in dash ledger, so it can tell the owner when a PR opens. Adds `opened` to each row whose run
+ * opened issues (openedTickets(), `owner/repo#n`), so dash ledger lists them under the plan line. Gives `chain`.
  */
 const withRunTimes = (chain, projs) => {
   const now = Date.now();
   for (const row of [...chain.tickets.flatMap((t) => t.plans), ...chain.untracked]) {
-    if (row.step !== 'running' || row.run) continue;
     const run = projs.find((p) => p.name === row.project)?.plans?.find((p) => p.slug === row.slug)?.run;
+    if (run && run.opened && run.opened.length) row.opened = run.opened;
+    if (row.step !== 'running' || row.run) continue;
     if (!run || !run.startedAt) continue;
     const ph = run.phase;
     row.run = { startedAt: run.startedAt, phase: ph && ph.name ? ph.name + ' ' + ph.n + '/' + ph.of : null,
@@ -3054,7 +3056,7 @@ const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
 const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null, questions: null,
+  const blank = { prs: null, outcomes: null, runTickets: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null, questions: null,
     prBases: {}, prUpdates: {}, prStops: {}, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
@@ -3927,7 +3929,11 @@ const watchProject = async (proj, projects, cache) => {
   }
   if (proj.hasPipeline) {
     next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
-    events.push(...outcomeEvents(saved.outcomes ?? null, next.outcomes));
+    // a run that opened issues names them in its next event that leaves running, once each
+    const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
+    const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
+    next.runTickets = ot.seen;
+    events.push(...ot.events.map((e) => (e.tickets ? { ...e, ...groupTickets(proj.group, e.tickets) } : e)));
   }
   // 4. what became of the plans the watcher started
   for (const [slug, rec] of Object.entries(next.launched)) {
@@ -5653,7 +5659,7 @@ const chatOnLine = (ch, j) => {
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
             pending: leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...leadTickets(proj.group, text), ...(parents.length ? { parents } : {}) }) });
+              ...groupTickets(proj.group, createdTickets(text)), ...(parents.length ? { parents } : {}) }) });
           leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
@@ -6440,13 +6446,12 @@ const ASK_MAX = 8000;
 /** Gives the intro of a new lead chat session of the lead chat project `proj` in the slot `slug` (D9; plan 3f D7, D12). */
 const leadIntro = (proj, slug = LEAD_SLUG) => leadIntroText({ project: proj.project, group: proj.group, lead: slug, repos: groupRepos(proj.group) });
 /**
- * Gives `{ tickets: [{ ref, project }] }` for the tickets that the lead reply `text` names on its `Tickets created:`
- * line (`project`: the project of the group with that repo, else null), or `{}` when it names none.
+ * Gives `{ tickets: [{ ref, project }] }` for the ticket refs `refs` (`owner/repo#n`, lower case; `project`: the
+ * project of `group` with that repo, else null), or `{}` when there are none.
  */
-const leadTickets = (group, text) => {
-  const refs = createdTickets(text);
+const groupTickets = (group, refs) => {
   if (!refs.length) return {};
-  const repos = groupRepos(group);
+  const repos = group ? groupRepos(group) : [];
   return { tickets: refs.map((ref) => {
     const repo = ref.slice(0, ref.lastIndexOf('#'));
     return { ref, project: (repos.find((r) => r.repo.toLowerCase() === repo) || {}).project || null };
