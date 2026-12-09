@@ -20,7 +20,7 @@
 // repo that has this script (template: claude-config skills/bootstrap-project).
 // Pure data, no judgment.
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,6 +133,20 @@ const gitLines = (args) => {
     return execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024 })
       .split('\n').map((l) => l.trim()).filter(Boolean);
   } catch { return []; }   // missing branch etc. — treat as no evidence
+};
+// One git call per worktree and per run branch, side by side. One by one they took 30 s in
+// a repo with 170 worktrees and 180 run branches, and the dashboard and verify.mjs time out.
+const GIT_JOBS = Math.max(4, Math.min(16, os.availableParallelism?.() ?? os.cpus().length));
+const gitLinesAsync = (args) => new Promise((resolve) => {
+  execFile('git', ['-C', REPO, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, out) =>
+    resolve(err ? [] : out.split('\n').map((l) => l.trim()).filter(Boolean)));
+});
+const gitLinesMany = async (argsList) => {
+  const out = new Array(argsList.length);
+  let next = 0;
+  const worker = async () => { while (next < argsList.length) { const i = next++; out[i] = await gitLinesAsync(argsList[i]); } };
+  await Promise.all(Array.from({ length: Math.min(GIT_JOBS, argsList.length) }, worker));
+  return out;
 };
 
 // --- plan text helpers ------------------------------------------------------------
@@ -352,13 +366,19 @@ const pendingFiles = new Map();   // slug -> Set(repo paths held uncommitted)
     const slug = b && cwd !== REPO && branchSlug(b[1]);
     if (!slug) continue;
     worktreePath.set(slug, cwd);
-    const dirty = gitLines(['-C', cwd, 'status', '--porcelain', '--ignore-submodules=all'])
+  }
+  const slugs = [...worktreePath.keys()];
+  // the untracked cache makes a repeat status about 5x faster (the scan for untracked files is most of it)
+  const statuses = await gitLinesMany(slugs.map((s) => ['-C', worktreePath.get(s), '-c', 'core.untrackedCache=true',
+    'status', '--porcelain', '--ignore-submodules=all']));
+  slugs.forEach((slug, i) => {
+    const dirty = statuses[i]
       .map((l) => l.replace(/^.{1,2}\s+/, '').split(' -> ').pop())
       .filter((f) => f && !f.startsWith('.plans/'));
-    if (!dirty.length) continue;
+    if (!dirty.length) return;
     worktreeDirty.add(slug);
     pendingFiles.set(slug, new Set(dirty));
-  }
+  });
 }
 
 // --- did a run actually ship? ----------------------------------------------------------
@@ -368,26 +388,42 @@ const pendingFiles = new Map();   // slug -> Set(repo paths held uncommitted)
 //   2. every commit on the branch has an equivalent on its base (`git cherry`).
 const shippedCommit = Object.create(null);   // slug -> landing commit (or null); no prototype, as runStatus
 for (const base of new Set([BASE, ...Object.values(planBase)])) {
+  // the last commit that touched each done file: one history pass, not one `git log` per file
+  const lastCommit = new Map();
+  let commit = null;
+  for (const line of gitLines(['log', '-c', '--format=%x00%h', '--name-only', base, '--', '.plans/done/'])) {
+    if (line.startsWith('\0')) { commit = line.slice(1); continue; }
+    if (!lastCommit.has(line)) lastCommit.set(line, commit);
+  }
   for (const f of gitLines(['ls-tree', '-r', '--name-only', base, '.plans/done/'])) {
     const m = f.match(/\.plans\/done\/(.+)\.md$/);
     if (!m || m[1] in shippedCommit) continue;
-    const [c] = gitLines(['log', '-1', '--format=%h', base, '--', f]);
-    shippedCommit[m[1]] = c ?? null;
+    shippedCommit[m[1]] = lastCommit.get(f) ?? null;
   }
 }
 const branchOwnCommits = Object.create(null);
-const candidateSlugs = new Set([...worktreePath.keys(), ...planFiles.map((f) => f.slice(0, -3)),
-  ...[...localBranches].map(autoSlug).filter(Boolean)]);
-for (const slug of candidateSlugs) {
-  const ref = branchOf(slug);
-  if (!localBranches.has(ref)) continue;
-  const cherry = gitLines(['cherry', baseOf(slug), ref]);
+const candidateSlugs = [...new Set([...worktreePath.keys(), ...planFiles.map((f) => f.slice(0, -3)),
+  ...[...localBranches].map(autoSlug).filter(Boolean)])].filter((slug) => localBranches.has(branchOf(slug)));
+// A branch whose tip the base already holds has no commit of its own: `git cherry` prints nothing.
+// One `git branch --merged` per base finds them all, so only the other branches need a cherry call.
+const mergedInto = new Map();
+for (const base of new Set(candidateSlugs.map(baseOf))) {
+  mergedInto.set(base, new Set(gitLines(['branch', '--merged', base, '--format=%(refname:short)'])));
+}
+const cherrySlugs = candidateSlugs.filter((slug) => !mergedInto.get(baseOf(slug)).has(branchOf(slug)));
+const cherryOut = await gitLinesMany(cherrySlugs.map((slug) => ['cherry', baseOf(slug), branchOf(slug)]));
+const cherryOf = new Map(cherrySlugs.map((slug, i) => [slug, cherryOut[i]]));
+const cherries = candidateSlugs.map((slug) => cherryOf.get(slug) ?? []);
+const baseTip = new Map();
+candidateSlugs.forEach((slug, i) => {
+  const cherry = cherries[i];
   branchOwnCommits[slug] = cherry.filter((l) => l.startsWith('+')).length;
   if (cherry.length && cherry.every((l) => l.startsWith('-')) && !(slug in shippedCommit)) {
-    const [c] = gitLines(['log', '-1', '--format=%h', baseOf(slug)]);
-    shippedCommit[slug] = c ?? null;
+    const base = baseOf(slug);
+    if (!baseTip.has(base)) baseTip.set(base, gitLines(['log', '-1', '--format=%h', base])[0] ?? null);
+    shippedCommit[slug] = baseTip.get(base);
   }
-}
+});
 
 // --- run state: uncommitted work outranks any merge evidence ---------------------------
 const runState = (slug) => {
