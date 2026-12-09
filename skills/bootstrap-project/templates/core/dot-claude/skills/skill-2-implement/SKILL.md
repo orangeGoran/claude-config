@@ -1,7 +1,7 @@
 ---
 name: skill-2-implement
 description: Implement one saved .plans/ plan in this repository step by step — production code and its unit tests together, with a scoped test run after each step — update the registration points, run lint and the related checks with the repo's real commands, and end with a short summary. Use when given a plan file path; also called by /skill-auto-pipeline. It never commits.
-argument-hint: "<plan file> [--unattended]"
+argument-hint: "<plan file> [--unattended] [--report=<abs-path>]"
 ---
 
 Plan: $ARGUMENTS
@@ -13,6 +13,7 @@ You run the **Implement** step: `/skill-1-plan` → `/skill-2-implement` → `/s
 - The first argument is the plan file path. If it is only a name, look for it in `.plans/`.
 - If no plan matches, or the plan is in `.plans/done/`, stop and say so. Do not pick another plan.
 - If `$ARGUMENTS` is empty and the session is interactive, list the plans in `.plans/` (not `.plans/done/`) and let the owner pick one with AskUserQuestion (a trivial pick). No plan exists → tell the owner to run `/skill-1-plan <feature>` first, and stop. A headless run with no argument stops and says so.
+- `--report=<path>` (set by `/skill-auto-pipeline`): the run report for the `Step` lines below.
 
 ## Step 1: Read the rules
 
@@ -34,6 +35,7 @@ For each step, do this loop, then go to the next step:
 1. **Code.** Write the production code of the step.
 2. **Unit test.** Write the unit tests for that code, for the cases in the plan's **@@PLAN_TESTS@@** section. Follow the specs next to it.
 3. **Scoped run.** Run only the tests of this step (AGENTS.md, **Commands**, "Test (one file)"; when that row is "not available yet", say so once and run "Test (full)" at the end of the plan instead (with `--unattended`, skip that run too: the pipeline's final unit-suite run runs "Test (full)"); start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification: the row can wait for a check slot first). Never run the full suite here. A failure → fix it before the next step.
+4. **Step line.** With `--report`, write `node .claude/scripts/run-report.mjs timeline --report <report> --line 'Step <n>: done — <step title in max 8 words>'` after the scoped run passed (or right away when the step has no scoped run), or `--line 'Step <n>: skipped — <reason>'` for a step that waits for an owner answer (single quotes, no `'`, backtick, `$` or `|` inside). Exit 2 → write the line by hand at the end of the `## Timeline` section, and add the Timeline line `run-report: failed (<first line of its error>)`. The pipeline reads these lines after a compaction.
 
 **What gets unit tests:** code with logic — services and use cases, data access with queries, request handlers and controllers, models with validation or mapping, and UI components and hooks with logic.
 

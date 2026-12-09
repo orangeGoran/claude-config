@@ -109,6 +109,7 @@ Each step starts in a fresh session that reads the handoff file, not in one long
 - A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the Timeline lines exactly as above: the launcher and the dashboard read `Test starts`, `Verify starts`, `Document starts` and `suite full runs between sessions; then <phase> continues`.
 @@END@@
 - When the handoff file and the report differ, the report wins.
+- A session can also compact itself inside a phase (the launcher sets the window, default 200k). After it, the `SessionStart` hook adds the plan, the report, the status, the last Timeline lines, the `Step` lines and the handoff file: read them, git status and the skill of the current phase, and continue that phase. A compaction is no cut: write no handoff line for it.
 - An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement` (**Needs decision**): the Verify session applies that section after the Verify phase, so it sets `NEEDS DECISION`, not cut (b), when a question is left.
 - `--start-at=test` skips the Implement phase; `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify.
 @@IF MOD_DECISION_SHEET@@
@@ -179,7 +180,7 @@ The full unit suite ("Test (full)") runs once per run, at the end, on the final 
 
 ## Phases
 
-1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
+1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended --report=<report>`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
 @@IF MOD_DECISION_SHEET@@
    - If it reports open questions, apply the policy now (**Needs decision**, item 1), before the Test phase, so test and verify check the steps of option A. Go to **Needs decision** only for the questions that are left.
 2. **Test** — invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`. It writes the missing tests, runs the scoped fix loop and the scoped gate of `## Unit-suite runs` as evidence (a full run only when that gate falls back to it), and records each green full run (`suite-mark.mjs`). Copy its summary under `## Tests`, and its `suite mark` lines into the Timeline. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (it applies the policy first, item 1).
@@ -224,7 +225,7 @@ The full unit suite ("Test (full)") runs once per run, at the end, on the final 
 
 @@IF MOD_DECISION_SHEET@@
 1. **Apply the policy first.** Read `.claude/decision-policy.md`. When it is missing, write the Timeline line `policy: file missing (.claude/decision-policy.md)` and keep every question for item 2. For each open question, find its kind: the first row of its table that matches. The Owner decisions rule (3) stays: an open decision of `@@PARENT_PLAN@@`, or a value that an external spec must define, when the plan does not answer it, is the Needs you kind `open decision`.
-   - `decided in the plan` from the Implement phase: do what the plan says (also when that is not option A), and do the steps that `/skill-2-implement` skipped for it, with its rules (a scoped test after each step). Write the Timeline line `policy: decided in the plan: <question title>`.
+   - `decided in the plan` from the Implement phase: do what the plan says (also when that is not option A), and do the steps that `/skill-2-implement` skipped for it, with its rules (a scoped test after each step; write the `Step <n>: done` line of each such step, as `/skill-2-implement` does; the newest line of a step number wins). Write the Timeline line `policy: decided in the plan: <question title>`.
    - Another "Decided by policy" kind from the Implement phase: take option A (recommended) of the question, and do the skipped steps in the same way. Add one line under `## Decisions taken for the owner` in the plan (make the section after the `## @@PLAN_CONTEXT@@` section when it is missing; add the line only when it is not there yet, so a resume does not add it twice): `- <question title>: option A (<choice in plain words>). Decided by policy: <kind>.`. Write the Timeline line `policy: <kind>: A (<question title>)`.
    - A "Decided by policy" kind from the Test or Verify phase: change no code. Write the Timeline line `policy: <kind>: <question title>`. The decision sheet lists it.
    - A "Needs you" kind from the Test or Verify phase in `--stop-after=pr` mode: do not stop for it. Write the Timeline line `needs you: <kind>: <question title>`, keep the question text under `## Questions` in the report, and continue: the decision sheet shows it unticked and the status 🔴.

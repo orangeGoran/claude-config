@@ -97,7 +97,7 @@ test('the finish and ship skills call run-report.mjs, with and without the ticke
       const hash = part1.indexOf("--fixed-hash <short hash> --timeline 'finish part 1: committed");
       assert.ok(line > 0 && line < commit && commit < hash, `${line} ${commit} ${hash}`);
       assert.match(skillOf(repo, 'skill-5-ship'), /\*\*Report lines by script\.\*\*[^\n]*run-report\.mjs timeline/);
-      assert.ok(readF(repo, 'AGENTS.md').includes('the check-slot row and the run-report rows'));
+      assert.ok(readF(repo, 'AGENTS.md').includes('the run-report rows'));
       for (const f of walk(repo)) assert.ok(!readF(repo, f).includes('@@'), `leftover @@ in ${f}`);
     }
   } finally {

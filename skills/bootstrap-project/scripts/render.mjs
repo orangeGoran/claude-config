@@ -632,6 +632,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
     '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or pr-body> --report <report .md>` |',
     '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
+    '| Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];
   // the two suite rows run their command in a machine-wide check slot; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
@@ -665,6 +666,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
     SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
     RUN_REPORT_RULE, 'Bash(node --test .claude/scripts/run-report.selftest.mjs)',
+    'Bash(node --test .claude/scripts/compact-hooks.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),

@@ -1,0 +1,19 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A pipeline session now compacts itself at about 200k tokens inside a step, so one long step no
+  longer reads up to 1M tokens per turn. Two hooks keep the work across the compaction: the summary
+  keeps the plan, the step, the changed files and the decisions, and after it the session gets the
+  plan, the report, the phase, the finished plan steps and the handoff file again.
+  AUTO_PIPELINE_COMPACT_WINDOW=0 turns it off. Projects get the change with their bootstrap upgrade.
+internal: |
+  Template `auto-pipeline.sh`: new `compact_window()` (`AUTO_PIPELINE_COMPACT_WINDOW`, default
+  `200000`; off with `0`, a bad value or `AUTO_PIPELINE_FRESH_SESSIONS=0`); `start_session()` exports
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and writes `compaction window: <n>k (…)` or `compaction window: off (<reason>)`;
+  `write_run_settings()` with a slug adds `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` and the `PreCompact` (matcher `auto`) and `SessionStart`
+  (matcher `compact`) hooks that call the main checkout's `compact-hooks.mjs pre|post`, quoted with jq `@sh`;
+  the end-of-run `/compact` runs with `AUTO_PIPELINE_RUN_ENDED=1`. New core script `compact-hooks.mjs`
+  (+ self-test) appends `compaction inside a step: …` Timeline lines. Template `skill-2-implement`
+  gets `--report=<path>` and writes `Step <n>: done|skipped — …` with `run-report.mjs timeline`;
+  `skill-auto-pipeline` passes it.
