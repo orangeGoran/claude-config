@@ -131,7 +131,7 @@ test('the real report shape: launcher lines after the later sections count, a mo
     const steps = t.slice(t.indexOf('Step lines (the newest line per step number):'), t.indexOf('Handoff file:'));
     assert.ok(!steps.includes('Step 3 checks on the merged tree'), steps);
     // the after-section group holds the launcher line, the inside group the model lines
-    const inside = t.slice(t.indexOf('inside ## Timeline:'), t.indexOf('after the ## Timeline section:'));
+    const inside = t.slice(t.indexOf('inside ## Timeline (Step lines are below):'),t.indexOf('after the ## Timeline section:'));
     assert.ok(inside.includes('Step 3 checks on the merged tree') && !inside.includes('fresh session for verify'), inside);
     const before = w.read(REPORT);
     hook(w, ['pre', '--report', REPORT]);
@@ -145,7 +145,7 @@ test('Step precedence: a later done line replaces a skipped one; more than 60 St
   let w = work(reportText(['- 09:10:00 — Step 2: skipped — needs the owner', '- 09:50:00 — policy: decided in the plan: notes', '- 09:55:00 — Step 2: done — b']));
   try {
     const t = context(hook(w, ['post', '--report', REPORT]));
-    // the Timeline group shows both lines; the Step part only the newest
+    // the Timeline groups show no Step line; the Step part only the newest
     const steps = t.slice(t.indexOf('Step lines (the newest line per step number):'), t.indexOf('Handoff file:'));
     assert.ok(steps.includes('Step 2: done — b'), steps);
     assert.ok(!steps.includes('Step 2: skipped'), steps);
@@ -164,7 +164,7 @@ test('post: JSON with the plan, report, status, Timeline, Step lines and the han
   const w = work(reportText([...THREE_STEPS, '- 09:40:00 — fresh session for verify started']), handoff);
   try {
     const t = context(hook(w, ['post', '--report', REPORT]));
-    for (const want of [`.plans/${SLUG}.md`, path.join('.plans/auto-runs', `${SLUG}.md`), '## Status: RUNNING', 'fresh session for verify started',
+    for (const want of [`.plans/${SLUG}.md`, path.join('.plans/auto-runs', `${SLUG}.md`), '\nStatus: RUNNING\n', 'fresh session for verify started',
       'Step 2: skipped — needs the owner', `${SLUG}-handoff.md`, '# Handoff of session 2\nxxx', 'Step lines apply only to the Implement phase']) {
       assert.ok(t.includes(want), want);
     }
@@ -197,7 +197,7 @@ test('long report lines: both hooks keep the fixed instructions, the paths and t
     const json = res.stdout.trimEnd();
     assert.ok(json.length <= 10000, String(json.length));
     const t = context(res);
-    for (const want of ['Step lines apply only to the Implement phase', `Plan: .plans/${SLUG}.md`, `${SLUG}.md`, '## Status: RUNNING',
+    for (const want of ['Step lines apply only to the Implement phase', `Plan: .plans/${SLUG}.md`, `${SLUG}.md`, '\nStatus: RUNNING\n',
       'Step lines (the newest line per step number):', 'Step 10: done — stepyyy', `Handoff file: `, '# Handoff\n"\\']) {
       assert.ok(t.includes(want), want);
     }
@@ -241,6 +241,29 @@ test('post with AUTO_PIPELINE_RUN_ENDED=1: "This run has ended", no "Continue th
     const missing = context(hook(w, ['post', '--report', '.plans/auto-runs/none.md'], { env: { AUTO_PIPELINE_RUN_ENDED: '1' } }));
     assert.ok(missing.includes('This run has ended'), missing);
     assert.ok(!missing.includes('before you continue'), missing);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('both hooks: the status without "## Status:", each Step line once, and each new file of a new folder by its path', () => {
+  const w = work(reportText([...THREE_STEPS, '- 09:35:00 — decision: notes are plain text']));
+  try {
+    w.put('db/migrations/0042_order_notes.sql', 'ALTER TABLE orders ADD notes text;\n');
+    const pre = hook(w, ['pre', '--report', REPORT]).stdout;
+    const post = context(hook(w, ['post', '--report', REPORT]));
+    for (const [name, t] of [['pre', pre], ['post', post]]) {
+      assert.ok(!t.includes('## Status'), `${name}: ${t}`);
+      assert.match(t, /^ *Status: RUNNING$/m, name);
+      // each Step line is printed as its own line once (the "(last step: …)" Timeline line of pre is another line)
+      for (const s of THREE_STEPS.map((l) => l.slice('- 09:10:00 — '.length))) {
+        assert.equal(t.split('\n').filter((l) => l.trim() === s).length, 1, `${name}: "${s}" once`);
+      }
+      assert.ok(t.includes('decision: notes are plain text'), name);
+    }
+    // pre: the status is its own line under item 1, not stuck to the end of the sentence
+    assert.match(pre, /the last Timeline lines\):\n {3}Status: RUNNING\n/);
+    // the new file in a new folder has its own line, not only "?? db/"
+    assert.match(pre, /^ {3}\?\? db\/migrations\/0042_order_notes\.sql$/m);
+    assert.doesNotMatch(pre, /^ {3}\?\? db\/$/m);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 

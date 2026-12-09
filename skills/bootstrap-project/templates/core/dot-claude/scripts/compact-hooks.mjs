@@ -64,8 +64,10 @@ export function cut(text, max = MAX_CHARS) {
 
 /**
  * Reads the facts of a report text. Returns {plan, status, inSection, after, steps, stepsLeft, lastStep}.
+ * status: the text after "## Status:" (for example "RUNNING"), or null.
  * Timeline lines are the lines of the whole file that match "- [date ]HH:MM:SS — ". inSection: the
- * texts of the last 5 inside the ## Timeline section; after: the last 5 after that section. steps:
+ * texts of the last 5 inside the ## Timeline section; after: the last 5 after that section; both
+ * leave out the Step lines, which only the Step part shows (so a hook prints each Step line once). steps:
  * the newest "Step <n>: done|skipped — " text per step number, sorted by number, at most 60;
  * stepsLeft: the count left out; lastStep: the last Step text in file order, or null.
  */
@@ -75,7 +77,7 @@ export function readReport(text) {
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (plan === null) { const m = /^- \*\*Plan\*\*: *(.*)$/.exec(l); if (m) plan = m[1].trim(); }
-    if (status === null && /^## Status:/.test(l)) status = l.replace(/\s+$/, '');
+    if (status === null && /^## Status:/.test(l)) status = l.replace(/^## Status:\s*/, '').replace(/\s+$/, '');
     if (at < 0 && l.replace(/\s+$/, '') === '## Timeline') at = i;
     else if (at >= 0 && end === lines.length && /^## /.test(l)) end = i;
   }
@@ -85,10 +87,10 @@ export function readReport(text) {
     const m = TIMELINE_RE.exec(lines[i]);
     if (!m) continue;
     const t = m[1];
+    const s = STEP_RE.exec(t);
+    if (s) { byStep.set(Number(s[1]), t); lastStep = t; continue; }
     if (at >= 0 && i > at && i < end) inSection.push(t);
     else if (at >= 0 && i >= end) after.push(t);
-    const s = STEP_RE.exec(t);
-    if (s) { byStep.set(Number(s[1]), t); lastStep = t; }
   }
   const all = [...byStep.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t);
   return {
@@ -144,12 +146,14 @@ export function timelineLines(xs) {
 }
 
 /**
- * Returns the lines of `git status --short` in cwd (at most 40, then "… and <n> more"), or one line with the error.
- * It takes no index.lock (--no-optional-locks): a background job of the session can run git at the same time.
+ * Returns the lines of `git status --short --untracked-files=all` in cwd (at most 40, then "… and <n> more"),
+ * or one line with the error. Each new file has its own line (not only its new folder), so the summary
+ * keeps its exact path. It takes no index.lock (--no-optional-locks): a background job of the
+ * session can run git at the same time.
  */
 export function changedFiles(cwd) {
   try {
-    const out = execFileSync('git', ['--no-optional-locks', 'status', '--short'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+    const out = execFileSync('git', ['--no-optional-locks', 'status', '--short', '--untracked-files=all'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
     const lines = out.split('\n').filter((l) => l.trim());
     if (!lines.length) return ['(no changed files)'];
     if (lines.length <= MAX_FILES) return lines;
@@ -207,13 +211,13 @@ export function preText({ facts, report, cwd }) {
   const lines = [
     `Keep this marker line in the summary: ${MARKER}`,
     'This is a headless /skill-auto-pipeline run. It compacts inside a phase and then continues that phase. Write the summary so that the next turn continues without doing finished work again. Keep, with exact values:',
-    `1. The /skill-auto-pipeline call with all its options, and the current phase (from the status and the last Timeline lines). ${clip(facts.status || '## Status: (unknown)')}`,
-    ...indent(timelineLines([...facts.inSection, ...facts.after])),
+    '1. The /skill-auto-pipeline call with all its options, and the current phase (from the status and the last Timeline lines):',
+    ...indent([`Status: ${clip(facts.status || '(unknown)')}`, ...timelineLines([...facts.inSection, ...facts.after])]),
     `2. The plan path: ${clip(facts.plan || '(no Plan line in the report)', 600)}.`,
     '3. In the Implement phase: the current plan step number and title, and these Step lines (the newest line per step number; done = finished, skipped = waits for the owner):',
     ...indent(stepLines(facts)),
-    '4. The files changed (git status --short):',
-    ...indent(fit(changedFiles(cwd), BUDGET.files, 'more lines left out: run git status --short')),
+    '4. The files changed (git status --short --untracked-files=all):',
+    ...indent(fit(changedFiles(cwd), BUDGET.files, 'more lines left out: run git status --short --untracked-files=all')),
     '5. Every decision taken in this session, and its reason.',
     '6. Every open test failure: the test name, the file and the error line.',
     `7. The paths of the report (${report}) and of the handoff file (${handoffOf(report)}).`,
@@ -236,7 +240,7 @@ export function postText({ facts, report, ended }) {
     `Plan: ${clip(facts.plan || '(no Plan line in the report)', 600)}`,
     `Report: ${report}`,
     `Status: ${clip(facts.status || '(no Status line in the report)')}`,
-    'The last Timeline lines inside ## Timeline:',
+    'The last Timeline lines inside ## Timeline (Step lines are below):',
     ...indent(timelineLines(facts.inSection)),
     'The last Timeline lines after the ## Timeline section:',
     ...indent(timelineLines(facts.after)),

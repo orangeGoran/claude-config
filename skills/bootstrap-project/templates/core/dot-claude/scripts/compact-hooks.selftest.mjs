@@ -87,7 +87,7 @@ test('post: valid JSON with the facts, the handoff text cut, at most 10,000 char
     const out = JSON.parse(res.stdout);
     assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
     const t = out.hookSpecificOutput.additionalContext;
-    for (const want of [`.plans/${SLUG}.md`, SLUG + '.md', '## Status: RUNNING', 'Step 2: skipped — needs the owner', `${SLUG}-handoff.md`, '# Handoff\nhhh', 'Step lines apply only to the Implement phase', 'Continue the phase']) {
+    for (const want of [`.plans/${SLUG}.md`, SLUG + '.md', '\nStatus: RUNNING\n','Step 2: skipped — needs the owner', `${SLUG}-handoff.md`, '# Handoff\nhhh', 'Step lines apply only to the Implement phase', 'Continue the phase']) {
       assert.ok(t.includes(want), want);
     }
     assert.ok(t.length <= 10000, String(t.length));
