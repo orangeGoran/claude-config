@@ -87,6 +87,13 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 - Measurement: 2 API + 2 web runs is a smoke test only. A fair comparison needs about 12 ordinary runs per arm, matched by plan KB, planned files and browser scope.
 - Target (estimate): 65–85M and 55–75 min per ordinary single-ticket run, through finish.
 
+## Findings: Claude use and Codex (2026-12-09)
+
+- All Claude sessions of the last 7 days (`~/.claude/projects` transcripts, tokens weighted as in `run-usage.mjs`): pipeline runs about 68%, the owner's own sessions (VS Code, terminal) about 21%, lead chats about 7%, the conductor about 3%, the other dashboard chats about 1%.
+- Pipeline cost per step, same 7 days (insights run log): ship 24%, test 19%, implement 16%, verify › test-review 15%, unattributed 12%, verify › code-review 10%. `unattributed` is subagent work that `run-usage.mjs` cannot match to its step, not chat work.
+- Codex runs only the two review skills, next to Claude, so it takes no work away. It reads `AGENTS.md` and runs `SKILL.md` skills from `.codex/skills/`; it does not have Agent subagents, `/code-review`, the Claude hooks or the allow list.
+- A read-only `codex exec` test on the real conductor intro, a group checklist and two real event batches gave the same decisions as the Claude conductor, in 8–28 s per turn.
+
 ## Measurement
 
 - Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
@@ -98,6 +105,8 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 
 - 2026-12-08, in chat, 1A: the target is 60–75M per run. Every step runs in a fresh session with a handoff file, so no session grows past about 150–200k. Two plans that run at the same time: plan 1 (a fresh session at every step, finish included, + no wake-ups; all change the session logic of `auto-pipeline.sh`) and plan 2 (bookkeeping by script). The measurement waits until both are merged.
 - 2026-12-09, in chat: add A (compaction inside a step). `auto-pipeline.sh` starts each session with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` (pipeline runs only; the owner's chats keep 1M; the owner's settings file is not changed). A `PreCompact` hook prints what the summary keeps (plan step number, files changed, decisions and their reasons, open test failures). A `SessionStart` hook (matcher `compact`) adds the plan path, the run report path, the last `Step N:` line of the report and the handoff file. A test checks that the session id stays the same after an automatic compaction (`auto-pipeline.sh` resumes by id) and that a compaction in the middle of a plan step loses no work. The same switch (`AUTO_PIPELINE_FRESH_SESSIONS`) turns B and A off. The measurement compares B only against B + A.
+
+- 2026-12-09, in chat: Codex takes work from Claude, step by step, with one switch per step between Codex and Claude. Plans 8–11 come into this parent plan, and plans 8–10 go into sprint `pipeline-diet-3`.
 
 ## Plans
 
@@ -111,6 +120,13 @@ Sprint pipeline-diet-3b (from the token and ETA audit). Items 4–7 share no fil
 5. **A BLOCKED run state** — not written yet. A run that waits for a permission, a prompt or a lost session gets the status `BLOCKED` with its reason, and the owner gets a message at once.
 6. **A plan-size check in `/skill-1-plan`** — `.plans/20261209-030705-plan-size-check.md` (ticket orangeGoran/claude-config#105). Above about 40 KB or about 40 planned files, the skill proposes a split by size, not by ticket count.
 7. **Codex round 2 only after a behaviour change** — dropped by the owner 2026-12-09: Codex always runs; Codex tokens are no problem. (The audit line about Codex round 2 stays a finding only.)
+
+Codex takes work from Claude (**Findings: Claude use and Codex (2026-12-09)**). Plans 8–10 are in sprint `pipeline-diet-3`, in the order 10, 8, 9; plan 11 is later and in no sprint.
+
+8. **Codex or Claude per pipeline step** — not written yet (ticket orangeGoran/claude-config#112). One engine switch per step (implement, test, verify › code-review, verify › test-review); `auto-pipeline.sh` runs `claude -p` or `codex exec` with a Codex skill in `.codex/skills/` that follows the Claude skill text with a list of replacements. The checks of the Claude hooks run in `auto-pipeline.sh` after a Codex step. A step falls back to Claude when Codex is missing or near its limit. Every switch is `claude` by default, so the #101 measurement runs stay Claude-only. Same change in the templates.
+9. **The fixed git and gh work of ship by script** — not written yet (ticket orangeGoran/claude-config#113). Measures the ship row after #96 and #97 first, then one script does the fixed turns (merge check, tree mark, "which case" rules, staging, commit, push, `gh pr create`); the model keeps the judgement parts. Waits for plan 10 merged (the step table must be right to measure ship).
+10. **The unattributed cost to its step** — `.plans/20261209-132816-run-usage-subagent-attribution.md` (ticket orangeGoran/claude-config#111). `run-usage.mjs` adds each subagent transcript to the row of the step that started it; `unattributed` keeps only what has no parent.
+11. **Codex engine for the conductor and the lead chats** — not written yet (ticket orangeGoran/claude-config#114). An engine switch in the conductor bar and a Codex adapter in the chat relay; the `dash`-only rule and the lead-guard must hold without Claude hooks. After plan 8.
 
 ## Later (not a plan yet)
 
