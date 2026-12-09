@@ -14,7 +14,7 @@ const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const SKILL_FILE = '.claude/skills/skill-3-test/SKILL.md';
 const PROJECT_LINE = 'Acme project line: keep the acme fixtures small.';
-const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, projectNames, parsePages, repoChecks, checkTail, compareChecks, retiredPresent } = await import(SCRIPT);
+const { remoteBranchSha, prBody, symlinkedPath, resumeCommand, question, projectNames, parsePages, repoChecks, checkTail, compareChecks, retiredPresent, splitLeftOut, readLeftOut, LEFT_OUT_FILE } = await import(SCRIPT);
 
 // the fake claude: reads task.json, writes merged/<n> and decisions.json. FAKE_MODE picks a
 // bad output for one test. It logs its argv, its cwd and the files of its folder.
@@ -50,7 +50,9 @@ if (process.env.FAKE_TOUCH) fs.writeFileSync(process.env.FAKE_TOUCH, 'touched');
 if (mode === 'not-json') fs.writeFileSync('decisions.json', '{ not json');
 // FAKE_UPDATE: JSON fields over the one template update ("none": no template update)
 const update = { path: 'templates/x', feature: 'a run lock', why: 'every project needs it', ...(process.env.FAKE_UPDATE && process.env.FAKE_UPDATE !== 'none' ? JSON.parse(process.env.FAKE_UPDATE) : {}) };
-if (mode !== 'not-json' && mode !== 'no-decisions') fs.writeFileSync('decisions.json', JSON.stringify({ files, templateUpdates: process.env.FAKE_UPDATE === 'none' ? [] : [update],
+// FAKE_LEFT_OUT: the impact.leftOut list as JSON
+const impact = process.env.FAKE_LEFT_OUT ? { leftOut: JSON.parse(process.env.FAKE_LEFT_OUT) } : undefined;
+if (mode !== 'not-json' && mode !== 'no-decisions') fs.writeFileSync('decisions.json', JSON.stringify({ files, impact, templateUpdates: process.env.FAKE_UPDATE === 'none' ? [] : [update],
   // FAKE_QUESTION: a plain question, or a grouped one as JSON
   questions: [process.env.FAKE_QUESTION ? (process.env.FAKE_QUESTION.startsWith('{') ? JSON.parse(process.env.FAKE_QUESTION) : process.env.FAKE_QUESTION) : 'Keep the acme lint rule?'] }));
 fs.appendFileSync(path.join(dir, 'claude.log'), JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), names: walk('.'), task,
@@ -144,7 +146,7 @@ function setup({ edit = (p) => { p.git.base = 'main'; return p; }, branch = 'mai
   const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH, FAKE_DIR: dir,
     GIT_AUTHOR_NAME: 'Ana Example', GIT_COMMITTER_NAME: 'Ana Example',
     GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_NOSYSTEM: '1' };
-  for (const k of ['FAKE_MODE', 'FAKE_WAIT', 'FAKE_TOUCH', 'FAKE_TARGET', 'FAKE_TARGET_DECISION', 'FAKE_QUESTION', 'FAKE_GH_STDERR', 'FAKE_UPDATE']) delete env[k];
+  for (const k of ['FAKE_MODE', 'FAKE_WAIT', 'FAKE_TOUCH', 'FAKE_TARGET', 'FAKE_TARGET_DECISION', 'FAKE_QUESTION', 'FAKE_GH_STDERR', 'FAKE_UPDATE', 'FAKE_LEFT_OUT']) delete env[k];
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const origin = path.join(dir, 'origin.git');
   g(dir, 'init', '-q', '--bare', '-b', branch, origin);
@@ -428,6 +430,37 @@ test('the PR body shows the impact lists and the grouped questions with the reco
 // one repo check result, as repoChecks() gives it
 const chk = (id, over = {}) => ({ id, cmd: `pnpm ${id}`, ran: true, started: true, ok: true, timedOut: false, tail: '', digest: 'd0', note: null, ...over });
 
+test('splitLeftOut: new, still left out (with its first hash), and no longer left out; readLeftOut is tolerant', () => {
+  const before = [{ text: 'Browser-test text: this repo has no browser test.', since: 'h1' }, { text: 'Squash sentence: the repo merges with a merge commit.', since: 'h1' }];
+  const r = splitLeftOut(['Browser-test text:  this repo has no browser test.\n', 'Live data step: no screens.', 'Live data step: no screens.'], before, 'h2');
+  assert.deepEqual(r.fresh, ['Live data step: no screens.'], 'spaces do not make an item new, and a twice-named item counts once');
+  assert.deepEqual(r.known, [before[0]]);
+  assert.deepEqual(r.gone, [before[1]]);
+  assert.deepEqual(r.next, [before[0], { text: 'Live data step: no screens.', since: 'h2' }]);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'left-out-'));
+  try {
+    assert.deepEqual(readLeftOut(dir), [], 'no file');
+    mkdirSync(path.join(dir, '.claude'));
+    writeFileSync(path.join(dir, LEFT_OUT_FILE), '{ not json');
+    assert.deepEqual(readLeftOut(dir), [], 'a broken file');
+    writeFileSync(path.join(dir, LEFT_OUT_FILE), JSON.stringify({ leftOut: ['plain text', { text: 'an object', since: 'h1' }, { text: ' ' }, null] }));
+    assert.deepEqual(readLeftOut(dir), [{ text: 'plain text', since: '' }, { text: 'an object', since: 'h1' }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('prBody: Left out on purpose shows the new items first, the earlier ones folded, and the ones no longer left out', () => {
+  const decisions = { files: [], templateUpdates: [], questions: [], impact: { changes: [], added: [], fixed: [], leftOut: ['Old item: reason.', 'New item: reason.'] } };
+  const leftOutBefore = [{ text: 'Old item: reason.', since: 'h1' }, { text: 'Gone item: reason.', since: 'h1' }];
+  const body = prBody({ hash: 'h2', slug: 'bootstrap-upgrade-h2', files: [], changed: [], decisions, alreadyFailing: [], leftOutBefore });
+  const sec = body.split('## ✋ Left out on purpose\n\n')[1].split('\n## ')[0];
+  assert.match(sec, /^\*\*New in this upgrade:\*\*\n\n- New item: reason\.\n\n<details><summary>Left out before, still left out \(1\)<\/summary>\n\n- Old item: reason\. <sub>since `h1`<\/sub>\n\n<\/details>\n\n\*\*Left out before, not left out now\*\*[^\n]*\n\n- Gone item: reason\.\n$/, sec);
+  // only earlier items: "None." under the new heading
+  const old = prBody({ hash: 'h2', slug: 'bootstrap-upgrade-h2', files: [], changed: [], alreadyFailing: [], leftOutBefore: [leftOutBefore[0]],
+    decisions: { ...decisions, impact: { ...decisions.impact, leftOut: ['Old item: reason.'] } } });
+  assert.match(old, /\*\*New in this upgrade:\*\*\n\nNone\.\n\n<details>/);
+  assert.ok(!old.includes('not left out now'));
+});
+
 test('compareChecks: a check that could not start before, or has no run before, and fails after is a new failure', () => {
   const failed = chk('lintCheck', { ok: false, tail: 'error', digest: 'd1' });
   assert.deepEqual(compareChecks([chk('lintCheck', { started: false, ok: false, note: 'pnpm is not on PATH' })], [failed]).newFailing.map((c) => c.id), ['lintCheck']);
@@ -556,6 +589,31 @@ test('the run deletes the file of a retired module and drops its key, with a Del
     assert.ok(body.includes('- **Deleted** (module removed from the templates): `.claude/skills/pr-feedback/SKILL.md`'));
     assert.ok(!body.includes(`Not deleted: \`${RETIRED_FILE}\``));
     assert.ok(!claudeLog(t)[0].task.orphans.includes(RETIRED_FILE), 'task.json orphans leave it out');
+  } finally { done(t); }
+});
+
+test('the run gives the session the earlier left-out list and commits the new one, each item with its first hash', () => {
+  const t = setup();
+  try {
+    writeFileSync(path.join(t.repo, LEFT_OUT_FILE), JSON.stringify({ leftOut: [{ text: 'Old item: reason.', since: 'h0' }] }, null, 2) + '\n');
+    commitPush(t, 'acme: the left-out list');
+    const n = names(t);
+    const r = up(t, ['--no-push'], { FAKE_LEFT_OUT: JSON.stringify(['Old item: reason.', 'New item: reason.']) });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(claudeLog(t)[0].task.leftOutBefore, ['Old item: reason.']);
+    assert.deepEqual(JSON.parse(t.g(t.repo, 'show', `${n.branch}:${LEFT_OUT_FILE}`)).leftOut,
+      [{ text: 'Old item: reason.', since: 'h0' }, { text: 'New item: reason.', since: n.hash }]);
+    assert.match(read(n.body), /\*\*New in this upgrade:\*\*\n\n- New item: reason\.\n\n<details><summary>Left out before, still left out \(1\)/);
+  } finally { done(t); }
+});
+
+test('a run with no left-out item and no saved list writes no left-out file', () => {
+  const t = setup();
+  try {
+    const n = names(t);
+    assert.equal(up(t, ['--no-push']).status, 0);
+    assert.throws(() => t.g(t.repo, 'show', `${n.branch}:${LEFT_OUT_FILE}`));
+    assert.ok(!read(n.body).includes('Left out on purpose'));
   } finally { done(t); }
 });
 

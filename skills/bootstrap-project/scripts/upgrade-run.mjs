@@ -98,6 +98,39 @@ const logFile = (repo) => path.join(runsDir(repo), 'bootstrap-upgrade.log');
 const bodyFile = (repo, hash) => path.join(runsDir(repo), `bootstrap-upgrade-pr-body-${hash}.md`);
 const bodyMark = (hash) => `<!-- bootstrap-upgrade ${hash} -->`;
 const updatesFile = (repo, hash) => path.join(runsDir(repo), `bootstrap-upgrade-updates-${hash}.json`);
+// the template features that earlier upgrades left out on purpose; the upgrade PR commits it
+export const LEFT_OUT_FILE = '.claude/bootstrap-left-out.json';
+const sameText = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Reads the features that earlier upgrades left out on purpose from LEFT_OUT_FILE of `dir`.
+ * Gives `[{ text, since }]` (`since`: the template hash of the upgrade that first left it out).
+ * A missing or broken file gives an empty list.
+ */
+export function readLeftOut(dir) {
+  let d;
+  try { d = JSON.parse(readFileSync(path.join(dir, LEFT_OUT_FILE), 'utf8')); } catch { return []; }
+  const xs = Array.isArray(d?.leftOut) ? d.leftOut : [];
+  return xs.map((x) => (x && typeof x === 'object' ? { text: sameText(x.text), since: String(x.since ?? '') } : { text: sameText(x), since: '' }))
+    .filter((x) => x.text);
+}
+
+/**
+ * Splits the `leftOut` list of this run against the list of earlier runs (readLeftOut()).
+ * Gives `{ fresh, known, gone, next }`: `fresh` is new in this run, `known` was left out before too,
+ * `gone` was left out before and is not in this run's list, and `next` is the list to save
+ * (each item keeps the `since` hash of the run that first left it out). Items match on their text,
+ * with the spaces made the same.
+ */
+export function splitLeftOut(now, before, hash) {
+  const old = new Map(before.map((x) => [x.text, x]));
+  const cur = [...new Set((now || []).map(sameText).filter(Boolean))];
+  const fresh = cur.filter((t) => !old.has(t));
+  const known = cur.filter((t) => old.has(t)).map((t) => old.get(t));
+  const gone = before.filter((x) => !cur.includes(x.text));
+  const next = cur.map((t) => old.get(t) || { text: t, since: hash });
+  return { fresh, known, gone, next };
+}
 const UPDATES_FILE = /^bootstrap-upgrade-updates-([0-9a-f]{16})\.json$/;
 const now = () => new Date().toISOString();
 
@@ -519,9 +552,11 @@ const checkLine = (c, kind) => {
  * value gets a box in the section "📝 Values the upgrade needs from you". `chat` (a Claude session ran,
  * so the upgrade chat exists) adds that way to answer it. An orphan row with `retired: true` is a file
  * that the run deleted (its module was removed from the templates): it gets a "Deleted" line, no question.
+ * `leftOutBefore` is readLeftOut() of the base: the "Left out on purpose" section shows the features
+ * that this upgrade left out first, apart from those that earlier upgrades left out already.
  */
 export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces = null, oldPrs = null, checks: checkRuns = null,
-  pending = [], chat = true }) {
+  pending = [], chat = true, leftOutBefore = [] }) {
   const cmp = checkRuns ? compareChecks(checkRuns.before, checkRuns.after) : null;
   const broken = cmp ? cmp.newFailing : [];
   const dec = new Map(decisions.files.map((f) => [f.path, f]));
@@ -579,8 +614,17 @@ export function prBody({ hash, slug, files, changed, decisions, alreadyFailing, 
   }
   L.push('## ⚠️ What changes in your current setup', '', ...bullets(impact.changes));
   // the setup changes always show ("None." is news too); the other lists only when they have items
-  for (const [head, xs] of [['## ✨ New behaviour', impact.added], ['## ✋ Left out on purpose', impact.leftOut], ['## 🛠️ Fixed without asking', impact.fixed]])
-    if ((xs || []).length) L.push('', head, '', ...bullets(xs));
+  if ((impact.added || []).length) L.push('', '## ✨ New behaviour', '', ...bullets(impact.added));
+  const lo = splitLeftOut(impact.leftOut, leftOutBefore, hash);
+  if (lo.fresh.length || lo.known.length || lo.gone.length) {
+    L.push('', '## ✋ Left out on purpose', '', '**New in this upgrade:**', '', ...bullets(lo.fresh));
+    if (lo.known.length) {
+      L.push('', `<details><summary>Left out before, still left out (${lo.known.length})</summary>`, '',
+        ...lo.known.map((x) => `- ${flat(x.text)}${x.since ? ` <sub>since \`${x.since}\`</sub>` : ''}`), '', '</details>');
+    }
+    if (lo.gone.length) L.push('', '**Left out before, not left out now** (the upgrade takes them in, or the template no longer has them):', '', ...bullets(lo.gone.map((x) => x.text)));
+  }
+  if ((impact.fixed || []).length) L.push('', '## 🛠️ Fixed without asking', '', ...bullets(impact.fixed));
   L.push('', '## Questions for the owner', '');
   if (!nQ) L.push('None.');
   else {
@@ -807,6 +851,7 @@ async function upgradeInWorktree(ctx, opt) {
       console.log('nothing to upgrade');
       return 0;
     }
+    const leftOutBefore = readLeftOut(wt);
     const linked = symlinkedPath(wt, todo.map((f) => f.path));
     if (linked) throw new Error(`${linked} is a symlink or lies under one: the upgrade does not write through a symlink; upgrade this file by hand`);
 
@@ -827,6 +872,8 @@ async function upgradeInWorktree(ctx, opt) {
         orphans: files.filter((f) => f.status === 'orphan' && !f.retired).map((f) => f.path),
         // the PR asks for these values itself: the session keeps their part off (unattended.md)
         pending: pending.map(({ key, part }) => ({ key, part })),
+        // the features that earlier upgrades left out on purpose: a feature still left out keeps its text
+        leftOutBefore: leftOutBefore.map((x) => x.text),
       };
       writeFileSync(path.join(runDir, 'task.json'), JSON.stringify(task, null, 2) + '\n');
       const before = must('git', ['-C', wt, 'status', '--porcelain', '--ignored'], wt);
@@ -876,6 +923,18 @@ async function upgradeInWorktree(ctx, opt) {
       for (const p of retired) rmSync(path.join(wt, p), { force: true });
     }
 
+    // only a Claude session decides what is left out: without one, the saved list stays as it is
+    const leftOutPaths = [];
+    if (changed.length) {
+      const { next } = splitLeftOut(decisions.impact.leftOut, leftOutBefore, hash);
+      const file = path.join(wt, LEFT_OUT_FILE);
+      if (next.length || existsSync(file)) {
+        if (symlinkedPath(wt, [LEFT_OUT_FILE])) throw new Error(`${LEFT_OUT_FILE} is a symlink or lies under one: the upgrade does not write through a symlink`);
+        writeFileSync(file, JSON.stringify({ leftOut: next }, null, 2) + '\n');
+        leftOutPaths.push(LEFT_OUT_FILE);
+      }
+    }
+
     writeStatus(repo, { step: 'verify' });
     const failedAfter = verifyFailed(wt);
     const broken = failedAfter.filter((id) => !failedBefore.includes(id));
@@ -883,7 +942,7 @@ async function upgradeInWorktree(ctx, opt) {
     const alreadyFailing = failedAfter.filter((id) => failedBefore.includes(id));
 
     writeStatus(repo, { step: 'commit' });
-    must('git', ['-C', wt, 'add', '--', ...list, ...merged.map((c) => c.path), '.claude/bootstrap.json'], wt);
+    must('git', ['-C', wt, 'add', '--', ...list, ...merged.map((c) => c.path), ...leftOutPaths, '.claude/bootstrap.json'], wt);
     if (git(wt, 'diff', '--cached', '--quiet').status === 0) {
       dropWorktree(repo, wt, branch);
       // no commit, so nothing to throw away: the lines go to the wave right away
@@ -899,7 +958,7 @@ async function upgradeInWorktree(ctx, opt) {
     writeStatus(repo, { step: 'checks' });
     const checksAfter = await repoChecks(wt, ctx.params);
     writeFileSync(bodyFile(repo, hash), prBody({ hash, slug, files, changed, decisions, alreadyFailing, replaces: ctx.replaces, oldPrs: ctx.oldPrs,
-      checks: { before: checksBefore, after: checksAfter }, pending, chat: claudeRan }));
+      checks: { before: checksBefore, after: checksAfter }, pending, chat: claudeRan, leftOutBefore }));
     writeStatus(repo, { step: 'commit' });
     // the wave lines wait in the saved file until the commit exists (flushWave())
     const runAt = now();

@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap upgrade PR now remembers which template features earlier upgrades left out on purpose. Its "Left out on purpose" section shows the features new in this upgrade first, the ones left out before in a folded block, and the ones that are no longer left out.
+internal: |
+  upgrade-run.mjs reads .claude/bootstrap-left-out.json ({ leftOut: [{ text, since }] }) from the upgrade worktree, gives the texts to the session as task.json leftOutBefore, and writes the new list into the upgrade commit (each item keeps the template hash of the run that first left it out). Items match on their text with the spaces made the same, so references/unattended.md tells the session to copy the text of an item that is still left out. New exports: LEFT_OUT_FILE, readLeftOut(), splitLeftOut(); prBody() takes leftOutBefore. A run with no Claude session keeps the file as it is.
