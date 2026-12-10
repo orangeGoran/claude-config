@@ -18,6 +18,7 @@ import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
 import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
+import { taskLines } from '../routes/github.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
@@ -2363,6 +2364,8 @@ test('route table: the cross-site check stays before the route lookup', async ()
   const h = { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'text/plain' };
   assert.equal(await raw('POST', '/api/nope', h, '{}'), 403);
   assert.equal(await raw('POST', '/api/launchers', h, '{}'), 403);
+  assert.equal(await raw('POST', '/api/pr-action', h, '{}'), 403);
+  assert.equal(await raw('POST', '/api/local-push', h, '{}'), 403);
 });
 
 // the rows that no other test calls over HTTP (the route inventory of the run report): a read gets a status code,
@@ -2385,11 +2388,22 @@ test('route table: no handler reads the path (the if-chain is gone)', () => {
   assert.match(src, /const routeErrs = routeProblems\(ROUTES\);\nif \(routeErrs\.length\) \{ console\.error\('Bad route table:\\n' \+ routeErrs\.join\('\\n'\)\); process\.exit\(1\); \}/,
     'the server checks its own table at startup and exits 1 on a problem');
   // the old chain picked push or discard in one line; each row now calls its own function (a swap would push on Discard)
-  const row = (p) => pageBlock(src, "path: '" + p + "'", '}) },');
+  const github = readFileSync(path.join(path.dirname(SCRIPT), 'routes', 'github.mjs'), 'utf8');
+  const row = (p) => pageBlock(github, "path: '" + p + "'", '}) },');
   assert.match(row('/api/local-push'), /await localPush\(proj, b\.slug, b\)/);
   assert.doesNotMatch(row('/api/local-push'), /localDiscard/);
   assert.match(row('/api/local-discard'), /await localDiscard\(proj, b\.slug, b\)/);
   assert.doesNotMatch(row('/api/local-discard'), /localPush/);
+});
+
+test('route table: the PR, board and local changes rows live in routes/github.mjs, not in server.mjs', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  for (const name of ['readBoard', 'prDetail', 'runPrAction', 'localFor']) assert.doesNotMatch(src, new RegExp('const ' + name + ' '), name);
+  for (const p of ['/api/pr', '/api/pr-diff', '/api/pr-image', '/api/pr-file', '/api/local', '/api/local-file', '/api/board',
+    '/api/pr-refresh', '/api/pr-action', '/api/local-push', '/api/local-discard', '/api/questions/trusted'])
+    assert.ok(!src.includes("path: '" + p + "'"), p);
+  assert.ok(src.includes('...github.routes'));
+  assert.ok(src.includes('githubRoutes(CTX)'));
 });
 
 // ---- Shipyard: GET /api/app and POST /api/app/build (the fake build program, FAKE_BUILD) ----
@@ -6068,9 +6082,7 @@ test('the page: prBodyHtml opens the sections, folds the block, keeps the saved 
   assert.ok(out.indexOf('1. Ok?') < out.indexOf('1b. after') && out.indexOf('1b. after') < out.indexOf('2. a'));
   assert.ok(!out.includes('hidden'));
   assert.equal(r.count(), 4);
-  // the server's own taskLines() (cut out of server.mjs) counts the same boxes, on the lines that hold them
-  const server = readFileSync(SCRIPT, 'utf8');
-  const taskLines = new Function(pageBlock(server, 'const taskLines = ', '\n};\n') + '\n};\nreturn taskLines;')();
+  // the server's own taskLines() (routes/github.mjs) counts the same boxes, on the lines that hold them
   const lines = body.split('\n');
   assert.deepEqual(taskLines(body).map((t) => lines[t.line].slice(t.at)), ['[ ] 1. Ok?', '[ ] 1b. after the comment', '[x] 2. a', '[ ] 3. b']);
 });
