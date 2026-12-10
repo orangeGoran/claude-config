@@ -803,8 +803,8 @@ const fullState = async (keep = () => true) => {
       // the chip copies this prompt on click, the same text the setup guide shows
       bootstrapPrompt: boot && !boot.ok ? boot.fixPrompt : '',
       // the unattended upgrade run (upgrade-run.mjs) and the hash the templates make now
-      bootstrapRun: proj.root === DASH_REPO ? null : bootstrapRunLive(proj.root),
-      bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
+      bootstrapRun: bootstrapRunLive(proj.root),
+      bootstrapHash: bootstrapStatus(proj.root)?.hash ?? null,
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
       // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
@@ -1192,7 +1192,7 @@ const bootstrapStatusFresh = (root, sinceMs) => {
   return undefined;
 };
 const bootstrapCheck = (root) => {
-  const bs = root === DASH_REPO ? null : bootstrapStatus(root);
+  const bs = bootstrapStatus(root);
   if (!bs) return null;
   const files = (n) => n + ' file' + (n === 1 ? '' : 's');
   const detail = bs.state === 'missing' ? 'no .claude/bootstrap.json — never set up with /bootstrap-project'
@@ -1255,7 +1255,7 @@ const tmpRoots = () => { const t = os.tmpdir(); try { return new Set([t, realpat
  */
 const upgradeSession = (proj, slug) => {
   const m = UPGRADE_CHAT.exec(String(slug));
-  if (!m || proj.root === DASH_REPO) return null;
+  if (!m) return null;
   const run = bootstrapRunOf(proj.root), q = run && run.session;
   if (!q || q.hash !== m[1] || !/^[0-9a-f-]{36}$/.test(String(q.id)) || typeof q.runDir !== 'string') return null;
   if (!path.isAbsolute(q.runDir) || !/^bootstrap-upgrade-run-[A-Za-z0-9]{6}$/.test(path.basename(q.runDir))
@@ -1265,7 +1265,7 @@ const upgradeSession = (proj, slug) => {
 };
 /** Gives what the page needs to show the upgrade chat of a project, or null when the last run has no session. */
 const upgradeChatOf = (proj) => {
-  const run = proj.root === DASH_REPO ? null : bootstrapRunOf(proj.root);
+  const run = bootstrapRunOf(proj.root);
   const slug = run && run.session ? 'bootstrap-upgrade-' + run.session.hash : '';
   const up = slug ? upgradeSession(proj, slug) : null;
   if (!up) return null;
@@ -1287,7 +1287,6 @@ const bootstrapChildren = new Map();
 
 /** Starts the unattended upgrade of one project in the background. Gives { ok } or { ok: false, output }. */
 const bootstrapUpgrade = (proj) => {
-  if (proj.root === DASH_REPO) return { ok: false, output: 'this dashboard repo has no bootstrap upgrade' };
   const bs = bootstrapStatus(proj.root);
   if (bs?.state !== 'outdated') return { ok: false, output: 'nothing to upgrade' };
   if (bootstrapChildren.has(proj.root)) return { ok: false, output: 'an upgrade run is already live' };
@@ -2957,7 +2956,7 @@ const checkWatchedSubs = async (proj, saved, next, events, cache, projects, tick
  * so its PR state can be old: the step then keeps the saved key and gives no event.
  */
 const checkUpgradeStale = (proj, saved, next, events) => {
-  if (proj.root === DASH_REPO || prLists[proj.root]?.error) return;
+  if (prLists[proj.root]?.error) return;
   const run = bootstrapRunOf(proj.root);
   let bs = null;
   if (run?.state === 'pr' && run.prState === 'OPEN') {

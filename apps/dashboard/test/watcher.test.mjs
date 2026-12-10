@@ -2130,7 +2130,7 @@ test('a templates status that is still being refreshed gives no upgrade-stale ev
   } finally { unregister(['upgbusy']); }
 });
 
-test("the dashboard's own repo gets no upgrade-stale event, also with an open upgrade PR of older templates", async () => {
+test("the dashboard's own repo gets the upgrade-stale event of an open upgrade PR of older templates, like any repo", async () => {
   const chromeBefore = process.env.CHROME;
   process.env.CHROME = '/nonexistent';   // docs-media exits on import without a Chrome unless it is not the main module
   const { copyDashboard } = await import('../../../scripts/docs-media.mjs');
@@ -2141,7 +2141,7 @@ test("the dashboard's own repo gets no upgrade-stale event, also with an open up
   const dash = path.join(box, 'Workspace', 'claude-config');
   const script = copyDashboard(dash);
   gitRemote(dash, 'claude-config');
-  // the copy is an outdated bootstrap project with an open upgrade PR of older templates: any other repo gets the event
+  // the copy is an outdated bootstrap project with an open upgrade PR of older templates
   const example = JSON.parse(readFileSync(path.join(SKILL_DIR, 'references', 'bootstrap.example.json'), 'utf8'));
   example.git.base = 'main';
   mkdirSync(path.join(dash, '.claude'), { recursive: true });
@@ -2160,11 +2160,16 @@ test("the dashboard's own repo gets no upgrade-stale event, also with an open up
   extraServers.push(own);
   try {
     await seen('dash', ownHome, p);
-    // real time: the templates status is read in the background (render.mjs --status); later ticks use it
-    await sleep(3000);
-    await ticks(3, p);
-    assert.equal(ofType(await events('dash', p), 'upgrade-stale').length, 0, "no event for the dashboard's own repo");
-    assert.equal(watchJson('dash', ownHome)?.upgradeStale ?? null, null);
+    // the templates status is read in the background (render.mjs --status); a later tick uses it
+    const ev = await until(async () => {
+      await ticks(1, p);
+      const e = ofType(await events('dash', p), 'upgrade-stale');
+      return e.length && e;
+    }, "the upgrade-stale event of the dashboard's own repo");
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].number, 44);
+    assert.equal(ev[0].prHash, OLD_UPGRADE);
+    assert.equal(watchJson('dash', ownHome).upgradeStale, '44:' + ev[0].hash);
   } finally { await stop(own); }
 });
 
@@ -4843,7 +4848,6 @@ if (o.error) st.error = o.error;
 fs.mkdirSync(path.join(root, '.plans', 'auto-runs'), { recursive: true });
 fs.writeFileSync(path.join(root, '.plans', 'auto-runs', 'bootstrap-upgrade.json'), JSON.stringify(st));
 `;
-const DASH_ROOT = path.resolve(path.dirname(SCRIPT), '..', '..');
 const FAKE_HASH = 'ffffffffffffffff';
 const SECRET_ERROR = 'HTTP 401 https://api.example.test/x?token=abc sk-test-0000';
 const filesUnder = (dir) => {
@@ -4874,7 +4878,7 @@ const liveHelper = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1
  * A fleet world: an own HOME, a templates repo `tpl` (branch main, pushed to a bare origin) with templates/core.md and
  * templates/extra.md, the outdated repos `repos` ([short name, files to drop]), and a server with the watcher on.
  */
-const fleetWorld = async (prefix, repos, { dirty = false, self = false, local = false, collect = path.join(tmp, prefix + '-collect') } = {}) => {
+const fleetWorld = async (prefix, repos, { dirty = false, local = false, collect = path.join(tmp, prefix + '-collect') } = {}) => {
   const h = path.join(tmp, prefix + '-home');
   mkdirSync(path.join(h, '.claude'), { recursive: true });
   const tpl = path.join(tmp, prefix + '-tpl'), origin = path.join(tmp, prefix + '-tpl.git');
@@ -4906,13 +4910,6 @@ const fleetWorld = async (prefix, repos, { dirty = false, self = false, local = 
   const entries = [];
   for (const [short, drop] of repos) { w.repos[short] = outdatedRepo(prefix + '-' + short, drop); entries.push({ name: w.repos[short].name, root: w.repos[short].root }); }
   if (local) { w.repos.local = outdatedRepo(prefix + '-local', 0, { github: false }); entries.push({ name: w.repos.local.name, root: w.repos.local.root }); }
-  if (self) {
-    // the dashboard's own repo, with an empty plans folder so no real plan is read
-    const plansDir = path.join(tmp, prefix + '-self-plans');
-    mkdirSync(plansDir, { recursive: true });
-    w.repos.self = { name: prefix + '-self', root: DASH_ROOT };
-    entries.push({ name: prefix + '-self', root: DASH_ROOT, plansDir });
-  }
   register(entries, h);
   w.port = await freePort(); w.qa = await freePort();
   w.extra = { DASH_WAVE_TEMPLATES: w.tdir, DASH_UPGRADE_RUN: fake, DASH_COLLECT_REPO: collect,
@@ -4947,7 +4944,7 @@ const fleetWorld = async (prefix, repos, { dirty = false, self = false, local = 
 const groupOf = (line) => (line.match(/-group (\S+)/) || [])[1];
 
 test('fleet: the first tick is a baseline, templates that are not ready start nothing, a push starts the canary only, its merge the others and the collector', async () => {
-  const w = await fleetWorld('fa', [['api', 0], ['web', 3]], { self: true, local: true });
+  const w = await fleetWorld('fa', [['api', 0], ['web', 3]], { local: true });
   const helper = liveHelper();
   try {
     const f0 = await w.ready();
@@ -4958,7 +4955,6 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
     await quiet();
     assert.deepEqual(w.lines(), [], 'the baseline starts nothing');
     assert.ok(await w.differ('api') < await w.differ('web'), 'api has fewer changed files than web');
-    assert.equal((await w.row('self')).state, 'self');
     assert.equal((await w.row('local')).state, 'no-github');
 
     // an uncommitted edit, a commit that is not pushed, another branch: not ready, nothing starts
@@ -5003,7 +4999,7 @@ test('fleet: the first tick is a baseline, templates that are not ready start no
     const collectNote = w.notes().find((l) => l.includes('Fleet · collect'));
     assert.ok(collectNote, 'a collect notification');
     assert.notEqual(groupOf(doneNote), groupOf(collectNote), 'the done notice has its own notifier group');
-    for (const r of [w.repos.self.root, w.repos.local.root]) assert.ok(!w.lines().includes(r), 'never a member: ' + r);
+    assert.ok(!w.lines().includes(w.repos.local.root), 'never a member: ' + w.repos.local.root);
     // the follower PR merges too: no open PR is left for a later wave to adopt
     w.pr('web', 12, 'MERGED');
 

@@ -185,11 +185,10 @@ export function stepWave(input, { paused = false, live = 0, now }) {
 /**
  * Gives the project rows of GET /api/fleet: `{ name, role, state, pr, differ, error }` per project. A member row has
  * its role (`canary` once it was tried, else `follower`) and member state. A project that is not a member has role
- * null and the state `self`, `no-github` (no `issuesUrl`), `no-bootstrap`, `status-error`, `up-to-date` or
- * `not-in-wave`, in this order. `statusOf(name)` gives `{ state, differ, error }` of the bootstrap status, or null;
- * `isSelf(name)` is true for the dashboard's own repo.
+ * null and the state `no-github` (no `issuesUrl`), `no-bootstrap`, `status-error`, `up-to-date` or
+ * `not-in-wave`, in this order. `statusOf(name)` gives `{ state, differ, error }` of the bootstrap status, or null.
  */
-export function fleetRows(projects, wave, statusOf, isSelf) {
+export function fleetRows(projects, wave, statusOf) {
   return (projects || []).map((p) => {
     const m = wave && wave.members ? wave.members[p.name] : null;
     if (m) {
@@ -198,7 +197,6 @@ export function fleetRows(projects, wave, statusOf, isSelf) {
     }
     const row = (state, s = null) => ({ name: p.name, role: null, state, pr: null, differ: s?.differ ?? null,
       error: state === 'status-error' ? s?.error || null : null });
-    if (isSelf(p.name)) return row('self');
     if (!p.issuesUrl) return row('no-github');
     const s = statusOf(p.name);
     if (s?.state === 'missing') return row('no-bootstrap', s);

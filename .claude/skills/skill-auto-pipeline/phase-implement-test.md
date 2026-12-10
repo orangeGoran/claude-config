@@ -1,0 +1,18 @@
+Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
+
+## Phases
+
+1. **Implement** — invoke `/skill-2-implement <plan-file> --unattended --report=<report>`. It commits nothing. Copy its summary into the report under `## Implementation`. Status `IMPLEMENTED`.
+   - If it reports open questions, apply the policy now (**Needs decision** in `needs-decision.md`, item 1), before the Test phase, so test and verify check the steps of option A. Go to **Needs decision** only for the questions that are left.
+2. **Test** — invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`. It writes the missing tests, runs the scoped fix loop and the scoped gate of `## Unit-suite runs` (`unit-suite.md`) as evidence (a full run only when that gate falls back to it), and records each green full run (`suite-mark.mjs`). Copy its summary under `## Tests`, and its `suite mark` lines into the Timeline. Status `TESTED`. Tests still failing → `FAILED: test`. Open questions → **Needs decision** (`needs-decision.md`; it applies the policy first, item 1).
+   - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR body's `## Findings` as `open` lines.
+   - When the plan has a **Browser test** section that is not `None — <reason>`, "skipped" is not a valid result. The browser test did not run, or has no report page link → status `BLOCKED — browser test (<reason>)`, the reason under `## Diagnosis`, and end the session. Do not commit or ship without it.
+
+Open questions → read `needs-decision.md`. A finding whose cause is in another repo → read `defects.md`. A phase that fails gets the failure budget of the core.
+
+**Cuts after these phases** (the core, **Fresh sessions**, says what a cut is; the handoff file is **The handoff file** there):
+
+- (0) With `--fresh-sessions=all` only: after the Implement phase (status `IMPLEMENTED`), when no question is left for **Needs decision** item 2 (after its item 1, the policy): write the handoff file (the core, **The handoff file**), write the Timeline line `handoff: written; Test starts in a new session`, and end the session.
+- (a) After the Test phase (status `TESTED`), when the run goes on to Verify: write the handoff file (the core, **The handoff file**), write the Timeline line `handoff: written; Verify starts in a new session`, and end the session.
+
+After the Test phase with no cut: read `phase-verify.md` and start the Verify phase in the same turn.

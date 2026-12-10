@@ -120,6 +120,121 @@ test('a missing report: exit 0 and the fallback text, for pre and post', () => {
   } finally { cleanup(r); }
 });
 
+test('the continue texts keep the step skill and name the pipeline core with its Where you are table', async () => {
+  const { CONTINUE_RULE } = await import(SCRIPT);
+  for (const want of ['the skill of that phase', '`.claude/skills/skill-auto-pipeline/SKILL.md`', '**Where you are**', 'when that section exists']) {
+    assert.ok(CONTINUE_RULE.includes(want), want);
+  }
+  const r = repo();
+  try {
+    const post = hook(r, 'post', { report: '.plans/auto-runs/none.md' });
+    assert.equal(post.status, 0);
+    const t = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
+    for (const want of ['the skill of the current phase', '`.claude/skills/skill-auto-pipeline/SKILL.md`', '**Where you are**']) {
+      assert.ok(t.includes(want), want);
+    }
+  } finally { cleanup(r); }
+});
+
+test('a subagent compaction (agent_id in the hook input): pre and post print nothing and write no line; agent_type alone still works', () => {
+  const r = repo();
+  try {
+    const before = r.read(REPORT);
+    for (const cmd of ['pre', 'post']) {
+      const res = hook(r, cmd, { input: JSON.stringify({ session_id: 's', agent_id: 'a1', agent_type: 'general-purpose', cwd: r.dir }) });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout, '', cmd);
+      assert.equal(res.stderr, '', cmd);
+      assert.equal(r.read(REPORT), before, cmd);
+    }
+    const res = hook(r, 'pre', { input: JSON.stringify({ session_id: 's', agent_type: 'general-purpose', cwd: r.dir }) });
+    assert.ok(res.stdout.includes('[pipeline-compact-v1]'), res.stdout);
+    assert.notEqual(r.read(REPORT), before);
+  } finally { cleanup(r); }
+});
+
+test('guardEdit: the Timeline lines that a Write, Edit or MultiEdit removes', async () => {
+  const { guardEdit, timelineOf } = await import(SCRIPT);
+  const text = [
+    '## Timeline',
+    '',
+    '- 09:00:00 — preflight passed',
+    '- 09:10:00 — compaction inside a step: session s (last step: none)',
+    '- 09:10:30 — compaction inside a step: context restored',
+    '',
+    '## Implementation',
+    '',
+    'Done: a',
+    '- 2026-12-10 09:20:00 — headless session exited',
+    '',
+  ].join('\n');
+  assert.deepEqual(timelineOf(text), [
+    '- 09:00:00 — preflight passed',
+    '- 09:10:00 — compaction inside a step: session s (last step: none)',
+    '- 09:10:30 — compaction inside a step: context restored',
+    '- 2026-12-10 09:20:00 — headless session exited',
+  ]);
+  // an Edit that removes one Timeline line
+  assert.deepEqual(guardEdit(text, 'Edit', { old_string: '- 09:00:00 — preflight passed\n', new_string: '' }), ['- 09:00:00 — preflight passed']);
+  // an Edit of another section
+  assert.deepEqual(guardEdit(text, 'Edit', { old_string: 'Done: a', new_string: 'Done: b' }), []);
+  // an Edit and a Write that move a Timeline line
+  assert.deepEqual(guardEdit(text, 'Edit', {
+    old_string: '- 09:00:00 — preflight passed\n- 09:10:00 — compaction inside a step: session s (last step: none)\n',
+    new_string: '- 09:10:00 — compaction inside a step: session s (last step: none)\n- 09:00:00 — preflight passed\n',
+  }), []);
+  const moved = text.replace('- 09:00:00 — preflight passed\n', '') + '- 09:00:00 — preflight passed\n';
+  assert.deepEqual(guardEdit(text, 'Write', { content: moved }), []);
+  // a Write with every line plus one new line
+  assert.deepEqual(guardEdit(text, 'Write', { content: `${text}- 09:30:00 — new\n` }), []);
+  // a Write that drops the launcher line after the later section
+  assert.deepEqual(guardEdit(text, 'Write', { content: text.replace('- 2026-12-10 09:20:00 — headless session exited\n', '') }), ['- 2026-12-10 09:20:00 — headless session exited']);
+  // replace_all that removes two equal lines
+  const twice = `${text}- 09:40:00 — same\n- 09:40:00 — same\n`;
+  assert.deepEqual(guardEdit(twice, 'Edit', { old_string: '- 09:40:00 — same\n', new_string: '', replace_all: true }), ['- 09:40:00 — same', '- 09:40:00 — same']);
+  // without replace_all only the first goes
+  assert.deepEqual(guardEdit(twice, 'Edit', { old_string: '- 09:40:00 — same\n', new_string: '' }), ['- 09:40:00 — same']);
+  // a MultiEdit whose second edit removes a line
+  assert.deepEqual(guardEdit(text, 'MultiEdit', { edits: [
+    { old_string: 'Done: a', new_string: 'Done: b' },
+    { old_string: '- 09:10:30 — compaction inside a step: context restored\n', new_string: '' },
+  ] }), ['- 09:10:30 — compaction inside a step: context restored']);
+  // "$&" in new_string stays as it is (no String.prototype.replace)
+  assert.deepEqual(guardEdit(text, 'Edit', { old_string: 'Done: a', new_string: '$&$1' }), []);
+  // cannot be applied
+  assert.equal(guardEdit(text, 'Edit', { old_string: 'not there', new_string: '' }), null);
+  assert.equal(guardEdit(text, 'MultiEdit', { edits: [{ old_string: 'Done: a', new_string: 'x' }, { old_string: 'not there', new_string: '' }] }), null);
+  assert.equal(guardEdit(text, 'Read', { file_path: 'x' }), null);
+  assert.equal(guardEdit(text, 'Write', {}), null);
+});
+
+test('guard: a deny JSON for an edit of the report that removes Timeline lines; no output for other files', () => {
+  const r = repo();
+  try {
+    const before = r.read(REPORT);
+    const edit = (file, tool, toolInput) => hook(r, 'guard', { input: JSON.stringify({ session_id: 's', cwd: r.dir, tool_name: tool, tool_input: { file_path: file, ...toolInput } }) });
+    const res = edit(r.file(REPORT), 'Edit', { old_string: '- 09:00:00 — preflight passed\n- 09:10:00 — Step 1: done — a\n', new_string: '- 09:10:00 — summary\n' });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout).hookSpecificOutput;
+    assert.equal(out.hookEventName, 'PreToolUse');
+    assert.equal(out.permissionDecision, 'deny');
+    assert.match(out.permissionDecisionReason, /removes 2 Timeline lines/);
+    assert.equal(r.read(REPORT), before);
+    // a relative path to the report counts too
+    assert.notEqual(edit(REPORT, 'Write', { content: '# empty\n' }).stdout, '');
+    for (const ok of [
+      edit(r.file(REPORT), 'Edit', { old_string: '## Status: RUNNING', new_string: '## Status: TESTED' }),
+      edit(r.file(HANDOFF), 'Write', { content: '' }),
+      edit(r.file(REPORT), 'Read', {}),
+      hook(r, 'guard', { input: 'not json' }),
+    ]) {
+      assert.equal(ok.status, 0);
+      assert.equal(ok.stdout, '');
+      assert.equal(ok.stderr, '');
+    }
+  } finally { cleanup(r); }
+});
+
 test('a range Step line ("Step 1-5: done") counts for each step in it and is shown once', async () => {
   const { readReport } = await import(SCRIPT);
   const text = [
