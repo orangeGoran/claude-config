@@ -36,13 +36,26 @@ The dashboard code moves out of two very large files into small modules, one mod
    - **3f. Settings, the registry and onboarding** — not written yet. The sections registry and onboarding and the Shipyard rows; the rows `/api/registry`, `/api/onboarding`, `/api/scan`, `/api/discover`, `/api/add-project`, `/api/launchers`, `/api/mute`, `/api/vscode*`, `/api/app*`.
 4. **Page modules: the loader and the first sections** — `.plans/20261206-153220-dashboard-page-modules.md`. The page loads `page/app.js` as a browser module (the entry keeps its name), the server serves it at `/app.js` and each file of `page/js/` at `/js/<file>`, `window.dashboard` (the Shipyard hooks) stays the same, and the insights math moves to `page/js/insights-math.js` with its own unit test file. The markdown renderer moves in plan 5 (it reads the mutable page values `CUR_ISSUES` and `CUR_PR_IMG`). Waits for plan 1 (it adds rows to `ROUTES`); it does not wait for plans 2 and 3.
 5. **Page modules: the markdown renderer** — `.plans/20261206-155653-dashboard-page-markdown.md` (ticket #64). `inline()`, `prImgSrc()`, `md()` and `mdLive()` move to `page/js/markdown.js`, with the state object `mdState` (`issues`, `prImg`) in place of `CUR_ISSUES` and `CUR_PR_IMG`; `esc` and `BT` move to `page/js/text.js`. Waits for plan 4.
-6. **Page modules: the drawers** — not written yet. The Scout, Fleet and Checklist drawers, one group per plan when the group is big. Waits for plan 5 (it imports `esc` and the renderer).
-7. **Page modules: the chat panel** — not written yet. Waits for plan 5.
-8. **Page modules: the PR tabs** — not written yet. The PR tabs, the PR body sections and the merged card. Waits for plan 5.
-9. **Page modules: settings and the setup guide** — not written yet. Waits for plan 5.
-10. **Page modules: the entry rename** — not written yet. A rename of `app.js` to `page/js/main.js`, when most code has left `app.js`. Waits for plans 6 to 9.
+6. **Page modules: the shell** — not written yet. The top menu (`page/js/shell/top-menu.js`) and the page switch (`page/js/shell/router.js`). The server serves only flat files of `page/js/` today (`^[a-z0-9-]+\.js$`), so this plan also serves one folder level (`/js/<folder>/<file>`, the same name check for each part). Waits for plan 5.
+7. **Page modules: the Stats page** — not written yet. The shared filter header (`page/js/stats/filters.js`) and one file per panel (`page/js/stats/<panel>.js`); the Insights drawing section of `app.js` (about 480 lines) goes there. Waits for plan 6.
+8. **Page modules: the Ship page, the left menu and the plans view** — not written yet. `page/js/ship/left-menu.js`, `page/js/ship/plans.js`, the plan tree. Waits for plan 6.
+9. **Page modules: the Ship views** — not written yet. One child plan per view of the left menu, in this order: plan chats and the chat panel (about 770 lines, split again), files and the diff views (Monaco about 520, selected lines about 320, not pushed yet about 155), the PR tabs (the PR body sections and the merged card), sprints, conductor chats, the Checklist (about 1,600 lines, split again). Waits for plan 8.
+10. **Page modules: the drawers, settings and the setup guide** — not written yet. The Scout and Fleet drawers, the settings panel (about 570 lines), the setup guide and the tour, the alerts. Waits for plan 6.
+11. **Page styles** — not written yet. `app.css` (1,765 lines) split into one CSS file per page area, next to its modules. Waits for plans 7 to 10.
+12. **Page modules: the entry rename** — not written yet. A rename of `app.js` to `page/js/main.js`, when most code has left `app.js`. Waits for plans 7 to 11.
+
+## Target page layout (owner, 2026-12-10, chat)
+
+The page plans 6 to 12 move the code into this file layout. Each file stays under about 800 lines (rule in `apps/dashboard/AGENTS.md`).
+
+- **Top menu** — one shared module (`page/js/shell/`), the same on every page.
+- **Stats page** (today's Insights, `/insights`) — a shared filter header (range, type, project) that every panel reads, and one module per panel.
+- **Ship page** (today's Dashboard, `/dashboard`) — a left menu with the views: plans, plan chats, sprints, conductor chats, files, and more. Each view is its own module folder below `page/js/ship/`.
+- Shared leaf modules (`page/js/text.js`, `page/js/markdown.js`) stay at the top of `page/js/`.
 
 ## Open decisions
+
+- **Left menu: file layout only, or also a new screen?** The Ship page today has no left menu with these views. Plan 8 asks the owner: (A) move the code only, so the screen stays the same, or (B) also build the left menu as a new screen.
 
 - **UI library.** Ask again after the page split (plans 5 to 10): the owner looks at the bugs of the kind "scroll jumped", "lost my typing" or "text not escaped" since the split. If there are many, a library (for example Preact with htm) can come for one drawer first. Then a second question follows: a copy of the library in the repo (works offline) or a CDN (as Monaco and Mermaid).
 
