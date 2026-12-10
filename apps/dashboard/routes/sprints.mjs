@@ -9,14 +9,15 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlink
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
-  checkpointChanges, sprintOverlaps, sprintRefKey, SPRINT_NOTE_MAX, LIVE_STATUSES,
+  checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
 } from '../sprints.mjs';
+import { planUsage, runMinutes } from '../insights.mjs';
 import { safeGroup, planRows } from '../groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
 import { redact } from '../watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'LEDGER_DIR', 'CONDUCTOR_IO', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac'];
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'LEDGER_DIR', 'CONDUCTOR_IO', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
@@ -188,9 +189,30 @@ export function sprintsRoutes(ctx) {
   };
 
   /**
+   * Gives the times of the sprint events of `group` from its event log: Map(sprint name → `{ confirmed, ended }`), the ISO
+   * times of the last `sprint-confirmed` and `sprint-ended` event of each sprint. A missing log gives an empty Map.
+   */
+  const sprintTimes = (group) => {
+    const m = new Map();
+    let t = '';
+    try { t = readFileSync(ctx.eventsFile(ctx.groupChatProj(group)), 'utf8'); } catch {}
+    for (const line of t.split('\n')) {
+      if (!line.includes('"sprint-confirmed"') && !line.includes('"sprint-ended"')) continue;
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (!e || typeof e.sprint !== 'string' || typeof e.at !== 'string') continue;
+      const x = m.get(e.sprint) || {};
+      if (e.type === 'sprint-confirmed') x.confirmed = e.at;
+      else if (e.type === 'sprint-ended') x.ended = e.at;
+      m.set(e.sprint, x);
+    }
+    return m;
+  };
+
+  /**
    * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
-   * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (the file time of an ended sprint, else null), `others` (the
-   * plans that are not archived and not done and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
+   * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (of an ended sprint: the time of its `sprint-ended` event, else its file time; else null), `report` (only an ended sprint: sprintReport()), `others` (the
+   * plans that are not archived, not done and not parent plans, and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
@@ -202,18 +224,22 @@ export function sprintsRoutes(ctx) {
     const files = loadSprints(group);
     const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
-    // a done plan of an ended sprint is history, not a warning: only the plans that can still run count
-    const open = (r) => !r.archived && r.step !== 'done';
+    // a done plan of an ended sprint is history, not a warning: only the plans that can still run count; a parent plan
+    // never runs (its step never becomes done), so it never counts
+    const open = (r) => !r.archived && !r.parent && r.step !== 'done';
     const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
+    const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
     const list = files.map((s) => {
       const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
+      const report = s.sprint.status === 'ended' ? sprintReport(v, rows, { usage: planUsage, minutes: runMinutes, times: times.get(s.name) }) : null;
       const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
       return {
         ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
         tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
         others: s.sprint.status === 'active' || s.sprint.status === 'paused' ? [] : othersOf(s.name),
         // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
-        endedAt: s.sprint.status === 'ended' && s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null,
+        endedAt: s.sprint.status === 'ended' ? (report && report.endedAt) || (s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null) : null,
+        ...(report ? { report } : {}),
       };
     });
     const have = new Set(files.map((s) => s.name));

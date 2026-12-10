@@ -732,8 +732,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
   const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n    };');
   assert.ok(ck.indexOf("u.delete('checklist')") >= 0 && ck.indexOf('history.replaceState') < ck.indexOf("scopeSet('group:' + ckq)"));
-  // a "PO answered" link (&q=<id>) shows the Sprint view with the Questions fold open, before the checklist paints
-  assert.match(ck, /if \(u\.get\('q'\)\) \{ ckView = 'sprint'; ckFolds\.set\('questions', true\); \}\n\s*showChecklist\(ckq\);/);
+  // the checklist has no Questions fold: a "PO answered" notification opens the answer on GitHub
+  assert.ok(!ck.includes("u.get('q')") && !page.includes("ckFolds.set('questions'"));
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
@@ -5585,9 +5585,6 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     };
     const byId = (id) => els[id];
     const selectionIn = () => sel;
-    // the harness has no document: the owner types in the trusted-logins field while typing is true
-    let typing = false;
-    const ckTyping = () => typing;
     const esc = (x) => String(x);
     ${pick(/^const ckDrawer = .*$/m)}
     ${pick(/^const ckGroups = .*$/m)}
@@ -5615,7 +5612,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
         if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page;
-        if ('typing' in o) typing = o.typing; } };`;
+        } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
@@ -5677,21 +5674,6 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.equal(shown(), 'G:a/6', 'the owner’s call paints over the selection');
   t.set({ sel: false });
 
-  // the owner types in the trusted-logins field: a tick paints neither a changed answer nor a failed request
-  t.set({ typing: true });
-  const ty1 = t.renderChecklist();
-  t.calls[t.calls.length - 1].answer(61); await ty1;
-  assert.equal(shown(), 'G:a/6', 'a tick does not paint a changed answer while the owner types');
-  const ty2 = t.renderChecklist();
-  t.calls[t.calls.length - 1].fail(); await ty2;
-  assert.equal(shown(), 'G:a/6', 'a tick does not paint a failed request while the owner types');
-  const ty3 = t.renderChecklist(true);
-  t.calls[t.calls.length - 1].answer(62); await ty3;
-  assert.equal(shown(), 'G:a/62', 'a call by the owner paints while the field has the focus');
-  t.set({ typing: false });
-  const ty4 = t.renderChecklist(true);
-  t.calls[t.calls.length - 1].answer(6); await ty4;
-  assert.equal(shown(), 'G:a/6');
 
   // a plan opened while the answer is on its way: the answer does not paint over the plan
   const p6 = t.renderChecklist(true);
@@ -6238,93 +6220,6 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   assert.equal(t.els.ckcond.innerHTML, 'B', 'the conductor bar shows under the chat tabs');
 });
 
-test('the page: ✓ Save of the trusted logins posts the split list, and a failed save alerts and keeps the typed text', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = `
-    let state = [{ name: 'acme-api', group: 'acme' }], checkGroup = 'acme', ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false;
-    const CK_DRAWER = '☑ checklist';
-    const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
-    // each paint gives a new field and button, as the real page does; the stubs keep their listeners
-    const on = {};
-    const field = () => ({ value: '', addEventListener(type, fn) { on.key = fn; } });
-    const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
-      logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
-      ckEdit: { addEventListener() {} },
-      ckTrusted: field(), ckTrustedSave: { addEventListener(type, fn) { on.click = fn; } },
-    };
-    const byId = (id) => els[id];
-    const selectionIn = () => false;
-    const ckTyping = () => false;
-    const esc = (x) => String(x);
-    ${pick(/^const ckDrawer = .*$/m)}
-    ${pick(/^const ckGroups = .*$/m)}
-    ${pick(/^const ckPick = .*$/m)}
-    ${pick(/^let ckChat = .*$/m)}
-    let paints = 0;
-    const checklistHtml = () => { paints++; els.ckTrusted = field(); return 'G' + paints; };
-    const bindJumpCard = () => {};
-    const bindSprintBox = () => {};
-    const paintCkChats = () => {};
-    const syncChat = () => {};
-    const window = { matchMedia: () => ({ matches: false }) };
-    const matchMedia = window.matchMedia;
-    const pageNow = 'dashboard';
-    const posts = [], alerts = [];
-    let answer = { ok: true };
-    const post = async (url, data) => { posts.push([url, data]); if (answer instanceof Error) throw answer; return answer; };
-    const alert = (m) => alerts.push(m);
-    let n = 0;
-    const fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ group: 'acme', n: ++n }) });
-    ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, posts, alerts, els, on, paints: () => paints, setAnswer: (a) => { answer = a; } };`;
-  const t = new Function(body)();
-  const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-  await t.renderChecklist(true);
-  assert.equal(t.paints(), 1);
-  // a click splits the text on spaces, commas and semicolons and posts the group's list; success paints again
-  t.els.ckTrusted.value = ' @Ana-PO, bea-po;x  y';
-  await t.on.click();
-  await flush();
-  assert.deepEqual(t.posts.at(-1), ['/api/questions/trusted', { group: 'acme', trustedLogins: ['@Ana-PO', 'bea-po', 'x', 'y'] }]);
-  assert.equal(t.paints(), 2, 'a saved list paints the box again');
-  assert.deepEqual(t.alerts, []);
-  // a 400 { error }: one alert, no paint, the typed text stays
-  t.els.ckTrusted.value = 'bea_po';
-  t.setAnswer({ error: 'bad login: bea_po' });
-  await t.on.click();
-  await flush();
-  assert.deepEqual(t.alerts, ['⚠️ bad login: bea_po']);
-  assert.equal(t.paints(), 2, 'a refused list does not paint');
-  assert.equal(t.els.ckTrusted.value, 'bea_po');
-  // an answer that is not JSON (post() alerted its output already): no second alert and no paint
-  t.setAnswer({ ok: false, output: 'The dashboard server did not answer (HTTP 502).' });
-  await t.on.click();
-  await flush();
-  assert.equal(t.alerts.length, 1);
-  assert.equal(t.paints(), 2);
-  // a failed request: an alert, no paint
-  t.setAnswer(new Error('Failed to fetch'));
-  await t.on.click();
-  await flush();
-  assert.deepEqual(t.alerts.at(-1), '⚠️ Cannot save the trusted logins: Failed to fetch');
-  assert.equal(t.paints(), 2);
-  // Enter in the field saves too; another key does nothing
-  t.setAnswer({ ok: true });
-  t.els.ckTrusted.value = 'ana-po';
-  let prevented = false;
-  t.on.key({ key: 'a', preventDefault() { prevented = true; } });
-  await flush();
-  assert.equal(t.posts.length, 4);
-  assert.equal(prevented, false);
-  t.on.key({ key: 'Enter', preventDefault() { prevented = true; } });
-  await flush();
-  assert.equal(prevented, true);
-  assert.deepEqual(t.posts.at(-1), ['/api/questions/trusted', { group: 'acme', trustedLogins: ['ana-po'] }]);
-  assert.equal(t.paints(), 3);
-});
-
 test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
@@ -6425,6 +6320,11 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
 
   // the board line of the Settings (plan 3c-2): Change with a board, Set board without one, the value escaped
   assert.ok(t.ckCondBarHtml({ ...on, board: 'example/1' }).includes('<div class="ck-rounds">Board: example/1 <button class="mini" id="ckBoard" data-board="example/1">Change</button></div>'));
+  // the extra trusted PO logins: Add with none, the list and Change with some, every value escaped
+  assert.ok(t.ckCondBarHtml(on).includes('<span class="dim">No extra PO logins</span> <button class="mini" id="ckTrusted" data-trusted="">Add</button></div>'));
+  assert.ok(t.ckCondBarHtml({ ...on, trusted: ['ana-po', 'bea-po'] }).includes('PO logins: ana-po, bea-po <button class="mini" id="ckTrusted" data-trusted="ana-po, bea-po">Change</button></div>'));
+  const evilT = t.ckCondBarHtml({ ...on, trusted: ['<b>x</b>"'] });
+  assert.ok(!evilT.includes('<b>x</b>') && evilT.includes('data-trusted="&lt;b&gt;x&lt;/b&gt;&quot;"'));
   assert.ok(t.ckCondBarHtml({ ...on, board: null }).includes('<span class="dim">No board</span> <button class="mini" id="ckBoard" data-board="">Set board</button>'));
   const xb = t.ckCondBarHtml({ ...on, board: '<b>x</b>' });
   assert.ok(xb.includes('Board: &lt;b&gt;x&lt;/b&gt;') && !xb.includes('<b>x</b>'), 'the board value is escaped');
@@ -6491,7 +6391,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
     'const seenIssues = [];',
     'const md = (s) => { seenIssues.push(mdState.issues); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
-    pick(/^const CK_CHIP = .*$/m), pick(/^const CK_QSTATE = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
+    pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick),
@@ -6528,51 +6428,17 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.equal(you.split('data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
   assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7 ↗</a>'));
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
-  assert.ok(h.includes('<div class="dim">No PO questions on the tickets of this group yet.</div>'));
+  assert.ok(!h.includes('No PO questions on the tickets of this group yet.'), 'no Questions box');
   assert.ok(!h.includes('None yet. Questions from agents'));
   assert.ok(h.includes('id="ckEdit"'));
   const poQuestions = () => {
-  // the PO questions: one row per item, the kind chip, the ticket and question links, the state, errors and the full hint
+  // the checklist has no Questions box: the PO answers go to the conductor as po-answer events, not to the owner's page
   const qi = (over) => ({ id: 's1-q1', plan: 's1', project: 'acme-web', kind: 'check-after-push', n: 1, text: 'Default sort of the new list.',
     options: ['A', 'B'], shipped: 'A', ticket: 'example/acme-web#31', ticketUrl: 'https://github.com/example/acme-web/issues/31',
     url: 'https://github.com/example/acme-web/issues/31#issuecomment-1', askedAt: '2026-12-01T10:00:00Z', state: 'open', answer: null, note: null, ...over });
-  const qh = t.checklistHtml(goal({ questions: { source: 'github-comments', note: '', full: true, trusted: ['ana-po', 'bea-po'],
-    errors: [{ project: 'acme-web', ticket: 'example/acme-web#31', error: 'HTTP 502' }],
-    items: [
-      qi({ id: 's1-q3', n: 3, kind: 'blocking', text: 'Block?' }),
-      qi({ id: 's1-q2', n: 2, state: 'unclear', note: 'the answer names both 2A and 2B' }),
-      qi({ state: 'answered', answer: { choice: 'B', by: 'ana-po', at: '2026-12-01T11:00:00Z', url: 'https://github.com/example/acme-web/issues/31#issuecomment-2' } }),
-    ] } }));
-  // the Questions part is a fold of the Sprint view, with the count of its rows
-  assert.ok(qh.includes('data-ckfold="questions"><summary><h3>Questions <span class="dim">(3)</span></h3></summary>'), 'a closed fold with its count');
-  const qbox = qh.slice(qh.indexOf('<h3>Questions'));
-  for (const s of ['<span class="chip ok">answered 1B</span> by <a href="https://github.com/example/acme-web/issues/31#issuecomment-2" target="_blank">ana-po</a>',
-    '(shipped: A)', '<span class="chip warn">check after push</span>', '<span class="chip bad">blocking</span>',
-    '<a href="https://github.com/example/acme-web/issues/31" target="_blank" title="example/acme-web#31">#31</a>',
-    '<a href="https://github.com/example/acme-web/issues/31#issuecomment-1" target="_blank">Default sort of the new list.</a>',
-    '<span class="chip bad">unclear</span> <span class="dim">the answer names both 2A and 2B</span>', '<span class="chip">open</span>',
-    'Cannot read the questions of example/acme-web#31 (acme-web): HTTP 502', 'More than 20 tickets to read: only the 20 newest are read.',
-    'Also trusted', 'id="ckTrusted"', 'value="ana-po, bea-po"', 'id="ckTrustedSave"'])
-    assert.ok(qbox.includes(s), 'Questions box: ' + s);
-  assert.ok(!qbox.includes('No PO questions'), 'items: no empty text');
-  assert.ok(!/id="ckTrusted"[^>]*maxlength/.test(qbox), 'no maxlength on the field');
-  assert.ok(qh.indexOf('data-ckv="sprint"') > 0 && !qh.slice(0, qh.indexOf('data-ckv="sprint"')).includes('Default sort'), 'questions are not in the Now view');
-  // the shipped choice is not repeated when the answer is the shipped one
-  assert.ok(!t.checklistHtml(goal({ questions: { items: [qi({ state: 'answered', answer: { choice: 'A', by: 'ana-po', at: 'x', url: 'u' } })] } })).includes('(shipped:'));
-  assert.match(t.checklistHtml(goal({ questions: { items: [qi({ kind: 'for-information', state: 'info' })] } })), /<span class="chip">for information<\/span>/);
-  // every value is escaped
-  const evil = '<b>x</b>"';
-  const eh = t.checklistHtml(goal({ questions: { items: [qi({ text: evil, url: 'https://e.test/"x', ticketUrl: 'https://e.test/"t', state: 'unclear', note: evil }),
-    qi({ id: 's1-q2', state: 'answered', answer: { choice: 'B', by: evil, at: 'x', url: 'https://e.test/"a' } })], trusted: ['a"b'] } }));
-  assert.ok(!eh.includes('<b>x</b>'), 'markup is escaped');
-  assert.ok(eh.includes('&lt;b&gt;x&lt;/b&gt;'));
-  assert.ok(!eh.includes('/"x') && !eh.includes('/"t') && !eh.includes('/"a'), 'a " in a URL is &quot;');
-  assert.ok(eh.includes('value="a&quot;b"'), 'a " in a login is &quot;');
-  // the conductor-box page test sends no trusted list: an empty field
-  assert.ok(t.checklistHtml(goal({ questions: { items: [] } })).includes('id="ckTrusted" size="30" value=""'));
-  // 50 logins of 39 characters: the whole list is in the value
-  const many = Array.from({ length: 50 }, (_, i) => String(i).padStart(2, '0') + 'a'.repeat(37));
-  assert.ok(t.checklistHtml(goal({ questions: { items: [], trusted: many } })).includes('value="' + many.join(', ') + '"'));
+  const qh = t.checklistHtml(goal({ questions: { source: 'github-comments', note: '', full: true, trusted: ['ana-po'], errors: [], items: [qi()] } }));
+  assert.ok(!qh.includes('<h3>Questions') && !qh.includes('data-ckfold="questions"') && !qh.includes('Default sort of the new list.'), 'no Questions box');
+  assert.ok(!qh.includes('id="ckTrusted"'), 'the PO logins are in the conductor settings, not in the checklist');
   };
   // the ledger shows the written goal under its heading; the template title, help line and empty sections are gone
   assert.ok(h.includes('Goals &amp; rules'));
@@ -6702,6 +6568,8 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
+  // the number texts of the history come from page/js/insights-math.js
+  String(insM.insMin), String(insM.insTok), String(insM.insUsd),
   pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
 ].join('\n');
 // a sprint of GET /api/ledger `sprints` (the Goal example of plan 3c)
@@ -6731,7 +6599,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6786,7 +6654,8 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
   const h = t.sprintBoxHtml([sprintItem()], now);
-  assert.ok(h.startsWith('<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3><div class="ck-box ck-sprint">'));
+  // one sprint: no count and no state heading; an active sprint is an open fold
+  assert.ok(h.startsWith('<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3><details class="ck-box ck-sprint ck-spf" data-ckfold="sp:lang-demo" open><summary><div class="ck-sp-head">'), h.slice(0, 300));
   // the header: name with its status dot, status, priority and time left, the missed checkpoint, ✎ Edit and the ⋯ menu
   assert.ok(h.includes('<span class="ck-sp-name"><i class="ck-sdot ok" aria-hidden="true"></i>lang-demo</span><span class="chip ok">active</span><span class="ck-sp-meta">priority 1 · 3 h left</span>'));
   assert.ok(h.includes('<span class="ck-sp-meta bad">#41 missed</span>'));
@@ -6853,7 +6722,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   t.ckSprintTab.clear();
   // the footer: holds and cut rule, the deadline and "everything else"
   assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));
-  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
+  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></details>'));
   // Confirm only before the first checkpoint time (the server refuses it later): 10:00, before the 14:00 checkpoint
   const early = +new Date(2026, 11, 1, 10, 0);
   const p = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], early);
@@ -6889,8 +6758,10 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(held.includes('<summary>Held by this sprint (1 plan)</summary>') && held.includes('data-sopen="acme-web/footer"') && !held.includes('acme-web/other'));
   // a plan that names a missing sprint shows its warning (its title) with no active or proposed sprint
   const miss = t.sprintBoxHtml([{ name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
-  assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which is not active</span>'));
+  assert.ok(miss.includes('>Sprints</h3>') && miss.includes('<span class="chip bad">missing</span>') && miss.includes('data-sopen="acme-api/p1">Plan one</a> <span class="dim">names sprint gone, which has no file: the plan gets no sprint priority. Fix its Sprint line.</span>'));
   const endedOther = t.sprintBoxHtml([sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'p2', title: '' }] })], now);
+  // the warning says what the Sprint line of an ended sprint costs and what to do
+  assert.ok(endedOther.includes('names the ended sprint lang-demo: the plan gets no sprint priority. Move it to an active sprint or remove its Sprint line.'));
   // an ended sprint with a live plan: the warning, then a closed fold with its table and the copy buttons, but no Next card and no End or Edit
   const [endedHead, endedFold = ''] = endedOther.split('<details class="ck-sp-more"');
   assert.ok(endedHead.includes('data-sopen="acme-api/p2">p2</a>') && !endedHead.includes('ck-bar') && !endedHead.includes('ck-tt'), 'the warning comes first, the table only in the fold');
@@ -7062,7 +6933,7 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   for (const h of [done, o, you, late, need, way]) assert.ok(mains(h) <= 1, 'at most one main button: ' + h);
   // a card about the whole sprint comes after the goal and the progress line, and the checklist passes its conductor
   const card = t.sprintBoxHtml([fresh({ tickets: [tk()] })], now, [], off);
-  assert.ok(card.indexOf('Language support demo') < card.indexOf('ck-bar') && card.indexOf('ck-bar') < card.indexOf('<div class="ck-nx"><div class="ck-nx-top"><span class="ck-nx-tag">Next</span><span class="ck-nx-who warn">you</span>'));
+  assert.ok(card.indexOf('Language support demo') < card.indexOf('<div class="ck-bar"') && card.indexOf('<div class="ck-bar"') < card.indexOf('<div class="ck-nx"><div class="ck-nx-top"><span class="ck-nx-tag">Next</span><span class="ck-nx-who warn">you</span>'));
   const base = { group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' }, chain: { tickets: [], untracked: [] }, questions: { items: [] } };
   const live = sprintItem({ deadline: Date.now() + 864e5, checkpoints: [], tickets: [tk()] });
   assert.ok(t.checklistHtml({ ...base, sprints: [live], conductor: { on: false, leads: [], go: [] } }).includes('data-ck-cond-on="1"'));
@@ -7082,22 +6953,70 @@ test('the page: ckSpan and ckWhen give short times', () => {
   assert.equal(t.ckWhen('x', now), '');
 });
 
-test('the page: sprintHistoryHtml folds the ended sprints, with their results and no "also in" chips', () => {
+test('the page: sprintBoxHtml groups many sprints by state, each a fold with a brief line, and only active ones open', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 15, 0);
+  const h = t.sprintBoxHtml([sprintItem({ name: 'live' }), sprintItem({ name: 'held', status: 'paused' }), sprintItem({ name: 'idea', status: 'proposed' }),
+    sprintItem({ name: 'idea-2', status: 'proposed' }), { name: 'gone', status: 'missing', others: [{ project: 'acme-api', slug: 'p1', title: 'Plan one' }] }], now);
+  // the heading counts the cards; each state has its heading, in the order active, paused, proposed, warnings
+  assert.ok(h.includes('<h3 class="ck-vh">Sprints <span class="ck-sp-count dim">1 active · 1 paused · 2 proposed · 1 plans that name no live sprint</span></h3>'), h.slice(0, 300));
+  const at = (x) => h.indexOf(x);
+  assert.ok(at('<div class="ck-sp-grp">Active <span class="dim">(1)</span></div>') < at('data-ckfold="sp:live"') && at('data-ckfold="sp:live"') < at('<div class="ck-sp-grp">Paused') &&
+    at('<div class="ck-sp-grp">Paused') < at('data-ckfold="sp:held"') && at('data-ckfold="sp:held"') < at('<div class="ck-sp-grp">Proposed <span class="dim">(2)</span></div>') &&
+    at('data-ckfold="sp:idea-2"') < at('<div class="ck-sp-grp">Plans that name no live sprint') && at('<div class="ck-sp-grp">Plans that name no live sprint') < at('Plan one'));
+  // only the active sprint is open by default
+  assert.ok(h.includes('data-ckfold="sp:live" open>') && h.includes('data-ckfold="sp:held"><summary>') && h.includes('data-ckfold="sp:idea"><summary>'));
+  // the brief: progress and the next ticket, "paused", or "waits for your Confirm"
+  const brief = (name) => { const i = h.indexOf('data-ckfold="sp:' + name + '"'); const b = h.indexOf('<div class="ck-sp-brief">', i); return h.slice(b, h.indexOf('</div></summary>', b)); };
+  assert.ok(brief('live').includes('ck-bar ck-bar-mini') && brief('live').includes('1/4 done · 1 in progress · next: #42 Language picker (you)'), brief('live'));
+  assert.ok(brief('held').includes('1/4 done · 1 in progress · paused: its plans do not start'), brief('held'));
+  assert.ok(brief('idea').includes('4 tickets · waits for your Confirm'), brief('idea'));
+  // a closed fold the owner opened stays open (ckFolds)
+  t.ckFolds.set('sp:held', true);
+  assert.ok(t.sprintBoxHtml([sprintItem({ name: 'held', status: 'paused' })], now).includes('data-ckfold="sp:held" open>'));
+  t.ckFolds.delete('sp:held');
+  // the brief is escaped
+  assert.ok(!t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], ref: '<b>#1</b>' }] })], now).includes('<b>#1</b>'));
+});
+
+test('the page: sprintHistoryHtml folds each ended sprint with its result, its times and its numbers', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);
   assert.equal(t.sprintHistoryHtml([sprintItem()], now), '', 'no ended sprint, no history');
   const ended = sprintItem({ status: 'ended', endedAt: new Date(2026, 11, 1, 12, 36).toISOString(),
     tickets: sprintItem().tickets.map((x) => ({ ...x, alsoIn: [{ name: 'try-me', status: 'active' }] })),
-    checkpoints: [{ ...sprintItem().checkpoints[0], missed: false, reached: true, reachedAt: new Date(2026, 11, 1, 12, 30).toISOString() }, sprintItem().checkpoints[1]] });
+    checkpoints: [{ ...sprintItem().checkpoints[0], missed: false, reached: true, reachedAt: new Date(2026, 11, 1, 12, 30).toISOString() }, sprintItem().checkpoints[1]],
+    report: { startedAt: new Date(2026, 10, 30, 9, 0).toISOString(), endedAt: null, plans: 2, merged: 1, minutes: 95, tokens: 31400000, cost: 38.5,
+      top: [{ ref: '#41', label: 'Language support', tokens: 31400000, cost: 38.5 }] } });
   const h = t.sprintHistoryHtml([sprintItem(), ended], now);
   assert.ok(h.startsWith('<details class="ck-box ck-hist" data-ckfold="hist"><summary><b>Sprint history</b> <span class="dim">(1)</span></summary>'));
-  assert.ok(h.includes('<b>lang-demo</b> <span class="chip">ended 12:36</span>'));
-  assert.ok(h.includes('1 of 4 tickets done · #41 ✓ · ended before the deadline'));
-  assert.ok(h.includes('data-sprint-act="open" data-sprint="lang-demo"'));
+  // the summary: name, result, start → end with the span, ✎ Edit, and the numbers; the row is a closed fold
+  assert.ok(h.includes('<details class="ck-hrow ck-sprint" data-ckfold="hist:lang-demo"><summary><span class="ck-hhead"><b class="ck-sp-name">lang-demo</b> <span class="chip warn">ended with 3 open</span>'), h);
+  assert.ok(h.includes('<span class="dim">Mon 09:00 → 12:36 · 28 h</span>'), h);
+  assert.ok(h.includes('<button class="mini" data-sprint-act="open" data-sprint="lang-demo">✎ Edit</button>'));
+  assert.ok(h.includes('<span class="ck-hnums">1/4 tickets done · 2 plans · 1 PR merged · 1 h 35 min of runs · 31.4M tokens · $39</span>'), h);
+  // the fold: checkpoints, the tickets with the most tokens, and the sprint table with its copy buttons
+  assert.ok(h.includes('<b>Checkpoints:</b> #41 ✓ 12:30 · ended before the deadline'));
+  assert.ok(h.includes('<b>Most tokens:</b> #41 Language support (31.4M tokens · $39)'));
+  const longRef = t.sprintHistoryHtml([{ ...ended, report: { ...ended.report, top: [{ ref: 'example/acme-web#530', label: 'Long', tokens: 5, cost: null }] } }], now);
+  assert.ok(longRef.includes('<b>Most tokens:</b> #530 Long (5 tokens)'), 'a long ref shows its number only');
+  assert.ok(h.includes('<table class="ck-tt">') && h.includes('data-sprint-copy="img"'));
   assert.ok(!h.includes('also in'), 'an ended sprint has no overlap chips');
-  const missed = t.sprintHistoryHtml([sprintItem({ status: 'ended', endedAt: null, checkpoints: [sprintItem().checkpoints[0], { ...sprintItem().checkpoints[1], missed: true }] })], now);
-  assert.ok(missed.includes('<span class="chip">ended</span>') && missed.includes('#41 missed · deadline missed'));
+  // no report (an old server) and no end time: only the ticket count
+  const bare = t.sprintHistoryHtml([sprintItem({ status: 'ended', endedAt: null })], now);
+  assert.ok(bare.includes('<span class="ck-hnums">1/4 tickets done</span>') && !bare.includes(' → '));
+  // the end with no start
+  assert.ok(t.sprintHistoryHtml([sprintItem({ status: 'ended', endedAt: new Date(2026, 11, 1, 12, 36).toISOString() })], now).includes('<span class="dim">ended 12:36</span>'));
+  // the result chip: deadline missed (red), all done on time (green)
+  const missed = t.sprintHistoryHtml([sprintItem({ status: 'ended', checkpoints: [sprintItem().checkpoints[0], { ...sprintItem().checkpoints[1], missed: true }] })], now);
+  assert.ok(missed.includes('<span class="chip bad">deadline missed</span>') && missed.includes('#41 missed · deadline missed'));
+  const allDone = sprintItem({ status: 'ended', tickets: sprintItem().tickets.map((x) => ({ ...x, done: true })),
+    checkpoints: [sprintItem().checkpoints[0], { ...sprintItem().checkpoints[1], reached: true }] });
+  assert.ok(t.sprintHistoryHtml([allDone], now).includes('<span class="chip ok">done on time</span>'));
   assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', name: '<b>x</b>' })], now).includes('<b>x</b>'));
+  // a click on ✎ Edit in the summary does not open or close the fold
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  assert.match(src, /querySelectorAll\('\[data-sprint-act\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', async \(e\) => \{\n[^\n]*\n\s*if \(e\) e\.preventDefault\(\);/);
 });
 
 test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
@@ -7200,11 +7119,11 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   // the history is in the Sprint view, after the sprint cards
   const hist = t.checklistHtml(base({ sprints: [future(), sprintItem({ name: 'old', status: 'ended' })] }));
   assert.ok(hist.indexOf('>Sprints</h3>') < hist.indexOf('Sprint history') && hist.indexOf('Sprint history') < hist.indexOf('Goals &amp; rules'));
-  // two views: Now (Needs you now), Sprint (the sprints, the history, the goals and the questions); only Now shows
+  // two views: Now (Needs you now), Sprint (the sprints, the history and the goals); only Now shows
   const order = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })], conductor: { on: true, leads: [], go: [] } }));
   const at2 = (x) => order.indexOf(x);
   assert.ok(at2('<div class="ck-view" data-ckv="now">') < at2('Needs you now') && at2('Needs you now') < at2('<div class="ck-view" data-ckv="sprint" hidden>') &&
-    at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('Goals &amp; rules') < at2('<h3>Questions'),
+    at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('<h3>Questions') === -1,
     'the views and their parts');
   assert.ok(!order.includes('data-ckv="tickets"') && !order.includes('<h3>Tickets</h3>'), 'no Tickets view');
   // a proposed sprint and no active one: a "sprint proposed" card
@@ -7256,7 +7175,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   assert.ok(!h.includes('acme-web/par') && !h.includes('acme-web/old'));
   // the reference parts fold: closed by default, open after the owner opens them (ckOpenAttr reads ckFolds)
   assert.ok(h.includes('<details class="ck-box ck-fold" data-ckfold="goals"><summary><h3>Goals &amp; rules'));
-  assert.ok(h.includes('<details class="ck-box ck-fold" data-ckfold="questions"><summary><h3>Questions <span class="dim">(0)</span></h3>'));
+  assert.ok(!h.includes('data-ckfold="questions"'), 'no Questions box');
 });
 
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
@@ -7387,6 +7306,50 @@ test('the page: the board form shows the board, saves the trimmed text or null, 
   w.els.boardcancel.on.click();
   assert.equal(w.D.open, false);
   assert.equal(saves.length, 2);
+});
+
+test('the page: the PO logins form splits the logins, saves an empty list, and shows a refused save', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function openTrustedForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has openTrustedForm');
+  const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
+  const make = () => {
+    const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    return { D, els: { boarddlg: D, trustcancel: el(), trustform: el(), trustval: el(), trusterr: el() } };
+  };
+  const run = (w, group, current, save) => new Function('byId', 'esc', 'escA', 'group', 'current', 'save',
+    m[0] + '\nopenTrustedForm(group, current, save);')((id) => w.els[id], (x) => String(x).replace(/</g, '&lt;'), (x) => String(x).replace(/"/g, '&quot;'), group, current, save);
+  const submit = (w) => w.els.trustform.on.submit({ preventDefault() {} });
+  const saves = [];
+  let w = make();
+  run(w, 'acme<b>', 'ana-po"x', async (b) => { saves.push(b); return ''; });
+  assert.equal(w.D.open, true);
+  assert.ok(w.D.innerHTML.includes('PO logins of acme&lt;b>') && w.D.innerHTML.includes('value="ana-po&quot;x"'), w.D.innerHTML);
+  assert.equal(w.els.trustval.selected, true);
+  // spaces, commas and semicolons split the logins; an empty field saves an empty list
+  w.els.trustval.value = ' ana-po, bea-po;cid-po  ';
+  await submit(w);
+  w = make();
+  run(w, 'acme', '', async (b) => { saves.push(b); return ''; });
+  w.els.trustval.value = '  ';
+  await submit(w);
+  assert.deepEqual(saves, [['ana-po', 'bea-po', 'cid-po'], []]);
+  assert.equal(w.D.open, false);
+  // a refused save keeps the form open and shows the error
+  w = make();
+  run(w, 'acme', '', async () => 'bad login: a b');
+  w.els.trustval.value = 'x';
+  await submit(w);
+  assert.equal(w.D.open, true);
+  assert.deepEqual([w.els.trusterr.hidden, w.els.trusterr.textContent], [false, 'bad login: a b']);
+  // Cancel closes and saves nothing
+  w = make();
+  run(w, 'acme', 'ana-po', async (b) => { saves.push(b); return ''; });
+  w.els.trustcancel.on.click();
+  assert.equal(w.D.open, false);
+  assert.equal(saves.length, 2);
+  // the conductor settings open it and post to /api/questions/trusted
+  assert.match(src, /openTrustedForm\(pick, trustBtn\.dataset\.trusted \|\| '', async \(logins\) => \{\n\s*try \{\n\s*const r = await post\('\/api\/questions\/trusted', \{ group: pick, trustedLogins: logins \}\);/);
 });
 
 test('the page: the group form, the group bar and the ⋯ Checklist all show the checklist in the right area', () => {

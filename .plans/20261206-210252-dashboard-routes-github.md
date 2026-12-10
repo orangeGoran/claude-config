@@ -71,7 +71,7 @@ No new endpoint.
 
 ## Contracts
 
-None. The project has no shared contract source. The paths, methods, request bodies and answers of the twelve rows do not change. Their callers (`page/app.js`: the PR tab, Files changed, the local changes view, the PR actions, the trusted logins Save; `dash.mjs`: `dash board`) call the same paths.
+None. The project has no shared contract source. The paths, methods, request bodies and answers of the twelve rows do not change. Their callers (`page/app.js`: the PR tab, Files changed, the local changes view, the PR actions, the PO logins form of the conductor bar Settings (`openTrustedForm()`); `dash.mjs`: `dash board`) call the same paths.
 
 ## Reference implementation
 

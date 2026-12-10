@@ -355,7 +355,38 @@ export function sprintView(name, sprint, rows, saved, now, marks) {
 }
 
 /**
- * Compares the checkpoints of a sprintView() with `saved` (`{ reached: { <id>: at }, missed: { <id>: at } }`).
+ * Gives the report of the sprint view `view` (sprintView()) for the history: `{ startedAt, endedAt, plans, merged,
+ * minutes, tokens, cost, top }`. Its plans are the plans of its tickets and the rows of `rows` (planRows()) whose Sprint
+ * line names it, each once; a parent plan does not count (it never runs). `usage(key)` gives `{ tokens, cost }` of the
+ * plan "project/slug" or null (planUsage()); `minutes(key)` gives its run minutes or null (runMinutes()). `times` holds
+ * `confirmed` and `ended`, the ISO times of the sprint's last `sprint-confirmed` and `sprint-ended` events.
+ * `merged` counts the plans with a merged PR. `minutes`, `tokens` and `cost` are null when no plan has the value. `top`
+ * holds the 3 tickets with the most tokens: `{ ref, label, tokens, cost }`.
+ * Example: 2 plans of 1200 and 800 tokens, one merged → `plans: 2, merged: 1, tokens: 2000`.
+ */
+export function sprintReport(view, rows, { usage, minutes, times = {} }) {
+  const plans = new Map();
+  const add = (p) => { if (!p.parent) plans.set(p.project + '/' + p.slug, p); };
+  for (const t of view.tickets || []) (t.plans || []).forEach(add);
+  for (const r of rows || []) if (r.sprint === view.name) add(r);
+  const sum = (vals) => (vals.some((v) => typeof v === 'number') ? vals.reduce((a, v) => a + (typeof v === 'number' ? v : 0), 0) : null);
+  const use = new Map([...plans.keys()].map((k) => [k, usage(k)]));
+  const top = (view.tickets || []).map((t) => {
+    const us = [...new Set((t.plans || []).filter((p) => !p.parent).map((p) => p.project + '/' + p.slug))].map((k) => use.get(k)).filter(Boolean);
+    return { ref: t.ref, label: t.label || '', tokens: sum(us.map((u) => u.tokens)), cost: sum(us.map((u) => u.cost)) };
+  }).filter((t) => t.tokens).sort((a, b) => b.tokens - a.tokens).slice(0, 3);
+  const cost = sum([...use.values()].map((u) => u && u.cost));
+  return {
+    startedAt: times.confirmed || null, endedAt: times.ended || null, plans: plans.size,
+    merged: [...plans.values()].filter((p) => p.pr && p.pr.state === 'MERGED').length,
+    minutes: sum([...plans.keys()].map((k) => minutes(k))),
+    tokens: sum([...use.values()].map((u) => u && u.tokens)),
+    cost: cost == null ? null : Math.round(cost * 100) / 100, top,
+  };
+}
+
+/**
+ * Compares the checkpoints of a sprintView() with `saved`(`{ reached: { <id>: at }, missed: { <id>: at } }`).
  * A checkpoint that is reached and not in `saved.reached` gives a `sprint-checkpoint` event; one whose time passed,
  * that is not reached and not in `saved.missed` or `saved.reached`, gives a `sprint-checkpoint-missed` event.
  * Returns `{ state, events }`: `state` is `saved` plus the new ids (ISO time of `now`), `events` are

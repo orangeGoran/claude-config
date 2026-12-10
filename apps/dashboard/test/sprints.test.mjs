@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
-  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey,
+  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
 } from '../sprints.mjs';
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -328,4 +328,26 @@ test('slotOrder: sprint plans first by priority and ticket order, the rest in in
   const byPrio = [{ name: 'alpha', priority: 2, tickets: [parseRef('#1')] }, { name: 'zeta', priority: 1, tickets: [parseRef('#1')] }];
   assert.deepEqual(slotOrder(named, byPrio, keysOf).map((x) => x.slug), ['y', 'x']);
   assert.deepEqual(plans.map((x) => x.slug), before);
+});
+
+test('sprintReport: counts each plan once, skips parent plans, sums the known numbers and ranks the tickets by tokens', () => {
+  const p = (project, slug, extra = {}) => ({ project, slug, parent: false, pr: null, ...extra });
+  const view = { name: 'lang-demo', tickets: [
+    { ref: '#41', label: 'Language support', plans: [p('acme-api', 'a41', { pr: { state: 'MERGED' } }), p('acme-web', 'w41'), p('acme-web', 'par', { parent: true })] },
+    { ref: '#42', label: 'Language picker', plans: [p('acme-web', 'w41')] },
+    { ref: '#50', label: 'MUST bug', plans: [] },
+  ] };
+  // a plan that names the sprint but no ticket counts too; a row of another sprint and a parent row do not
+  const rows = [p('acme-api', 'extra', { sprint: 'lang-demo', pr: { state: 'OPEN' } }), p('acme-api', 'other', { sprint: 'x' }), p('acme-api', 'par2', { sprint: 'lang-demo', parent: true })];
+  const usage = { 'acme-api/a41': { tokens: 1200, cost: 1.5 }, 'acme-web/w41': { tokens: 800, cost: null }, 'acme-api/extra': { tokens: 100, cost: 0.255 } };
+  const minutes = { 'acme-api/a41': 30, 'acme-web/w41': 12.5 };
+  const r = sprintReport(view, rows, { usage: (k) => usage[k] || null, minutes: (k) => minutes[k] ?? null,
+    times: { confirmed: '2026-12-01T09:00:00.000Z', ended: '2026-12-02T18:00:00.000Z' } });
+  assert.deepEqual(r, {
+    startedAt: '2026-12-01T09:00:00.000Z', endedAt: '2026-12-02T18:00:00.000Z', plans: 3, merged: 1, minutes: 42.5, tokens: 2100, cost: 1.76,
+    top: [{ ref: '#41', label: 'Language support', tokens: 2000, cost: 1.5 }, { ref: '#42', label: 'Language picker', tokens: 800, cost: null }],
+  });
+  // nothing known: null numbers, no top, no times
+  assert.deepEqual(sprintReport({ name: 'x', tickets: [] }, [], { usage: () => null, minutes: () => null }),
+    { startedAt: null, endedAt: null, plans: 0, merged: 0, minutes: null, tokens: null, cost: null, top: [] });
 });

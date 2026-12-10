@@ -3184,7 +3184,9 @@ const notifySend = ({ title, subtitle, message }, query, { extra = [], group } =
   if (!canNotify()) return;
   const custom = process.env.DASH_NOTIFIER;
   const msg = redact(message);
-  const args = ['-title', title, '-subtitle', subtitle, '-message', msg, '-open', dashUrl() + '/' + query, '-group', group || 'plans-' + query];
+  // a query that is a whole https link (a PO answer on GitHub) opens that page, else a page of the dashboard
+  const open = /^https:\/\//.test(query) ? query : dashUrl() + '/' + query;
+  const args = ['-title', title, '-subtitle', subtitle, '-message', msg, '-open', open, '-group', group || 'plans-' + query];
   notifyFirst(custom ? [custom] : NOTIFIERS, (f) => notifierArgsFor(f, args, extra, custom)).then((sent) => {
     if (!sent) execFile('osascript', ['-e', `display notification ${JSON.stringify(msg)} with title ${JSON.stringify(title)} subtitle ${JSON.stringify(subtitle)}`], () => {});
   });
@@ -3925,7 +3927,8 @@ const watchProject = async (proj, projects, cache) => {
       notifyMac(proj, { title: [proj.short || proj.name, 'PO answered', '#' + e.ticket.slice(e.ticket.lastIndexOf('#') + 1)].join(' · '),
         subtitle: redact(String(textOf(e.id)).replace(/\s*https?:\/\/\S+/g, '').trim()),
         message: 'q' + e.n + ': ' + e.choice + (e.shipped && e.shipped !== e.choice ? ' (not the shipped ' + e.shipped + ')' : '') + ' by ' + e.by },
-      '?checklist=' + encodeURIComponent(proj.group) + '&q=' + encodeURIComponent(e.id));
+      // the click opens the PO's answer on GitHub; with no answer link, the group's checklist
+      (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
   }
   if (proj.hasPipeline) {
     next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
@@ -7377,7 +7380,7 @@ const chatGet = (fn) => async (c) => {
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
 const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
-  LEDGER_DIR, CONDUCTOR_IO, groupChatProj, groupProjects, groupState, STALE_RUN_MS, conductorSoon, fileState, openFolderInVsCode, canNotify, mutedNow });
+  LEDGER_DIR, CONDUCTOR_IO, groupChatProj, groupProjects, groupState, STALE_RUN_MS, conductorSoon, fileState, openFolderInVsCode, canNotify, mutedNow, eventsFile });
 const ctxErrs = [...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const scout = scoutRoutes(CTX);

@@ -2590,7 +2590,8 @@ test('PO questions: the watcher reads the ticket comments, the first read is a b
       ticket: 'example/pq-web#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push' });
     await settle(() => poNotes('pq-web', 31).length === 1, 'the notification');
     const note = poNotes('pq-web', 31)[0];
-    assert.ok(note.includes('?checklist=pq-group&q=s1-q1'), note);
+    // the click opens the PO's answer on GitHub, not the dashboard
+    assert.ok(note.includes(a.url) && !note.includes('&q='), note);
     assert.ok(note.includes('q1: B (not the shipped A) by ana-po'), note);
     assert.ok(note.includes('Default sort of the new list.'), note);
     const led = await ledgerQ('pq-group');

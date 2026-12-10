@@ -1395,6 +1395,15 @@
   .ck-vh { margin:0 0 8px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .ck-sprint { overflow-wrap:anywhere; }
   .ck-sp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+  .ck-spf > summary { cursor:pointer; list-style:none; }
+  .ck-spf > summary::-webkit-details-marker { display:none; }
+  .ck-spf > summary .ck-sp-name::before { content:'▸'; color:var(--dim); display:inline-block; width:14px; }
+  .ck-spf[open] > summary .ck-sp-name::before { content:'▾'; }
+  .ck-sp-brief { display:flex; align-items:center; gap:10px; margin:6px 0 0 14px; }
+  .ck-spf[open] > summary .ck-sp-brief { display:none; }
+  .ck-bar.ck-bar-mini { position:relative; display:inline-block; width:90px; flex:none; margin:0; }
+  .ck-sp-grp { font-weight:600; margin:14px 0 6px; color:var(--dim); text-transform:none; }
+  .ck-sp-count { font-weight:400; font-size:.85em; margin-left:6px; }
   .ck-sp-name { display:inline-flex; align-items:center; gap:7px; font-weight:600; font-size:calc(15px * var(--fs)); }
   .ck-sp-meta { color:var(--dim); font-size:calc(12.5px * var(--fs)); }
   .ck-sp-meta.bad { color:var(--bad); }
@@ -1577,7 +1586,6 @@
   .ck-gorow > details > summary { cursor:pointer; color:var(--link); }
   .ck-gorow ul { margin:4px 0 0; padding-left:18px; }
   /* the trusted PO logins field of the Questions box: it fits the drawer at 390 px */
-  .ck-trusted input { max-width:100%; }
   @media (max-width: 600px) { .ck-wide { display:none; } }
   /* a narrow card: the state of a started plan goes under its name */
   @media (max-width: 600px) { .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr); } .ck-go .ck-yrow > :last-child { grid-column:1 / -1; justify-self:start; } }
@@ -1608,9 +1616,17 @@
   .ck-stat.calm .ck-stat-n { color:var(--ok); }
   /* the folded sprint history */
   .ck-hist > summary { cursor:pointer; }
-  .ck-hrow { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:6px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+  .ck-hrow { padding:8px 0; border-top:1px solid var(--line); }
   .ck-hist > summary + .ck-hrow { margin-top:8px; }
-  .ck-hrow .mini { margin-left:auto; }
+  .ck-hrow > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:2px; }
+  .ck-hrow > summary::-webkit-details-marker { display:none; }
+  .ck-hhead { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+  .ck-hhead::before { content:'▸'; color:var(--dim); width:10px; }
+  .ck-hrow[open] .ck-hhead::before { content:'▾'; }
+  .ck-hhead .mini { margin-left:auto; }
+  .ck-hnums { color:var(--dim); padding-left:18px; }
+  .ck-hline { margin:6px 0 0 18px; }
+  .ck-hrow > summary ~ * { margin-left:18px; }
   @media (max-width: 600px) { .ck-strip { grid-template-columns:repeat(2, minmax(0, 1fr)); } .ck-line { margin-left:4px; margin-right:4px; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }

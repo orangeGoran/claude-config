@@ -3,7 +3,7 @@ import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, in
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
   insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
   insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
-  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep, insPlanUsage } from './js/insights-math.js';
+  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep, insPlanUsage, insTok } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
@@ -7179,7 +7179,6 @@ let ckGen = 0;           // each render takes a number: only the newest request 
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
 let ckPending = '';      // the groups and pick of the newest request on its way ("<groups>|<pick>")
 const CK_CHIP = { done: 'chip ok', failed: 'chip bad', closed: 'chip bad', 'needs-you': 'chip warn', running: 'chip warn', waiting: 'chip warn', planned: 'chip' };
-const CK_QSTATE = { open: 'chip', answered: 'chip ok', unclear: 'chip bad', info: 'chip' };
 /** Gives the sorted group names of the projects in `projects` (the /api/state list). */
 const ckGroups = (projects) => [...new Set(projects.map((p) => p.group).filter(Boolean))].sort();
 /** Gives the group the checklist shows: the group picked last when it still exists, else the first one, else undefined. */
@@ -7686,8 +7685,11 @@ function sprintDetailHtml(s, now, nxI, next) {
 }
 /**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
- * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. Each active or
- * proposed sprint is one card: its name, status, priority, time left and ✎ Edit and ⋯ (End) on top; its goal; the
+ * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
+ * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
+ * and each group has its own heading. Each active, paused or proposed sprint is one fold (ckFolds key `sp:<name>`, open by
+ * default only for an active sprint): its summary holds its name, status, priority, time left, ✎ Edit and ⋯ (End), and
+ * while closed a brief line (a small progress line, the done count, and the next ticket or "waits for your Confirm"); its goal; the
  * filter pills of its sections (ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
@@ -7699,6 +7701,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
   const card = (s) => s.status === 'active' || s.status === 'paused' || s.status === 'proposed';
   if (!Array.isArray(list) || !list.some((s) => card(s) || (s.others || []).length)) return '';
+  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const btn = (act, name, label, cls = 'mini') => '<button class="' + cls + '" data-sprint-act="' + act + '" data-sprint="' + escA(name) + '">' + label + '</button>';
   // a plan that names a proposed sprint waits for its Confirm; a plan that names a missing or ended sprint is a warning
   const warn = (s) => {
@@ -7709,11 +7712,14 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
     if (!o.length) return '';
     return (wait ? '<div class="ck-other-h"><b>Waiting for Confirm (' + o.length + ')</b> <span class="dim">these plans name this sprint but no ticket of it; they can launch after Confirm</span></div>' : '') +
       o.map((x) => '<div class="ck-row ck-other' + (wait ? ' ck-wait' : '') + '">' + projPill(x.project) + '<a href="#" data-sopen="' + escA(x.project + '/' + x.slug) + '">' +
-        esc(x.title || x.slug) + '</a>' + (wait ? '' : ' <span class="dim">names sprint ' + esc(String(s.name || '')) + ', which is not active</span>') + '</div>').join('');
+        esc(x.title || x.slug) + '</a>' + (wait ? '' : ' <span class="dim">' + esc(s.status === 'missing' ? 'names sprint ' + (s.name || '') + ', which has no file: the plan gets no sprint priority. Fix its Sprint line.'
+          : 'names the ' + (s.status || 'inactive') + ' sprint ' + (s.name || '') + ': the plan gets no sprint priority. Move it to an active sprint or remove its Sprint line.') + '</span>') + '</div>').join('');
   };
-  let h = '<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3>';
+  // the cards by state, in this order; each group keeps the order of `list` (priority, then name)
+  const groups = { active: [], paused: [], proposed: [], fix: [] };
   for (const s of list) {
     const name = String(s.name || '');
+    let h = '';
     if (s.status === 'missing' || !card(s)) {
       if (s.status === 'missing' || (s.others || []).length) {
         h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
@@ -7721,13 +7727,23 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
           // an ended sprint keeps its tickets: the fold shows its table, with Copy image and Copy text
           ((s.tickets || []).length ? '<details class="ck-sp-more" data-ckfold="' + escA('sprint:' + name) + '"' + ckOpenAttr('sprint:' + name, false) + '><summary>Show the sprint (' +
             s.tickets.length + ' ticket' + (s.tickets.length > 1 ? 's' : '') + ')</summary>' + sprintDetailHtml(s, now, -1, '') + '</details>' : '') + '</div>';
+        groups.fix.push(h);
       }
       continue;
     }
     const f = sprintFacts(s, now);
     const errs = s.errors || [];
     const left =!Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
-    h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i>' + esc(name) + '</span>' +
+    // the Next of the sprint: in the one-line brief of the fold, and as the Next card in it
+    const nx = s.status === 'active' || s.status === 'paused' ? sprintNext(s, now, cond) : null;
+    const nt = nx && nx.i >= 0 ? (s.tickets || [])[nx.i] : null;
+    const brief = s.status === 'proposed' ? pl(f.total, 'ticket', 'tickets') + ' · waits for your Confirm'
+      : [f.done + '/' + f.total + ' done', f.going ? f.going + ' in progress' : '', s.status === 'paused' ? 'paused: its plans do not start' : '',
+        nt ? 'next: ' + nt.ref + (nt.label ? ' ' + nt.label : '') + ' (' + nx.who + ')' : ''].filter(Boolean).join(' · ');
+    const pc = (k) => (f.total ? ((k / f.total) * 100).toFixed(1) : '0');
+    // one fold per sprint (ckFolds key `sp:<name>`): an active sprint is open by default, a paused or proposed one is closed
+    h += '<details class="ck-box ck-sprint ck-spf" data-ckfold="' + escA('sp:' + name) + '"' + ckOpenAttr('sp:' + name, s.status === 'active') + '><summary>' +
+      '<div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i>' + esc(name) + '</span>' +
       '<span class="' + (s.status === 'active' ? 'chip ok' : 'chip warn') + '">' + esc(s.status) + '</span>' +
       '<span class="ck-sp-meta">priority ' + esc(String(s.priority ?? '?')) + (left ? ' · ' + esc(left) : '') + '</span>' +
       (f.missed.length ? '<span class="ck-sp-meta bad">' + esc(f.missed.map(cpName).join(', ')) + ' missed</span>'
@@ -7738,9 +7754,11 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
       btn('open', name, '✎ Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + escA(name) + '">⋯</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
-        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>';
+        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>' +
+      // the brief shows only while the fold is closed (CSS): a small progress line and one line of text
+      '<div class="ck-sp-brief">' + (f.total ? '<span class="ck-bar ck-bar-mini" aria-hidden="true"><i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i>' +
+        '<i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></span>' : '') + '<span class="dim">' + esc(brief) + '</span></div></summary>';
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
-    const nx = s.status === 'active' || s.status === 'paused' ? sprintNext(s, now, cond) : null;
     h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond));
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
@@ -7756,30 +7774,55 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
         ((s.holds || []).length ? '<ul>' + s.holds.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
         (s.cut ? '<div><b>Cut rule:</b> ' + esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
-      '<span class="ck-sp-dl">deadline ' + esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></div>';
+      '<span class="ck-sp-dl">deadline ' + esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></details>';
+    groups[s.status].push(h);
   }
-  return h + '</div>';
+  const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
+  const many = heads.reduce((n, [k]) => n + groups[k].length, 0) > 1;
+  // with more than one card: one count line on top, and a heading over each state
+  return '<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints' +
+    (many ? ' <span class="ck-sp-count dim">' + esc(heads.map(([k, label]) => groups[k].length + ' ' + label.toLowerCase()).join(' · ')) + '</span>' : '') + '</h3>' +
+    heads.map(([k, label]) => (many ? '<div class="ck-sp-grp">' + esc(label) + ' <span class="dim">(' + groups[k].length + ')</span></div>' : '') + groups[k].join('')).join('') + '</div>';
 }
 /**
  * Gives the HTML of the folded "Sprint history" box for the ended items of `list` (GET /api/ledger `sprints`) at
- * `now` (ms), or '' with no ended sprint. One line per sprint: its name, the time it ended, its tickets done, each
- * checkpoint's result, how the deadline went ("ended before the deadline" when it was neither reached nor missed) and
- * ✎ Edit. It has no `also in` chips: an ended sprint shares no ticket. All text is escaped.
+ * `now` (ms), or '' with no ended sprint. Each sprint is one closed fold (ckFolds key `hist:<name>`). Its summary has
+ * the name, the result chip ("done on time", "deadline missed" or "ended with <n> open"), the start and end time with
+ * the span between them (only the end when the start is not known), ✎ Edit, and one line of numbers from its `report`
+ * (sprintReport() of the server): tickets done, plans, PRs merged, run time, tokens and cost (a number that is not
+ * known is left out). The fold shows the result of each checkpoint, the 3 tickets with the most tokens, and the sprint
+ * table (sprintDetailHtml(), with no Next card). It has no `also in` chips: an ended sprint shares no ticket. All text is escaped.
  */
 function sprintHistoryHtml(list, now = Date.now()) {
   const ended = (Array.isArray(list) ? list : []).filter((s) => s.status === 'ended');
   if (!ended.length) return '';
+  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   return '<details class="ck-box ck-hist" data-ckfold="hist"' + ckOpenAttr('hist', false) + '><summary><b>Sprint history</b> <span class="dim">(' + ended.length + ')</span></summary>' +
     ended.map((s) => {
-      const f = sprintFacts(s, now);
+      const name = String(s.name || ''), f = sprintFacts(s, now), r = s.report || {};
+      const dl = (s.checkpoints || []).find((c) => String(c.id || '').startsWith('deadline '));
+      const open = f.total - f.done;
+      const [cls, result] = dl && dl.missed ? ['bad', 'deadline missed'] : open ? ['warn', 'ended with ' + open + ' open'] : ['ok', dl && dl.reached ? 'done on time' : 'done'];
+      const start = Date.parse(r.startedAt || ''), end = Date.parse(s.endedAt || '');
+      const when = Number.isFinite(end) ? (Number.isFinite(start) && start <= end
+        ? ckWhen(start, now) + ' → ' + ckWhen(end, now) + ' · ' + ckSpan(end - start) : 'ended ' + ckWhen(end, now)) : '';
+      const nums = [f.done + '/' + f.total + ' tickets done', r.plans ? pl(r.plans, 'plan', 'plans') : '', r.merged ? pl(r.merged, 'PR', 'PRs') + ' merged' : '',
+        r.minutes != null ? insMin(r.minutes) + ' of runs' : '', r.tokens != null ? insTok(r.tokens) + ' tokens' : '', r.cost != null ? insUsd(r.cost) : ''].filter(Boolean);
       const cps = (s.checkpoints || []).map((c) => {
-        const dl = String(c.id || '').startsWith('deadline ');
-        if (dl) return c.reached ? 'deadline reached' : c.missed ? 'deadline missed' : 'ended before the deadline';
-        return cpName(c) + (c.reached ? ' ✓' : c.missed ? ' missed' : ' not reached');
+        if (String(c.id || '').startsWith('deadline ')) return c.reached ? 'deadline reached' : c.missed ? 'deadline missed' : 'ended before the deadline';
+        return cpName(c) + (c.reached ? ' ✓' + (c.reachedAt ? ' ' + ckWhen(c.reachedAt, now) : '') : c.missed ? ' missed' : ' not reached');
       });
-      return '<div class="ck-hrow"><b>' + esc(String(s.name || '')) + '</b> <span class="chip">ended' + (s.endedAt ? ' ' + esc(ckWhen(s.endedAt, now)) : '') + '</span> ' +
-        '<span class="dim">' + esc([f.done + ' of ' + f.total + ' tickets done', ...cps].join(' · ')) + '</span>' +
-        '<button class="mini" data-sprint-act="open" data-sprint="' + escA(String(s.name || '')) + '">✎ Edit</button></div>';
+      // a long ref (owner/repo#530) shows its number only; the table under it has the whole ref
+      const top = (r.top || []).map((t) => String(t.ref).slice(String(t.ref).includes('/') ? String(t.ref).lastIndexOf('#') : 0) + (t.label ? ' ' + t.label : '') + ' (' + insTok(t.tokens) + ' tokens' + (t.cost != null ? ' · ' + insUsd(t.cost) : '') + ')');
+      return '<details class="ck-hrow ck-sprint" data-ckfold="' + escA('hist:' + name) + '"' + ckOpenAttr('hist:' + name, false) + '><summary>' +
+        '<span class="ck-hhead"><b class="ck-sp-name">' + esc(name) + '</b> <span class="chip ' + cls + '">' + esc(result) + '</span>' +
+        (when ? ' <span class="dim">' + esc(when) + '</span>' : '') +
+        '<button class="mini" data-sprint-act="open" data-sprint="' + escA(name) + '">✎ Edit</button></span>' +
+        '<span class="ck-hnums">' + esc(nums.join(' · ')) + '</span></summary>' +
+        (cps.length ? '<div class="ck-hline"><b>Checkpoints:</b> ' + esc(cps.join(' · ')) + '</div>' : '') +
+        (top.length ? '<div class="ck-hline"><b>Most tokens:</b> ' + esc(top.join(' · ')) + '</div>' : '') +
+        // an ended sprint shares no ticket: its table has no `also in` chips
+        sprintDetailHtml({ ...s, tickets: (s.tickets || []).map((t) => ({ ...t, alsoIn: [] })) }, now, -1, '') + '</details>';
     }).join('') + '</details>';
 }
 /**
@@ -7910,7 +7953,9 @@ function bindSprintBox(body, group) {
     b.textContent = ok ? 'Copied ✓' : 'Copy failed';
     setTimeout(() => { b.textContent = label; b.disabled = false; }, 1500);
   }));
-  body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async () => {
+  body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async (e) => {
+    // a button in a fold's summary (✎ Edit of a history row) does not open or close the fold
+    if (e) e.preventDefault();
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
     if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
     if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
@@ -8156,11 +8201,11 @@ function checklistHtml(d, ckChat) {
     h += ckNowSprintHtml(active, now, K || null);
     h += jumpCardHtml(d.contracts, ckJumpOff);
     const vNow = h;
-    // the Sprint view: the sprint cards, the folded history of the ended sprints, and the folded goals and questions
+    // the Sprint view: the sprint cards, the folded history of the ended sprints, and the folded goals
     h = sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null) + sprintHistoryHtml(d.sprints || [], now);
     const vSprint = h;
     h = '';
-    // the reference parts fold at the end of the Sprint view: the goals and the questions
+    // the reference part folds at the end of the Sprint view: the goals
     const L = d.ledger || {};
     const text = L.error ? '' : ledgerBody(L.text);
     h += '<details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + escA(L.path || 'ledger.md') +
@@ -8169,39 +8214,6 @@ function checklistHtml(d, ckChat) {
         : text ? '<div class="ck-ledger">' + md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
       (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
-    // the PO questions on the tickets: comment text is user input, so every value is escaped (no Markdown)
-    const Q = d.questions || { items: [] };
-    const qItems = Q.items || [], qErrors = Q.errors || [];
-    const qKind = (k) => '<span class="' + (k === 'blocking' ? 'chip bad' : k === 'check-after-push' ? 'chip warn' : 'chip') + '">' +
-      esc(String(k || '').replace(/-/g, ' ')) + '</span>';
-    const qState = (q) => {
-      const cls = CK_QSTATE[q.state] || 'chip';
-      if (q.state === 'answered' && q.answer) {
-        const a = q.answer;
-        return '<span class="' + cls + '">answered ' + esc(String(q.n)) + esc(String(a.choice)) + '</span> by ' +
-          (a.url ? '<a href="' + escA(a.url) + '" target="_blank">' + esc(a.by) + '</a>' : esc(a.by)) +
-          (q.shipped && q.shipped !== a.choice ? ' <span class="dim">(shipped: ' + esc(String(q.shipped)) + ')</span>' : '');
-      }
-      if (q.state === 'unclear') return '<span class="' + cls + '">unclear</span> <span class="dim">' + esc(q.note || '') + '</span>';
-      if (q.state === 'info') return '<span class="' + cls + '">for information</span>';
-      return '<span class="' + cls + '">open</span>';
-    };
-    const qNum = (key) => { const k = String(key || ''); return k.slice(k.lastIndexOf('#')); };
-    h += '<details class="ck-box ck-fold" data-ckfold="questions"' + ckOpenAttr('questions', false) +
-      '><summary><h3>Questions <span class="dim">(' + qItems.length + ')</span></h3></summary>' +
-      qItems.map((q) => '<div class="ck-row ck-q">' + projPill(q.project) + qKind(q.kind) +
-        (q.ticketUrl ? '<a href="' + escA(q.ticketUrl) + '" target="_blank" title="' + escA(q.ticket) + '">' + esc(qNum(q.ticket)) + '</a>'
-          : '<span title="' + escA(q.ticket) + '">' + esc(qNum(q.ticket)) + '</span>') + ' ' +
-        (q.url ? '<a href="' + escA(q.url) + '" target="_blank">' + esc(q.text) + '</a>' : '<span>' + esc(q.text) + '</span>') + ' ' +
-        qState(q) + '</div>').join('') +
-      qErrors.map((e) => '<div class="bad">' + esc('Cannot read the questions of ' + e.ticket + ' (' + e.project + '): ' + e.error) + '</div>').join('') +
-      (Q.full ? '<p class="hint">More than 20 tickets to read: only the 20 newest are read.</p>' : '') +
-      (qItems.length ? '' : '<div class="dim">' + esc(Q.note || 'None yet.') + '</div>') +
-      // the trusted PO logins of the group: their answers count also when GitHub shows no membership
-      '<div class="ck-trusted"><label for="ckTrusted">Also trusted (GitHub logins, comma separated):</label> ' +
-      '<input type="text" id="ckTrusted" size="30" value="' + escA((Q.trusted || []).join(', ')) + '" placeholder="ana-po" aria-label="trusted GitHub logins"> ' +
-      '<button class="mini" id="ckTrustedSave">✓ Save</button></div>' +
-      '<p class="hint">Answers from these logins count, also when GitHub does not show them as members of the repo.</p></details>';
     const vw =(v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
     return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
   } finally { mdState.issues = keep; }
@@ -8242,7 +8254,8 @@ function ckNowSprintHtml(active, now, cond) {
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
  * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
  * "paused" line, and a fold (ckFolds key `cond`) with the plans it started (each with its decisions) and the Settings
- * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change). Gives '' with no conductor. All text is escaped.
+ * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change; the extra trusted PO logins
+ * K.trusted with Add / Change). Gives '' with no conductor. All text is escaped.
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
@@ -8279,15 +8292,18 @@ function ckCondBarHtml(K) {
       '" aria-label="Fresh session at, in thousands of tokens">k tokens</label>' : '') +
     // the GitHub Projects board that dash board reads (plan 3c-2): plain text, as the owner can be a user or an organization
     '<div class="ck-rounds">' + (K.board ? 'Board: ' + esc(K.board) : '<span class="dim">No board</span>') +
-    ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div></details>';
+    ' <button class="mini" id="ckBoard" data-board="' + escA(K.board || '') + '">' + (K.board ? 'Change' : 'Set board') + '</button></div>' +
+    // the extra trusted PO logins (`K.trusted`, GET /api/ledger questions.trusted): their 1A / 1B answers reach the conductor
+    // as po-answer events also when GitHub does not show them as members of the repo
+    '<div class="ck-rounds" title="Answers of these GitHub logins count as PO answers, also when GitHub does not show them as members of the repo">' +
+    ((K.trusted || []).length ? 'PO logins: ' + esc(K.trusted.join(', ')) : '<span class="dim">No extra PO logins</span>') +
+    ' <button class="mini" id="ckTrusted" data-trusted="' + escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
 }
 // the lead chat that shows beside the checklist, { project, slug } (null: the conductor chat), and the group it was opened in
 let ckChat = null, ckChatGroup = null;
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = '☑ checklist';
 const ckDrawer = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === CK_DRAWER;
-// true while the owner types in the trusted-logins field: a refresh tick must not paint over the typed text
-const ckTyping = () => typeof document !== 'undefined' && !!document.activeElement && document.activeElement.id === 'ckTrusted';
 /**
  * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
  * the drawer and the board. With no group, the area shows how to make one. On a narrow screen it opens in the drawer.
@@ -8351,7 +8367,6 @@ async function renderChecklist(byUser) {
     if (!r.ok) { try { err = JSON.parse(text).error || ''; } catch {} err = err || 'HTTP ' + r.status; }
   } catch (e) { err = String(e.message || e); } finally { ckBusy--; }
   if (gen !== ckGen || !showing()) return;
-  if (!byUser && ckTyping()) return;
   if (err) {
     body._ck = null;
     paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + esc(err) + '</div></div>');
@@ -8368,7 +8383,7 @@ async function renderChecklist(byUser) {
   if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
     : ckChat ? { key: 'lead:' + ckChat.project + '/' + ckChat.slug, lead: ckChat.project, slug: ckChat.slug }
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
-  if (!drawer) paintCkChats(d.conductor, pick, body);
+  if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
   if (key === body._ck || (!byUser && selectionIn(body))) return;
   body._ck = key;
   paint(checklistHtml(d, ckChat));
@@ -8407,22 +8422,6 @@ async function renderChecklist(byUser) {
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
   body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => ckShowView(body, b.dataset.ckview)));
-  // the trusted PO logins: a failed save keeps the typed text for a correction
-  const ts = byId('ckTrustedSave');
-  if (ts) {
-    const save = async () => {
-      const list = byId('ckTrusted').value.split(/[\s,;]+/).filter(Boolean);
-      try {
-        const r = await post('/api/questions/trusted', { group: pick, trustedLogins: list });
-        // post() already showed the `output` of an answer that is not JSON; any answer without ok keeps the typed text
-        if (!r || !r.ok) { if (r && r.error) alert('⚠️ ' + r.error); return; }
-      } catch (e) { alert('⚠️ Cannot save the trusted logins: ' + String((e && e.message) || e)); return; }
-      body._ck = null;
-      renderChecklist(true);
-    };
-    ts.addEventListener('click', save);
-    byId('ckTrusted').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
-  }
   byId('ckEdit').addEventListener('click', async (e) => {
     e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
@@ -8505,6 +8504,17 @@ function bindCkCond(bar, pick, body) {
     renderChecklist(true);
     return '';
   }));
+  // the PO logins form: Cancel changes nothing, an empty answer removes them all; a refused save shows in the form
+  const trustBtn = bar.querySelector('#ckTrusted');
+  if (trustBtn) trustBtn.addEventListener('click', () => openTrustedForm(pick, trustBtn.dataset.trusted || '', async (logins) => {
+    try {
+      const r = await post('/api/questions/trusted', { group: pick, trustedLogins: logins });
+      if (!r || !r.ok) return (r && (r.error || r.output)) || 'Cannot save the PO logins.';
+    } catch (e) { return 'Cannot save the PO logins: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
   bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ckFolds.set(el.dataset.ckfold, el.open)));
 }
 /**
@@ -8530,6 +8540,30 @@ function openBoardForm(group, current, save) {
   });
   D.showModal();
   byId('boardval').select();
+}
+/**
+ * Opens the PO logins form of `group` in #boarddlg (built like openBoardForm()): one field with the logins `current`
+ * (comma separated). Save gives the list of logins (split at spaces, commas and semicolons) to `save`, which gives ''
+ * when it saved or the error text to show in the form. Cancel and Esc close it and save nothing. All text is escaped.
+ */
+function openTrustedForm(group, current, save) {
+  const D = byId('boarddlg');
+  D.innerHTML = '<form id="trustform" class="grpform"><h3 id="boarddlgt">PO logins of ' + esc(group) + '</h3>' +
+    '<label class="grpf-name">Logins <input id="trustval" maxlength="400" placeholder="ana-po, ben-po" autocomplete="off" spellcheck="false" value="' +
+      escA(current) + '" aria-describedby="trusthint"></label>' +
+    '<p class="hint" id="trusthint">GitHub logins, comma separated. Their 1A / 1B answers on a ticket count and go to the conductor, also when GitHub does not show them as members of the repo. Empty: none.</p>' +
+    '<p class="bad" id="trusterr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="trustcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  byId('trustcancel').addEventListener('click', () => D.close());
+  byId('trustform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(byId('trustval').value.split(/[\s,;]+/).filter(Boolean));
+    const errEl = byId('trusterr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  byId('trustval').select();
 }
 /**
  * Opens the "Group these repos" form for the projects of `client` that have no group: a name and one ticked box per project.
@@ -9659,7 +9693,7 @@ function linkActions(search) {
     const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
     fleetWhenPainted();
   }
-  // a click on a "submodule behind", "needs triage" or "PO answered" notification: the checklist of that group (the first group when it is gone).
+  // a click on a "submodule behind" or "needs triage" notification: the checklist of that group (the first group when it is gone).
   // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
   const ckq = q.get('checklist');
   if (ckq) {
@@ -9671,8 +9705,6 @@ function linkActions(search) {
       history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
       urlReplaceNext = true;
       if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
-      // a "PO answered" notification (`q`): the Sprint view with the Questions fold open, where the answer shows
-      if (u.get('q')) { ckView = 'sprint'; ckFolds.set('questions', true); }
       showChecklist(ckq);
     };
     checkWhenPainted();

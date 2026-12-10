@@ -245,6 +245,52 @@ test('state: a paused sprint sorts after the active ones, and still counts for t
   done(ctx);
 });
 
+test('state: a parent plan never warns under an ended sprint; a plan that can still run does', () => {
+  const ctx = fakeCtx();
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'old', 'ended');
+  // a parent plan (kids) never reaches done, so it is no warning; a plan that waits is one
+  const st = [{ name: 'acme-web', group: 'acme', plans: [
+    { slug: 'par', title: 'Parent plan', sprint: 'old', kids: ['k1'], step: 'planned' },
+    { slug: 'left', title: 'Left over', sprint: 'old' },
+  ] }];
+  const old = s.state('acme', st).find((x) => x.name === 'old');
+  assert.deepEqual(old.others.map((o) => o.slug), ['left']);
+  done(ctx);
+});
+
+test('state: an ended sprint gets its report, with the start and end times of its events', () => {
+  const evFile = (proj) => path.join(ctx.dir, proj.name.replace(':', '-') + '-events.jsonl');
+  const ctx = fakeCtx({ eventsFile: (proj) => evFile(proj) });
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'old', 'ended');
+  writeSprint(ctx, 'live', 'active', ['#50 Other']);
+  writeFileSync(evFile({ name: 'group:acme' }), [
+    { at: '2026-12-01T09:00:00.000Z', type: 'sprint-confirmed', sprint: 'old' },
+    { at: '2026-12-01T10:00:00.000Z', type: 'sprint-confirmed', sprint: 'live' },
+    'not json',
+    { at: '2026-12-02T18:30:00.000Z', type: 'sprint-ended', sprint: 'old' },
+  ].map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).join('\n') + '\n');
+  const list = s.state('acme', []);
+  const old = list.find((x) => x.name === 'old');
+  // the made-up plans have no run and no chat: no numbers, but the times and the counts
+  assert.deepEqual(old.report, { startedAt: '2026-12-01T09:00:00.000Z', endedAt: '2026-12-02T18:30:00.000Z', plans: 0, merged: 0,
+    minutes: null, tokens: null, cost: null, top: [] });
+  assert.equal(old.endedAt, '2026-12-02T18:30:00.000Z', 'the end is the time of the sprint-ended event, not the file time');
+  assert.equal(list.find((x) => x.name === 'live').report, undefined, 'only an ended sprint has a report');
+  done(ctx);
+});
+
+test('state: with no event log, an ended sprint ends at its file time and has no start', () => {
+  const ctx = fakeCtx({ eventsFile: () => path.join(ctx.dir, 'none.jsonl') });
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'old', 'ended');
+  const old = s.state('acme', []).find((x) => x.name === 'old');
+  assert.equal(old.report.startedAt, null);
+  assert.ok(Number.isFinite(Date.parse(old.endedAt)));
+  done(ctx);
+});
+
 test('note: sets and clears the "Waits for" note of a ticket', () => {
   const ctx = fakeCtx();
   const s = sprintsRoutes(ctx);
