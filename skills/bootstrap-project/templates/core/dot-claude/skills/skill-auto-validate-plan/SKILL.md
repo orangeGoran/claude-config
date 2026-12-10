@@ -32,9 +32,11 @@ The Codex command in step b is the one exception: it keeps its `</dev/null`.
 @@IFNOT MOD_STEP_GATE@@
 - Resolve the plan file as `/skill-validate-plan` does (named in `$ARGUMENTS`, else the most recent `.plans/*.md` outside `.plans/done/`). Say which plan you resolved.
 @@END@@
+- Read the `- **Lane**:` line of the plan header. When it is `- **Lane**: fast`, the plan is a fast plan: `<max>` is 1, and the round runs the Claude validator only. A plan with no lane line, or with a `full` lane line, runs the full validation.
 - A parent plan, roadmap or spec that comes with the plan is **context only**: pass it to the validators as context, and validate only the named plan.
 - Run `mkdir -p .plans/.validations`.
 @@IF MOD_CODEX@@
+- A fast plan skips the Codex preflight below and the Codex validator. Say `Codex skipped: fast plan (one Claude round)`. A skipped Codex is not OFF: the "both OFF" rule does not apply, and the status of a fast plan is `READY`, not `READY (Codex OFF)`.
 - Find the Codex CLI. Run `command -v codex`. When it prints nothing, run `test -x ~/.local/bin/codex` (the Bash tool does not load `~/.zshrc`, and `~/.local/bin` is the installer default). Use the path you found as `<codex>` in every later Codex command. Write the path exactly as `codex` or `~/.local/bin/codex` (with the `~`, not the expanded home folder): the allow rules match that text. Then run `<codex> login status`.
 - When `codex` is not on PATH and not in `~/.local/bin`, or the login check fails: say `Codex not available: <reason> — continuing with Claude only`, give the owner the fix (`npm install -g @openai/codex`, then `codex login`), mark **Codex OFF** for the whole run, and continue. A missing Codex never fails this skill.
 
@@ -46,6 +48,7 @@ Either validator can be unavailable: Codex (CLI missing, not logged in, network,
 - Try an OFF validator again in the next round. When it fails two rounds in a row, or it failed the preflight, keep it OFF for the rest of the run.
 - Never write a substitute review for an OFF validator. Its slot in the round stays empty.
 - Both OFF in the same round → stop with status `BLOCKED` and the two reasons.
+- On a fast plan, Claude OFF → run the Codex preflight and the Codex validator in the same round, then go on as a full validation (both validators, the normal rounds: `<max>` becomes the `--max-rounds` value or 4, and this round is round `k` = 1 of it), with the line `Claude is OFF on a fast plan: <reason> — running the full validation`. Codex also unavailable → `BLOCKED`.
 @@END@@
 
 ## Rounds (max `<max>`, default 4)
@@ -79,7 +82,7 @@ Tag each problem `REGRESSION` in this round's decision log. If the previous roun
 ### b. Run the validators
 
 @@IF MOD_CODEX@@
-Both validators only read the plan, so run them at the same time. Skip a validator that is OFF.
+Both validators only read the plan, so run them at the same time. Skip a validator that is OFF, and skip Codex on a fast plan.
 
 - **Codex** (background Bash, 10-minute timeout). Do not write a new prompt. Use the repo's Codex skill as it is:
 
@@ -130,15 +133,19 @@ Do the parts in this order. Each part runs only when the part before it did not 
 @@IFNOT MOD_CODEX@@
 1. **Accepted fix.** This round has an accepted fix when any of these is true: a finding from the "Blocking issues" section of the report is VALID or PARTIALLY VALID and you applied its fix to the plan (a finding that went to the owner counts only through the owner answer below); step a of this round found a `REGRESSION`; an owner answer to a blocking finding changed the plan this round.
 @@END@@
-2. **Continue.** An accepted fix, or a `REGRESSION` that is still open, and `k` < `<max>` → run round `k+1`. Do not set a status.
+2. **Continue.** An accepted fix, or a `REGRESSION` that is still open, and `k` < `<max>` → first do part 4 (Lane check) on the edits of this round, then run round `k+1`. Do not set a status.
 3. **Final edits check.** You did not continue and this round edited the plan → do step e.
-4. **Status.** The first rule that matches wins:
+4. **Lane check.** It runs after the last edit of every round: from part 2 when the loop goes on, else here (after step e when step e ran). Only when the plan has a lane line: run `node .claude/scripts/lane-check.mjs plan <plan-file>` and update the lane line as `/skill-1-plan` Step 5.5 does. When a fast plan becomes full, write `lane: fast → full (<reason>)` in the decision log. This change counts as an accepted fix and always starts round `k+1`, also when `<max>` was 1: `<max>` becomes the `--max-rounds` value or 4, and at least `k+1`, never more than 4. When `k` is 4, no round is left: the status is `OPEN ITEMS`, with the lane change as the open item. Never set a `READY` status before one full round ran after the change. A change from full to fast only rewrites the line: the validation goes on as a full one.
+@@IF MOD_CODEX@@
+   Run the Codex preflight of Step 0 before that round: a full round runs both validators.
+@@END@@
+5. **Status.** The first rule that matches wins:
    1. An open `REGRESSION` or an unresolved problem from step e: `k` < `<max>` → run round `k+1` (step e does not end the loop); `k` = `<max>` → `OPEN ITEMS`.
    2. The owner deferred a decision in any round (also when it came back as `RAISED BEFORE`) → `OPEN ITEMS`.
    3. `k` = `<max>`, round `<max>` had an accepted fix, and step e ran → `READY (round <max> edits self-checked)`.
    4. Else → `READY`.
 @@IF MOD_CODEX@@
-- A validator was OFF in the last round → a READY status names it: `READY (<Codex|Claude> OFF)` or `READY (round <max> edits self-checked; <Codex|Claude> OFF)`. Never a plain `READY` then. Do not run one more round only to retry the OFF validator.
+- A validator was OFF in the last round (a Codex skipped on a fast plan is not OFF) → a READY status names it: `READY (<Codex|Claude> OFF)` or `READY (round <max> edits self-checked; <Codex|Claude> OFF)`. Never a plain `READY` then. Do not run one more round only to retry the OFF validator.
 @@END@@
 
 Never run more than `<max>` rounds. Never run a fifth round.
@@ -151,7 +158,7 @@ Run `diff -u .plans/.validations/<plan-base>-pre-round-<n>.md <plan-file>`. Read
 
 @@IF MOD_CODEX@@
 - **Status:** `READY`, `READY (<Codex|Claude> OFF)`, `READY (round <max> edits self-checked)`, `READY (round <max> edits self-checked; <Codex|Claude> OFF)`, `OPEN ITEMS` (each with its evidence and the validator that raised it), or `BLOCKED`.
-- **Validators:** per round, `Claude ON|OFF` and `Codex ON|OFF`, with the reason for each OFF. When one was OFF in the last round, say that one validator only checked the plan, and suggest a new run when it is back.
+- **Validators:** per round, `Claude ON|OFF` and `Codex ON|OFF` (on a fast plan: `Codex skipped (fast plan)`), with the reason for each OFF. When one was OFF in the last round, say that one validator only checked the plan, and suggest a new run when it is back.
 - **Files**, one path per line, per round: the raw reports (`-validation-codex-<n>.md`, `-validation-claude-<n>.md`), the decision log (`-validation-round-<n>.md`) and the snapshot.
 @@END@@
 @@IFNOT MOD_CODEX@@

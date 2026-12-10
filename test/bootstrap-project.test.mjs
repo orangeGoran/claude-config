@@ -1202,7 +1202,7 @@ test('the validation skills write the report names of their author', () => {
     }
     assert.doesNotMatch(outArg, /codex-raw/);
     const stopRule = (s) => s.split('\n').find((l) => l.includes('**Continue.**'));
-    assert.match(stopRule(auto), /`k` < `<max>` → run round `k\+1`/);
+    assert.match(stopRule(auto), /`k` < `<max>` → first do part 4 \(Lane check\) on the edits of this round, then run round `k\+1`/);
     assert.match(read(on.repo, '.claude/agents/plan-validator.md'), /-validation-claude-<n>\.md/);
     assert.match(read(on.repo, '.claude/skills/skill-validate-plan/SKILL.md'), /-validation-claude-<n>\.md/);
     assert.match(read(on.repo, '.claude/skills/apply-validation/SKILL.md'), /-validation-round-<n>\.md/);
@@ -1211,7 +1211,7 @@ test('the validation skills write the report names of their author', () => {
     const autoOff = read(off.repo, '.claude/skills/skill-auto-validate-plan/SKILL.md');
     assert.match(autoOff, /-validation-claude-<n>\.md/);
     assert.match(autoOff, /-validation-round-<n>\.md/);
-    assert.match(stopRule(autoOff), /`k` < `<max>` → run round `k\+1`/);
+    assert.match(stopRule(autoOff), /`k` < `<max>` → first do part 4 \(Lane check\) on the edits of this round, then run round `k\+1`/);
     assert.match(read(off.repo, 'AGENTS.md'), /<plan-basename>-validation-claude-<n>\.md/);
     // one round number rule in the skill and the agent, so a new run never overwrites an earlier round
     const rule = /`<n>` is 1 plus the highest number at the end of any validator report or decision log of this plan in `\.plans\/\.validations\/` \(.*-codex-raw-<n>\.md`.*\), or 1 when there is none\./;
@@ -2685,7 +2685,7 @@ test('plan validation runs max 4 rounds with an early stop, with and without Cod
       // the stop rules live in step d itself, not only in the final report
       const stepD = between(v, '### d. Continue or stop', '### e. Final edits check');
       for (const want of ['`k` = `<max>`, round `<max>` had an accepted fix, and step e ran → `READY (round <max> edits self-checked)`',
-        '`k` < `<max>` → run round `k+1`. Do not set a status']) {
+        '`k` < `<max>` → first do part 4 (Lane check) on the edits of this round, then run round `k+1`. Do not set a status']) {
         assert.ok(stepD.includes(want), `${r}: step d: ${want}`);
       }
       assert.doesNotMatch(v, /@@/);
@@ -3025,7 +3025,8 @@ test('the core scripts and the changelog validator import process and console ex
     for (const [f, names] of [['plan-lanes.mjs', ['process', 'console']], ['run-usage.mjs', ['process', 'console']],
       ['run-usage.selftest.mjs', ['process']], ['changelog-validate.mjs', ['process', 'console']], ['vscode-session-copy.mjs', ['process', 'console']],
       ['suite-mark.mjs', ['process', 'console']], ['suite-mark.selftest.mjs', ['process']],
-      ['check-slot.mjs', ['process', 'console']], ['check-slot.selftest.mjs', ['process']]]) {
+      ['check-slot.mjs', ['process', 'console']], ['check-slot.selftest.mjs', ['process']],
+      ['lane-check.mjs', ['process', 'console']], ['lane-check.selftest.mjs', ['process']]]) {
       const t = readF(c.repo, `.claude/scripts/${f}`);
       for (const n of names) assert.ok(t.includes(`import ${n} from 'node:${n}';`), `${f}: ${n}`);
     }
@@ -5483,4 +5484,126 @@ test('the launcher: --strict-mcp-config in both claude -p calls only with lean s
     const usage = spawnSync('bash', [file, '--help'], { cwd: repo, encoding: 'utf8' });
     assert.match(usage.stdout, /AUTO_PIPELINE_LEAN_START: unset or 1 \(default\) = each session starts lean/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------------------
+// fast lane, plan 2: lane rules and lane-check.mjs
+// ---------------------------------------------------------------------------
+const LANE_ROWS = [
+  '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
+  '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
+  '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |'];
+const LANE_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
+
+test('lane-check.mjs ships as a core script: its self-test passes, three Commands rows, allow rules, not in the run overlay', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    for (const f of ['lane-check.mjs', 'lane-check.selftest.mjs']) assert.ok(existsSync(path.join(repo, '.claude/scripts', f)), f);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const t = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(repo, '.claude/scripts/lane-check.selftest.mjs')], { encoding: 'utf8', env });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    assert.match(t.stdout, /^# fail 0$/m);
+    assert.ok(Number(t.stdout.match(/^# pass (\d+)$/m)?.[1]) > 0, t.stdout);
+    for (const row of LANE_ROWS) {
+      assert.equal(row.split('|').length, 4, row);
+      for (const f of ['AGENTS.md', 'README.md']) assert.ok(readF(repo, f).includes(row), `${f}: ${row}`);
+    }
+    const allow = JSON.parse(readF(repo, '.claude/settings.json')).permissions.allow;
+    assert.ok(allow.includes(LANE_RULE));
+    assert.ok(allow.includes('Bash(node --test .claude/scripts/lane-check.selftest.mjs)'));
+    const r = pipelineBash(repo, [], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"', { REPO: undefined });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.stdout.split('\n').includes(LANE_RULE), r.stdout);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('checkParams: pipeline.fastLane needs risky paths and whole-number limits; null is the same as missing', () => {
+  const errsOf = (edit) => { const p = JSON.parse(readFileSync(EXAMPLE, 'utf8')); edit(p); return render.checkParams(p); };
+  const has = (fastLane, msg) => { const e = errsOf((p) => { p.pipeline.fastLane = fastLane; }); assert.ok(e.includes(msg), `${msg}: ${e.join('; ')}`); };
+  has('x', 'pipeline.fastLane must be an object');
+  has({}, 'pipeline.fastLane.riskyPaths must be a list of one or more texts');
+  has({ riskyPaths: [] }, 'pipeline.fastLane.riskyPaths must be a list of one or more texts');
+  has({ riskyPaths: [''] }, 'pipeline.fastLane.riskyPaths: an empty pattern matches every path');
+  has({ riskyPaths: ['('] }, 'pipeline.fastLane.riskyPaths: "(" is not a valid regular expression');
+  has({ riskyPaths: ['^a/'], maxFiles: 0 }, 'pipeline.fastLane.maxFiles must be a whole number from 1 to 50');
+  has({ riskyPaths: ['^a/'], maxFiles: 51 }, 'pipeline.fastLane.maxFiles must be a whole number from 1 to 50');
+  has({ riskyPaths: ['^a/'], maxLines: 1.5 }, 'pipeline.fastLane.maxLines must be a whole number from 1 to 5000');
+  has({ riskyPaths: ['^a/'], extra: 1 }, 'pipeline.fastLane.extra is unknown (use riskyPaths, maxFiles, maxLines)');
+  assert.deepEqual(errsOf((p) => { p.pipeline.fastLane = { riskyPaths: ['^a/'] }; }), []);
+  assert.deepEqual(errsOf((p) => { p.pipeline.fastLane = { riskyPaths: ['^a/'], maxFiles: null }; }), []);
+  assert.deepEqual(errsOf((p) => { p.pipeline.fastLane = null; }), []);
+  assert.deepEqual(errsOf((p) => { delete p.pipeline.fastLane; }), []);
+});
+
+test('FAST_LANE_DEFAULTS: each role list is valid and matches the risky paths of its role', () => {
+  const d = render.FAST_LANE_DEFAULTS;
+  assert.deepEqual(Object.keys(d).sort(), ['backend', 'e2e', 'frontend']);
+  for (const [role, list] of Object.entries(d)) {
+    for (const s of list) new RegExp(s);
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    p.pipeline.fastLane = { riskyPaths: list };
+    assert.deepEqual(render.checkParams(p), [], role);
+  }
+  const hit = (role, f) => d[role].some((s) => new RegExp(s).test(f));
+  for (const f of ['src/cases/case.controller.ts', 'apps/api/src/auth/jwt.ts', 'src/orders/order.entity.ts', '.env.example']) assert.ok(hit('backend', f), f);
+  assert.ok(!hit('backend', 'scripts/stress/x.ts'));
+  for (const f of ['src/router/index.ts', 'src/order.route.ts', 'src/route.ts', 'src/app.routes.ts', 'src/api/client.ts', 'src/apiClient.ts', 'src/api-client.ts', 'src/lib/ApiClient.tsx']) assert.ok(hit('frontend', f), f);
+  for (const f of ['src/components/Button.tsx', 'src/routeHelper.ts', 'src/clientApi.ts']) assert.ok(!hit('frontend', f), f);
+  for (const f of ['tests/fixtures/users.ts', 'playwright.config.ts', 'tests/global-setup.ts']) assert.ok(hit('e2e', f), f);
+  assert.ok(!hit('e2e', 'tests/cases/list.spec.ts'));
+  // the example answers carry the backend list
+  assert.deepEqual(JSON.parse(readFileSync(EXAMPLE, 'utf8')).pipeline.fastLane, { riskyPaths: d.backend, maxFiles: 4, maxLines: 150 });
+});
+
+test('skill-1-plan writes the lane line in Step 5.5 and shows it in Step 7, with and without Codex', () => {
+  const def = bootstrapRepo();
+  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  try {
+    for (const r of [def.repo, noCodex.repo]) {
+      const s = skillOf(r, 'skill-1-plan');
+      assert.ok(between(s, '````markdown', '## Step 5 ').includes('- **Lane**: <fast'), 'header template');
+      const s5 = s.indexOf('## Step 5 '), s55 = s.indexOf('## Step 5.5 — Lane'), s6 = s.indexOf('## Step 6 ');
+      assert.ok(s5 >= 0 && s5 < s55 && s55 < s6, 'Step 5.5 sits between Step 5 and Step 6');
+      const lane = s.slice(s55, s6);
+      for (const x of ['lane-check.mjs plan', '- **Lane**: fast', 'lane check error']) assert.ok(lane.includes(x), x);
+      const note = between(s, '## Affected files', '## Breaking changes');
+      for (const x of ['One path per item', 'the version raise']) assert.ok(note.includes(x), x);
+      assert.ok(s.slice(s.indexOf('## Step 7')).includes('Show the lane line'), 'Step 7');
+      assert.ok(!s.includes('@@'), 'leftover @@');
+    }
+  } finally {
+    for (const r of [def, noCodex]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('skill-auto-validate-plan: a fast plan gets one Claude round, and a lane change to full starts a full round', () => {
+  const def = bootstrapRepo();
+  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  try {
+    for (const [r, codex] of [[def.repo, true], [noCodex.repo, false]]) {
+      const s = skillOf(r, 'skill-auto-validate-plan');
+      const step0 = between(s, '## Step 0', '## Rounds');
+      const said = step0.indexOf('Say which plan you resolved'), laneAt = step0.indexOf('- **Lane**: fast');
+      assert.ok(said >= 0 && said < laneAt, 'lane bullet after "Say which plan you resolved"');
+      assert.ok(step0.includes('`<max>` is 1'));
+      const d = between(s, '### d. Continue or stop', '### e. Final edits check');
+      const fe = d.indexOf('**Final edits check.**'), lc = d.indexOf('**Lane check.**'), st = d.indexOf('**Status.**');
+      assert.ok(fe >= 0 && fe < lc && lc < st, 'Lane check between Final edits check and Status');
+      for (const x of ['lane-check.mjs plan', 'lane: fast → full', 'counts as an accepted fix', 'Never set a `READY` status before one full round ran after the change']) assert.ok(d.includes(x), x);
+      // the lane check runs after the edits of every round: also when the loop goes on (part 2)
+      const cont = d.slice(d.indexOf('**Continue.**'), d.indexOf('**Final edits check.**'));
+      assert.ok(cont.includes('first do part 4 (Lane check) on the edits of this round, then run round `k+1`'), 'Continue runs the lane check first');
+      assert.ok(d.includes('It runs after the last edit of every round'));
+      // a fast plan whose Claude validator fails gets the full round limit back
+      assert.equal(s.includes('`<max>` becomes the `--max-rounds` value or 4, and this round is round `k` = 1 of it'), codex);
+      assert.equal(s.includes('Codex skipped (fast plan)'), codex);
+      assert.equal(s.includes('Codex skipped: fast plan'), codex);
+      assert.equal(s.includes('Claude is OFF on a fast plan'), codex);
+      assert.equal(d.includes('Run the Codex preflight of Step 0 before that round'), codex);
+      assert.ok(!s.includes('@@'), 'leftover @@');
+    }
+  } finally {
+    for (const r of [def, noCodex]) rmSync(r.dir, { recursive: true, force: true });
+  }
 });

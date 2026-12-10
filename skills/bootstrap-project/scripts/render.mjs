@@ -87,6 +87,20 @@ export const PLAN_SECTION_DEFAULTS = { goal: 'Goal', context: 'Context', steps: 
 // the plan sections a repo can leave out (rules.planSections.<key> = false): the plan template,
 // the validators and their checks then skip them. Unset or true keeps the section.
 export const PLAN_SECTION_SWITCHES = ['reference', 'wiring', 'migrations', 'endpointAccess'];
+/**
+ * The proposed risky paths of pipeline.fastLane.riskyPaths (R6 of lane-check.mjs), per role of the
+ * repo. A monorepo takes backend plus frontend. Each pattern starts with "(^|/)" or matches a name
+ * part, so it also matches below an app folder. The interview proposes the list of the role and the
+ * owner edits it; the render never fills pipeline.fastLane by itself (missing = every plan is full).
+ */
+export const FAST_LANE_DEFAULTS = {
+  backend: ['(^|/)(auth|guards?|permissions?)(/|\\.)', '\\.(guard|controller|entity)\\.[^/]+$', '(^|/)migrations?/', '(^|/)config/',
+    '(^|/)[^/]*\\.config\\.[^/]+$', '(^|/)\\.env'],
+  frontend: ['(^|/)(auth|session)(/|\\.)', '(^|/)(router|routes)(/|\\.)', '(^|/)([^/]*[.-])?(router|routes?)\\.[cm]?[jt]sx?$', '(^|/)(api|api-client)(/|\\.)',
+    '(^|/)[^/]*(api|Api|API)[-_.]?(client|Client)[^/]*$'],
+  e2e: ['(^|/)(fixtures|helpers|support)/', '(^|/)(playwright|cypress|jest|vitest)[^/]*\\.config\\.', '(^|/)global[-.]?(setup|teardown)',
+    '(^|/)(auth|storage-?state)(/|\\.)'],
+};
 // the changelog fields every entry has; changelog.extraLists adds repo list fields next to them
 const CHANGELOG_KEYS = ['kind', 'audience', 'scope', 'pr', 'summary', 'internal', 'customer'];
 // the two ways a PR says that it needs no changelog entry (changelog.noEntry)
@@ -255,6 +269,23 @@ export function checkParams(p) {
     else for (const x of e2ePaths) {
       if (x === '') { errs.push('pipeline.e2ePaths: an empty pattern matches every path'); continue; }
       try { new RegExp(x); } catch { errs.push(`pipeline.e2ePaths: "${x}" is not a valid regular expression`); }
+    }
+  }
+  // lane-check.mjs reads this answer when it runs; null is the same as missing (off)
+  const fastLane = p.pipeline?.fastLane;
+  if (fastLane !== undefined && fastLane !== null) {
+    if (typeof fastLane !== 'object' || Array.isArray(fastLane)) errs.push('pipeline.fastLane must be an object');
+    else {
+      for (const k of Object.keys(fastLane)) if (!['riskyPaths', 'maxFiles', 'maxLines'].includes(k)) errs.push(`pipeline.fastLane.${k} is unknown (use riskyPaths, maxFiles, maxLines)`);
+      const rp = fastLane.riskyPaths;
+      if (!Array.isArray(rp) || !rp.length || !rp.every((x) => typeof x === 'string')) errs.push('pipeline.fastLane.riskyPaths must be a list of one or more texts');
+      else for (const x of rp) {
+        if (x === '') { errs.push('pipeline.fastLane.riskyPaths: an empty pattern matches every path'); continue; }
+        try { new RegExp(x); } catch { errs.push(`pipeline.fastLane.riskyPaths: "${x}" is not a valid regular expression`); }
+      }
+      const okInt = (v, lo, hi) => v === undefined || v === null || (Number.isInteger(v) && v >= lo && v <= hi);
+      if (!okInt(fastLane.maxFiles, 1, 50)) errs.push('pipeline.fastLane.maxFiles must be a whole number from 1 to 50');
+      if (!okInt(fastLane.maxLines, 1, 5000)) errs.push('pipeline.fastLane.maxLines must be a whole number from 1 to 5000');
     }
   }
   const rut = p.pipeline?.reposUnderTest;
@@ -498,6 +529,8 @@ const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
 const RUN_REPORT_RULE = 'Bash(node .claude/scripts/run-report.mjs *)';
 // the "Test (full)" and "Test (end to end)" rows run through the check slot: in the shared allow list and in the run overlay
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
+// the fast-lane check of /skill-1-plan and /skill-auto-validate-plan (chats): in the shared allow list only
+const LANE_CHECK_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -620,7 +653,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage, suite-mark, run-report and check-slot scripts: fixed rows, not project commands
+  // the core run-usage, suite-mark, run-report, check-slot and lane-check scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
@@ -634,7 +667,10 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
     '| Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |',
     '| Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |',
-    '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];
+    '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |',
+    '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
+    '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
+    '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |'];
   // the two suite rows run their command in a machine-wide check slot; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
   const cell = (k, v) => {
@@ -670,6 +706,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(node --test .claude/scripts/compact-hooks.selftest.mjs)',
     'Bash(node --test .claude/scripts/big-file-guard.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
+    LANE_CHECK_RULE, 'Bash(node --test .claude/scripts/lane-check.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),
