@@ -31,6 +31,8 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
+# no auto memory, no built-in git instructions, and the user-level skills off (except browser-usability-test); 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -110,7 +112,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -321,7 +323,23 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     window="$(compact_window)"
     case "$window" in off*) ;; *) hooks=on ;; esac
   fi
+  # lean start (lean_start): no claude.ai connectors, no auto memory, no built-in git
+  # instructions, and the user-level skills off, except browser-usability-test and the names
+  # that the repo has in .claude/skills/ (the repo's own skill wins over a user skill of that name)
+  local lean=off skills='{}' d name own="${3:-$REPO}" names=()
+  if [ "$(lean_start)" = on ]; then
+    lean=on
+    for d in "$HOME"/.claude/skills/*/; do
+      [ -f "${d}SKILL.md" ] || continue
+      name="$(basename "$d")"
+      [ "$name" != browser-usability-test ] || continue
+      [ ! -d "$own/.claude/skills/$name" ] || continue
+      names+=("$name")
+    done
+    skills="$(jq -n '$ARGS.positional | map({ key: ., value: "off" }) | from_entries' --args ${names[@]+"${names[@]}"})"
+  fi
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
+    --arg lean "$lean" --argjson skills "$skills" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
     --args '($repo | ltrimstr("/")) as $r | {
     permissions: { deny: $prdeny, allow: ([
@@ -335,10 +353,14 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       ("Read(//" + $r + "/.plans/auto-runs/**)"),
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
-  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window }, hooks: {
+  } + (((if $hooks == "on" then { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window } else {} end)
+    + (if $lean == "on" then { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } else {} end))
+    | if . == {} then {} else { env: . } end)
+  + (if $hooks == "on" then { hooks: {
     PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
     SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
-  } } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  } } else {} end)
+  + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -541,7 +563,7 @@ This headless auto-pipeline run has ended. The owner continues this session late
 A code-review fix that changes a screen gets a new browser test of that screen.
 @@END@@
 Before answering a follow-up, re-read the run report, git and gh. Do not answer from this summary alone.
-A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".
+A later turn that changes code or answers an open question of the PR ends with the steps of .claude/skills/skill-5-ship/follow-ups.md (read it first).
 EOF
 }
 
@@ -689,6 +711,19 @@ compact_window() {
   return 0
 }
 
+# Prints the lean start state of a session for AUTO_PIPELINE_LEAN_START: "on" (unset, empty or
+# any value but 0), or "off: AUTO_PIPELINE_LEAN_START=0". On: the run settings turn off the
+# claude.ai connectors, the user-level skills that the run does not use, auto memory and the
+# built-in git instructions (write_run_settings), and both claude -p calls get --strict-mcp-config
+# (no MCP server of the repo or the user). A pure case on the value: it never fails under set -e.
+lean_start() {
+  case "${AUTO_PIPELINE_LEAN_START:-1}" in
+    0) echo "off: AUTO_PIPELINE_LEAN_START=0" ;;
+    *) echo "on" ;;
+  esac
+  return 0
+}
+
 # the context size of a transcript, in tokens: what the last main-thread answer reported,
 # or the size after the last compaction when no answer came after it
 context_tokens() { # $1 = transcript
@@ -726,9 +761,12 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   boundaries="$(grep -cF '"subtype":"compact_boundary"' "$file")"
   echo "-> compacting session $id ($before tokens)"
   add_dir_args
+  local lean_args=()
+  [ "$(lean_start)" != on ] || lean_args=(--strict-mcp-config)
   # AUTO_PIPELINE_RUN_ENDED=1: the SessionStart hook (compact-hooks.mjs post) says "the run has ended"
   ( cd "$1" && AUTO_PIPELINE_RUN_ENDED=1 claude -p "/compact $(compact_instructions)" --resume "$id" \
       --permission-mode acceptEdits --settings "$4" ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
+      ${lean_args[@]+"${lean_args[@]}"} \
       --verbose --output-format stream-json ) || rc=$?
   if [ "$(grep -cF '"subtype":"compact_boundary"' "$file")" -le "$boundaries" ]; then
     echo "- $(now) — compaction failed (exit code $rc): session $id keeps its full context" >> "$2"
@@ -826,6 +864,14 @@ start_session() {
         export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$window"
         echo "- $(now) — compaction window: $(( window / 1000 ))k (AUTO_PIPELINE_COMPACT_WINDOW)" >> "$3" ;;
     esac
+    # lean start: the run settings hold its keys; the launcher adds --strict-mcp-config
+    local lean_args=()
+    case "$(lean_start)" in
+      on)
+        lean_args=(--strict-mcp-config)
+        echo "- $(now) — lean start: on" >> "$3" ;;
+      *) echo "- $(now) — lean start: off (AUTO_PIPELINE_LEAN_START=0)" >> "$3" ;;
+    esac
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
@@ -851,6 +897,7 @@ start_session() {
           --settings "$5" \
           ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
           ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
+          ${lean_args[@]+"${lean_args[@]}"} \
           --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
           --verbose \
           --output-format stream-json || rc=$?

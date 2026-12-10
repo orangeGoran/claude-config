@@ -51,7 +51,9 @@ const STEP_RE = /^Step ([0-9]+)(?:[-–]([0-9]+))?: (done|skipped) — /;
 const MAX_RANGE = 60;
 
 export const CONTINUE_RULE = 'This session was compacted inside a phase. The uncommitted work is in the worktree. '
-  + 'Continue the phase that the status and the Timeline lines show: read git status, the skill of that phase and the plan again before you continue. '
+  + 'Continue the phase that the status and the Timeline lines show: read git status, the skill of that phase '
+  + '(and `.claude/skills/skill-auto-pipeline/SKILL.md` with the file that its **Where you are** table names, when that section exists) '
+  + 'and the plan again before you continue. '
   + 'Step lines apply only to the Implement phase: a done step is finished, a skipped step waits for the owner; '
   + 'continue at the first plan step whose newest Step line is not `done`, and skip a step whose newest line is `skipped` unless the owner or the policy answered it. '
   + 'The report wins over this summary.';
@@ -312,7 +314,7 @@ export function fallbackText(cmd, report, reason) {
       'Keep the /skill-auto-pipeline call with all its options, the current phase, the plan path, the current plan step, the files changed, every decision and its reason, every open test failure, and the report path'
       + (report ? ` (${report})` : '') + '.'].join('\n'));
   }
-  return cut(`This session was compacted. ${why} Read the report${report ? ` (${report})` : ''}, git status, the plan and the skill of the current phase again before you continue.`);
+  return cut(`This session was compacted. ${why} Read the report${report ? ` (${report})` : ''}, git status, the plan and the skill of the current phase (and \`.claude/skills/skill-auto-pipeline/SKILL.md\` with the file that its **Where you are** table names, when that section exists) again before you continue.`);
 }
 
 /** Parses the stdin text of a hook. Bad JSON gives {}. */

@@ -1,0 +1,28 @@
+# Follow-ups on an open PR — the closing steps
+
+The `AGENTS.md` rule **Follow-ups on an open PR** says when a turn ships to the open PR (trigger, staging, push, PR body). This file holds the steps that end each such turn. Read it before the first such turn.
+
+A follow-up turn that changes code or answers an open question of the PR (for example a decision box) ends with these steps, in this order. A turn that only answers skips the tests, the lint, the browser test, the commit and the push; it still runs the state check before its PR body edit. An answer that picks an option the PR does not ship (for example "1B" when the PR ships A) is a code change: build and check that option first, then tick its box.
+
+- When `docs/code-conventions.md` exists and the turn changes code, read it first.
+- Run the scoped tests and the check-only lint for the touched files (the `AGENTS.md` rule **Follow-ups on an open PR**).
+@@IF HAS_BROWSER_TEST@@
+- Run `/skill-3-test` Step 2.5 items 1 to 6 on each screen that the changed files render, also for a code-review fix, and also when the plan's Browser test section is `None` or names other screens. The routes are those screens; the siblings are the other screens that use the same changed component; the plan (in `.plans/done/` after the run) gives only the account and the test data rules. The old code on the app link is before, this tree is after. Answer the skill's other questions from the Step 2.5 table, so it never asks to upload; the routes, the siblings and the findings follow this step, not the table or items 4 and 5. Test at 1440 px and at 390 px. When the change is about live events, use two tabs: change the data in one, check that the other updates. For a fix of a browser-test finding, retake its shots with `QA_PHASE=after` and run `compare.mjs` again. A finding with one clear fix inside this change: fix it and test again before the commit; any other finding goes on the Open line. No screen changed: write "no browser test: no screen changed" on the Done line. It cannot run: say so on the Done and Open lines.
+@@END@@
+@@IF MOD_DECISION_SHEET@@
+- An answer that picks another option than the one the PR ships, that goes back to the option the PR ships after an earlier "no", or that unticks a Decided by policy line: write the line `- <question title>: option <letter> (<choice in plain words>), from the owner's answer in the plan chat. Decided by the owner.` under `## Decisions taken for the owner` of `.plans/done/<plan file>` (make the section when it is missing; when a line of that question title is there, replace it, so the newest answer wins). Such a turn is not an answer-only turn: it commits the plan file in the next step and pushes it, with the state check before the push; it runs the tests, the lint and the browser test only when code changed. A branch with no plan in `.plans/done/` keeps the answer only as the box note (`answered: …`).
+@@END@@
+- Commit by path.
+- Right before the first remote write (the push; for a turn that only answers, the PR body edit): `gh pr view <number> --json state --jq .state`. Not `OPEN`, or the command fails: push nothing, post nothing, edit no PR body, and report the local commit (or that nothing changed). A push after the merge makes the deleted branch again. A failed push, post or body edit stops the remote steps after it: add the run report Timeline line `follow-up pending: <short sha> — <steps left>` (a turn that only answers writes `no commit` in place of the sha), and say on the Open line what is left. A retry reads that line, reuses that commit (no new commit), runs this state check again before its first remote write, and runs only the steps left.
+- Push: `git push origin <branch>` (never `--force`). A turn that only answers has no push.
+@@IF HAS_BROWSER_TEST@@
+@@IF HAS_TICKETS@@
+- When a screen changed and the browser test made the pictures, post them as one new comment on each ticket of the plan's **Tickets** line, the way `/skill-5-ship` Step 4 does, also when the plan's Browser test section is `None`. Do not ask first. End each comment with `<!-- follow-up-evidence plan=<slug> sha=<short sha> ticket=<n> -->`. Before a retry, read the ticket's comments and skip a ticket that has that exact marker; when the read fails, post nothing, stop the remote steps after it and keep the pending line. No Tickets line: skip it and say so. No before picture possible (a new screen): post the after picture and say why. The browser test did not run: post nothing and put "no evidence" on the Open line.
+@@END@@
+@@END@@
+- Read the live PR body (`gh pr view <number> --json body --jq .body`) right before you edit it. Update the sections that this turn made wrong (the verification counts, the findings, the browser-test results and links) and keep every other line and every tick. After the edit, read it again: put back a tick that the edit lost, and say so. A tick made between your read and your edit cannot be seen: ask the owner to check the boxes they ticked in that time.
+@@IF MOD_DECISION_SHEET@@
+- In that edit, tick each box that this turn fixed (append `fixed in <short sha>`) or that the owner answered in this chat (append `answered: <the answer>`). Change no other box. Never untick a box, and never tick a box that still needs the owner.
+@@END@@
+- Update the run report (`.plans/auto-runs/<slug>.md` of the main checkout, for an `auto/<slug>` branch): the state of each finding and one Timeline line.
+- End with one short block: `Done:` (what changed, the commit, the checks), `Open:` (what is still open), `Who acts:` (you, the PO on the ticket, another repo's ticket, or nobody: ready to merge).

@@ -1,0 +1,22 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Each pipeline session now starts with less text, so the first turn costs fewer tokens. The pipeline
+  skill is split into a small core and one file per phase, and a session reads only the file of its
+  phase. The closing steps of a follow-up turn move from AGENTS.md into their own file. A run now starts
+  without the claude.ai connectors, MCP servers, auto memory and the user-level skills it does not need;
+  AUTO_PIPELINE_LEAN_START=0 turns this off. Projects get the change with their bootstrap upgrade.
+internal: |
+  Template `skill-auto-pipeline`: the core `SKILL.md` (at most 16,000 bytes, with a **Where you are**
+  table) and the files `unit-suite.md`, `phase-implement-test.md`, `phase-verify.md`, `needs-decision.md`,
+  `defects.md`, `phase-document-commit.md`, `phase-ship-finish.md`. `skill-3-test`, `skill-4-verify`,
+  `skill-5-ship`, `skill-6-finish` and `decision-sheet` read the new files by path. New
+  `skill-5-ship/follow-ups.md` holds the follow-up steps; the `AGENTS.md` rule keeps its title and a
+  pointer. The code skills and `AGENTS.md` Code rules name the optional `docs/code-conventions.md`.
+  Template `auto-pipeline.sh`: new `lean_start()` (`AUTO_PIPELINE_LEAN_START`, default on); when on,
+  `write_run_settings()` adds `disableClaudeAiConnectors`, `skillOverrides` (user skills off, except
+  `browser-usability-test` and names the repo has) and `env.CLAUDE_CODE_DISABLE_AUTO_MEMORY` and
+  `env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`; both `claude -p` calls get `--strict-mcp-config`; the
+  Timeline gets `lean start: on|off (…)`. `run-usage.mjs --start` prints the first-turn tokens of each
+  main session. The compaction texts name the core and **Where you are**.

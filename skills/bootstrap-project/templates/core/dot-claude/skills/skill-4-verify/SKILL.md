@@ -28,7 +28,7 @@ You run the **Verify** step: `/skill-1-plan` → `/skill-2-implement` → `/skil
 - Run commands bare, one per call: no pipes, `&&`, redirection or heredocs. Commands come from `AGENTS.md` (**Commands**) and @@MANIFESTS@@ only; a missing one is "not available yet".
 - **Unattended** (`--unattended`): never use AskUserQuestion. Fix rule violations and findings that have one clear fix (Step 1). Put everything that needs a decision under **Open items**.
 - Do not run `git add`, `git commit` or `git push`. The pipeline commits.
-- **A defect of another repo** (the cause is in code, data or an API answer that this repo does not own): do not fix or work around it. Record it as `F<n>. file:line — gist — other repo (<owner/repo or unclear>)`. It is not an open item for the owner. In a pipeline run, `skill-auto-pipeline` ("Defects in other repos") makes it a ticket.
+- **A defect of another repo** (the cause is in code, data or an API answer that this repo does not own): do not fix or work around it. Record it as `F<n>. file:line — gist — other repo (<owner/repo or unclear>)`. It is not an open item for the owner. In a pipeline run, `.claude/skills/skill-auto-pipeline/defects.md` ("Defects in other repos") makes it a ticket.
 
 @@REPORTING_RULES@@
 
@@ -113,7 +113,7 @@ The rule audit (Step 2) checks compliance, not logic. Run the bug hunt yourself;
 
 ## Step 2 — Rule audit
 
-A nested `AGENTS.md` loads by itself when you read a file in its folder and a `CLAUDE.md` with `@AGENTS.md` sits next to it; do not read it again. Read only a nested `AGENTS.md` of a touched folder that has no such `CLAUDE.md`. Check the post-review tree. Run the Grep and Read checks in parallel subagents if the scope is large; run all Bash commands yourself (subagents do not get the run's Bash permissions).
+A nested `AGENTS.md` loads by itself when you read a file in its folder and a `CLAUDE.md` with `@AGENTS.md` sits next to it; do not read it again. Read only a nested `AGENTS.md` of a touched folder that has no such `CLAUDE.md`. When `docs/code-conventions.md` exists, read it and check the changed code against it too. Check the post-review tree. Run the Grep and Read checks in parallel subagents if the scope is large; run all Bash commands yourself (subagents do not get the run's Bash permissions).
 
 | # | Check | How |
 | --- | --- | --- |
