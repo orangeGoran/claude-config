@@ -1,4 +1,4 @@
-// Pure helpers of the PR pictures, server.mjs `/api/pr-image`. No imports.
+// Pure helpers of the PR pictures, routes/github.mjs `/api/pr-image`. No imports.
 // The page has a twin of the allow rule, prImgSrc() in page/js/markdown.js; one test runs both over the same cases.
 // Guide: docs/plans-dashboard.md, "Pull requests".
 

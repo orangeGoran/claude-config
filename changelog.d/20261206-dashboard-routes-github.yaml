@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the PR panel, the board read and the local changes moved out of `server.mjs` into its own file
+  `apps/dashboard/routes/github.mjs`. Nothing changes for the user: the PR tab, Files changed, the local changes view,
+  `dash board` and the trusted PO logins get the same answers.
+  After the pull, restart the dashboard with `npm run restart` (the live chats keep running).
+internal: |
+  `routes/github.mjs` exports `GITHUB_NEEDS`, `githubRoutes(ctx)` and the pure `taskLines()`. It holds the twelve rows
+  `/api/pr`, `/api/pr-diff`, `/api/pr-image`, `/api/pr-file`, `/api/local`, `/api/local-file`, `/api/board`,
+  `/api/pr-refresh`, `/api/pr-action`, `/api/local-push`, `/api/local-discard` and `/api/questions/trusted`, with the
+  functions that only they use. `gh`, the PR list cache (`prLists`), `gitRaw`, `pullRoot`, `localLocks` and
+  `pipelineBase` stay in `server.mjs` and go in through `CTX` (twenty new keys, with `sprintsLoad` and `parkedWorking`).

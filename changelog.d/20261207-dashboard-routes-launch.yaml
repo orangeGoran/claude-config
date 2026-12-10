@@ -1,0 +1,16 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the launch line and the run actions moved out of `server.mjs` into its own file
+  `apps/dashboard/routes/launch.mjs`. Nothing changes for the user: ▶ Launch, the launch line, ⚙ Settings, Resume,
+  Clean up, the generic launcher, the lanes, the run log and the run report work as before.
+  After the merge and `git pull`, restart the dashboard with `npm run restart` (the live chats keep running).
+internal: |
+  `routes/launch.mjs` exports `LAUNCH_NEEDS` and `launchRoutes(ctx)`. It holds the queue files, the gate, the start
+  lock, the queue check, the pipeline and generic launch functions, `cleanup()`, `runLanes()`, `lanesFixPrompt()` and
+  the twelve rows `/api/lanes`, `/api/lanes-all`, `/api/log`, `/api/report`, `GET` and `POST /api/launch-gate`,
+  `/api/launch`, `/api/unqueue`, `/api/launch-generic`, `/api/clear-run`, `/api/resume` and `/api/cleanup`.
+  `server.mjs` builds `const launch = launchRoutes(CTX)`; `listPlans()`, `prUpdateBusy()`, the watcher, the start
+  order, `/api/hold` and the test tick call `launch.*`. `planWaits()`, the test tick and `writeJsonFile()` stay in
+  `server.mjs`.
