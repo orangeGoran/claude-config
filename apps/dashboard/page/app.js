@@ -7722,7 +7722,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null) {
     let h = '';
     if (s.status === 'missing' || !card(s)) {
       if (s.status === 'missing' || (s.others || []).length) {
-        h += '<div class="ck-box ck-sprint"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
+        h += '<div class="ck-box ck-sprint ck-sp-fix"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + esc(name) + '</span> ' +
           '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) +
           // an ended sprint keeps its tickets: the fold shows its table, with Copy image and Copy text
           ((s.tickets || []).length ? '<details class="ck-sp-more" data-ckfold="' + escA('sprint:' + name) + '"' + ckOpenAttr('sprint:' + name, false) + '><summary>Show the sprint (' +

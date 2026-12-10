@@ -6964,6 +6964,11 @@ test('the page: sprintBoxHtml groups many sprints by state, each a fold with a b
   assert.ok(at('<div class="ck-sp-grp">Active <span class="dim">(1)</span></div>') < at('data-ckfold="sp:live"') && at('data-ckfold="sp:live"') < at('<div class="ck-sp-grp">Paused') &&
     at('<div class="ck-sp-grp">Paused') < at('data-ckfold="sp:held"') && at('data-ckfold="sp:held"') < at('<div class="ck-sp-grp">Proposed <span class="dim">(2)</span></div>') &&
     at('data-ckfold="sp:idea-2"') < at('<div class="ck-sp-grp">Plans that name no live sprint') && at('<div class="ck-sp-grp">Plans that name no live sprint') < at('Plan one'));
+  // under the mouse a card's whole border gets lighter, in one neutral colour for every state (no state colours)
+  assert.ok(h.includes('<div class="ck-box ck-sprint ck-sp-fix">') && !h.includes('ck-spf-active'));
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.ok(css.includes('.ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }'));
+  assert.ok(!/\.ck-spf-(active|paused|proposed)/.test(css), 'no state colour on the edge');
   // only the active sprint is open by default
   assert.ok(h.includes('data-ckfold="sp:live" open>') && h.includes('data-ckfold="sp:held"><summary>') && h.includes('data-ckfold="sp:idea"><summary>'));
   // the brief: progress and the next ticket, "paused", or "waits for your Confirm"

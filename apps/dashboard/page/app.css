@@ -1395,7 +1395,15 @@
   .ck-vh { margin:0 0 8px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .ck-sprint { overflow-wrap:anywhere; }
   .ck-sp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
-  .ck-spf > summary { cursor:pointer; list-style:none; }
+  /* a sprint card: the head fills the card's top; an open head is set off by a line */
+  /* the mouse anywhere on a card: its whole border gets lighter, so its four edges show. No state colour: the dot
+     and the chip in the head already say the state, and the card has enough colours */
+  .ck-spf, .ck-sp-fix { transition:border-color .12s, box-shadow .12s; }
+  .ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }
+  .ck-spf > summary { cursor:pointer; list-style:none; margin:-12px -14px -12px; padding:12px 14px; border-radius:0 9px 9px 0; }
+  .ck-hrow > summary:hover { background:var(--hover); }
+  .ck-spf[open] > summary { margin-bottom:10px; border-bottom:1px solid var(--line); border-radius:0 9px 0 0; }
+  .ck-spf > summary:focus-visible, .ck-hrow > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .ck-spf > summary::-webkit-details-marker { display:none; }
   .ck-spf > summary .ck-sp-name::before { content:'▸'; color:var(--dim); display:inline-block; width:14px; }
   .ck-spf[open] > summary .ck-sp-name::before { content:'▾'; }
@@ -1618,7 +1626,7 @@
   .ck-hist > summary { cursor:pointer; }
   .ck-hrow { padding:8px 0; border-top:1px solid var(--line); }
   .ck-hist > summary + .ck-hrow { margin-top:8px; }
-  .ck-hrow > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:2px; }
+  .ck-hrow > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:2px; margin:0 -8px; padding:4px 8px; border-radius:6px; }
   .ck-hrow > summary::-webkit-details-marker { display:none; }
   .ck-hhead { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
   .ck-hhead::before { content:'▸'; color:var(--dim); width:10px; }
