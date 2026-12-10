@@ -5,6 +5,7 @@
 //   node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>
+//   node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref> [--version-file <path>]
 //   node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]
 //   node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]
 //
@@ -16,13 +17,18 @@
 //          It deletes the pending mark in every outcome.
 // check  — exit 0: no counted file changed since the mark; exit 1: a counted file changed;
 //          exit 2: no mark, a bad mark or an error. A run never reuses a suite on exit 2.
-// covers — suite e2e only. Reads the regular expressions pipeline.e2ePaths of
-//          <repo root>/.claude/bootstrap.json when it runs, and matches the files that changed
-//          since the e2e mark against them. Exit 0: no changed file matches ("not covered: …");
-//          exit 1: one or more match, or a submodule whose content is not known ("covered: …");
-//          exit 2: no list (missing or empty), a bad answers file or pattern, no mark, a bad mark
-//          or an error. A run never skips the suite on exit 1 or 2. It only reads: it never
-//          writes or deletes a mark.
+// covers — suite e2e or full. Reads the regular expressions of <repo root>/.claude/bootstrap.json
+//          when it runs (e2e: pipeline.e2ePaths; full: pipeline.unitPaths), and matches the
+//          changed files against them. e2e: the files that changed since the e2e mark (no mark is
+//          exit 2). full: the files that changed since the full mark, or, when there is no mark
+//          file, the change against the merge base with --base (a version-only raise of the
+//          version file does not count); full also matches the paths under .plans/ and
+//          changelog.d/ that differ from the merge base, so a bad base is always exit 2.
+//          Exit 0: no changed file matches ("not covered: …"); exit 1: one or more match, or a
+//          submodule whose content is not known ("covered: …"); exit 2: no list (missing or
+//          empty), a bad answers file or pattern, no mark (e2e), a bad mark, a bad base (full),
+//          usage or an error. A run never skips the suite on exit 1 or 2. It only reads: it
+//          never writes or deletes a mark.
 // scope  — suite full only. Picks the scoped unit tests of the change (the paths that differ from
 //          the merge base with --base): a changed test file itself, else the test files whose text
 //          holds the name key of the path. Exit 0: line 1 "scoped: <k> test files (<n> changed
@@ -73,6 +79,7 @@ const USAGE = [
   '  node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>',
+  '  node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref> [--version-file <path>]',
   '  node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]',
   '  node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]',
   '<suite> matches ^[a-z0-9]+$ (for example full, e2e).',
@@ -279,11 +286,11 @@ export function listPaths(paths) {
 }
 
 /**
- * Reads pipeline.e2ePaths of <root>/.claude/bootstrap.json and returns the list of RegExp.
+ * Reads pipeline.<key> of <root>/.claude/bootstrap.json and returns the list of RegExp.
  * Returns [] when the file, the pipeline key or the field is missing. Throws when the file is
  * not valid JSON, the field is not a list of texts, or a text is not a valid regular expression.
  */
-export function e2ePathsOf(root) {
+function pathsOf(root, key) {
   const file = path.join(root, '.claude', 'bootstrap.json');
   let text;
   try {
@@ -294,12 +301,31 @@ export function e2ePathsOf(root) {
   }
   let answers;
   try { answers = JSON.parse(text); } catch (e) { throw new Error(`${file}: bad JSON (${e.message})`); }
-  const list = answers && typeof answers === 'object' ? answers.pipeline?.e2ePaths : undefined;
+  const list = answers && typeof answers === 'object' ? answers.pipeline?.[key] : undefined;
   if (list === undefined || list === null) return [];
-  if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) throw new Error(`${file}: pipeline.e2ePaths is not a list of texts`);
+  if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) throw new Error(`${file}: pipeline.${key} is not a list of texts`);
   return list.map((x) => {
-    try { return new RegExp(x); } catch { throw new Error(`${file}: pipeline.e2ePaths: ${JSON.stringify(x)} is not a valid regular expression`); }
+    try { return new RegExp(x); } catch { throw new Error(`${file}: pipeline.${key}: ${JSON.stringify(x)} is not a valid regular expression`); }
   });
+}
+
+/**
+ * Reads pipeline.e2ePaths of <root>/.claude/bootstrap.json and returns the list of RegExp.
+ * Returns [] when the file, the pipeline key or the field is missing. Throws when the file is
+ * not valid JSON, the field is not a list of texts, or a text is not a valid regular expression.
+ */
+export function e2ePathsOf(root) {
+  return pathsOf(root, 'e2ePaths');
+}
+
+/**
+ * Reads pipeline.unitPaths of <root>/.claude/bootstrap.json and returns the list of RegExp (the
+ * paths that the unit suite covers). Returns [] when the file, the pipeline key or the field is
+ * missing. Throws when the file is not valid JSON, the field is not a list of texts, or a text is
+ * not a valid regular expression.
+ */
+export function unitPathsOf(root) {
+  return pathsOf(root, 'unitPaths');
 }
 
 /** Returns the paths of changed that match one of the patterns, in their order. */
@@ -486,8 +512,8 @@ export function flakyFiles(root, base, versionFile, names) {
 export function parseArgs(argv) {
   const [cmd, suite, ...rest] = argv;
   if (!['start', 'record', 'check', 'covers', 'scope', 'flaky'].includes(cmd) || typeof suite !== 'string' || !SUITE_RE.test(suite)) return { usage: true };
-  // only the end-to-end suite has a path list
-  if (cmd === 'covers' && suite !== 'e2e') return { usage: true };
+  // only the end-to-end suite and the unit suite have a path list
+  if (cmd === 'covers' && suite !== 'e2e' && suite !== 'full') return { usage: true };
   // only the unit suite has scoped tests and flaky reruns
   if ((cmd === 'scope' || cmd === 'flaky') && suite !== 'full') return { usage: true };
   const opts = {};
@@ -506,6 +532,8 @@ export function parseArgs(argv) {
   }
   if (files.length) return { usage: true };
   if (!opts.report) return { usage: true };
+  // covers full compares against the merge base too: --base is required
+  if (cmd === 'covers' && suite === 'full') return opts.base ? { cmd, suite, ...opts } : { usage: true };
   if (cmd === 'start' ? !opts.base : opts.base !== undefined || opts.versionFile !== undefined) return { usage: true };
   return { cmd, suite, ...opts };
 }
@@ -568,6 +596,35 @@ export function main(argv, cwd = process.cwd()) {
       const { v, suite, base, versionFile, files } = r.mark;
       writeAtomic(mark, { v, suite, base, recordedAt: new Date().toISOString(), versionFile, files });
       console.log(`recorded: ${a.suite} (${Object.keys(files).length} files)`);
+      return 0;
+    }
+    if (a.cmd === 'covers' && a.suite === 'full') {
+      // read when it runs, never cached: a changed answer counts at once
+      const patterns = unitPathsOf(root);
+      if (!patterns.length) { console.error('no unit-suite paths: pipeline.unitPaths in .claude/bootstrap.json is empty'); return 2; }
+      // always read: a bad base is exit 2, also with a mark
+      const mb = oneLine(git(['merge-base', 'HEAD', a.base], root));
+      // the paths the marks ignore count when a pattern names them
+      const extra = coveredPaths(changedPaths(root, mb).filter((x) => ignored(x)), patterns);
+      let hit;
+      let n;
+      if (!existsSync(mark)) {
+        // no green full run yet: can the unit suite see the change against the merge base?
+        const { change, unknown } = changeOf(root, a.base, normalVersionFile(a.versionFile));
+        hit = [...coveredPaths(change, patterns), ...unknown];
+        n = change.length + unknown.length;
+      } else {
+        const r = readMark(mark, a.suite, false);
+        if (!r.mark) { console.error(`no mark: ${mark} (${r.reason})`); return 2; }
+        const entries = changedEntries(root, r.mark);
+        // a submodule whose content is not known always counts as covered
+        const unknown = entries.filter((x) => ALWAYS_CHANGED.has(x.now) || ALWAYS_CHANGED.has(x.want)).map((x) => x.p);
+        hit = [...coveredPaths(entries.map((x) => x.p), patterns), ...unknown];
+        n = entries.length;
+      }
+      hit = [...new Set([...hit, ...extra])].sort();
+      if (hit.length) { console.log(`covered: ${listPaths(hit)}`); return 1; }
+      console.log(`not covered: ${n} changed files, none matches a unit-suite path`);
       return 0;
     }
     if (a.cmd === 'covers') {

@@ -1,0 +1,27 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Unattended pipeline runs in bootstrapped projects skip the full unit suite when no changed
+  file is a path that the unit suite can see (for example a change only in `scripts/`). The
+  project lists these paths in a new answer; without it, the suite always runs, as before.
+  After a failed unit-suite run, every later run of the same pipeline runs the suite again.
+  Projects get this with their bootstrap upgrade and must fill the new answer to get the skip.
+internal: |
+  New answer `pipeline.unitPaths` in `.claude/bootstrap.json` (a list of regular expressions,
+  checked by `checkParams()` with the same rule as `pipeline.e2ePaths`). New `suite-mark.mjs`
+  command `covers full --report <report> --base <ref> [--version-file <path>]`: it reads
+  `pipeline.unitPaths` when it runs and matches the files changed since the full mark, or the
+  change against the merge base when there is no mark (a version-only raise of the version
+  file does not count); paths under `.plans/` and `changelog.d/` count only when a pattern
+  names them. Exit 0 not covered, 1 covered (also a submodule with unknown content), 2 no
+  list, bad answers file or pattern, bad mark, bad base, usage or error. It never writes or
+  deletes a mark. New export `unitPathsOf(root)`. The Commands row `Suite mark: covers` is
+  renamed `Suite mark: covers e2e`, and a new row `Suite mark: covers full` follows it.
+  skill-auto-pipeline `## Unit-suite runs` (`unit-suite.md`): the Final run has a new
+  **Covers** bullet after **Suite result** and before **Suite cut**; a skip writes
+  `<gate>: covers full exit 0 — <output> — skipped` and the Verification row
+  `Test (full): skipped — <output> (suite-mark covers)`, counted under skipped in the
+  `Checks:` line. The Flaky rule writes `<gate>: full run failed — fix round` when it does not
+  make a run green; after that line (or a failed suite between sessions) no Final run uses
+  **Covers**. skill-5-ship Step 3 and skill-6-finish Part 4 name the skip.
