@@ -31,6 +31,8 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
+# and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
 # no auto memory, no built-in git instructions, and the user-level skills off (except browser-usability-test); 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
@@ -112,7 +114,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -319,9 +321,13 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # run edits): only for a run with a slug and the compaction window on (compact_window). The window
   # also goes into env: an env value of the user settings would else override the exported one
   local hooks=off window=""
+  # the Read hook (big-file-guard.mjs of the main checkout): only for a run with a slug, unless
+  # AUTO_PIPELINE_BIG_FILE_RULE=0
+  local guard=off
   if [ -n "${4:-}" ]; then
     window="$(compact_window)"
     case "$window" in off*) ;; *) hooks=on ;; esac
+    [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ] || guard=on
   fi
   # lean start (lean_start): no claude.ai connectors, no auto memory, no built-in git
   # instructions, and the user-level skills off, except browser-usability-test and the names
@@ -341,7 +347,16 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
     --arg lean "$lean" --argjson skills "$skills" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
-    --args '($repo | ltrimstr("/")) as $r | {
+    --arg guard "$guard" --arg guardScript "$REPO/.claude/scripts/big-file-guard.mjs" --arg slug "${4:-}" --arg project "$(basename "$REPO")" \
+    --args '($repo | ltrimstr("/")) as $r
+  | (if $hooks == "on" then {
+      PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+      SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+    } else {} end) as $compact
+  | (if $guard == "on" then {
+      PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: ("node " + ($guardScript|@sh) + " --report " + ($report|@sh) + " --slug " + ($slug|@sh) + " --project " + ($project|@sh)) }] }]
+    } else {} end) as $guardHooks
+  | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -356,10 +371,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   } + (((if $hooks == "on" then { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window } else {} end)
     + (if $lean == "on" then { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } else {} end))
     | if . == {} then {} else { env: . } end)
-  + (if $hooks == "on" then { hooks: {
-    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
-    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
-  } } else {} end)
+  + (if ($compact + $guardHooks) == {} then {} else { hooks: ($compact + $guardHooks) } end)
   + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
@@ -833,12 +845,15 @@ run_suite_between() {
   return 0
 }
 
-# Returns 0 when the newest cut line of the report is a suite cut and no suite run started
-# after it: the session ended at a suite cut that the launcher did not follow (no handoff file,
-# a second suite cut in the chain, the forward rule or the session cap). Else returns 1.
-suite_cut_unfollowed() { # $1 = report
+# Returns 0 when the last session of the chain wrote a new cut line and the newest cut line is a
+# suite cut: the chain ended there, so the launcher did not follow it (no handoff file, a second
+# suite cut in the chain, the forward rule or the session cap). Else returns 1. Only the cut
+# lines count: the skill writes them in the Timeline section, so their file order is their time
+# order; the launcher's lines go to the end of the file and can come after a newer cut line.
+suite_cut_unfollowed() { # $1 = report, $2 = the count of "handoff: written; " lines before the last session
   local line
-  line="$(grep -F -e 'handoff: written; ' -e 'suite full between sessions: started' "$1" 2>/dev/null | tail -n 1 || true)"
+  [ "$(handoff_cuts "$1")" -gt "${2:-0}" ] || return 1
+  line="$(grep -F -- 'handoff: written; ' "$1" 2>/dev/null | tail -n 1 || true)"
   case "$line" in *"suite full runs between sessions; then "*) return 0 ;; esac
   return 1
 }
@@ -872,6 +887,12 @@ start_session() {
         echo "- $(now) — lean start: on" >> "$3" ;;
       *) echo "- $(now) — lean start: off (AUTO_PIPELINE_LEAN_START=0)" >> "$3" ;;
     esac
+    # the Read hook of the run settings (write_run_settings): one line per launch or resume
+    if [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ]; then
+      echo "- $(now) — big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)" >> "$3"
+    else
+      echo "- $(now) — big-file rule: on (over 800 lines, max 200-line ranges)" >> "$3"
+    fi
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
@@ -919,7 +940,7 @@ start_session() {
       mark_ended_if_unfinished "$3" "$rc"
       # a suite cut with no suite run after it: the Final run did not run, so the status of
       # its phase (for example VERIFIED in "stop at verify") must not look finished
-      if suite_cut_unfollowed "$3"; then
+      if suite_cut_unfollowed "$3" "$cuts_before"; then
         case "$(report_status "$3")" in
           BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
           *)

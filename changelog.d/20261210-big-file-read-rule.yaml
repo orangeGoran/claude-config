@@ -1,0 +1,22 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A pipeline run now refuses to read a file of more than 800 lines in one piece, and refuses a range
+  of more than 200 lines of such a file. The refusal tells the session to find the part with grep -n
+  first and to read at most 150 lines per call, and it shows the File map line of the run report for
+  that file. Each read of such a file goes to the machine-wide log
+  ~/.claude/pipeline-dashboard/big-file-reads.jsonl. AUTO_PIPELINE_BIG_FILE_RULE=0 turns it off.
+  Projects get the change with their bootstrap upgrade.
+internal: |
+  New core script `big-file-guard.mjs` (+ self-test): a `PreToolUse` hook on `Read` (exit 2 + stderr
+  refuses; every error exits 0). It appends one JSON line per read of a file over 800 lines to
+  `BIG_FILE_LOG` or `~/.claude/pipeline-dashboard/big-file-reads.jsonl` (contract **Big-file read log**
+  in `references/contracts.md`, max 2,000 bytes per line, one `O_APPEND` write). It reads stdin with
+  blocking reads and does not touch `process.stdin`, so a late writer does not make it fail open.
+  `run-report.mjs` gets `map --line '- <path> (<n> lines): <ranges>'`, which sets the `## File map`
+  lines of the report. Template `auto-pipeline.sh`: `write_run_settings()` with a slug adds the hook
+  (also when the compaction window is off); `start_session()` writes `big-file rule: on (…)` or
+  `big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)`. Template `skill-2-implement` gets the
+  "Big files" rule. `render.mjs` adds the `Test big-file-guard.mjs` row and allow rule; the run-report
+  row names `map`.
