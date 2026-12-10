@@ -11,6 +11,14 @@ import { fileURLToPath } from 'node:url';
 const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills/bootstrap-project');
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const node = (script, args, cwd) => spawnSync(process.execPath, [path.join(SKILL, 'scripts', script), ...args], { cwd, encoding: 'utf8' });
+// file readers of a rendered repo; defined before the first test, so a --test-name-pattern run never reads them too early
+const readF = (r, f) => readFileSync(path.join(r, f), 'utf8');
+const skillOf = (r, s) => readF(r, `.claude/skills/${s}/SKILL.md`);
+// the files of the pipeline skill: the core SKILL.md and the files it loads on demand,
+// in the order their sections had in the old single SKILL.md
+const PIPELINE_FILES = ['SKILL.md', 'unit-suite.md', 'phase-implement-test.md', 'phase-verify.md', 'needs-decision.md', 'defects.md', 'phase-document-commit.md', 'phase-ship-finish.md', 'phase-fast.md'];
+// the whole pipeline skill text: the core and its phase files, joined in the old order
+const pipelineOf = (r) => PIPELINE_FILES.map((f) => readF(r, `.claude/skills/skill-auto-pipeline/${f}`)).join('\n');
 
 // a new repo with a package.json and the example answers, rendered with --apply new
 function bootstrapRepo(edit = (p) => p) {
@@ -1608,13 +1616,6 @@ test('the step gate checks only its own repo: a git -C commit in another repo pa
 // ---------------------------------------------------------------------------
 // pipeline diet: fewer repeated checks on the same tree; Codex in verify unless codexInVerify is false
 // ---------------------------------------------------------------------------
-const readF = (r, f) => readFileSync(path.join(r, f), 'utf8');
-const skillOf = (r, s) => readF(r, `.claude/skills/${s}/SKILL.md`);
-// the files of the pipeline skill: the core SKILL.md and the files it loads on demand,
-// in the order their sections had in the old single SKILL.md
-const PIPELINE_FILES = ['SKILL.md', 'unit-suite.md', 'phase-implement-test.md', 'phase-verify.md', 'needs-decision.md', 'defects.md', 'phase-document-commit.md', 'phase-ship-finish.md'];
-// the whole pipeline skill text: the core and its seven files, joined in the old order
-const pipelineOf = (r) => PIPELINE_FILES.map((f) => readF(r, `.claude/skills/skill-auto-pipeline/${f}`)).join('\n');
 const civOn = (p) => { p.pipeline.codexInVerify = true; return p; };
 const between = (text, from, to) => {
   const a = text.indexOf(from);
@@ -5329,7 +5330,7 @@ const OLD_HEADINGS = ['Operating context — read first', 'Step 0 — Parse argu
 const countOf = (text, s) => text.split(s).length - 1;
 const pipelineFiles = (repo) => Object.fromEntries(PIPELINE_FILES.map((f) => [f, readF(repo, `.claude/skills/skill-auto-pipeline/${f}`)]));
 
-test('the pipeline skill: a core of at most 16,000 bytes, the seven files, no text lost, and each old heading in one file', (t) => {
+test('the pipeline skill: a core of at most 16,000 bytes, the phase files, no text lost, and each old heading in one file', (t) => {
   const repos = Object.fromEntries(Object.entries(SPLIT_FIXTURES).map(([k, e]) => [k, bootstrapRepo(e)]));
   try {
     for (const [name, r] of Object.entries(repos)) {
@@ -5368,6 +5369,7 @@ test('the pipeline core names each file in Where you are; each file starts with 
       ];
       const noSheet = ['| The plan\'s commit is on the branch (with or without a `PR:` line) | `phase-ship-finish.md` (item 7) |'];
       assert.deepEqual(rows, [
+        '| `--fast` and the lane line `fast`, or a `lane: fast → full` line | `phase-fast.md` (first) |',
         '| No finished phase | `phase-implement-test.md` |',
         '| Implement done, or `--start-at=test` | `phase-implement-test.md` (item 2) |',
         '| Test done, or `--start-at=verify` | `phase-verify.md` |',
@@ -5529,7 +5531,7 @@ const LANE_ROWS = [
   '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |'];
 const LANE_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
 
-test('lane-check.mjs ships as a core script: its self-test passes, three Commands rows, allow rules, not in the run overlay', () => {
+test('lane-check.mjs ships as a core script: its self-test passes, three Commands rows, allow rules, in the run overlay', () => {
   const { dir, repo } = bootstrapRepo();
   try {
     for (const f of ['lane-check.mjs', 'lane-check.selftest.mjs']) assert.ok(existsSync(path.join(repo, '.claude/scripts', f)), f);
@@ -5548,8 +5550,166 @@ test('lane-check.mjs ships as a core script: its self-test passes, three Command
     assert.ok(allow.includes('Bash(node --test .claude/scripts/lane-check.selftest.mjs)'));
     const r = pipelineBash(repo, [], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"', { REPO: undefined });
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(!r.stdout.split('\n').includes(LANE_RULE), r.stdout);
+    // the fast run's guard (phase-fast.md) runs lane-check.mjs diff headless
+    assert.ok(r.stdout.split('\n').includes(LANE_RULE), r.stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- the fast run (plan 20261210-142534-fast-run) ----
+const fastOf = (r) => readF(r, '.claude/skills/skill-auto-pipeline/phase-fast.md');
+// asserts that each text is in `text`, in the given order
+const inOrder = (text, parts, msg) => {
+  let at = -1;
+  for (const p of parts) {
+    const i = text.indexOf(p, at + 1);
+    assert.ok(i > at, `${msg}: ${p} missing or out of order`);
+    at = i;
+  }
+};
+
+test('phase-fast.md (every module on): the chain in order, the fall back, the last guard and the resume rules', () => {
+  const { dir, repo } = bootstrapRepo(SPLIT_FIXTURES.all);
+  try {
+    const f = fastOf(repo);
+    inOrder(f, ['`phase-implement-test.md`', 'lane-check.mjs diff --base origin/<base>', 'fast guard (implement)', 'fast test gate',
+      'code-review", args: "medium --fix"', 'regression gate', 'fast guard (review)', 'fast guard (final)'], 'the fast chain');
+    for (const s of ['lane: fast → full (', '- **Lane**: full (guard: ', 'go on at item 2 (Test)', 'fast: implement done', 'fast: checks done', 'fast: review done',
+      'only when the run goes on', 'also when the review changed nothing', 'ticket: none (fast run)', 'ticket: open', '--no-codex', 'not cut (d) and not item 7.6',
+      'Do not run item 7.5', 'pre-existing, fast run (no ticket)', 'BLOCKED: fast guard (final)', 'Launch the plan again without `--fast`', 'never items 7.5 or 7.6',
+      'the next free numbers', '390 px', 'no "old" shot', '- Round 1: code review medium']) assert.ok(f.includes(s), s);
+    assert.ok(between(f, '**Resume:**', 'PR: <url>').includes('`needs-decision.md`'), 'Resume names needs-decision.md');
+    // a session that stopped inside the fall back: Resume finishes the Lane line and the D<n> tickets first
+    assert.ok(between(f, '**Resume:**', 'PR: <url>').includes('first do **Fall back** items 2 and 3 again when they are not done'), 'Resume finishes an interrupted fall back');
+    // the intro sends a fallen-back report to Resume before item 1
+    const intro = f.slice(0, f.indexOf('\n1. '));
+    assert.ok(intro.includes('`lane: fast → full`') && intro.includes('go to **Resume** first'), intro);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('phase-fast.md: the step-gate marks come before their done lines, and go with the module', () => {
+  const on = bootstrapRepo(), off = bootstrapRepo((p) => { p.modules['step-gate'] = false; return p; });
+  try {
+    const f = fastOf(on.repo);
+    const at = (s) => { const i = f.indexOf(s); assert.ok(i >= 0, s); return i; };
+    assert.ok(at('workflow-complete-step.sh <plan-basename> test') < at('Write the Timeline line `fast: checks done`'));
+    assert.ok(at('workflow-complete-step.sh <plan-basename> verify') < at('Write the Timeline line `fast: review done`'));
+    assert.ok(!fastOf(off.repo).includes('workflow-complete-step.sh'));
+  } finally { for (const r of [on, off]) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('phase-fast.md module blocks: no sheet, no codex, no browser test', () => {
+  const noSheet = bootstrapRepo(SPLIT_FIXTURES.noSheet), noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; }), noBrowser = bootstrapRepo(SPLIT_FIXTURES.noBrowser);
+  try {
+    const s = fastOf(noSheet.repo);
+    for (const x of ['--no-codex', 'item 7.6', 'cut (d)']) assert.ok(!s.includes(x), `noSheet: ${x}`);
+    assert.ok(s.includes('Do not run item 7.5') && s.includes('never item 7.5'), 'noSheet keeps the item 7.5 rule');
+    const c = fastOf(noCodex.repo);
+    assert.ok(!c.includes('--no-codex') && c.includes('item 5, item 6'), 'codex off: item 5 with no --no-codex');
+    const b = fastOf(noBrowser.repo);
+    for (const x of ['390 px', 'Browser test']) assert.ok(!b.includes(x), `noBrowser: ${x}`);
+  } finally { for (const r of [noSheet, noCodex, noBrowser]) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('launch_lane and report_lane: only an exact "fast" plan header line makes a fast run', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const file = (name, text) => { const p = path.join(dir, name); writeFileSync(p, text); return p; };
+    const lane = (asked, text) => {
+      const r = pipelineBash(repo, ['launch_lane'], 'launch_lane "$ASKED" "$PLAN"', { ASKED: asked, PLAN: file('plan.md', text) });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.replace(/\n$/, '');
+    };
+    assert.equal(lane('yes', '# P\n\n- **Lane**: fast\n\n## Goal\n'), 'fast');
+    assert.equal(lane('no', '# P\n\n- **Lane**: fast\n\n## Goal\n'), 'full');
+    assert.equal(lane('yes', '# P\n- **Lane**: full (R6 risky path: src/auth/token.ts)\n## Goal\n'), 'full (plan lane: full (R6 risky path: src/auth/token.ts))');
+    assert.equal(lane('yes', '# P\n\n## Goal\n'), 'full (plan lane: none)');
+    assert.equal(lane('yes', '# P\n\n## Goal\n- **Lane**: fast\n'), 'full (plan lane: none)');
+    assert.equal(lane('yes', '# P\n- **Lane**: fast (x)\n## Goal\n'), 'full (plan lane: fast (x))');
+    assert.equal(lane('yes', '# P\r\n- **Lane**: fast  \r\n## Goal\r\n'), 'fast');
+    const rep = (text) => {
+      const r = pipelineBash(repo, ['report_lane'], 'report_lane "$REP"', { REP: file('report.md', text) });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.replace(/\n$/, '');
+    };
+    assert.equal(rep('# Run\n- **Mode**: pr (to PR)\n- **Lane**: fast\n'), 'fast');
+    assert.equal(rep('# Run\n- **Lane**: full (guard: R6 risky path: src/auth/token.ts)\n'), 'full (guard: R6 risky path: src/auth/token.ts)');
+    assert.equal(rep('# Run\n- **Mode**: pr (to PR)\n'), 'none');
+    // a Lane line below the header (a copied plan header, for example) does not count
+    assert.equal(rep('# Run\n- **Mode**: pr (to PR)\n\n## Status: RUNNING\n\n## Implementation\n- **Lane**: fast\n'), 'none');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launcher text: --fast parse, the Lane line, the fast arg on launch and resume, the usage', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(script, 'utf8');
+    assert.ok(src.includes('    --fast) FAST="yes" ;;'));
+    const launch = between(src, 'git -C "$REPO" worktree add', 'start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg"');
+    assert.ok(launch.includes('run_lane="$(launch_lane "$FAST" "$wt/.plans/$plan_base")"'));
+    // fast_arg is reset in each pass of the plan loop, so a fast plan does not make the next plan fast
+    assert.ok(launch.includes('  fast_arg=""\n  if [ "$run_lane" = fast ]; then\n'), 'launch: fast_arg reset before the lane branch');
+    const fastBranch = between(launch, 'if [ "$run_lane" = fast ]; then', 'elif');
+    assert.ok(fastBranch.includes('fresh_arg=""') && fastBranch.includes('fast_arg=" --fast"'), fastBranch);
+    assert.ok(launch.indexOf('fresh_arg=""') < launch.indexOf('[ -z "$fresh_arg" ] || chain='));
+    assert.ok(launch.includes('- **Mode**: $STOP_AFTER ($(mode_label "$STOP_AFTER"))\n- **Lane**: $run_lane\n'));
+    assert.ok(launch.includes('echo "NOTE: $slug: the plan\'s lane line is not fast (${lane_value%)}): full run"'));
+    const resume = between(src, 'report_lane "$report"', '--resume — RESUME MODE');
+    assert.ok(resume.includes('fresh_arg=""') && resume.includes('$fresh_arg$fast_arg'), resume);
+    // the resume is fast only when the report line is exactly "fast" (a run that fell back stays full)
+    assert.ok(src.includes('  fast_arg=""\n  if [ "$(report_lane "$report")" = fast ]; then\n    fast_arg=" --fast"\n    fresh_arg=""\n  fi\n'), 'resume: exact fast condition');
+    // the NOTE line, run through bash with a plan lane that has its own parentheses
+    const noteSrc = launch.split('\n').filter((l) => l.includes('lane_value=') || l.includes('echo "NOTE: $slug')).map((l) => l.trim());
+    assert.equal(noteSrc.length, 2, noteSrc.join('\n'));
+    const note = spawnSync('bash', ['-c', `slug=s; run_lane="$RL"; ${noteSrc.join('; ')}`], { encoding: 'utf8', env: { ...process.env, RL: 'full (plan lane: full (R6 risky path: src/auth/token.ts))' } });
+    assert.equal(note.stdout, "NOTE: s: the plan's lane line is not fast (full (R6 risky path: src/auth/token.ts)): full run\n", note.stderr);
+    const noneNote = spawnSync('bash', ['-c', `slug=s; run_lane="$RL"; ${noteSrc.join('; ')}`], { encoding: 'utf8', env: { ...process.env, RL: 'full (plan lane: none)' } });
+    assert.equal(noneNote.stdout, "NOTE: s: the plan's lane line is not fast (none): full run\n", noneNote.stderr);
+    const h = spawnSync('bash', [script, '-h'], { encoding: 'utf8' });
+    assert.match(h.stdout, /--fast/);
+    assert.doesNotMatch(h.stdout, /set -euo/);
+    assert.equal(spawnSync('bash', ['-n', script]).status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('run overlay: the fast guard is a run command, and the launch preflight needs the lane-check rule', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const r = pipelineBash(repo, ['run_commands'], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"; echo ---; run_commands', { REPO: undefined });
+    assert.equal(r.status, 0, r.stderr);
+    const [rules, listed] = r.stdout.split('---\n');
+    assert.ok(rules.split('\n').includes(LANE_RULE), rules);
+    assert.ok(listed.split('\n').includes('node .claude/scripts/lane-check.mjs diff --base origin/x'), listed);
+    const fns = ['rule_matches', 'run_commands', 'check_run_permissions'];
+    const without = pipelineBash(repo, fns, `ALLOW_RULES=(); for r in "\${RUN_EXTRA_ALLOW[@]}"; do [ "$r" = "${LANE_RULE}" ] || ALLOW_RULES+=("$r"); done; DENY_RULES=(); check_run_permissions`, { REPO: undefined });
+    assert.equal(without.status, 1, without.stdout);
+    assert.match(without.stdout, /FATAL: preflight[\s\S]*lane-check\.mjs diff/);
+    assert.ok(readF(repo, 'AGENTS.md').includes('the lane-check rows'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the fast run in the other skills: ship, finish, core, decision sheet and defects', () => {
+  const web = bootstrapRepo(SPLIT_FIXTURES.all), plain = bootstrapRepo(SPLIT_FIXTURES.noBrowser);
+  try {
+    const ship = skillOf(web.repo, 'skill-5-ship');
+    assert.ok(between(ship, '## Step 4 ', '## Step 5 ').includes('has After shots only'));
+    assert.ok(between(ship, '## Step 5.5 ', '## Step 6 ').includes('row b needs one After picture per ticket'));
+    const step6 = between(ship, '## Step 6 ', '## Step 6.5 ');
+    inOrder(step6, ['lane-check.mjs diff --base origin/<base>', 'fast guard (final)', 'git push -u origin'], 'Step 6');
+    const plainShip = skillOf(plain.repo, 'skill-5-ship');
+    for (const s of ['has After shots only', 'row b needs one After picture per ticket']) assert.ok(!plainShip.includes(s), `no browser test: ${s}`);
+    assert.ok(readF(web.repo, '.claude/skills/skill-auto-pipeline/phase-ship-finish.md').includes('(not in a fast run'));
+    const core = skillOf(web.repo, 'skill-auto-pipeline');
+    assert.ok(core.includes('(a fast run: item 8 only'));
+    assert.match(core, /^argument-hint: ".*\[--fast\]"$/m);
+    const sheet = skillOf(web.repo, 'decision-sheet');
+    for (const s of ['⏭ Test review: not run (fast run)', '⏭ Finish: not run (fast run)', 'open (fast run: listed under Findings, no finish step)',
+      '`<n> (listed under Findings, no ticket: fast run)`']) assert.ok(sheet.includes(s), s);
+    // the After-only browser line goes with the browser test module
+    assert.ok(sheet.includes('says `After pictures` in place of `before/after pictures`'), 'browser test: After pictures');
+    assert.ok(!skillOf(plain.repo, 'decision-sheet').includes('`After pictures`'), 'no browser test: no After pictures line');
+    assert.ok(readF(web.repo, '.claude/skills/skill-auto-pipeline/defects.md').includes('ticket: none (fast run)'));
+  } finally { for (const r of [web, plain]) rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test('checkParams: pipeline.fastLane needs risky paths and whole-number limits; null is the same as missing', () => {

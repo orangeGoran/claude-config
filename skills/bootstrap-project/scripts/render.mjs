@@ -745,6 +745,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   runExtra.push(RUN_REPORT_RULE);
   // the check slot of the "Test (full)" and "Test (end to end)" rows; the launch preflight checks it
   runExtra.push(CHECK_SLOT_RULE);
+  // the guard of the fast run (phase-fast.md, skill-5-ship Step 6); the launch preflight checks it
+  runExtra.push(LANE_CHECK_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
   if (moduleOn(p, 'codex')) runExtra.push(...CODEX_RUN_ALLOW);
 
