@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { addTimeline, setFinishLines, boxKey, splitSheet, mergeTicks, rebuildBody, defectLines, hashOf, writeAtomic } from './run-report.mjs';
+import { addTimeline, setFinishLines, setMapLines, boxKey, splitSheet, mergeTicks, rebuildBody, defectLines, hashOf, writeAtomic } from './run-report.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-report.mjs');
 const SLUG = '20261208-090000-login-version';
@@ -264,6 +264,82 @@ test('finish CLI: one write for the lines and the Timeline; a bad --bar is exit 
     const before = r.read(REPORT);
     expect(run(r, ['finish', '--report', REPORT, '--bar', 'q9=x']), 2, /q9/);
     assert.equal(r.read(REPORT), before);
+  } finally { cleanup(r); }
+});
+
+// ---- map ----
+
+const MAP_A = '- src/big.ts (900 lines): a 1-100, b 101-300';
+
+test('map: makes the section after the Timeline (before ## Finish), replaces a line by its path, appends a new path', () => {
+  const withFinish = setFinishLines(REPORT_TEXT, { lines: ['- F4: fixed'] }).text;
+  let { text, set } = setMapLines(withFinish, [MAP_A]);
+  assert.equal(set, 1);
+  assert.ok(text.includes(`- 10:20:00 — PR open\n\n## File map\n\n${MAP_A}\n\n## Finish\n`), text);
+  ({ text, set } = setMapLines(text, ['- src/big.ts (910 lines): a 1-110']));
+  assert.equal(set, 1);
+  assert.equal(text.match(/^- src\/big\.ts \(/gm).length, 1);
+  assert.ok(text.includes('- src/big.ts (910 lines): a 1-110\n'));
+  ({ text } = setMapLines(text, ['- src/other.ts (1200 lines): c 1-50']));
+  assert.ok(text.includes('- src/big.ts (910 lines): a 1-110\n- src/other.ts (1200 lines): c 1-50\n'), text);
+  // the same line again changes nothing
+  assert.equal(setMapLines(text, ['- src/other.ts (1200 lines): c 1-50']).set, 0);
+});
+
+test('map: a path with a space is one key, a ./ path is stored without ./, a long line is cut to 1,000 characters', () => {
+  let { text } = setMapLines(REPORT_TEXT, ['- src/big file.ts (900 lines): a 1-100']);
+  ({ text } = setMapLines(text, ['- src/big file.ts (900 lines): a 1-120']));
+  assert.equal(text.match(/^- src\/big file\.ts \(/gm).length, 1);
+  assert.ok(text.includes('- src/big file.ts (900 lines): a 1-120\n'));
+  ({ text } = setMapLines(text, ['- ./src/big.ts (900 lines): x 1-10']));
+  assert.ok(text.includes('\n- src/big.ts (900 lines): x 1-10\n'), text);
+  ({ text } = setMapLines(text, ['- src/big.ts (900 lines): x 1-20']));
+  assert.equal(text.match(/src\/big\.ts \(/g).length, 1);
+  ({ text } = setMapLines(text, [`- src/long.ts (900 lines): ${'f 1-2, '.repeat(300)}`]));
+  assert.equal(text.split('\n').find((l) => l.startsWith('- src/long.ts')).length, 1000);
+  // a cut inside a surrogate pair drops the half character
+  const pad = 'x'.repeat(1000 - '- src/emoji.ts (900 lines): '.length - 1);
+  ({ text } = setMapLines(text, [`- src/emoji.ts (900 lines): ${pad}😀 1-2`]));
+  const emoji = text.split('\n').find((l) => l.startsWith('- src/emoji.ts'));
+  assert.equal(emoji.length, 999);
+  assert.ok(!/[\uD800-\uDBFF]$/.test(emoji));
+  assert.throws(() => setMapLines(text, ['- src/big.ts: a 1-10']), /is not a/);
+  // an absolute path and a path that leaves no room for the ranges are refused: the hook could not find them
+  assert.throws(() => setMapLines(text, ['- /home/ana/src/big.ts (900 lines): a 1-10']), /not from the repo root/);
+  assert.throws(() => setMapLines(text, ['- ~/src/big.ts (900 lines): a 1-10']), /not from the repo root/);
+  assert.throws(() => setMapLines(text, [`- src/${'d/'.repeat(500)}big.ts (900 lines): a 1-10`]), /too long/);
+  const longPath = `src/${'d/'.repeat(480)}big.ts`;
+  const kept = setMapLines(text, [`- ${longPath} (900 lines): ${'a 1-10, '.repeat(50)}`]).text.split('\n').find((l) => l.startsWith(`- ${longPath} (`));
+  assert.equal(kept.length, 1000);
+  assert.ok(kept.startsWith(`- ${longPath} (900 lines): a`), kept);
+});
+
+test('map CLI: a launcher line after ## File map stays and is read; a bad line is exit 2; timeline still goes into ## Timeline', async () => {
+  const { readReport } = await import('./compact-hooks.mjs');
+  const r = repo();
+  try {
+    expect(run(r, ['map', '--report', REPORT, '--line', MAP_A]), 0, /^map: 1 lines set$/m);
+    r.put(REPORT, `${r.read(REPORT).replace(/\n*$/, '\n')}- 2026-12-10 09:40:00 — suite full between sessions: started\n`);
+    expect(run(r, ['map', '--report', REPORT, '--line', '- src/big.ts (900 lines): a 1-90']), 0, /^map: 1 lines set$/m);
+    let text = r.read(REPORT);
+    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — suite full between sessions: started\n'), text);
+    assert.ok(readReport(text).after.includes('suite full between sessions: started'));
+    // a new path goes after the last map line, so the launcher line stays the last line
+    expect(run(r, ['map', '--report', REPORT, '--line', '- src/other.ts (1200 lines): c 1-50']), 0, /^map: 1 lines set$/m);
+    text = r.read(REPORT);
+    assert.ok(text.includes('- src/big.ts (900 lines): a 1-90\n- src/other.ts (1200 lines): c 1-50\n'), text);
+    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — suite full between sessions: started\n'), text);
+    // a report whose File map is the last section: the launcher line below the map lines stays last
+    const tail = '\n## File map\n\n- src/a.ts (900 lines): a 1-9\n- 2026-12-10 09:41:00 — fresh session for test started\n';
+    const last = setMapLines(`## Timeline\n\n- 10:00:00 — x\n${tail}`, ['- src/b.ts (900 lines): b 1-9']).text;
+    assert.ok(last.endsWith('- src/a.ts (900 lines): a 1-9\n- src/b.ts (900 lines): b 1-9\n- 2026-12-10 09:41:00 — fresh session for test started\n'), last);
+    const before = text;
+    expect(run(r, ['map', '--report', REPORT, '--line', '- no count here']), 2, /is not a/);
+    assert.equal(r.read(REPORT), before);
+    expect(run(r, ['map', '--report', REPORT]), 2, /usage:/);
+    expect(run(r, ['timeline', '--report', REPORT, '--line', 'after the map']), 0);
+    text = r.read(REPORT);
+    assert.ok(text.indexOf('after the map') < text.indexOf('## File map'), text);
   } finally { cleanup(r); }
 });
 
@@ -582,5 +658,56 @@ test('bad calls: exit 2 with the usage', () => {
     expect(run(r, ['pr-body', '--report', REPORT, '--pr', '42', '--sheet', SHEET, '--base', '--output=x', '--out', OUT]), 2, /--base is a ref/);
     assert.ok(!existsSync(r.file('x..HEAD')));
     assert.equal(r.read(REPORT), REPORT_TEXT);
+  } finally { cleanup(r); }
+});
+
+// ---- sheet: the decision sheet through a temp file ----
+
+test('checkSheet: a whole sheet is null; a missing or doubled marker or a missing heading is a reason', async () => {
+  const { checkSheet, parseArgs } = await import(SCRIPT);
+  assert.equal(checkSheet(sheet()), null);
+  assert.match(checkSheet(sheet().replace('<!-- decision-sheet:end -->', '')), /no end marker/);
+  assert.match(checkSheet(`<!-- decision-sheet:start v1 -->\n${sheet()}`), /more than one start marker/);
+  assert.match(checkSheet(sheet().replace('## Decided by policy', '## Other')), /## Decided by policy/);
+  assert.match(checkSheet(''), /no start marker/);
+  const swapped = sheet().replace('## Needs you', '## TMP').replace('## Decided by policy', '## Needs you').replace('## TMP', '## Decided by policy');
+  assert.match(checkSheet(swapped), /comes before the ## Needs you heading/);
+  assert.throws(() => parseArgs(['sheet', '--from', 'a.md', '--out', 'b.md']), /--from must be <--out>.tmp/);
+  assert.equal(parseArgs(['sheet', '--from', 'b.md.tmp', '--out', 'b.md']).cmd, 'sheet');
+});
+
+test('sheet: renames the checked temp file to --out and adds one Timeline line; a half sheet changes nothing', () => {
+  const r = repo();
+  try {
+    r.put(SHEET, sheet({ needs: ['Needs you: the old sheet.'] }));
+    r.put(`${SHEET}.tmp`, sheet());
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 0, /sheet: written/);
+    assert.equal(r.read(SHEET), sheet());
+    assert.ok(!existsSync(r.file(`${SHEET}.tmp`)));
+    const added = timelineOf(r.read(REPORT)).slice(-1)[0];
+    assert.match(added, new RegExp(`— decision sheet: written — ${SLUG}-decision-sheet.md$`));
+    const before = r.read(REPORT);
+    r.put(`${SHEET}.tmp`, sheet().replace('<!-- decision-sheet:end -->', ''));
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 2, /the sheet is not complete/);
+    assert.equal(r.read(SHEET), sheet());
+    assert.ok(existsSync(r.file(`${SHEET}.tmp`)));
+    assert.equal(r.read(REPORT), before);
+    // no temp file
+    rmSync(r.file(`${SHEET}.tmp`));
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 2, /temp file does not exist/);
+    // without --report, in any folder
+    r.put('notes/sheet.md.tmp', sheet());
+    expect(run(r, ['sheet', '--from', 'notes/sheet.md.tmp', '--out', 'notes/sheet.md']), 0, /sheet: written/);
+    assert.equal(r.read('notes/sheet.md'), sheet());
+    // refused: not .md, a symlink, the run report
+    r.put('notes/a.txt.tmp', sheet());
+    expect(run(r, ['sheet', '--from', 'notes/a.txt.tmp', '--out', 'notes/a.txt']), 2, /not a .md file/);
+    r.put('notes/b.md.tmp', sheet());
+    symlinkSync(r.file('notes/sheet.md'), r.file('notes/b.md'));
+    expect(run(r, ['sheet', '--from', 'notes/b.md.tmp', '--out', 'notes/b.md']), 2, /--out is a symlink/);
+    r.put(`${REPORT}.tmp`, sheet());
+    expect(run(r, ['sheet', '--from', `${REPORT}.tmp`, '--out', REPORT]), 2, /--out is a run report/);
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${REPORT}.tmp`, '--out', REPORT]), 2, /--out is a run report/);
+    assert.equal(r.read(REPORT), before);
   } finally { cleanup(r); }
 });
