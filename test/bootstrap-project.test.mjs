@@ -5046,19 +5046,22 @@ test('the chain pid file: written while the chain runs (also during the suite be
 
 test('the resume guard refuses a live chain: a live suite or a live chain pid; a dead pid passes', { skip: NO_JQ }, (t) => {
   const { dir, repo } = bootstrapRepo();
+  // The guard looks for live processes of the slug on the whole machine (pgrep -f). A slug of its own
+  // per test run, so a second run of this file at the same time (another worktree) cannot block this one.
+  const slug = `${CHAIN_SLUG}-p${process.pid}-${Date.now()}`;
   const kids = [];
   const stop = (pid) => { try { process.kill(pid); } catch {} };
   t.after(() => { for (const pid of kids) stop(pid); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
   const runs = path.join(repo, '.plans/auto-runs');
   mkdirSync(runs, { recursive: true });
-  mkdirSync(path.join(dir, 'worktrees', 'acme-api', CHAIN_SLUG), { recursive: true });
-  writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume'));
+  mkdirSync(path.join(dir, 'worktrees', 'acme-api', slug), { recursive: true });
+  writeFileSync(path.join(runs, `${slug}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume').replaceAll(CHAIN_SLUG, slug));
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   // no mode flag and no terminal: a resume that passes the guard stops at the mode question
-  const resume = () => spawnSync('bash', [script, '--resume', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+  const resume = () => spawnSync('bash', [script, '--resume', slug], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
   // an orphan process, as the launcher's background block is after the launcher exits (no zombie
   // after a kill: launchd or init reaps it); its own pid is printed
   const live = (cmd) => {
@@ -5073,14 +5076,14 @@ test('the resume guard refuses a live chain: a live suite or a live chain pid; a
   assert.equal(r.status, 1);
   assert.match(r.stdout, PASSED, r.stdout + r.stderr);
   // a live suite between two sessions (its sh carries the mark)
-  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${CHAIN_SLUG}.md'`);
+  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${slug}.md'`);
   r = resume();
   assert.equal(r.status, 1);
   assert.match(r.stdout, /A suite run between two sessions of .* is still running\./, r.stdout + r.stderr);
   stop(pid);
   // a live chain between two sessions: no claude -p and no suite, only the pid file of the block
   pid = live('sleep 30');
-  const pidFile = path.join(runs, `${CHAIN_SLUG}-chain.pid`);
+  const pidFile = path.join(runs, `${slug}-chain.pid`);
   writeFileSync(pidFile, `${pid}\n`);
   r = resume();
   assert.equal(r.status, 1);
