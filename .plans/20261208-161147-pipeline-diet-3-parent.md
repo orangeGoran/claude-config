@@ -94,6 +94,13 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 - Codex runs only the two review skills, next to Claude, so it takes no work away. It reads `AGENTS.md` and runs `SKILL.md` skills from `.codex/skills/`; it does not have Agent subagents, `/code-review`, the Claude hooks or the allow list.
 - A read-only `codex exec` test on the real conductor intro, a group checklist and two real event batches gave the same decisions as the Claude conductor, in 8–28 s per turn.
 
+## Findings of the compaction check (2026-12-10)
+
+- **(a) Compaction stays on.** Compaction at about 168k (down to about 25k, about 45 s each) is live in the API and web repos since 2026-12-09. A read-only check of 8 runs and 50 automatic compactions found 0 lost work: no redone edits, no contradicted decisions, no forgotten failures, no needless full-suite re-runs; revert checks were always restored. 8 compacted PRs against 4 not compacted (same days): 0 bug-fix commits after the run in both groups, 0 review problems, the same CI failures. Compacted runs left more Needs you questions (0.55 against 0.14 per 10 KB of plan); probably the plan mix, not compaction (a guess; small sample). Verdict: compaction stays on.
+- **(b) The 773-turn outlier was plan scope, not compaction.** The run (web, two tickets in one plan, +4,875 lines in 52 files, a 2,263-line file rewritten): tokens follow turns, a compaction comes about every 50 turns in every run, and about 8% of its turns came from compaction (re-reads, one decision sheet wiped mid-write).
+- **(c) Already fixed (owner commit 3990b9f):** `compact-hooks.mjs` now reads range Step lines (`Step 1-5: done`).
+- **(d) A fresh session starts at about 64k tokens before any work** (web, measured): system and tools 14k, the whole skill-auto-pipeline `SKILL.md` (52 KB, about 14k) in every session, the project `AGENTS.md` (33 KB, about 9k), a list of 57 skills, the global `CLAUDE.md` (about 2k), sometimes the claude.ai Docs connector. This start is carried in every turn: 15–20k less = about 7–9M less per run (estimate).
+
 ## Measurement
 
 - Every measurement of this parent plan and its child plans uses `node .claude/scripts/run-usage.mjs <run .log> --top [N]` for each run. After the step table, `--top` prints what filled the context of the main sessions: carried tokens (tokens × the turns after the read), grouped by file, skill and command, and the totals per tool with the failed calls.
@@ -129,6 +136,13 @@ Codex takes work from Claude (**Findings: Claude use and Codex (2026-12-09)**). 
 9. **The fixed git and gh work of ship by script** — `.plans/20261209-132846-ship-by-script.md` (ticket orangeGoran/claude-config#113). Measures the ship row after #96 and #97 first, then one script does the fixed turns (merge check, tree mark, "which case" rules, staging, commit); the model keeps the judgement parts, and the push and `gh pr create` (owner, 3A, 2026-12-09: the model keeps them under today's push rule). Waits for plan 10 merged (the step table must be right to measure ship).
 10. **The unattributed cost to its step** — `.plans/20261209-132816-run-usage-subagent-attribution.md` (ticket orangeGoran/claude-config#111). `run-usage.mjs` adds each subagent transcript to the row of the step that started it; `unattributed` keeps only what has no parent.
 11. **Codex engine for the conductor and the lead chats** — not written yet (ticket orangeGoran/claude-config#114). An engine switch in the conductor bar and a Codex adapter in the chat relay; the `dash`-only rule and the lead-guard must hold without Claude hooks. After plan 8.
+
+From the compaction check (**Findings of the compaction check (2026-12-10)**). Owner: items 12, 13 and 15 go in sprint `pipeline-diet-3d`; item 14 starts when item 13 is merged. (The owner request numbered them 16–19.)
+
+12. **A smaller session start** [16] — `.plans/20261210-102315-smaller-session-start.md` (ticket orangeGoran/claude-config#116). Split skill-auto-pipeline into a short core and one file per phase, move the step-specific sections of the rendered project `AGENTS.md` into the skills that need them, and start pipeline sessions without unused connectors and skills.
+13. **The big-file rule enforced by a hook** [17] — `.plans/20261210-102246-big-file-read-rule.md` (ticket orangeGoran/claude-config#115).
+14. **Big files to split** [18] — not written yet (ticket follows from lead-2 or lead-3). Waits for item 13 merged.
+15. **Compaction defects** [19] — `.plans/20261210-102505-compaction-defects.md` (ticket orangeGoran/claude-config#117).
 
 ## Later (not a plan yet)
 
