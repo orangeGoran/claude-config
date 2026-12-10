@@ -107,6 +107,9 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |
 | Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |
 | Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |
+| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |
+| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |
+| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |
 | Measure /api/state under load | `node apps/dashboard/state-load.mjs load <port>` |
 | Compare /api/state of two dashboards | `node apps/dashboard/state-load.mjs compare <portA> <portB>` |
 | Migrate the run history to the insights run log | `node apps/dashboard/insights.mjs --migrate` |
