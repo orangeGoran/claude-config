@@ -140,6 +140,7 @@ Step 2 shows the result of an upgrade or adopt render in the chat as rendered Ma
 1. **Title line**: `## 🔧 Upgrade: <n> files to update` and one line under it with the counts: `➕ 1 new · 🔄 12 replace · 🔀 1 merge · ✋ 5 keep · 🗑️ 0 remove · ✔️ 22 unchanged`.
 2. **TLDR**: 1–2 sentences. What the upgrade gives, and what the owner must decide.
 3. **⚠️ What changes in your current setup** (leave out when empty): max 6 bullets: what the upgrade overwrites or changes in how the repo works today, and could break. One sentence each, with the cause in plain words.
+   A project section of `AGENTS.md` that is only about how to write code (for example 'Frontend conventions') moves word for word into `docs/code-conventions.md`; `AGENTS.md` keeps the Code rules pointer. List it here.
 4. **✨ What changes for you**: max 5 bullets about new behavior (what a run, a review or a ship now does), not files. One short line each. Add "(before: …)" only when a step changes.
 5. **✋ Left out on purpose** and **🛠️ Fixed without asking** (leave out when empty): one bullet each, with the reason or the cause.
 6. **🧭 Your decision**: one table with only the files where the recommendation is not "take the template": merge, keep and remove. Columns: `#`, `File`, `I recommend`, `Why` (max 12 words). Number the rows, so the owner can reply with numbers. The recommendation follows the template unless the template breaks a project fact. CONFIG values are never a row; only a changed base branch is: `base branch: yours main, answers develop`. Join related questions into one, max 6.

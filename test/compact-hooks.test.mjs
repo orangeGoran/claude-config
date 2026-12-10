@@ -311,17 +311,21 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     mkdirSync(main); mkdirSync(bin);
     // a fake node that prints its arguments, one per line
     writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done\n', { mode: 0o755 });
-    const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'write_run_settings'];
+    const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
+    // a temporary HOME: the lean start reads ~/.claude/skills/
+    const home = path.join(dir, 'home');
+    mkdirSync(home);
     const settings = (name, args, env = {}) => {
       const out = path.join(dir, name);
       const r = pipelineBash(repo, fns, `REPO="$T_MAIN"; write_run_settings "${out}" ${args}`,
-        { T_MAIN: main, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
+        { T_MAIN: main, HOME: home, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', AUTO_PIPELINE_LEAN_START: '', ...env });
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(readFileSync(out, 'utf8'));
     };
     const on = settings('on.json', `pr "" ${SLUG}`);
-    // the window is in env too, so an env value of the user settings does not override it
-    assert.deepEqual(on.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
+    // the window is in env too, so an env value of the user settings does not override it;
+    // the lean start adds its two keys
+    assert.deepEqual(on.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' });
     assert.equal(on.hooks.PreCompact[0].matcher, 'auto');
     assert.equal(on.hooks.SessionStart[0].matcher, 'compact');
     const script = path.join(main, '.claude/scripts/compact-hooks.mjs');
@@ -336,11 +340,17 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offWindow = settings('off-window.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0' });
     const offFresh = settings('off-fresh.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' });
     const noSlug = settings('no-slug.json', 'pr');
+    const lean = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
+    // with a slug the Read hook (big-file-guard.mjs) stays, so only the compaction hooks go
     for (const s of [offWindow, offFresh]) {
       const h = s.hooks ?? {};
-      assert.ok(!('env' in s) && !('PreCompact' in h) && !('SessionStart' in h), JSON.stringify(s).slice(0, 200));
+      assert.ok(!('PreCompact' in h) && !('SessionStart' in h), JSON.stringify(s).slice(0, 200));
+      assert.deepEqual(s.env, lean, 'no window key, the lean keys stay');
     }
-    assert.ok(!('hooks' in noSlug) && !('env' in noSlug), JSON.stringify(noSlug).slice(0, 200));
+    assert.ok(!('hooks' in noSlug), JSON.stringify(noSlug).slice(0, 200));
+    assert.deepEqual(noSlug.env, lean, 'no window key, the lean keys stay');
+    const offBoth = settings('off-both.json', 'pr', { AUTO_PIPELINE_LEAN_START: '0' });
+    assert.ok(!('hooks' in offBoth) && !('env' in offBoth), JSON.stringify(offBoth).slice(0, 200));
     assert.deepEqual(on.permissions, offWindow.permissions);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { parseLog, phaseRows, loadSubagents, applyCosts, allocateCost, formatTables, topInputs, formatTop } from './run-usage.mjs';
+import { parseLog, phaseRows, loadSubagents, applyCosts, allocateCost, formatTables, topInputs, formatTop, startTurns, formatStart } from './run-usage.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-usage.mjs');
 const S1 = 'sess-acme-1', S2 = 'sess-acme-2';
@@ -531,6 +531,89 @@ test('--top: carried = estimated tokens × later turns; groups by file, skill an
   assert.match(text, /^\| Bash \| 1 \| 1 \| 10 \| 20 \| 1% \|$/m);
   rmSync(dir, { recursive: true, force: true });
 });
+const startOf = (lines) => formatStart(startTurns(parseLog(lines.join('\n') + '\n')));
+
+test('--start: one line per main session from its first assistant line only, then the average', () => {
+  const out = startOf([
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, inp: 3, cw: 20000, cr: 10000, out: 50 }),
+    asst({ id: 'msg-2', min: 1, inp: 9, cw: 900, cr: 90000 }),
+    result({ min: 2, models: cost(1), total: 1 }),
+    init(S2, 3),
+    asst({ id: 'msg-3', min: 3, inp: 1, cw: 5000, cr: 5000 }),
+  ]);
+  assert.equal(out, [
+    'session 1: first turn 30k (input 3, cache write 20000, cache read 10000)',
+    'session 2: first turn 10k (input 1, cache write 5000, cache read 5000)',
+    'average: first turn 20k over 2 sessions',
+  ].join('\n'));
+});
+
+test('--start: compaction streams (with and without a result line) get no line', () => {
+  const out = startOf([
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, cw: 12000 }),
+    '-> compacting session sess-acme-1 (180000 tokens)',
+    init(S1, 1),
+    result({ min: 2, models: cost(0.1), total: 0.1 }),
+    asst({ id: 'msg-2', min: 3, cr: 99000 }),
+    '-> compacting session sess-acme-1 (180000 tokens)',
+    init(S1, 4),
+    init(S2, 10),
+    asst({ id: 'msg-3', min: 10, cw: 8000 }),
+    asst({ id: 'msg-4', min: 11, cr: 50000 }),
+  ]);
+  assert.equal(out, [
+    'session 1: first turn 12k (input 0, cache write 12000, cache read 0)',
+    'session 2: first turn 8k (input 0, cache write 8000, cache read 0)',
+    'average: first turn 10k over 2 sessions',
+  ].join('\n'));
+});
+
+test('--start: a session with no assistant line before a compaction does not take an assistant line after it', () => {
+  const out = startOf([
+    init(S1, 0),
+    '-> compacting session sess-acme-1 (180000 tokens)',
+    init(S1, 1),
+    asst({ id: 'msg-c', min: 2, cw: 70000 }),
+    init(S2, 10),
+    asst({ id: 'msg-3', min: 10, cw: 8000 }),
+  ]);
+  assert.equal(out, [
+    'session 1: no assistant turn',
+    'session 2: first turn 8k (input 0, cache write 8000, cache read 0)',
+    'average: first turn 8k over 1 sessions',
+  ].join('\n'));
+});
+
+test('--start: a first assistant line without usage is unavailable and left out of the average; no assistant line at all', () => {
+  const noUsage = JSON.stringify({ type: 'assistant', session_id: S2, parent_tool_use_id: null, message: { id: 'msg-9', content: [] } });
+  const out = startOf([init(S1, 0), asst({ id: 'msg-1', cw: 4000 }), init(S2, 5), noUsage, asst({ id: 'msg-10', cw: 90000 })]);
+  assert.equal(out, [
+    'session 1: first turn 4k (input 0, cache write 4000, cache read 0)',
+    'session 2: first turn unavailable',
+    'average: first turn 4k over 1 sessions',
+  ].join('\n'));
+  assert.equal(startOf([init(S1, 0), result({ total: 0 })]), 'no assistant turn');
+  assert.equal(startOf([]), 'no assistant turn');
+});
+
+test('--start on the CLI: works without a result line (exit 0); an unknown option still exits 1', () => {
+  const dir = tmp();
+  const log = path.join(dir, 'run.log');
+  writeFileSync(log, [init(S1, 0), asst({ id: 'msg-1', inp: 2, cw: 1000, cr: 1000 })].join('\n') + '\n');
+  const ok = runCli([log, '--start']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /^session 1: first turn 2k \(input 2, cache write 1000, cache read 1000\)\naverage: first turn 2k over 1 sessions\n$/);
+  const bad = runCli([log, '--begin']);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /unknown option --begin/);
+  const both = runCli([log, '--start', '--top']);
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /--start and --top do not go together/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 const pick = (it) => ({ row: it.row, later: it.later, carried: it.carried, error: it.error });
 
 test('--top: a compaction ends the carry; the /compact prompt inside the segment is not an input', () => {

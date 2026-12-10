@@ -120,6 +120,22 @@ test('a missing report: exit 0 and the fallback text, for pre and post', () => {
   } finally { cleanup(r); }
 });
 
+test('the continue texts keep the step skill and name the pipeline core with its Where you are table', async () => {
+  const { CONTINUE_RULE } = await import(SCRIPT);
+  for (const want of ['the skill of that phase', '`.claude/skills/skill-auto-pipeline/SKILL.md`', '**Where you are**', 'when that section exists']) {
+    assert.ok(CONTINUE_RULE.includes(want), want);
+  }
+  const r = repo();
+  try {
+    const post = hook(r, 'post', { report: '.plans/auto-runs/none.md' });
+    assert.equal(post.status, 0);
+    const t = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
+    for (const want of ['the skill of the current phase', '`.claude/skills/skill-auto-pipeline/SKILL.md`', '**Where you are**']) {
+      assert.ok(t.includes(want), want);
+    }
+  } finally { cleanup(r); }
+});
+
 test('a range Step line ("Step 1-5: done") counts for each step in it and is shown once', async () => {
   const { readReport } = await import(SCRIPT);
   const text = [

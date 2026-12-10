@@ -324,9 +324,10 @@ const liveReads = new Map();
  * when the log is missing or has no usage yet. A finished session counts the tokens and the cost of its result lines
  * (all models, subagents too); the session that runs now counts the usage of its assistant messages so far (one per
  * message id, its last line), with no cost. Each call reads only the bytes that came after the last call; a log that got
- * shorter is read again from the start.
+ * shorter is read again from the start. A line that matches `resetAt` starts the count again: only the sessions after the
+ * last such line count (a log that more runs append to, such as the bootstrap upgrade log).
  */
-export function liveRunUsage(file, cache = liveReads) {
+export function liveRunUsage(file, cache = liveReads, { resetAt } = {}) {
   let size;
   try { size = statSync(file).size; } catch { cache.delete(file); return null; }
   let st = cache.get(file);
@@ -338,6 +339,7 @@ export function liveRunUsage(file, cache = liveReads) {
     const lines = (st.rest + buf.toString('utf8')).split('\n');
     st.rest = lines.pop();
     for (const raw of lines) {
+      if (resetAt && resetAt.test(raw)) { st.done = { tokens: 0, cost: null }; st.open = new Map(); continue; }
       if (!raw.startsWith('{')) continue;
       let o;
       try { o = JSON.parse(raw); } catch { continue; }

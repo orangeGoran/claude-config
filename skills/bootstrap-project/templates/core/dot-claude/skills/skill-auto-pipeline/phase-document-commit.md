@@ -1,0 +1,96 @@
+Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
+
+## If `--stop-after=commit` or `pr` — document
+
+@@IFNOT MOD_STEP_GATE@@
+4. **Document** — `git mv .plans/<plan-file> .plans/done/<plan-file>`. Do not commit yet. Status `DOCUMENTED`.
+@@END@@
+@@IF MOD_STEP_GATE@@
+4. **Document** — run `bash .claude/scripts/workflow-complete-step.sh <slug> document`. After the fourth step mark, the script moves the plan to `.plans/done/` itself. Do not run `git mv`, and do not commit yet. If the plan is still in `.plans/`, a step mark is missing: run the missing marks (`implement`, `test`, `verify`) only when that phase passed, else `FAILED: document`. Status `DOCUMENTED`.
+@@END@@
+   - Record the new conventions now: read `.claude/skills/skill-5-ship/SKILL.md` and do its **Docs** step (Step 1.5) without its commit item, so the doc edits are part of the one commit. Write the files you changed, or "nothing to record", in the Timeline.
+@@IF MOD_CHANGELOG@@
+   - When the work adds no file under `changelog.d/`, read `.claude/skills/changelog-entry/SKILL.md` and follow it now, so the entry is part of the one commit. If it decides that no entry is necessary, write that and its reason in the Timeline.
+@@END@@
+@@IF MOD_DECISION_SHEET@@
+5. **Decision sheet** — `--stop-after=pr` only.
+   The sub-items are 5.1 to 5.7; "item 6" and "item 7" alone are the Commit and Ship items.
+   The **sheet check**: the `--out` file exists and holds both markers and the `## Needs you` and `## Decided by policy` headings. So that an old file cannot pass it, write the `--out` file empty with the Write tool each time before you follow the sheet (items 5.3 and 5.6); the sheet reads the owner's old ticks from the PR body, and before a PR exists, the file has no tick of the owner. On every path that can write `decision sheet: done`, run the sheet check first. A failed check writes `decision sheet: failed (<reason>; tree: <mark>)`, sets status `BLOCKED: decision sheet (<reason>)`, puts the reason under `## Diagnosis`, and ends the session: the sheet carries the Needs you items to the PR. A resume finds no `decision sheet: done` entry and builds the sheet again.
+   1. **Tree mark.** The tree mark follows the contents of every changed file. Run `git status --porcelain --untracked-files=all` (without it, a new folder shows as one `?? <folder>/` line, and `git hash-object` cannot hash a folder), then `git hash-object -- <path> <path> …` for each listed path that exists (a deleted path has no hash; for a rename line `R  <old> -> <new>`, use `<new>`). Write the status lines and the hashes with the Write tool to `<report dir>/<slug>-tree.txt`, then run `git hash-object <report dir>/<slug>-tree.txt`: its output is the mark. An edit inside a tracked or an untracked file changes the mark. Each `decision sheet: done` entry ends with `tree: <mark>`, the mark of the tree when you write the entry.
+   2. **Which case.** Decide from facts that survive a resume (the preflight sets the Status to `RUNNING`, so a Status such as `DOCUMENTED`, `COMMITTED — READY TO PUSH` or `FAILED: decision sheet` does not tell). In this order:
+      - `git log --format=%s <base>..HEAD` lists the plan's commit, and a Timeline entry, after its `- HH:MM:SS — ` prefix, starts with `decision sheet: done` → done; go to the Ship item (item 7, `phase-ship-finish.md`) (the sheet ran before the commit, or after it in an earlier resume).
+      - Else `git log --format=%s <base>..HEAD` lists the plan's commit → item 5.6 (After the commit).
+      - Else a Timeline entry, after its `- HH:MM:SS — ` prefix, starts with `decision sheet: done` and its `tree:` mark equals the mark now → done; go to the Commit item.
+      - Else a Timeline entry starts (after the prefix) with `decision sheet: gate failed` and no `decision sheet: done` entry follows it → item 5.7 (After a failed gate).
+      - Else → item 5.3 (Before the commit; this also covers a tree that changed after an earlier `done` entry).
+   3. **Before the commit.** Take the tree mark (item 5.1) and keep the list of `git status --porcelain`. Read `.claude/skills/decision-sheet/SKILL.md` and follow it with `--base <base> --plan .plans/done/<plan-file> --report <report> --out <report dir>/<slug>-decision-sheet.md`.
+@@IF MOD_CODEX@@
+      Add `--fix`, so its fixes are part of the one commit.
+@@END@@
+@@IF CODEX_IN_VERIFY@@
+      When the Verify phase ran Codex (row 1 says `Codex ON`), add `--codex-report <path>` with the Codex report that row 1 names (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`, which holds the last round), so Codex does not review the same code twice.
+@@END@@
+      Then take the tree mark again.
+   4. **No change** (the sheet names no file that its fixes touched, and the tree mark and the list are the same as before the sheet: its Codex part was OFF, found nothing to fix, or the sheet failed before it changed a file) → run the sheet check (above), then write `decision sheet: done (<status>, <n> questions (the Needs you items), <path>; tree: <mark>)`. Any change (a file the sheet names, or a changed mark or list, also from a sheet that failed after it changed a file) → item 5.5 (Test gate).
+   5. **Test gate.** Run "Test (one file)" and the check-only lint (or "Lint") for each file that changed, then the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `test gate`.
+
+      A failure → fix it, at most the failure budget (the core). Still failing → write `decision sheet: gate failed (<files>)`, set status `FAILED: decision sheet`, put the files and the output under `## Diagnosis`; do not commit, and end the session. Passed → take the tree mark again (the gate's fixes change it), run the sheet check, then write `decision sheet: done (<status>, <n> questions (the Needs you items), <n> fixed, <path>; tree: <mark>)`.
+   6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), run the sheet check, then write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
+   7. **After a failed gate.** Do not run the sheet again (its sheet file and its fixes are there). Run item 5.5 (Test gate) again on the files that `decision sheet: gate failed` names.
+@@END@@
+6. **Commit** — one commit for the whole plan:
+   In `--stop-after=commit` mode only, before sub-item 1 (`git status --porcelain`), do the Final run of `## Unit-suite runs` (`unit-suite.md`), with its Fix round (its fix goes into the one commit). Still failing → `FAILED: commit`, the output under `## Diagnosis`, and no commit.
+@@IF MOD_DECISION_SHEET@@
+   In `--stop-after=pr` mode, before the commit, do item 5.2 (Which case); it goes on to the commit only when a `decision sheet: done` entry has the tree mark of now.
+   1. `git status --porcelain`. Every path must belong to this plan: the files it changed, its tests, the plan's move to `.plans/done/`, the doc edits of the Document phase, the decision sheet's fixes, and a changelog entry (with its version raise) if one was written. A path that does not belong (for example a tool's output file) → `FAILED: commit`, with the list under `## Diagnosis`.
+@@END@@
+@@IFNOT MOD_DECISION_SHEET@@
+   1. `git status --porcelain`. Every path must belong to this plan: the files it changed, its tests, the plan's move to `.plans/done/`, the doc edits of the Document phase, and a changelog entry (with its version raise) if one was written. A path that does not belong (for example a tool's output file) → `FAILED: commit`, with the list under `## Diagnosis`.
+@@END@@
+   2. `git add -- <path> <path> …`, naming every path (a deleted or moved path too). Never `git add -A` or `git add .`.
+   3. `git commit -m "<type>(<scope>): <what the plan does, in plain words>"`. Conventional Commits, no AI attribution. One commit: never split the work into several.
+
+After the commit in `--stop-after=pr`: read `phase-ship-finish.md` and continue with its `## pr mode`. A finding whose cause is in another repo → read `defects.md`.
+
+**commit mode:**
+
+1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool, in the order of `skill-5-ship` Step 5. No AI attribution.
+@@IF MOD_CHANGELOG@@
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
+   - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `No changelog entry: <the reason the Document phase wrote in the Timeline>`, then at most 2 sentences in plain words.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+   - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `Changelog: none — <the reason the Document phase wrote in the Timeline>` (the line the changelog gate reads), then at most 2 sentences in plain words.
+@@END@@
+@@END@@
+@@IFNOT MOD_CHANGELOG@@
+   - `## Summary`: at most 2 sentences: what changed for the user, in plain words.
+@@END@@
+@@IF HAS_BROWSER_TEST@@
+@@IF HAS_TICKETS@@
+   - The links line (the last line of `## Summary`, no heading): the tickets and the report page link from `## Browser test` of this report, as Step 5 says. In the details block, `### Done when`: one line per **Done when** row with its result and no picture (commit mode uploads nothing; the pictures are on the report page). The result comes from `## Tests` and `## Browser test` of this report, else `not checked`. The plan's Browser test section is `None`: `Report page: none (<the reason of the plan>)`.
+@@END@@
+@@IFNOT HAS_TICKETS@@
+   - The links line (the last line of `## Summary`, no heading): the report page link from `## Browser test` of this report, or `Report page: none (<the reason of the plan>)`.
+@@END@@
+@@END@@
+@@IFNOT HAS_BROWSER_TEST@@
+   - The links line (the last line of `## Summary`, no heading): the tickets of the plan, when it has any.
+@@END@@
+   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), merge, and the `## After merge` steps in short, or `Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
+   - `## Findings`, `## Architecture` and `## After merge`, as Step 5 says.
+   - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
+2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5, `phase-ship-finish.md`).
+3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
+
+```markdown
+## Hand-off
+
+Nothing is pushed. Resume this run in "to PR" mode, or run:
+
+    cd <worktree-path>
+    git push -u origin auto/<slug>
+    gh pr create --draft --base <base> --title "<commit title>" --body-file <abs-path-to-pr-body>
+
+After the merge, from the main checkout: `git pull`, then `bash .claude/scripts/auto-pipeline.sh --cleanup <slug>`.
+```

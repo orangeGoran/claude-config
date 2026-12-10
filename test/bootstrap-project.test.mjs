@@ -114,12 +114,17 @@ const webUi = (p) => {
   p.pipeline.preflight = ['pnpm theme:generate'];
   return p;
 };
-// runs bash with the CONFIG block and the named functions of the rendered auto-pipeline.sh
+// an empty HOME for the bash tests: write_run_settings reads ~/.claude/skills/ (lean start)
+const EMPTY_HOME = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-home-'));
+process.on('exit', () => rmSync(EMPTY_HOME, { recursive: true, force: true }));
+// runs bash with the CONFIG block and the named functions of the rendered auto-pipeline.sh;
+// with write_run_settings, HOME is an empty temp folder unless env sets it
 function pipelineBash(repo, fns, body, env = {}) {
   const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
   const config = src.slice(src.indexOf('# ============================ CONFIG'), src.indexOf('usage() {'));
   const defs = fns.map((f) => src.match(new RegExp(`^${f}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
-  return spawnSync('bash', ['-c', `set -euo pipefail\n${config}\n${defs}\n${body}`], { encoding: 'utf8', env: { ...process.env, ...env } });
+  const home = fns.includes('write_run_settings') ? { HOME: EMPTY_HOME } : {};
+  return spawnSync('bash', ['-c', `set -euo pipefail\n${config}\n${defs}\n${body}`], { encoding: 'utf8', env: { ...process.env, ...home, ...env } });
 }
 
 // ---- cross-repo tickets: DASH_RELATED_REPOS, the "to PR" ticket rules, the rendered skill text ----
@@ -168,7 +173,7 @@ test('the ticket rules are only in the "to PR" overlay', { skip: NO_JQ }, () => 
   const { dir, repo } = bootstrapRepo();
   try {
     const pr = path.join(dir, 'out-pr.json'), v = path.join(dir, 'out-v.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
       `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     const rules = ['Bash(gh issue create*)', 'Bash(gh label create*)', 'Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)'];
@@ -202,7 +207,7 @@ test('the rendered skills hold the cross-repo ticket text, with and without the 
   const { dir, repo } = bootstrapRepo();
   try {
     const sk = (s) => readFileSync(path.join(repo, '.claude/skills', s, 'SKILL.md'), 'utf8');
-    const auto = sk('skill-auto-pipeline');
+    const auto = pipelineOf(repo);
     for (const s of ['## Defects in other repos', '--related=', 'gh issue create --repo', 'from-pipeline', 'needs-triage', 'Would open a ticket in',
       'ticket creating: D<n>', '<!-- defects-other-repos:start -->', '<redacted>', 'the writes of item 7.5',
       // a successful empty recovery read lets a line that an earlier resume left at failed (recovery) be created
@@ -728,7 +733,7 @@ test('codex on by default: Codex checks the plan and runs in each verify round',
       const v = read(r, '.claude/skills/skill-4-verify/SKILL.md');
       assert.match(v, /^## Step 1 — Bug hunt \(max 2 rounds; each round is one Claude review, then one Codex review\)$/m);
       assert.doesNotMatch(v, /@@/);
-      assert.match(read(r, '.claude/skills/skill-auto-pipeline/SKILL.md'), /codex-report/);
+      assert.match(pipelineOf(r), /codex-report/);
       assert.match(read(r, '.claude/skills/decision-sheet/SKILL.md'), /Verify already ran Codex/);
       const agents = read(r, 'AGENTS.md');
       assert.match(agents, /--no-codex/);
@@ -761,7 +766,7 @@ test('codexInVerify: verify runs the Codex code review, the sheet reuses it, and
     assert.doesNotMatch(v, /@@/);
     // one report per branch, overwritten each round: ship, plan-lanes and the dashboard read only this name
     assert.match(v, /-o "\.plans\/\.code-reviews\/<branch-with-slashes-as-dashes>-codex\.md"/);
-    assert.match(read(on.repo, '.claude/skills/skill-auto-pipeline/SKILL.md'), /--codex-report <path>` with the Codex report that row 1 names \(`\.plans\/\.code-reviews\/<branch-with-slashes-as-dashes>-codex\.md`/);
+    assert.match(pipelineOf(on.repo), /--codex-report <path>` with the Codex report that row 1 names \(`\.plans\/\.code-reviews\/<branch-with-slashes-as-dashes>-codex\.md`/);
     assert.match(read(on.repo, '.claude/skills/decision-sheet/SKILL.md'), /`\.plans\/\.code-reviews\/<branch-with-slashes-as-dashes>-codex\.md`, which each round overwrites/);
     assert.match(read(on.repo, '.claude/scripts/plan-lanes.mjs'), /'-codex\.md'/);
     for (const f of ['.claude/skills/skill-4-verify/SKILL.md', '.claude/skills/skill-auto-pipeline/SKILL.md', '.claude/skills/decision-sheet/SKILL.md', '.claude/skills/skill-5-ship/SKILL.md']) {
@@ -773,7 +778,7 @@ test('codexInVerify: verify runs the Codex code review, the sheet reuses it, and
     assert.match(offV, /^## Step 1 — Bug hunt \(code-review loop, max 2 rounds\)$/m);
     assert.doesNotMatch(offV, /Codex/);
     assert.doesNotMatch(offV, /@@/);
-    assert.doesNotMatch(read(off.repo, '.claude/skills/skill-auto-pipeline/SKILL.md'), /codex-report/);
+    assert.doesNotMatch(pipelineOf(off.repo), /codex-report/);
   } finally {
     rmSync(on.dir, { recursive: true, force: true });
     rmSync(off.dir, { recursive: true, force: true });
@@ -1605,6 +1610,11 @@ test('the step gate checks only its own repo: a git -C commit in another repo pa
 // ---------------------------------------------------------------------------
 const readF = (r, f) => readFileSync(path.join(r, f), 'utf8');
 const skillOf = (r, s) => readF(r, `.claude/skills/${s}/SKILL.md`);
+// the files of the pipeline skill: the core SKILL.md and the files it loads on demand,
+// in the order their sections had in the old single SKILL.md
+const PIPELINE_FILES = ['SKILL.md', 'unit-suite.md', 'phase-implement-test.md', 'phase-verify.md', 'needs-decision.md', 'defects.md', 'phase-document-commit.md', 'phase-ship-finish.md'];
+// the whole pipeline skill text: the core and its seven files, joined in the old order
+const pipelineOf = (r) => PIPELINE_FILES.map((f) => readF(r, `.claude/skills/skill-auto-pipeline/${f}`)).join('\n');
 const civOn = (p) => { p.pipeline.codexInVerify = true; return p; };
 const between = (text, from, to) => {
   const a = text.indexOf(from);
@@ -1653,7 +1663,7 @@ test('the diet texts: one lint and drift check after the loop, a third stop rule
     assert.ok(t2.includes('With `--unattended`'));
     assert.match(t2, /argument-hint: "<plan file> \[--unattended\] \[--report=<abs-path>\]"/);
     assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3), when one exists'));
-    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(def.repo);
     // one full unit-suite run per run: the plan's "Test (full)" is met by the final run
     assert.ok(pipe.includes('Timeline line `Test (full): met by the final unit-suite run`'));
     assert.ok(!pipe.includes('this run counts for it'));
@@ -1729,7 +1739,7 @@ test('decision 3B: in "to PR" mode the decision sheet runs before the one commit
   const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
   const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
-    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(def.repo);
     const i5 = pipe.indexOf('5. **Decision sheet**'), i6 = pipe.indexOf('6. **Commit**');
     assert.ok(i5 >= 0 && i6 >= 0 && i5 < i6, `${i5} ${i6}`);
     const item5 = pipe.slice(i5, i6);
@@ -1759,9 +1769,9 @@ test('decision 3B: in "to PR" mode the decision sheet runs before the one commit
     assert.match(readF(def.repo, 'AGENTS.md'), /`\/decision-sheet` \("to PR" mode\) → one commit for the whole plan/);
     assert.ok(readF(def.repo, 'AGENTS.md').includes('In "to PR" mode the pipeline runs it before the commit'));
     // codex off: the sheet runs without --fix
-    assert.ok(!between(skillOf(noCodex.repo, 'skill-auto-pipeline'), '**Before the commit.**', '**No change**').includes('--fix'));
+    assert.ok(!between(pipelineOf(noCodex.repo), '**Before the commit.**', '**No change**').includes('--fix'));
     // decision sheet off: no sheet text, the numbers stay
-    const off = skillOf(noSheet.repo, 'skill-auto-pipeline');
+    const off = pipelineOf(noSheet.repo);
     for (const bad of ['Decision sheet', 'decision sheet: done', "decision sheet's fixes", 'decision sheet']) assert.ok(!off.includes(bad), bad);
     assert.ok(off.includes('6. **Commit**'));
     assert.ok(off.includes('7. **Ship**'));
@@ -1918,7 +1928,7 @@ test('the pipeline applies the policy first, only with the decision-sheet module
   const def = bootstrapRepo();
   const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
-    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(def.repo);
     for (const want of ['**Decision policy.**', 'Apply the policy first.', 'policy: <kind>: A (<question title>)', 'Decided by policy: <kind>.', '## Decisions taken for the owner',
       'apply the policy now', 'policy: file missing', 'is the Needs you kind `open decision`', 'BLOCKED: decision sheet (<reason>)', 'decision sheet: failed (',
       '(the Needs you items)', 'needs you: <kind>', 'also when that is not option A',
@@ -1929,9 +1939,9 @@ test('the pipeline applies the policy first, only with the decision-sheet module
     assert.ok(!pipe.includes('A sheet failure without a changed file never blocks the run'));
     const item1 = between(pipe, '1. **Apply the policy first.**', '2. **The questions that are left:**');
     assert.ok(!item1.includes('—'), 'no em dash in the new item');
-    const off = skillOf(noSheet.repo, 'skill-auto-pipeline');
+    const off = pipelineOf(noSheet.repo);
     for (const bad of ['decision-policy', 'Apply the policy first', 'policy: <kind>', 'applies the policy']) assert.ok(!off.includes(bad), bad);
-    assert.ok(off.includes('If it reports open questions, go to **Needs decision**.'));
+    assert.ok(off.includes('If it reports open questions, go to **Needs decision** (`needs-decision.md`).'));
   } finally {
     for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
   }
@@ -1946,7 +1956,7 @@ test('the sheet text points to the plan chat, and the Codex line has no "add it 
     assert.ok(sheet.includes('⏭ Codex: skipped (<reason>).\n'), 'the Codex line ends at the reason');
     assert.ok(!sheet.includes('add it later'));
     // the pipeline's final report and the finish step's rebuild rule replace the old /pr-feedback steps
-    assert.ok(skillOf(def.repo, 'skill-auto-pipeline').includes('Disagree with something? Answer in the plan chat (💬): the follow-up ships the change to this PR.'));
+    assert.ok(pipelineOf(def.repo).includes('Disagree with something? Answer in the plan chat (💬): the follow-up ships the change to this PR.'));
     assert.ok(skillOf(def.repo, 'skill-6-finish').includes('Keep the owner\'s ticks and unticks by box text: a box whose text did not change keeps its state from the live PR body, and a Decided by policy line that the owner unticked stays unticked.'));
     const yml = readF(def.repo, '.github/workflows/decision-sheet.yml');
     assert.ok(yml.includes('Tick each box you agree with, or answer in the plan chat.'));
@@ -2040,15 +2050,15 @@ test('the follow-up rule writes the owner answer into the plan and ships it, onl
   try {
     const want = ["from the owner's answer in the plan chat. Decided by the owner.", 'under `## Decisions taken for the owner`',
       'replace it, so the newest answer wins', 'goes back to the option the PR ships after an earlier', 'Such a turn is not an answer-only turn'];
-    const rule = (r) => readF(r.repo, 'AGENTS.md').slice(readF(r.repo, 'AGENTS.md').indexOf('**Follow-ups on an open PR'));
+    const rule = (r) => readF(r.repo, '.claude/skills/skill-5-ship/follow-ups.md');
     const on = rule(def);
     for (const w of want) assert.ok(on.includes(w), w);
     const line = on.split('\n').find((l) => l.includes('Decided by the owner.'));
-    assert.ok(line.startsWith('  - An answer that picks another option'), line);
-    assert.ok(on.indexOf('Decided by the owner.') < on.indexOf('  - Commit by path.'), 'the answer line comes before the commit step');
+    assert.ok(line.startsWith('- An answer that picks another option'), line);
+    assert.ok(on.indexOf('Decided by the owner.') < on.indexOf('\n- Commit by path.'), 'the answer line comes before the commit step');
     const off = rule(noSheet);
     for (const w of want) assert.ok(!off.includes(w), w);
-    assert.ok(!skillOf(noSheet.repo, 'skill-auto-pipeline').includes('Disagree with something?'), 'no sheet, no Disagree line');
+    assert.ok(!pipelineOf(noSheet.repo).includes('Disagree with something?'), 'no sheet, no Disagree line');
     for (const r of [on, off]) assert.ok(!r.includes('pr-feedback'));
   } finally {
     for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
@@ -2244,7 +2254,7 @@ test('the skill texts start an unfiltered suite row in the background, because i
     for (const s of ['the check-slot row', '.claude/scripts/check-slot.mjs', 'start it in the background (Bash `run_in_background: true`, `timeout: 7200000`)']) assert.ok(agents.includes(s), s);
     // a count per skill: skill-2-implement (Step 3 item 3, Step 4 item 4) and skill-auto-pipeline (the Final run of ## Unit-suite runs, Phase 3) have it twice
     const want = { 'skill-2-implement': 2, 'skill-auto-pipeline': 2, 'skill-5-ship': 1, 'skill-6-finish': 1 };
-    for (const [s, n] of Object.entries(want)) assert.equal(skillOf(repo, s).split(SLOT_WAIT).length - 1, n, s);
+    for (const [s, n] of Object.entries(want)) assert.equal((s === 'skill-auto-pipeline' ? pipelineOf(repo) : skillOf(repo, s)).split(SLOT_WAIT).length - 1, n, s);
     assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('the caller runs that command in the background'));
     assert.match(between(skillOf(repo, 'test-review'), 'Run `command` exactly as given.', 'A command that is not bare'), /run_in_background: true/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -2284,14 +2294,15 @@ test('the suite-mark start lines take --version-file only with a version bump; n
   const noBump = bootstrapRepo((p) => { p.changelog.versionFile = ''; return p; });
   try {
     // the command lines only (with their --base), not the prose that names the command
-    const startOf = (r, s) => skillOf(r, s).split('\n').filter((l) => /suite-mark\.mjs start \S+ --report/.test(l));
+    const textOf = (r, s) => (s === 'skill-auto-pipeline' ? pipelineOf(r) : skillOf(r, s));
+    const startOf = (r, s) => textOf(r, s).split('\n').filter((l) => /suite-mark\.mjs start \S+ --report/.test(l));
     for (const s of ['skill-3-test', 'skill-auto-pipeline']) {
       const withBump = startOf(def.repo, s);
       const without = startOf(noBump.repo, s);
       assert.ok(withBump.length >= 1 && withBump.length === without.length, `${s}: ${withBump.length} ${without.length}`);
       for (const l of withBump) assert.ok(l.includes('--base origin/<base> --version-file package.json`'), l);
       for (const l of without) assert.ok(l.includes('--base origin/<base>`') && !l.includes('--version-file'), l);
-      for (const r of [def.repo, noBump.repo]) assert.ok(!skillOf(r, s).includes('@@'), `${s} has a leftover @@`);
+      for (const r of [def.repo, noBump.repo]) assert.ok(!textOf(r, s).includes('@@'), `${s} has a leftover @@`);
     }
     // one start full line (the Final run of ## Unit-suite runs) and one start e2e line (the plan's verify commands)
     for (const r of [def.repo, noBump.repo]) {
@@ -2300,7 +2311,7 @@ test('the suite-mark start lines take --version-file only with a version bump; n
       assert.equal(lines.filter((l) => l.includes('suite-mark.mjs start full')).length, 1);
       assert.equal(lines.filter((l) => l.includes('suite-mark.mjs start e2e')).length, 1);
       // scope and flaky take the version file only with a version bump
-      const scoped = skillOf(r, 'skill-auto-pipeline').split('\n').filter((l) => /suite-mark\.mjs (scope|flaky) full/.test(l) && l.trim().startsWith('`'));
+      const scoped = pipelineOf(r).split('\n').filter((l) => /suite-mark\.mjs (scope|flaky) full/.test(l) && l.trim().startsWith('`'));
       assert.equal(scoped.length, 2, scoped.join('\n'));
       for (const l of scoped) assert.equal(l.includes('--version-file package.json'), r === def.repo, l);
     }
@@ -2314,14 +2325,14 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
   const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
     for (const r of [def.repo, noSheet.repo]) {
-      const pipe = skillOf(r, 'skill-auto-pipeline');
+      const pipe = pipelineOf(r);
       assert.ok(pipe.includes('invoke `/skill-3-test <plan-file> --unattended --report <report> --base <base>`'));
       assert.ok(pipe.includes('its `suite mark` lines into the Timeline'));
     }
-    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(def.repo);
     // the regression gate is the Scoped gate of ## Unit-suite runs; it has no start or record line of its own
     const gate = between(pipe, 'run the regression gate', 'Run every command in the plan');
-    assert.ok(gate.includes('the Scoped gate of `## Unit-suite runs`, with `<gate>` = `regression gate`'), gate);
+    assert.ok(gate.includes('the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `regression gate`'), gate);
     for (const bad of ['suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(!gate.includes(bad), bad);
     // the Scoped gate: check full first, then scope full, then "Test (one file)", then the fallback to the Final run
     const units = between(pipe, '\n## Unit-suite runs\n', '\n## Phases\n');
@@ -2351,13 +2362,13 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
       assert.ok(runAll.slice(coversAt).includes(want), want);
     }
     const item55 = between(pipe, '5. **Test gate.**', '6. **After the commit**');
-    assert.ok(item55.includes('the Scoped gate of `## Unit-suite runs`, with `<gate>` = `test gate`'), item55);
+    assert.ok(item55.includes('the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `test gate`'), item55);
     for (const bad of ['suite-mark.mjs start full', 'suite-mark.mjs record full']) assert.ok(!item55.includes(bad), bad);
     // the Final run: check full, start full, record full, in that order
     const final = between(units, '- **Final run**', '- **Flaky rule**');
     assert.ok(final.indexOf('check full') < final.indexOf('start full') && final.indexOf('start full') < final.indexOf('record full'), final);
     // without the sheet module there is no item 5.5
-    assert.ok(!skillOf(noSheet.repo, 'skill-auto-pipeline').includes('Test gate'));
+    assert.ok(!pipelineOf(noSheet.repo).includes('Test gate'));
   } finally {
     for (const r of [def, noSheet]) rmSync(r.dir, { recursive: true, force: true });
   }
@@ -2368,12 +2379,12 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
   const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
     for (const r of [def.repo, noSheet.repo]) {
-      const pipe = skillOf(r, 'skill-auto-pipeline');
+      const pipe = pipelineOf(r);
       // the section appears once, before ## Phases
       assert.equal(pipe.split('\n## Unit-suite runs\n').length, 2);
       assert.ok(pipe.indexOf('\n## Unit-suite runs\n') < pipe.indexOf('\n## Phases\n'));
       assert.ok(!pipe.includes('one full run as evidence'), 'Phases item 2 names the scoped gate');
-      assert.ok(pipe.includes('runs the scoped fix loop and the scoped gate of `## Unit-suite runs` as evidence (a full run only when that gate falls back to it)'));
+      assert.ok(pipe.includes('runs the scoped fix loop and the scoped gate of `## Unit-suite runs` (`unit-suite.md`) as evidence (a full run only when that gate falls back to it)'));
       const units = between(pipe, '\n## Unit-suite runs\n', '\n## Phases\n');
       const scoped = between(units, '- **Scoped gate**', '- **Final run**');
       for (const want of ['when fewer files ran than were given, run one call per file', '(the final run covers them)', 'a scoped run records no mark']) assert.ok(scoped.includes(want), want);
@@ -2399,11 +2410,11 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
       // the commit rules name the final-run fix commit
       assert.ok(pipe.includes('except the merge commit when `<base>` moved and one fix commit of the Final run'));
     }
-    const pipe = skillOf(def.repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(def.repo);
     assert.ok(pipe.includes('(the test step, the regression gate, the decision-sheet test gate, finish Part 1)'));
     assert.ok(pipe.includes('item 7.6 can add one fix commit, one merge commit and one checks commit, and one fix commit of the Final run'));
     assert.ok(pipe.includes('In finish Part 4, the same commit comes before the body.'));
-    const plain = skillOf(noSheet.repo, 'skill-auto-pipeline');
+    const plain = pipelineOf(noSheet.repo);
     assert.ok(plain.includes('- **Scoped gate** (the test step, the regression gate):'));
     for (const bad of ['finish Part', 'Test gate']) assert.ok(!plain.includes(bad), bad);
     // skill-2-implement names the final run for "Test (full)"
@@ -2437,7 +2448,7 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
     const step0 = between(fin, '## Step 0', '## Resume');
     assert.ok(step0.includes('no `finish part 4: committed`, and every file is named by a `finish part 4: edit` line'), 'Step 0 knows the Part 4 edit lines');
     assert.ok(step0.includes('Part 4 does the final run again.'), 'Step 0 resumes the final run');
-    assert.ok(between(fin, '## Part 1', '## Part 2').includes('run the Scoped gate of `.claude/skills/skill-auto-pipeline/SKILL.md`, section `## Unit-suite runs`'));
+    assert.ok(between(fin, '## Part 1', '## Part 2').includes('run the Scoped gate of `.claude/skills/skill-auto-pipeline/unit-suite.md`, section `## Unit-suite runs`'));
     const descLine = fin.split('\n').find((l) => l.startsWith('description: '));
     assert.ok(descLine.includes('merges the base branch when the PR has a conflict'));
     assert.doesNotMatch(fin, /—/);
@@ -2468,7 +2479,7 @@ test('skill-3-test wraps each full command in start and record, and records noth
     assert.ok(step3.includes('Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)"'));
     // item 2: the node --test failure markers; item 2a: the Flaky rule first
     assert.ok(step3.includes('`not ok` lines and the `# fail <n>` line (`node --test`)'));
-    assert.ok(step3.includes('2a. With `--report`, the Flaky rule of `skill-auto-pipeline` `## Unit-suite runs` runs first'));
+    assert.ok(step3.includes('2a. With `--report`, the Flaky rule of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`## Unit-suite runs`) runs first'));
     assert.ok(t.includes('a rerun alone under the Flaky rule, is not a partial run'));
     assert.ok(t.includes('Step 3 runs the evidence gate.') && !t.includes('Step 3 runs the full suites.'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -2478,7 +2489,7 @@ test('ship: "Test (full)" is the Final run after both merge outcomes and in a re
   const { dir, repo } = bootstrapRepo();
   try {
     const step3 = between(skillOf(repo, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5');
-    assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" is the Final run of `skill-auto-pipeline` `## Unit-suite runs`: it reuses a green run that `suite-mark.mjs check full` reports unchanged, after either merge outcome and in a retry, and reruns flaky files alone (below).'));
+    assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" is the Final run of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`## Unit-suite runs`): it reuses a green run that `suite-mark.mjs check full` reports unchanged, after either merge outcome and in a retry, and reruns flaky files alone (below).'));
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
     for (const want of ['after both merge outcomes and in a retry, "Test (full)" is the Final run', 'do its Final run (with its Flaky rule and its Fix round)',
       '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
@@ -3617,7 +3628,7 @@ test('local_git_rules gives exact-path rules: ref verbs for the checkouts and si
 
 test('the run overlay: exact push rules of the slug, worktree rules, and lsof only with a browser test', { skip: NO_JQ }, () => {
   const slug = '20261201-090000-invoice-filter';
-  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'write_run_settings'];
+  const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
   const web = bootstrapRepo(webUi), plain = bootstrapRepo();
   const pw = permWork();
   try {
@@ -3724,12 +3735,14 @@ test('verify fails deny-overlay when a deny rule blocks the fast-forward of the 
 });
 
 // ---- a follow-up turn on an open PR ends clean ----
-// the "Follow-ups on an open PR" rule of the rendered AGENTS.md, up to the next Git bullet
+// the "Follow-ups on an open PR" rule of the rendered AGENTS.md, up to the next Git bullet,
+// followed by its closing steps in .claude/skills/skill-5-ship/follow-ups.md
 const followUpRule = (repo) => {
   const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
   const start = agents.indexOf('- **Follow-ups on an open PR');
   assert.ok(start >= 0, 'the follow-up rule is missing');
-  return agents.slice(start, agents.indexOf('\n- Merge style', start));
+  return agents.slice(start, agents.indexOf('\n- Merge style', start)) + '\n'
+    + readFileSync(path.join(repo, '.claude/skills/skill-5-ship/follow-ups.md'), 'utf8');
 };
 
 test('follow-up rule: a web project with tickets and the sheet gets every closing step, in order', () => {
@@ -3737,7 +3750,8 @@ test('follow-up rule: a web project with tickets and the sheet gets every closin
   try {
     const rule = followUpRule(repo);
     const want = [
-      'and `git push origin <branch>`, in the order of the steps below',
+      'and `git push origin <branch>`, in the order of the steps of `.claude/skills/skill-5-ship/follow-ups.md`',
+      'Before the first such turn, read `.claude/skills/skill-5-ship/follow-ups.md` and end each such turn with its steps, in order.',
       '--body-file <file>',
       'This rule overrides',
       'it still runs the state check before its PR body edit',
@@ -3773,6 +3787,10 @@ test('follow-up rule: a web project with tickets and the sheet gets every closin
       '`Done:`', '`Open:`', '`Who acts:`',
     ];
     for (const w of want) assert.ok(rule.includes(w), w);
+    // AGENTS.md keeps the trigger and the pointer; the steps are only in follow-ups.md
+    const agents = readFileSync(path.join(repo, 'AGENTS.md'), 'utf8');
+    for (const w of ['Commit by path.', 'Update the run report', 'End with one short block']) assert.ok(!agents.includes(w), `AGENTS.md has no ${w}`);
+    assert.ok(!readFileSync(path.join(repo, '.claude/skills/skill-5-ship/follow-ups.md'), 'utf8').includes('@@'));
     assert.ok(rule.includes('the routes, the siblings and the findings follow this step, not the table or items 4 and 5'));
     // the steps are in the fixed order
     const order = ['ends with these steps, in this order', '`/skill-3-test` Step 2.5', 'Commit by path.', '--jq .state', '- Push: `git push origin <branch>`', "each ticket of the plan's **Tickets** line", 'Read the live PR body', 'In that edit, tick', 'Update the run report', 'End with one short block'];
@@ -3787,7 +3805,7 @@ test('follow-up rule: no browser test, no tickets and no sheet keep only the gen
   const { dir, repo } = bootstrapRepo((p) => { p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; p.modules['decision-sheet'] = false; return p; });
   try {
     const rule = followUpRule(repo);
-    for (const w of ['Run the scoped tests and the check-only lint for the touched files (above).', '--jq .state', '- Push: `git push origin <branch>`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
+    for (const w of ['Run the scoped tests and the check-only lint for the touched files (the `AGENTS.md` rule **Follow-ups on an open PR**).', '--jq .state', '- Push: `git push origin <branch>`', 'Read the live PR body', 'Update the run report', '`Who acts:`']) assert.ok(rule.includes(w), w);
     for (const w of ['Step 2.5', 'follow-up-evidence', 'In that edit, tick']) assert.ok(!rule.includes(w), w);
     assert.ok(!readFileSync(path.join(repo, 'AGENTS.md'), 'utf8').includes('@@'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -3800,8 +3818,8 @@ test('follow-up rule: the compaction text names the closing steps and the script
     for (const { repo } of [web, plain]) {
       const file = path.join(repo, '.claude/scripts/auto-pipeline.sh');
       const src = readFileSync(file, 'utf8');
-      assert.ok(src.includes('A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".'));
-      assert.ok(!src.includes('\\"Follow-ups on an open PR\\"'));
+      assert.ok(src.includes('A later turn that changes code or answers an open question of the PR ends with the steps of .claude/skills/skill-5-ship/follow-ups.md (read it first).'));
+      assert.ok(!src.includes('"Follow-ups on an open PR"'), 'the compaction text no longer names the AGENTS.md section');
       assert.ok(!src.includes('@@IF'));
       const r = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
@@ -3844,7 +3862,7 @@ test('follow-up rule: skill-5-ship and the after-PR rule keep ticked boxes and u
   try {
     const ship = readFileSync(path.join(on.repo, '.claude/skills/skill-5-ship/SKILL.md'), 'utf8');
     const after = ship.slice(ship.indexOf('## After the ship'));
-    assert.ok(after.includes('closing steps of that rule'));
+    assert.ok(after.includes('Read `.claude/skills/skill-5-ship/follow-ups.md` and end each such turn with its closing steps.'));
     assert.ok(ship.includes('update the PR body and the run report'));
     assert.ok(ship.includes('A rebuild keeps each box that a chat follow-up ticked'));
     assert.ok(ship.includes('read those boxes from the live PR body (`gh pr view <number> --json body --jq .body`), not from the sheet file'));
@@ -3980,7 +3998,7 @@ test('the PR body Summary is the changelog entry; without the changelog module i
     try {
       assert.ok(bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('the line `Changelog: none — <the reason of Step 3.5>`'));
       assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('No changelog entry: <the reason of Step 3.5>'));
-      assert.ok(between(skillOf(bodyEntry.repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**').includes('`Changelog: none — <the reason'));
+      assert.ok(between(pipelineOf(bodyEntry.repo), '**commit mode:**', '**pr mode:**').includes('`Changelog: none — <the reason'));
       // a validateCmd turns CHANGELOG_SUMMARY off: the entry has no summary key, so the body copies none (test review B9)
       assert.ok(!bodyBlock(skillOf(bodyEntry.repo, 'skill-5-ship')).includes('<the `summary` text of the entry'));
     } finally { rmSync(bodyEntry.dir, { recursive: true, force: true }); }
@@ -4023,7 +4041,7 @@ test('skill-5-ship Step 6.5 (board) does not edit the PR body', () => {
 test('commit mode never claims a sheet and writes the body in the skill-5-ship order', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const commit = between(skillOf(repo, 'skill-auto-pipeline'), '**commit mode:**', '**pr mode:**');
+    const commit = between(pipelineOf(repo), '**commit mode:**', '**pr mode:**');
     assert.ok(commit.includes('never write that a sheet checked it'));
     assert.ok(commit.includes('in the order of `skill-5-ship` Step 5'));
     let last = -1;
@@ -4127,7 +4145,7 @@ test('module off: no finish step in the skills or AGENTS.md', () => {
   const { dir, repo } = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
     assert.ok(!existsSync(path.join(repo, '.claude/skills/skill-6-finish/SKILL.md')));
-    const pipe = skillOf(repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(repo);
     for (const bad of ['skill-6-finish', '**Finish**', 'item 7.6', 'finish: started', 'Duplicate check', 'gh project item-add', 'Needs you: <n> items', 'skips item 5.2 and item 7']) {
       assert.ok(!pipe.includes(bad), bad);
     }
@@ -4144,7 +4162,7 @@ test('tickets off: no PO comment file, the question goes into the PR body, and t
     assert.ok(!text.includes('<slug>-po-q<n>.md'));
     assert.ok(text.includes('in the PR body (no ticket)'));
     const pr = path.join(dir, 'out-pr.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
       `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(JSON.parse(readFileSync(pr, 'utf8')).permissions.allow.includes('Bash(gh issue comment*)'));
@@ -4169,7 +4187,7 @@ test('browser test on: the finish step tests the merged tree again and gates the
 test('the pipeline runs item 7.6 Finish after item 7.5, with the policy routing and the permissions in the text', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const pipe = skillOf(repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(repo);
     const i75 = pipe.indexOf('7.5. **Tickets**'), i76 = pipe.indexOf('7.6. **Finish**'), i8 = pipe.indexOf('8. On');
     assert.ok(i75 >= 0 && i76 > i75 && i8 > i76, `${i75} ${i76} ${i8}`);
     assert.ok(between(pipe, '**Authorization', '**One commit per plan').includes('item 7.6'));
@@ -4192,7 +4210,7 @@ test('the three finish write rules are only in the "to PR" overlay', { skip: NO_
   const { dir, repo } = bootstrapRepo();
   try {
     const pr = path.join(dir, 'out-pr.json'), v = path.join(dir, 'out-v.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
       `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr; write_run_settings "${v}" verify`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     const prAllow = JSON.parse(readFileSync(pr, 'utf8')).permissions.allow;
@@ -4241,12 +4259,12 @@ test('no backend route: item 7.5.5b skips the board; module off: a policy board 
   const noRoute = bootstrapRepo((p) => { p.git.tickets = {}; p.policy = {}; return p; });
   const off = bootstrapRepo((p) => { p.git.tickets = {}; p.modules['decision-sheet'] = false; p.policy = { backend: { repo: 'acme/api', board: { owner: 'acme-co', number: 2 }, status: 'Todo' } }; return p; });
   try {
-    const board = between(skillOf(noRoute.repo, 'skill-auto-pipeline'), '5b. **Board**', '6. **PR body.**');
+    const board = between(pipelineOf(noRoute.repo), '5b. **Board**', '6. **PR body.**');
     assert.ok(board.includes('board skipped: no board rules'));
     assert.ok(!board.includes('gh project item-add <number>'));
     for (const r of [noRoute, off]) {
       const pr = path.join(r.dir, 'out-pr.json');
-      const run = pipelineBash(r.repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+      const run = pipelineBash(r.repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
         `REPO="${path.join(r.dir, 'repo-x')}"; write_run_settings "${pr}" pr`, { DASH_LOCAL_REPOS: '' });
       assert.equal(run.status, 0, run.stderr);
       assert.ok(!JSON.parse(readFileSync(pr, 'utf8')).permissions.allow.includes('Bash(gh project item-edit*)'), r.repo);
@@ -4262,14 +4280,14 @@ test('the hard rule on network writes and the status flow name the finish step, 
   const off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   const noTickets = bootstrapRepo((p) => { delete p.git.tickets; delete p.policy.backend.status; return p; });
   try {
-    const hard = (r) => between(skillOf(r, 'skill-auto-pipeline'), '**Hard rules:**', '**Run commands bare.**');
+    const hard = (r) => between(pipelineOf(r), '**Hard rules:**', '**Run commands bare.**');
     for (const s of ['`gh issue edit --add-assignee`', '`gh project item-add`', '`git push origin auto/<slug>`']) {
       assert.ok(hard(on.repo).includes(s), s);
       assert.ok(!hard(off.repo).includes(s), 'off: ' + s);
     }
     const flow = 'In pr mode the status goes `PR OPEN` → `RUNNING` (items 7.5 and 7.6) → `PR OPEN` again.';
-    assert.ok(skillOf(on.repo, 'skill-auto-pipeline').includes(flow));
-    assert.ok(!skillOf(off.repo, 'skill-auto-pipeline').includes(flow));
+    assert.ok(pipelineOf(on.repo).includes(flow));
+    assert.ok(!pipelineOf(off.repo).includes(flow));
     // the IFNOT HAS_TICKETS fallback renders only without tickets
     assert.ok(skillOf(noTickets.repo, 'skill-6-finish').includes('This project has no tickets.'));
     assert.ok(!skillOf(on.repo, 'skill-6-finish').includes('This project has no tickets.'));
@@ -4297,14 +4315,14 @@ test('AGENTS.md, the sheet, the plan step and the checklist name the finish step
 test('a policy board without a project board: item 7.5.5b adds the backend issue to it, with the board rules in the overlay', { skip: NO_JQ }, () => {
   const { dir, repo } = bootstrapRepo((p) => { p.git.tickets = {}; p.policy = { backend: { repo: 'acme/api', board: { owner: 'acme-co', number: 2 }, status: 'Todo' } }; return p; });
   try {
-    const pipe = skillOf(repo, 'skill-auto-pipeline');
+    const pipe = pipelineOf(repo);
     const board = between(pipe, '5b. **Board**', '6. **PR body.**');
     assert.ok(board.includes('gh project item-add <number>'));
     assert.ok(!board.includes('board skipped: no board rules'));
     assert.ok(!board.includes('same-as-ticket'));
     assert.ok(!between(pipe, '**Resume:**', '## Report protocol').includes('Step 6.5'));
     const pr = path.join(dir, 'out-pr.json');
-    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'write_run_settings'],
+    const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
       `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr`, { DASH_LOCAL_REPOS: '' });
     assert.equal(r.status, 0, r.stderr);
     const allow = JSON.parse(readFileSync(pr, 'utf8')).permissions.allow;
@@ -4315,7 +4333,7 @@ test('a policy board without a project board: item 7.5.5b adds the backend issue
 test('a resume with a PR line does the board step of the ship again when the project has a board', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const resume = between(skillOf(repo, 'skill-auto-pipeline'), '**Resume:**', '## Report protocol');
+    const resume = between(pipelineOf(repo), '**Resume:**', '## Report protocol');
     assert.ok(resume.includes('does `skill-5-ship` Step 6.5 again'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -4328,7 +4346,7 @@ const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
   'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
-  'compact_window', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
+  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
 const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
@@ -4339,9 +4357,12 @@ const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed
 // Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_TRANSCRIPT_DIR it
 // writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
 // compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
-// to its transcript.
+// to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config.
 const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
+strict=no
+for a in "$@"; do [ "$a" != --strict-mcp-config ] || strict=yes; done
 if [ "\${2#/compact}" != "$2" ]; then
+  echo "STRICT compact $strict" >> "${rec}"
   echo "ENDED \${AUTO_PIPELINE_RUN_ENDED:-unset}" >> "${rec}"
   while [ $# -gt 0 ]; do
     if [ "$1" = --resume ]; then
@@ -4354,6 +4375,7 @@ if [ "\${2#/compact}" != "$2" ]; then
 fi
 printf 'PROMPT %s\\n' "$2" >> "${rec}"
 printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
+echo "STRICT prompt $strict" >> "${rec}"
 n="$(grep -c '^PROMPT ' "${rec}")"
 id="sess-$n"
 boundary='{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":200000,"postTokens":30000}}'
@@ -4455,6 +4477,8 @@ function chainSetup() {
       // CLAUDE_CODE_AUTO_COMPACT_WINDOW of each prompt, AUTO_PIPELINE_RUN_ENDED of each /compact call
       windows: lines.filter((l) => l.startsWith('WINDOW ')).map((l) => l.slice(7)),
       ended: lines.filter((l) => l.startsWith('ENDED ')).map((l) => l.slice(6)),
+      // "<prompt|compact> <yes|no>" of each claude call: yes when it got --strict-mcp-config
+      strict: lines.filter((l) => l.startsWith('STRICT ')).map((l) => l.slice(7)),
       log: readFileSync(log, 'utf8'),
       // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
       suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
@@ -4547,6 +4571,18 @@ test('fresh sessions: only the last session of the chain is compacted', { skip: 
   assert.match(r.out, /session compacted 5k -> 1k \(session sess-3\)/);
 });
 
+test('lean start in the launcher: --strict-mcp-config on each claude -p call and the /compact call, one Timeline line; AUTO_PIPELINE_LEAN_START=0 drops both', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const leanLines = (out) => out.split('\n').filter((l) => / — lean start: /.test(l)).map((l) => l.replace(/^.* — /, ''));
+  let r = s.run({ compact: 1, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir, AUTO_PIPELINE_LEAN_START: '' } });
+  assert.deepEqual(r.strict, ['prompt yes', 'prompt yes', 'prompt yes', 'compact yes']);
+  assert.deepEqual(leanLines(r.out), ['lean start: on']);
+  r = s.run({ compact: 1, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir, AUTO_PIPELINE_LEAN_START: '0' } });
+  assert.deepEqual(r.strict, ['prompt no', 'prompt no', 'prompt no', 'compact no']);
+  assert.deepEqual(leanLines(r.out), ['lean start: off (AUTO_PIPELINE_LEAN_START=0)']);
+});
+
 const windowLines = (out) => out.split('\n').filter((l) => / — compaction window: /.test(l));
 
 test('compaction window: every session gets 200000 by default, and one Timeline line per launch; 0 turns it off', { skip: NO_JQ }, (t) => {
@@ -4599,7 +4635,7 @@ test('the rendered skills: skill-2-implement writes Step lines with --report, an
   try {
     const impl = readFileSync(path.join(repo, '.claude/skills/skill-2-implement/SKILL.md'), 'utf8');
     for (const want of ['--report=<abs-path>', "run-report.mjs timeline --report <report> --line 'Step <n>: done", "--line 'Step <n>: skipped"]) assert.ok(impl.includes(want), want);
-    const pipe = readFileSync(path.join(repo, '.claude/skills/skill-auto-pipeline/SKILL.md'), 'utf8');
+    const pipe = pipelineOf(repo);
     assert.ok(pipe.includes('/skill-2-implement <plan-file> --unattended --report=<report>'));
     assert.ok(pipe.includes('A compaction is no cut'));
     // the decided-in-the-plan steps of the policy also write their Step lines
@@ -4788,18 +4824,22 @@ test('the pilot parts are gone: no pilot text in the rendered files, no pilot sc
 test('the rendered skill-auto-pipeline has the Fresh sessions section, its options and both cut lines', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const sap = skillOf(repo, 'skill-auto-pipeline');
+    const sap = pipelineOf(repo);
     const hint = sap.match(/^argument-hint: .*$/m)[0];
     for (const o of ['[--fresh-sessions[=all]]', '[--start-at=test|verify|document|finish]', '[--handoff=<abs-path>]', '[--suite-result=<abs-path>]']) assert.ok(hint.includes(o), o);
     const step0 = between(sap, '## Step 0', '**Resume:**');
-    for (const o of ['see **Fresh sessions** below', '`--fresh-sessions` or `--fresh-sessions=all`', '`--start-at=test|verify|document|finish`', '`--handoff=<path>`', '`--suite-result=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
+    for (const o of ['see **Fresh sessions** in this file', '`--fresh-sessions` or `--fresh-sessions=all`', '`--start-at=test|verify|document|finish`', '`--handoff=<path>`', '`--suite-result=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
     assert.ok(sap.includes('nobody is there to say "continue". Only exception: the cuts of **Fresh sessions** (also the suite cut).'));
-    assert.ok(sap.includes('`--suite-result` means a resume: apply these rules, then see **Fresh sessions**.'));
+    assert.ok(sap.includes('`--suite-result` means a resume: apply these rules, then see **Fresh sessions** in this file and `unit-suite.md`, `## Suite cut entry (fresh sessions)`.'));
     assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file'));
     assert.ok(sap.includes('a cut comes only after a phase that ran in this session'));
+    // each cut rule is in the file of the phase where the cut happens
+    const part = (f) => readF(repo, `.claude/skills/skill-auto-pipeline/${f}`);
+    assert.ok(part('phase-implement-test.md').includes('`handoff: written; Verify starts in a new session`'));
+    for (const s of ['`handoff: written; Document starts in a new session`', 'In `--stop-after=commit` or `pr`, after the Verify phase',
+      'In `--stop-after=verify`, after the Verify phase: rewrite the handoff file']) assert.ok(part('phase-verify.md').includes(s), s);
     const fresh = between(sap, '## Fresh sessions', '## Report protocol');
-    for (const s of ['`handoff: written; Verify starts in a new session`', '`handoff: written; Document starts in a new session`',
-      'In `--stop-after=commit` or `pr`, after the Verify phase', 'In `--stop-after=verify`, after the Verify phase: rewrite the handoff file',
+    for (const s of [
       'the report wins', 'AUTO_PIPELINE_FRESH_SESSIONS=0', 'A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut',
       'An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement`', 'it sets `NEEDS DECISION`, not cut (b)', '<report dir>/<slug>-handoff.md', 'the browser-retest scope', 'each rewrite replaces the whole file']) assert.ok(fresh.includes(s), s);
     assert.ok(sap.includes('After the last session of the run, the launcher compacts it'));
@@ -4809,15 +4849,21 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
 test('the rendered skill-auto-pipeline has the cuts of every step, the suite cut and the suite result', () => {
   const on = bootstrapRepo(), off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
-    const sap = skillOf(on.repo, 'skill-auto-pipeline');
+    const sap = pipelineOf(on.repo);
     const fresh = between(sap, '## Fresh sessions', '## Report protocol');
-    for (const s of ['`handoff: written; Test starts in a new session`', '`handoff: written; Verify starts in a new session`',
-      '`handoff: written; Document starts in a new session`', '`handoff: written; Finish starts in a new session`',
-      '`--fresh-sessions=all`', 'AUTO_PIPELINE_FRESH_SESSIONS=3', '`- **Suite gate**: <gate>`',
+    for (const s of ['`--fresh-sessions=all`', 'AUTO_PIPELINE_FRESH_SESSIONS=3', '`- **Suite gate**: <gate>`',
       '`--start-at=test` skips the Implement phase', '`--start-at=finish` skips items 1–7 and starts at item 7.5',
-      'With `--suite-result`, the entry point of (e) wins over "run from that phase".',
-      'to the section **If `--stop-after=verify`**', 'to item 6 (Commit)', 'to item 5.2 (Which case)',
+      'With `--suite-result`, the entry point of cut (e) (`unit-suite.md`) wins over "run from that phase".',
       'A session with plain `--fresh-sessions` writes no cut (0), (d) or (e) line']) assert.ok(fresh.includes(s), s);
+    // the cut lines are in the file of the phase where the cut happens; the suite cut entry is in unit-suite.md
+    const part = (f) => readF(on.repo, `.claude/skills/skill-auto-pipeline/${f}`);
+    for (const s of ['`handoff: written; Test starts in a new session`', '`handoff: written; Verify starts in a new session`']) assert.ok(part('phase-implement-test.md').includes(s), s);
+    assert.ok(part('phase-verify.md').includes('`handoff: written; Document starts in a new session`'));
+    assert.ok(part('phase-ship-finish.md').includes('`handoff: written; Finish starts in a new session`'));
+    const units = part('unit-suite.md');
+    assert.ok(units.includes('\n## Suite cut entry (fresh sessions)\n'));
+    const entry = units.slice(units.indexOf('\n## Suite cut entry (fresh sessions)\n'));
+    for (const s of ['to the section **If `--stop-after=verify`** of `phase-verify.md`', 'to item 6 (Commit) of `phase-document-commit.md`', 'to item 5.2 (Which case) of `phase-document-commit.md`']) assert.ok(entry.includes(s), s);
     const final = between(sap, '- **Final run**', '- **Flaky rule**');
     const suiteResult = final.indexOf('**Suite result**'), suiteCut = final.indexOf('**Suite cut**'), before = final.indexOf('Right before it, run:');
     assert.ok(suiteResult > 0 && suiteCut > suiteResult && before > suiteCut, 'both paragraphs come before "Right before it, run:"');
@@ -4830,7 +4876,7 @@ test('the rendered skill-auto-pipeline has the cuts of every step, the suite cut
       'do not run `suite-mark.mjs start` or "Test (full)" yourself',
       '`handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)`']) assert.ok(final.includes(s), s);
     // without the decision-sheet module: no finish cut, and the pr entry point is the Ship item
-    const sapOff = skillOf(off.repo, 'skill-auto-pipeline');
+    const sapOff = pipelineOf(off.repo);
     assert.doesNotMatch(sapOff, /Finish starts/);
     assert.doesNotMatch(sapOff, /--start-at=finish` skips/);
     assert.ok(sapOff.includes('in `--stop-after=pr`, to item 7 (Ship)'));
@@ -5013,19 +5059,22 @@ test('the chain pid file: written while the chain runs (also during the suite be
 
 test('the resume guard refuses a live chain: a live suite or a live chain pid; a dead pid passes', { skip: NO_JQ }, (t) => {
   const { dir, repo } = bootstrapRepo();
+  // The guard looks for live processes of the slug on the whole machine (pgrep -f). A slug of its own
+  // per test run, so a second run of this file at the same time (another worktree) cannot block this one.
+  const slug = `${CHAIN_SLUG}-p${process.pid}-${Date.now()}`;
   const kids = [];
   const stop = (pid) => { try { process.kill(pid); } catch {} };
   t.after(() => { for (const pid of kids) stop(pid); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
   const runs = path.join(repo, '.plans/auto-runs');
   mkdirSync(runs, { recursive: true });
-  mkdirSync(path.join(dir, 'worktrees', 'acme-api', CHAIN_SLUG), { recursive: true });
-  writeFileSync(path.join(runs, `${CHAIN_SLUG}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume'));
+  mkdirSync(path.join(dir, 'worktrees', 'acme-api', slug), { recursive: true });
+  writeFileSync(path.join(runs, `${slug}.md`), chainReport('pr', 'ENDED — session exited before finishing; Resume').replaceAll(CHAIN_SLUG, slug));
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   // no mode flag and no terminal: a resume that passes the guard stops at the mode question
-  const resume = () => spawnSync('bash', [script, '--resume', CHAIN_SLUG], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+  const resume = () => spawnSync('bash', [script, '--resume', slug], { cwd: repo, encoding: 'utf8', timeout: 30000, input: '', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
   // an orphan process, as the launcher's background block is after the launcher exits (no zombie
   // after a kill: launchd or init reaps it); its own pid is printed
   const live = (cmd) => {
@@ -5040,14 +5089,14 @@ test('the resume guard refuses a live chain: a live suite or a live chain pid; a
   assert.equal(r.status, 1);
   assert.match(r.stdout, PASSED, r.stdout + r.stderr);
   // a live suite between two sessions (its sh carries the mark)
-  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${CHAIN_SLUG}.md'`);
+  let pid = live(`sh -c 'sleep 30; exit $?' 'auto-pipeline suite: /skill-auto-pipeline ${slug}.md'`);
   r = resume();
   assert.equal(r.status, 1);
   assert.match(r.stdout, /A suite run between two sessions of .* is still running\./, r.stdout + r.stderr);
   stop(pid);
   // a live chain between two sessions: no claude -p and no suite, only the pid file of the block
   pid = live('sleep 30');
-  const pidFile = path.join(runs, `${CHAIN_SLUG}-chain.pid`);
+  const pidFile = path.join(runs, `${slug}-chain.pid`);
   writeFileSync(pidFile, `${pid}\n`);
   r = resume();
   assert.equal(r.status, 1);
@@ -5119,4 +5168,218 @@ test('the handoff file is not a run: --status without plan-lanes and plan-lanes 
     assert.doesNotMatch(st.stdout, /ana-run-handoff/);
     assert.match(readFileSync(path.join(c.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8'), /\*-ticket-D\[0-9\]\*\.md\|\*-handoff\.md\) continue ;;/);
   } finally { rmSync(c.dir, { recursive: true, force: true }); }
+});
+
+// ---- smaller session start (plan 20261210-102315-smaller-session-start) ----
+// the three fixtures of the split: every module on, no decision sheet, no browser test (the example)
+const SPLIT_FIXTURES = {
+  all: (p) => civOn(webUi(p)),
+  noSheet: (p) => { p = webUi(p); p.modules['decision-sheet'] = false; return p; },
+  noBrowser: (p) => p,
+};
+// the count of each anchor in the old single SKILL.md, rendered once before the split
+const ANCHOR_COUNTS = {
+  all: { '`RUNNING`': 9, '`IMPLEMENTED`': 3, '`TESTED`': 4, '`VERIFIED`': 5, '`DOCUMENTED`': 3, '`COMMITTED — READY TO PUSH`': 3, '`PR OPEN': 10, '`FAILED: ': 12, '`BLOCKED': 11,
+    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 2, 'suite full runs between sessions; then': 2,
+    'item 5.2': 4, 'item 7.6': 6, '## Unit-suite runs': 9, '## Needs decision': 1, '## Defects in other repos': 4 },
+  noSheet: { '`RUNNING`': 4, '`IMPLEMENTED`': 3, '`TESTED`': 4, '`VERIFIED`': 5, '`DOCUMENTED`': 2, '`COMMITTED — READY TO PUSH`': 2, '`PR OPEN': 5, '`FAILED: ': 10, '`BLOCKED': 10,
+    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 0, 'suite full runs between sessions; then': 2,
+    'item 5.2': 0, 'item 7.6': 0, '## Unit-suite runs': 8, '## Needs decision': 1, '## Defects in other repos': 4 },
+};
+ANCHOR_COUNTS.noBrowser = { ...ANCHOR_COUNTS.all, '`BLOCKED': 9 };
+// the ## headings of the old single SKILL.md
+const OLD_HEADINGS = ['Operating context — read first', 'Step 0 — Parse arguments and preflight', 'Fresh sessions', 'Report protocol', 'Unit-suite runs', 'Phases', 'Needs decision',
+  'Defects in other repos', 'If `--stop-after=verify`', 'Take over', 'If `--stop-after=commit` or `pr` — document', 'Hand-off', 'Next — your part'];
+const countOf = (text, s) => text.split(s).length - 1;
+const pipelineFiles = (repo) => Object.fromEntries(PIPELINE_FILES.map((f) => [f, readF(repo, `.claude/skills/skill-auto-pipeline/${f}`)]));
+
+test('the pipeline skill: a core of at most 16,000 bytes, the seven files, no text lost, and each old heading in one file', (t) => {
+  const repos = Object.fromEntries(Object.entries(SPLIT_FIXTURES).map(([k, e]) => [k, bootstrapRepo(e)]));
+  try {
+    for (const [name, r] of Object.entries(repos)) {
+      const files = pipelineFiles(r.repo);
+      const core = files['SKILL.md'];
+      // the sizes for the owner's before/after table (step 16 of the plan reads them)
+      for (const [f, c] of Object.entries(files)) t.diagnostic(`${name}: ${f} ${Buffer.byteLength(c)} bytes`);
+      t.diagnostic(`${name}: AGENTS.md ${Buffer.byteLength(readF(r.repo, 'AGENTS.md'))} bytes`);
+      t.diagnostic(`${name}: follow-ups.md ${Buffer.byteLength(readF(r.repo, '.claude/skills/skill-5-ship/follow-ups.md'))} bytes`);
+      assert.ok(Buffer.byteLength(core) <= 16000, `${name}: the core is ${Buffer.byteLength(core)} bytes`);
+      const text = pipelineOf(r.repo);
+      for (const [a, n] of Object.entries(ANCHOR_COUNTS[name])) assert.ok(countOf(text, a) >= n, `${name}: ${a} ${countOf(text, a)} < ${n}`);
+      for (const h of OLD_HEADINGS) {
+        const inFiles = PIPELINE_FILES.filter((f) => files[f].split('\n').includes(`## ${h}`));
+        assert.equal(inFiles.length, h === 'Phases' ? 2 : 1, `${name}: ## ${h} in ${inFiles.join(', ') || 'no file'}`);
+      }
+    }
+  } finally { for (const r of Object.values(repos)) rmSync(r.dir, { recursive: true, force: true }); }
+});
+test('the pipeline core names each file in Where you are; each file starts with the core line; no @@ marker is left', () => {
+  const repos = Object.entries(SPLIT_FIXTURES).map(([k, e]) => ({ k, ...bootstrapRepo(e) }));
+  try {
+    for (const r of repos) {
+      const files = pipelineFiles(r.repo);
+      const core = files['SKILL.md'];
+      assert.ok(core.includes('\n## Where you are\n'), 'the core has Where you are');
+      // the section can be the last one of the core: read up to the next heading or the end
+      const from = core.indexOf('\n## Where you are\n'), next = core.indexOf('\n## ', from + 1);
+      const where = core.slice(from, next < 0 ? undefined : next);
+      assert.ok(where.includes('Read its file in this folder (`.claude/skills/skill-auto-pipeline/<file>`) with the Read tool, whole. Never run a phase from memory.'), `${r.k}: the Read-whole rule`);
+      // each run state goes to its own file: a row that names the wrong file fails here
+      const rows = where.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| The run') && !l.startsWith('| ---'));
+      const sheet = [
+        '| The plan\'s commit is on the branch and the report has no `PR:` line | `phase-document-commit.md` (item 5.2 decides) |',
+        '| A `PR: <url>` line, or `--start-at=finish` | `phase-ship-finish.md` |',
+      ];
+      const noSheet = ['| The plan\'s commit is on the branch (with or without a `PR:` line) | `phase-ship-finish.md` (item 7) |'];
+      assert.deepEqual(rows, [
+        '| No finished phase | `phase-implement-test.md` |',
+        '| Implement done, or `--start-at=test` | `phase-implement-test.md` (item 2) |',
+        '| Test done, or `--start-at=verify` | `phase-verify.md` |',
+        '| Verify done, or `--start-at=document` | `phase-document-commit.md` |',
+        ...(r.k === 'noSheet' ? noSheet : sheet),
+        '| `--suite-result` | `unit-suite.md`, then the file of the phase that the suite cut names |',
+        '| A resume after `NEEDS DECISION` | `needs-decision.md`, then the file of the first unfinished phase |',
+      ], `${r.k}: the rows of Where you are`);
+      for (const f of PIPELINE_FILES.slice(1)) {
+        assert.ok(where.includes(`\`${f}\``), `Where you are names ${f}`);
+        assert.ok(files[f].startsWith('Part of /skill-auto-pipeline. Read SKILL.md (the core) first.'), `${f} starts with the core line`);
+      }
+      for (const [f, c] of Object.entries(files)) assert.ok(!c.includes('@@'), `${f} has no @@ marker`);
+    }
+  } finally { for (const r of repos) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the module blocks of the split files: no decision sheet, no item 7.6 and no item 5 (sheet)', () => {
+  const on = bootstrapRepo(), off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const ship = (r) => readF(r.repo, '.claude/skills/skill-auto-pipeline/phase-ship-finish.md');
+    const doc = (r) => readF(r.repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md');
+    assert.match(ship(on), /^7\.6\. \*\*Finish\*\*/m, 'positive control: item 7.6 with the sheet');
+    assert.ok(!ship(off).includes('item 7.6'));
+    assert.doesNotMatch(ship(off), /^7\.6\. /m);
+    assert.match(doc(on), /^5\. \*\*Decision sheet\*\*/m, 'positive control: item 5 with the sheet');
+    assert.doesNotMatch(doc(off), /^5\. /m);
+  } finally { for (const r of [on, off]) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the consumers read the new pipeline files, and every code skill names docs/code-conventions.md', () => {
+  const r = bootstrapRepo(SPLIT_FIXTURES.all);
+  try {
+    for (const s of ['skill-3-test', 'skill-5-ship', 'skill-6-finish']) assert.ok(skillOf(r.repo, s).includes('skill-auto-pipeline/unit-suite.md'), `${s} names unit-suite.md`);
+    const fin = skillOf(r.repo, 'skill-6-finish');
+    assert.ok(fin.includes('item 7.5 of `.claude/skills/skill-auto-pipeline/phase-ship-finish.md`'));
+    assert.ok(fin.includes('the redaction rule of `.claude/skills/skill-auto-pipeline/defects.md`'));
+    const conv = { 'AGENTS.md': readF(r.repo, 'AGENTS.md'), 'follow-ups.md': readF(r.repo, '.claude/skills/skill-5-ship/follow-ups.md') };
+    for (const s of ['skill-2-implement', 'skill-3-test', 'skill-4-verify', 'skill-5-ship', 'skill-6-finish']) conv[s] = skillOf(r.repo, s);
+    for (const [k, v] of Object.entries(conv)) assert.ok(v.includes('docs/code-conventions.md'), `${k} names docs/code-conventions.md`);
+    assert.ok(between(conv['AGENTS.md'], '## Code rules', '\n## ').includes('docs/code-conventions.md'), 'the Code rules pointer');
+    // each skill reads the file at the point where it starts to write or check code
+    for (const [s, a, b, words] of [
+      ['skill-2-implement', '## Step 1: Read the rules', '\n## Step 2:', 'read it before the first code edit'],
+      ['skill-3-test', '## Step 1 — Write the missing tests', '\n## Step 2 — ', 'read it before you write a test'],
+      ['skill-4-verify', '## Step 2 — Rule audit', '\n## Step 2.5 — ', 'read it and check the changed code against it too'],
+      ['skill-5-ship', '## Step 1.5 — Docs', '\n## Step 1.6 — ', 'A new code convention (how to write code, for the whole repo) goes to `docs/code-conventions.md`'],
+      ['skill-6-finish', '## Part 1: Deferred findings', '\n## Part 2: ', 'Before the first edit: when `docs/code-conventions.md` exists, read it'],
+    ]) assert.ok(between(conv[s], a, b).includes(words), `${s}: the code-conventions rule in ${a}`);
+    for (const f of renderedFiles(r.repo)) {
+      const text = readF(r.repo, f);
+      assert.ok(!text.includes('.claude/code-conventions.md'), `${f} names .claude/code-conventions.md`);
+      if (f.startsWith(path.join('.claude', 'skills', 'skill-auto-pipeline'))) continue;
+      assert.ok(!text.includes('SKILL.md`, section `## Unit-suite runs'), `${f} points at the old section`);
+      assert.ok(!text.includes('item 7.5 of `.claude/skills/skill-auto-pipeline/SKILL.md'), `${f} points at the old item 7.5`);
+    }
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the pointers to follow-ups.md and defects.md, and the upgrade references for a code-only AGENTS.md section', () => {
+  const r = bootstrapRepo(SPLIT_FIXTURES.all);
+  try {
+    // the after-PR reporting rule (in skill-5-ship, decision-sheet and skill-6-finish) and the Decided-by-the-owner bullet
+    const tick = 'A chat follow-up ticks boxes as `.claude/skills/skill-5-ship/follow-ups.md` says; it does not rebuild the sheet.';
+    for (const s of ['skill-5-ship', 'decision-sheet', 'skill-6-finish']) assert.ok(skillOf(r.repo, s).includes(tick), `${s}: the after-PR rule names follow-ups.md`);
+    const sheet = skillOf(r.repo, 'decision-sheet');
+    assert.ok(sheet.includes('A plan line that ends with `Decided by the owner.` (written by a follow-up turn, `.claude/skills/skill-5-ship/follow-ups.md`)'));
+    // a defect of another repo: each skill sends it to defects.md
+    const ticket = '`.claude/skills/skill-auto-pipeline/defects.md` ("Defects in other repos") makes it a ticket.';
+    assert.ok(between(skillOf(r.repo, 'skill-4-verify'), '## Rules', '\n## ').includes(`In a pipeline run, ${ticket}`), 'skill-4-verify Rules');
+    assert.ok(between(skillOf(r.repo, 'skill-3-test'), '## Step 2.5 — ', '\n## Step 3 — ').includes(`In a pipeline run, ${ticket}`), 'skill-3-test defect line');
+    assert.ok(sheet.includes('write it under `## Defects in other repos` of the report (when `--report` is given) as `.claude/skills/skill-auto-pipeline/defects.md` says'), 'decision-sheet Codex item 4');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  // the upgrade: an interactive upgrade moves a code-only section; an unattended one only flags it
+  const checklist = readFileSync(path.join(SKILL, 'references/checklist.md'), 'utf8');
+  assert.ok(checklist.includes('A project section of `AGENTS.md` that is only about how to write code (for example \'Frontend conventions\') moves word for word into `docs/code-conventions.md`; `AGENTS.md` keeps the Code rules pointer.'));
+  const unattended = readFileSync(path.join(SKILL, 'references/unattended.md'), 'utf8');
+  assert.ok(unattended.includes('Add an `impact.changes` line that names the section and says "move it to `docs/code-conventions.md` in the continued session".'));
+});
+
+test('lean_start: on by default and for any value but 0; exits 0 under set -euo pipefail', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const run = (v) => pipelineBash(repo, ['lean_start'], 'lean_start; echo "|rc=$?"', { AUTO_PIPELINE_LEAN_START: v });
+    for (const [v, want] of [['', 'on'], ['1', 'on'], ['yes', 'on'], ['0', 'off: AUTO_PIPELINE_LEAN_START=0']]) {
+      const r = run(v);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), `${want}\n|rc=0`, v);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('write_run_settings: the lean start keys, off with AUTO_PIPELINE_LEAN_START=0, a repo skill keeps its name, no skills folder', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const home = path.join(dir, 'home');
+    for (const s of ['browser-usability-test', 'merge-parent', 'hand-review', 'skill-3-test']) {
+      mkdirSync(path.join(home, '.claude/skills', s), { recursive: true });
+      writeFileSync(path.join(home, '.claude/skills', s, 'SKILL.md'), `---\nname: ${s}\n---\n`);
+    }
+    // a folder with no SKILL.md is no skill
+    mkdirSync(path.join(home, '.claude/skills/synced'), { recursive: true });
+    const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
+    const settings = (name, args, env = {}) => {
+      const out = path.join(dir, name);
+      const r = pipelineBash(repo, fns, `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${out}" ${args}`,
+        { HOME: home, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', AUTO_PIPELINE_LEAN_START: '', ...env });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(readFileSync(out, 'utf8'));
+    };
+    // the worktree ($3) has .claude/skills/skill-3-test: that user skill stays on
+    const on = settings('on.json', `pr "${repo}" ${CHAIN_SLUG}`);
+    assert.equal(on.disableClaudeAiConnectors, true);
+    assert.deepEqual(on.skillOverrides, { 'merge-parent': 'off', 'hand-review': 'off' });
+    assert.deepEqual(on.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' });
+    assert.ok(on.hooks.PreCompact, 'the compaction hooks stay');
+    // no worktree: the main checkout ($REPO, here with no .claude/skills/) decides, so skill-3-test is off too
+    const main = settings('main.json', 'pr');
+    assert.deepEqual(main.skillOverrides, { 'merge-parent': 'off', 'hand-review': 'off', 'skill-3-test': 'off' });
+    const off = settings('off.json', `pr "${repo}" ${CHAIN_SLUG}`, { AUTO_PIPELINE_LEAN_START: '0' });
+    for (const k of ['disableClaudeAiConnectors', 'skillOverrides']) assert.ok(!(k in off), k);
+    assert.deepEqual(off.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }, 'the compaction keys as before');
+    assert.deepEqual(off.permissions, on.permissions);
+    const none = settings('none.json', 'pr', { HOME: path.join(dir, 'no-home') });
+    assert.deepEqual(none.skillOverrides, {});
+    assert.equal(none.disableClaudeAiConnectors, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launcher: --strict-mcp-config in both claude -p calls only with lean start, the lean start line, the header and bash -n', () => {
+  const { dir, repo } = bootstrapRepo(SPLIT_FIXTURES.all);
+  try {
+    const file = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(file, 'utf8');
+    const fn = (name) => src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0];
+    for (const name of ['start_session', 'compact_session']) {
+      const body = fn(name);
+      assert.ok(body.includes('lean_args=(--strict-mcp-config)'), `${name} sets the flag`);
+      assert.match(body, /lean_start\)/, `${name} sets it only when lean_start says on`);
+      const call = body.slice(body.indexOf('claude -p'));
+      assert.ok(call.includes('${lean_args[@]+"${lean_args[@]}"}'), `${name} passes the flag to claude -p`);
+    }
+    const start = fn('start_session');
+    assert.ok(start.includes('— lean start: on"') && start.includes('— lean start: off (AUTO_PIPELINE_LEAN_START=0)"'));
+    assert.ok(start.indexOf('compaction window:') < start.indexOf('lean start: on'), 'next to the compaction window line');
+    const r = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const usage = spawnSync('bash', [file, '--help'], { cwd: repo, encoding: 'utf8' });
+    assert.match(usage.stdout, /AUTO_PIPELINE_LEAN_START: unset or 1 \(default\) = each session starts lean/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

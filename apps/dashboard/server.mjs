@@ -821,7 +821,7 @@ const fullState = async (keep = () => true) => {
       // the chip copies this prompt on click, the same text the setup guide shows
       bootstrapPrompt: boot && !boot.ok ? boot.fixPrompt : '',
       // the unattended upgrade run (upgrade-run.mjs) and the hash the templates make now
-      bootstrapRun: proj.root === DASH_REPO ? null : bootstrapRunOf(proj.root),
+      bootstrapRun: proj.root === DASH_REPO ? null : bootstrapRunLive(proj.root),
       bootstrapHash: proj.root === DASH_REPO ? null : bootstrapStatus(proj.root)?.hash ?? null,
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
@@ -1364,6 +1364,15 @@ const bootstrapRunOf = (root) => {
     return { ...s, state: 'failed', error: 'the run stopped (it started more than 2 hours ago)' };
   if (s.state === 'pr') return { ...s, prState: prLists[root]?.allByBranch?.[s.branch]?.state };
   return s;
+};
+
+// the header line that upgrade-run.mjs writes into its appended log before each Claude session
+const UPGRADE_SESSION_LINE = /^=== bootstrap upgrade, Claude session /;
+/** Gives bootstrapRunOf(root); a running run also gets `usage` ({ tokens, cost, live }, or null): the tokens of its Claude session so far, from its log. */
+const bootstrapRunLive = (root) => {
+  const run = bootstrapRunOf(root);
+  if (run?.state !== 'running') return run;
+  return { ...run, usage: liveRunUsage(path.join(root, '.plans', 'auto-runs', 'bootstrap-upgrade.log'), undefined, { resetAt: UPGRADE_SESSION_LINE }) };
 };
 
 // The chat of an upgrade run: slug bootstrap-upgrade-<hash> opens the Claude session of the last

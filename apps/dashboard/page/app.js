@@ -808,7 +808,17 @@ function renderList() {
       '" data-hash="' + escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
       '<div class="t"><div class="n">' + (pr && (u.group === 'ok' || u.stale) ? prNumChip(pr) : '') + (key && key === selected ? openMark : '') + projPill(sp.name) +
       'bootstrap-upgrade-' + esc(String(run.hash || '')) + (up ? chatChip({ ...up, key }) : '') + '</div>' +
-      (u.sub ? '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' : '') + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
+      (u.sub ? '<div class="rst" title="' + escA(u.sub) + '">' + esc(u.sub) + '</div>' : '') + (u.group === 'live' ? upLive(run) : '') +
+      (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div></div>';
+  };
+  // a running upgrade: how long it runs (runTicker keeps it current) and the tokens of its Claude session so far (run.usage)
+  const upLive = (run) => {
+    const since = run.startedAt, us = run.usage;
+    const tok = us && us.tokens > 0 ? '<span class="rtok" title="' + escA('The Claude session of this upgrade so far: ' + insTok(us.tokens) + ' tokens' +
+      (us.cost != null ? ', ' + insUsd(us.cost) : '') + '. The cost of the session that runs now counts at its end.') + '">' +
+      esc(insTok(us.tokens) + ' tok' + (us.cost != null ? ' · ' + insUsd(us.cost) : '')) + '</span>' : '';
+    return since || tok ? '<div class="rline"><span class="rtime"' + (since ? ' data-since="' + escA(since) + '" title="' +
+      escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + esc(runningFor(since)) + '</span>' + tok + '</div>' : '';
   };
   const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",

@@ -18,6 +18,7 @@ You run the **Implement** step: `/skill-1-plan` → `/skill-2-implement` → `/s
 ## Step 1: Read the rules
 
 - Root `AGENTS.md` is already in context through `CLAUDE.md`. Follow it, especially **Hard rules**.
+- When `docs/code-conventions.md` exists, read it before the first code edit. It holds the project's code conventions.
 - Read the parts of `@@PARENT_PLAN@@` that the plan cites, and the parent plan named in its `- **Parent**:` line when it has one.
 - A nested `AGENTS.md` loads by itself when you read a file in its folder and a `CLAUDE.md` with `@AGENTS.md` sits next to it. Before you create a file in a folder where you read no file yet, read one file there (for example a neighbouring test), so its rules load first. Read the `AGENTS.md` itself only when no such `CLAUDE.md` sits next to it, or the folder has no other file.
 
