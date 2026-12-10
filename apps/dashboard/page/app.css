@@ -1455,6 +1455,8 @@
   .ck-mk.ck-l { transform:none; align-items:flex-start; text-align:left; margin-left:-9px; }
   .ck-mk.ck-r { transform:translateX(-100%); align-items:flex-end; text-align:right; margin-left:9px; }
   .ck-mk.ck-low .ck-mk-t { margin-top:30px; }
+  /* a label wraps inside a fixed width, so a long one does not run over the next marker */
+  .ck-mk-t { white-space:normal; width:max-content; max-width:200px; overflow-wrap:anywhere; }
   .ck-dot { width:18px; height:18px; border-radius:50%; border:2px solid var(--dim); background:var(--bg); display:grid; place-items:center;
             font-size:calc(10px * var(--fs)); margin-bottom:3px; box-sizing:border-box; }
   .ck-dot.ok, .ck-mk-s.ok { color:var(--ok); border-color:var(--ok); }
@@ -1519,12 +1521,19 @@
                  border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
   .ck-menu-pop button { white-space:nowrap; }
   .ck-danger { color:var(--bad); }
-  /* the status row on top of the checklist */
-  .ck-strip { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:10px; margin:0 0 10px; }
-  /* a status card only shows a fact: it is not a button */
-  .ck-stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:0; color:var(--fg); }
-  .ck-stat-n { display:block; font-size:calc(20px * var(--fs)); font-weight:600; line-height:1.3; }
-  .ck-stat-l { display:block; color:var(--dim); font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  /* the sprint pills on top of the checklist: one button per live sprint; a click shows it in the Sprint view */
+  .ck-strip.ck-sppills { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
+  .ck-spp { display:flex; flex-direction:column; align-items:flex-start; gap:5px; min-width:0; max-width:100%; text-align:left;
+            padding:7px 12px; border-radius:12px; border:1px solid var(--line); background:var(--panel); color:var(--fg); cursor:pointer; }
+  .ck-spp:hover { border-color:var(--dim); }
+  .ck-spp.cur { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .ck-spp:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-spp-h { display:flex; align-items:center; gap:7px; overflow-wrap:anywhere; }
+  .ck-spp-h .chip { font-size:calc(11px * var(--fs)); }
+  .ck-spp-l { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-spp-l .ck-bar-mini { width:70px; }
+  .ck-spp-tag.hot { color:var(--warn); } .ck-spp-tag.bad { color:var(--bad); }
+  .ck-pill.hot:not(.cur) { border-color:var(--warn); color:var(--warn); }
   /* the view tabs under the status row */
   .ckv .ck-views { margin:0 0 14px; }
   /* the Now view: nothing that needs you, and the one sprint line under Needs you now */
@@ -1619,9 +1628,6 @@
   .cktab-st.busy { color:var(--run); background:color-mix(in srgb, var(--run) 14%, transparent); }
   .cktab-st.asks { color:var(--bad); background:color-mix(in srgb, var(--bad) 14%, transparent); }
   @media (prefers-reduced-motion: reduce) { .cktab .ckdot.busy { animation:none; } }
-  .ck-stat.hot { border-color:var(--warn); } .ck-stat.hot .ck-stat-n { color:var(--warn); }
-  .ck-stat.bad { border-color:var(--bad); } .ck-stat.bad .ck-stat-n { color:var(--bad); }
-  .ck-stat.calm .ck-stat-n { color:var(--ok); }
   /* the folded sprint history */
   .ck-hist > summary { cursor:pointer; }
   .ck-hrow { padding:8px 0; border-top:1px solid var(--line); }
@@ -1635,7 +1641,7 @@
   .ck-hnums { color:var(--dim); padding-left:18px; }
   .ck-hline { margin:6px 0 0 18px; }
   .ck-hrow > summary ~ * { margin-left:18px; }
-  @media (max-width: 600px) { .ck-strip { grid-template-columns:repeat(2, minmax(0, 1fr)); } .ck-line { margin-left:4px; margin-right:4px; } }
+  @media (max-width: 600px) { .ck-line { margin-left:4px; margin-right:4px; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }

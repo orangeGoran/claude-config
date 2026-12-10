@@ -6554,9 +6554,10 @@ test('the page: jumpCardHtml shows each state, keeps the unticked boxes and esca
 const ckSprintParts = (pick) => [
   pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m), pick(/^const ckLeadState = .*$/m),
   pick(/^const CK_ASK_SHORT = .*$/m), pick(/^function ckAskLines\(text\) \{[\s\S]*?\n\}$/m), pick(/^function ckAskHtml\(text, since\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckView = 'now';",
+  pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckView = 'now';", "let ckSprintPick = '';",
+  pick(/^function sprintPillsHtml\(list, now, cur\) \{[\s\S]*?\n\}$/m),
   pick(/^const CK_SOON_MS = .*$/m), pick(/^function ckSpan\(ms\) \{[\s\S]*?\n\}$/m),
-  pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = .*$/m),
+  pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = \(c, max = Infinity\) => \{[\s\S]*?\n\};$/m),
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
   'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPlanning\(t\) \{[\s\S]*?\n\}$/m),
@@ -6566,7 +6567,7 @@ const ckSprintParts = (pick) => [
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintStatus\(s\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintDetailHtml\(s, now, nxI, next\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null, pick = null\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\)\) \{[\s\S]*?\n\}$/m),
   // the number texts of the history come from page/js/insights-math.js
   String(insM.insMin), String(insM.insTok), String(insM.insUsd),
@@ -6599,7 +6600,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setState: (v) => { state = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, setYouTab: (k) => { ckYouTab = k; }, setPick: (v) => { ckSprintPick = v; }, setState: (v) => { state = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
@@ -6677,11 +6678,15 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('<i class="ck-bar-done" style="width:25.0%"></i><i class="ck-bar-go" style="left:25.0%;width:25.0%"></i>'));
   // the time line: ✗ for the missed checkpoint, ○/◎/! for the ones ahead, and the now mark
   assert.ok(h.includes('<div class="ck-now"'));
-  assert.ok(h.includes('<span class="ck-dot bad" aria-hidden="true">✗</span><span class="ck-mk-t">#41 · 14:00</span><span class="ck-mk-s bad">missed 14:01</span>'));
-  assert.ok(h.includes('<span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s">in 3 h</span>'), 'the deadline is 3 h ahead: ◎, not "soon"');
+  assert.ok(h.includes('<span class="ck-dot bad" aria-hidden="true">✗</span><span class="ck-mk-t" title="#41">#41 · 14:00</span><span class="ck-mk-s bad">missed 14:01</span>'));
+  assert.ok(h.includes('<span class="ck-mk-t" title="#41, #42, #50, #51">deadline · 18:00</span><span class="ck-mk-s">in 3 h</span>'), 'the deadline is 3 h ahead: ◎, not "soon"');
+  // a checkpoint of many tickets: short refs (#n), at most 3 and "+n", the full list in the title
+  const refs = ['example/acme-web#1126', 'example/acme-web#519', 'example/acme-web#200', 'example/acme-web#129', '#7'];
+  const many = t.sprintBoxHtml([sprintItem({ checkpoints: [{ ...sprintItem().checkpoints[0], refs }, sprintItem().checkpoints[1]] })], now);
+  assert.ok(many.includes('<span class="ck-mk-t" title="' + refs.join(', ') + '">#1126, #519, #200 +2 · 14:00</span>'), 'a long checkpoint label is short');
   assert.ok(!h.includes('✗ deadline'), 'a checkpoint ahead is never shown as failed');
   const soon = t.sprintBoxHtml([sprintItem()], +new Date(2026, 11, 1, 16, 30));
-  assert.ok(soon.includes('<span class="ck-dot warn" aria-hidden="true">!</span><span class="ck-mk-t">deadline · 18:00</span><span class="ck-mk-s warn">in 1 h 30 min</span>'));
+  assert.ok(soon.includes('<span class="ck-dot warn" aria-hidden="true">!</span><span class="ck-mk-t" title="#41, #42, #50, #51">deadline · 18:00</span><span class="ck-mk-s warn">in 1 h 30 min</span>'));
   // the Next card (#42 needs you) comes before the table, and its row is marked
   assert.ok(h.includes('<div class="ck-nx ck-nx-t"><div class="ck-nx-top"><span class="ck-nx-tag">Next · item 2</span>' +
     '<span class="ck-tk-ref">#42</span><b class="ck-nx-l">Language picker</b><span class="ck-nx-who warn">you</span></div><div class="ck-nx-say">Plan “a42” needs you.</div>'));
@@ -7100,26 +7105,38 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(one.includes('also in other sprints: 1 tickets'));
   const err = t.checklistHtml(base({ sprints: [future({ status: 'proposed', errors: ['x', 'y'] })] }));
   assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="active"'));
-  // the status row: needs you (1, hot), no active sprint: the open tickets, the running plans
-  assert.ok(h.indexOf('<div class="ck-strip">') < you, 'the status row comes first');
-  // the cards: what is going on at a glance
-  assert.ok(h.includes('<div class="ck-stat hot"><span class="ck-stat-n">1</span><span class="ck-stat-l">needs you</span></div>'));
-  assert.ok(!h.includes('running</span>') && !h.includes('open tickets') && !h.includes('data-ckview="tickets"'), 'no running plans card and no Tickets view');
-  // the cards only show facts; two tabs under them switch the view (Now is the current one)
-  assert.ok(!/<button class="ck-stat/.test(h) && !h.includes('ck-stat" data-ckview'), 'a status card is not a button');
-  assert.ok(h.includes('<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist"><button class="ck-pill cur" role="tab" aria-selected="true" data-ckview="now">Now</button>' +
+  // the top row: one pill per live sprint; the Now tab counts what needs you (a proposed sprint waits for Confirm)
+  assert.ok(h.indexOf('<div class="ck-strip ck-sppills" role="list" aria-label="Sprints">') < you, 'the sprint pills come first');
+  assert.ok(h.includes('<button class="ck-spp cur" role="listitem" data-ckspr="lang-demo" title="Show sprint lang-demo"><span class="ck-spp-h"><i class="ck-sdot warn" aria-hidden="true"></i><b>lang-demo</b><span class="chip warn">proposed</span></span>'));
+  assert.ok(h.includes('<span>1/4 done</span><span class="ck-spp-tag hot">2 need you</span>'), 'the needs-you plan and the Confirm');
+  assert.ok(!h.includes('ck-stat'), 'no status cards');
+  assert.ok(h.includes('<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist"><button class="ck-pill cur hot" role="tab" aria-selected="true" data-ckview="now">Now · 1 needs you</button>' +
     '<button class="ck-pill" role="tab" aria-selected="false" data-ckview="sprint">Sprint</button></div>'));
-  // an active sprint: its done count and its next checkpoint; a missed one wins
-  const a = t.checklistHtml(base({ sprints: [future()] }));
-  assert.ok(a.includes('<div class="ck-stat calm"><span class="ck-stat-n">0</span><span class="ck-stat-l">needs you</span></div>'));
-  assert.ok(a.includes('<div class="ck-stat"><span class="ck-stat-n">1 / 4</span><span class="ck-stat-l">sprint lang-demo done</span></div>'));
-  assert.ok(a.includes('<div class="ck-stat"><span class="ck-stat-n">in 24 h</span><span class="ck-stat-l">next checkpoint · #41</span></div>'), a.slice(a.indexOf('ck-strip'), a.indexOf('ck-strip') + 900));
+  // an active sprint: its done count and a checkpoint that is due soon; a missed one wins
+  const a = t.checklistHtml(base({ sprints: [future({ checkpoints: [{ ...sprintItem().checkpoints[0], ...at(3600e3), missed: false, missedAt: null }] })] }));
+  assert.ok(a.includes('<i class="ck-sdot ok" aria-hidden="true"></i><b>lang-demo</b><span class="chip ok">active</span>'));
+  assert.ok(a.includes('<span>1/4 done</span><span class="ck-spp-tag hot">1 needs you</span><span class="ck-spp-tag ck-soon">#41 in '), a.slice(a.indexOf('ck-sppills'), a.indexOf('ck-sppills') + 1200));
   const late = t.checklistHtml(base({ sprints: [sprintItem()] }));
-  assert.ok(late.includes('<div class="ck-stat bad"><span class="ck-stat-n">missed</span><span class="ck-stat-l">#41 · sprint lang-demo</span></div>'));
+  assert.ok(late.includes('<span class="ck-spp-tag bad">#41 missed</span>'));
+  // the order: active, paused, proposed; an ended sprint gets no pill
+  const ord = t.checklistHtml(base({ sprints: [future({ name: 'p1', status: 'proposed' }), future({ name: 'z', status: 'paused' }), future({ name: 'a1' }), future({ name: 'old', status: 'ended' })] }));
+  const pos = (n) => ord.indexOf('data-ckspr="' + n + '" title');
+  assert.ok(pos('a1') >= 0 && pos('a1') < pos('z') && pos('z') < pos('p1') && pos('old') === -1, 'pill order');
+  // the Sprint view shows only the selected sprint: the first pill by default, else the owner's pick while it is live
+  assert.ok(ord.includes('<button class="ck-spp cur" role="listitem" data-ckspr="a1"'), 'the first pill is selected');
+  assert.ok(ord.includes('data-ckfold="sp:a1" open') && !ord.includes('data-ckfold="sp:z"') && !ord.includes('data-ckfold="sp:p1"'), 'only the card of a1');
+  assert.ok(!ord.includes('ck-sp-grp') && !ord.includes('ck-sp-count'), 'no group headings and no count line');
+  t.setPick('z');
+  const picked = t.checklistHtml(base({ sprints: [future({ name: 'z', status: 'paused' }), future({ name: 'a1' })] }));
+  assert.ok(picked.includes('<button class="ck-spp cur" role="listitem" data-ckspr="z"') && picked.includes('data-ckfold="sp:z" open') && !picked.includes('data-ckfold="sp:a1"'),
+    'a picked paused sprint shows alone and open');
+  t.setPick('gone');
+  assert.ok(t.checklistHtml(base({ sprints: [future({ name: 'a1' })] })).includes('data-ckfold="sp:a1" open'), 'a pick that is not live falls back to the first pill');
+  t.setPick('');
   // no sprints field: no Sprints box and no history, but the Sprint view (goals, questions) and a "no active sprint" card
   const c = t.checklistHtml(base());
   assert.ok(!c.includes('>Sprints</h3>') && !c.includes('Sprint history'), 'no sprints field, no Sprints box');
-  assert.ok(c.includes('<div class="ck-stat"><span class="ck-stat-n">—</span><span class="ck-stat-l">no active sprint</span></div>'));
+  assert.ok(!c.includes('ck-sppills'), 'no sprint, no pills');
   assert.ok(c.indexOf('<div class="ck-view" data-ckv="sprint" hidden>') < c.indexOf('Goals &amp; rules'), 'the goals are in the Sprint view');
   // the history is in the Sprint view, after the sprint cards
   const hist = t.checklistHtml(base({ sprints: [future(), sprintItem({ name: 'old', status: 'ended' })] }));
@@ -7131,12 +7148,10 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
     at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('<h3>Questions') === -1,
     'the views and their parts');
   assert.ok(!order.includes('data-ckv="tickets"') && !order.includes('<h3>Tickets</h3>'), 'no Tickets view');
-  // a proposed sprint and no active one: a "sprint proposed" card
-  assert.ok(order.includes('<div class="ck-stat hot"><span class="ck-stat-n">1</span><span class="ck-stat-l">sprint proposed</span></div>'));
   // the Now view ends with one line of the active sprint: its count, what is next and Open sprint
   const nowLine = t.checklistHtml(base({ sprints: [future()] }));
   assert.ok(nowLine.includes('<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint lang-demo</b><span class="dim">1/4 done · ') && /1\/4 done · [^<]+ left<\/span>/.test(nowLine) &&
-    nowLine.includes('<button class="mini" data-ckview="sprint">Open sprint</button>') && nowLine.includes('<b>Next:</b> <span class="ck-tk-ref">#42</span> Language picker <span class="ck-nx-who warn">you</span>'));
+    nowLine.includes('<button class="mini" data-ckspr="lang-demo">Open sprint</button>') && nowLine.includes('<b>Next:</b> <span class="ck-tk-ref">#42</span> Language picker <span class="ck-nx-who warn">you</span>'));
   assert.ok(nowLine.indexOf('ck-nowsp') < nowLine.indexOf('data-ckv="sprint"'), 'the sprint line is in the Now view');
 });
 
