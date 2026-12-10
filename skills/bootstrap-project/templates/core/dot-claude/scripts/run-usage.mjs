@@ -2,10 +2,15 @@
 // run-usage.mjs — print the tokens, the cost and the minutes of each phase of one pipeline run.
 //
 //   node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>] [--top [N]]
+//   node .claude/scripts/run-usage.mjs <run .log> --start
 //
 // --top adds three tables (default 20 lines): the tool results and skill texts that the main
 // sessions carried longest in their context, the same grouped by file, skill or command, and
 // the totals per tool.
+//
+// --start prints only the size of the first turn of each main session (input + cache write +
+// cache read of its first assistant line), then the average. Compaction streams get no line.
+// It also works on the log of a session that still runs (no result line yet).
 //
 // Reads the stream-json log that auto-pipeline.sh writes (.plans/auto-runs/<slug>.log) and
 // the subagent transcripts of its sessions (<projects-dir>/*/<session id>/subagents/,
@@ -138,6 +143,7 @@ export function parseLog(text) {
     if (o.parent_tool_use_id !== null && o.parent_tool_use_id !== undefined) continue;
     const sid = typeof o.session_id === 'string' && o.session_id ? o.session_id : (lastSid ?? '(none)');
     const ev = { kind: 'line', type: o.type, sid, ts };
+    if (o.type === 'system' && o.subtype === 'init') ev.init = true;
     if (o.type === 'assistant' && o.message && typeof o.message === 'object') {
       const content = Array.isArray(o.message.content) ? o.message.content : [];
       ev.msgId = typeof o.message.id === 'string' ? o.message.id : null;
@@ -540,11 +546,49 @@ export function formatTop(top, n) {
   return out.join('\n');
 }
 
+/**
+ * Returns the first turn of each main session: one item per `system`/`init` line that is not
+ * part of a compaction stream (parseLog() leaves those out), with the token set of the first
+ * assistant line after it, or null when that line has no usage, or `missing: true` when the
+ * session has no assistant line before the next compaction.
+ */
+export function startTurns(parsed) {
+  const sessions = [];
+  let open = null;
+  for (const ev of parsed.events) {
+    // a compaction closes the open session: a later assistant line is not its first turn
+    if (ev.kind === 'compaction') { open = null; continue; }
+    if (ev.kind !== 'line') continue;
+    if (ev.init) { open = { n: sessions.length + 1, tokens: null, missing: true }; sessions.push(open); continue; }
+    if (open && ev.type === 'assistant') { open.tokens = ev.usage; open.missing = false; open = null; }
+  }
+  return sessions;
+}
+
+const kOf = (t) => Math.round((t.input + t.cacheWrite + t.cacheRead) / 1000);
+
+/** Formats the lines of --start: one line per main session, then the average. */
+export function formatStart(sessions) {
+  const counted = sessions.filter((s) => !s.missing && s.tokens);
+  if (!sessions.length || sessions.every((s) => s.missing)) return 'no assistant turn';
+  const out = sessions.map((s) => {
+    if (s.missing) return `session ${s.n}: no assistant turn`;
+    if (!s.tokens) return `session ${s.n}: first turn unavailable`;
+    return `session ${s.n}: first turn ${kOf(s.tokens)}k (input ${s.tokens.input}, cache write ${s.tokens.cacheWrite}, cache read ${s.tokens.cacheRead})`;
+  });
+  if (counted.length) {
+    const sum = counted.reduce((a, s) => a + s.tokens.input + s.tokens.cacheWrite + s.tokens.cacheRead, 0);
+    out.push(`average: first turn ${Math.round(sum / counted.length / 1000)}k over ${counted.length} sessions`);
+  } else out.push('average: unavailable');
+  return out.join('\n');
+}
+
 /** Runs the command line. Returns the exit code. */
 export function main(argv, { log = console.log, error = console.error } = {}) {
-  let file = null, projectsDir = path.join(os.homedir(), '.claude', 'projects'), top = null;
+  let file = null, projectsDir = path.join(os.homedir(), '.claude', 'projects'), top = null, start = false;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--projects-dir') {
+    if (argv[i] === '--start') start = true;
+    else if (argv[i] === '--projects-dir') {
       projectsDir = argv[++i];
       if (!projectsDir) { error('run-usage: --projects-dir needs a folder'); return 1; }
     } else if (argv[i] === '--top') {
@@ -555,10 +599,12 @@ export function main(argv, { log = console.log, error = console.error } = {}) {
     else if (!file) file = argv[i];
     else { error(`run-usage: one run log only (got ${file} and ${argv[i]})`); return 1; }
   }
-  if (!file) { error('usage: node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>] [--top [N]]'); return 1; }
+  if (!file) { error('usage: node .claude/scripts/run-usage.mjs <run .log> [--projects-dir <dir>] [--top [N]] | <run .log> --start'); return 1; }
+  if (start && top !== null) { error('run-usage: --start and --top do not go together'); return 1; }
   let text;
   try { text = readFileSync(file, 'utf8'); } catch (e) { error(`run-usage: cannot read ${file}: ${e.code || e.message}`); return 1; }
   const parsed = parseLog(text);
+  if (start) { log(formatStart(startTurns(parsed))); return 0; }
   if (!parsed.results.length) { error('run-usage: no result line: incomplete log'); return 1; }
   const subagents = loadSubagents(parsed.sessionIds, projectsDir);
   const report = phaseRows(parsed, subagents);
