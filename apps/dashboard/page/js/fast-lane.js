@@ -39,6 +39,7 @@ export function fastLaneChip(p) {
 
 /**
  * Gives the Lane switch of the plan view of row `p`: two radios `name="fl"` (fast, full), or '' when the pick has no effect.
+ * The labels say "fast lane" and "full pipeline": the "Where to stop" radios of the same view can have a mode labelled "full".
  * It shows only for a fast plan of a project whose launcher has --fast, before the plan's run (not archived, not proposed, no run, not live,
  * not starting: the launcher of a starting plan has its arguments already).
  */
@@ -47,8 +48,8 @@ export function fastLaneSwitch(p) {
     && p.launch?.state !== 'starting')) return '';
   const full = p.fastLanePick === 'full';
   return '<div class="modes"><b>Lane:</b>' +
-    '<label><input type="radio" name="fl" value="fast"' + (full ? '' : ' checked') + '> fast — one session, light review</label>' +
-    '<label><input type="radio" name="fl" value="full"' + (full ? ' checked' : '') + '> full — the whole pipeline</label></div>';
+    '<label><input type="radio" name="fl" value="fast"' + (full ? '' : ' checked') + '> fast lane — one session, light review</label>' +
+    '<label><input type="radio" name="fl" value="full"' + (full ? ' checked' : '') + '> full pipeline — every step</label></div>';
 }
 
 /**

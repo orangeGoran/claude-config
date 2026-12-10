@@ -57,6 +57,10 @@ test('fastLaneSwitch: only for a fast plan before its run, in a project whose la
   assert.equal((sw.match(/name="fl"/g) || []).length, 2);
   assert.match(sw, /value="fast" checked/);
   assert.doesNotMatch(sw, /value="full" checked/);
+  // F3: the "Where to stop" radios can have a mode labelled "full", so the lane labels name the lane
+  assert.match(sw, /> fast lane — /);
+  assert.match(sw, /> full pipeline — /);
+  assert.doesNotMatch(sw, /> (fast|full) —/);
   const picked = fastLaneSwitch(row({ fastLanePick: 'full' }));
   assert.match(picked, /value="full" checked/);
   assert.doesNotMatch(picked, /value="fast" checked/);

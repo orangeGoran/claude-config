@@ -128,7 +128,7 @@ The dashboard shows one radio button per mode. ▶ Launch runs `auto-pipeline.sh
 
 The lane chip of a plan row and of its run strip row shows `⚡ fast` or `full`, from the plan's `- **Lane**:` line. Its tooltip shows the rule that made the plan full. When the run report has a `- **Lane**:` line, that line wins.
 
-The Lane switch (◉ fast ○ full) shows in the plan view of a fast plan before its launch, when `auto-pipeline.sh` has a `--fast)` case. The default is fast. "full" is stored as `lane: "full"` in `plan-meta.json` (`POST /api/fast-lane`), and every start path uses it. A plan in the launch line uses the pick of the moment it starts. A fast plan in a project whose launcher has no `--fast)` case shows `full`.
+The Lane switch (◉ fast lane ○ full pipeline) shows in the plan view of a fast plan before its launch, when `auto-pipeline.sh` has a `--fast)` case. The default is fast. "full" is stored as `lane: "full"` in `plan-meta.json` (`POST /api/fast-lane`), and every start path uses it. A plan in the launch line uses the pick of the moment it starts. A fast plan in a project whose launcher has no `--fast)` case shows `full`.
 
 ▶ Launch of a fast plan runs `auto-pipeline.sh <flag> --fast <plan>.md`. ⟳ Resume passes no `--fast`: the launcher reads the lane from the report. A launch waits until the lane pick is saved.
 
