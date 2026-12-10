@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
+import { fastLaneChip } from '../page/js/fast-lane.js';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
@@ -290,7 +291,7 @@ const autoChips = (() => {
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
-  return new Function('chatChip', 'prChip', 'slotReason', body + '\nreturn autoChips;')(() => '', () => '', slotReason);
+  return new Function('chatChip', 'prChip', 'slotReason', 'fastLaneChip', body + '\nreturn autoChips;')(() => '', () => '', slotReason, fastLaneChip);
 })();
 const chipPlan = (extra = {}) => ({ waits: [{ text: 'api PR #7 merged', met: false, error: null }], run: null, live: false, launch: null, ...extra });
 
@@ -309,6 +310,13 @@ test('the page: no waits chip without waits, when all are met, or once the plan 
     starting: chipPlan({ launch: { state: 'starting' } }),
     'in the launch line': chipPlan({ launch: { state: 'queued', position: 2, reason: 'runs 6/6' } }),
   })) assert.doesNotMatch(autoChips(p), /⏳ waits/, why);
+});
+
+test('the page: a fast plan of a project with a --fast launcher shows the ⚡ fast chip in its row', () => {
+  const fast = { hasPipeline: true, fastLaunch: true, planLane: { value: 'fast', why: null, text: 'fast' } };
+  assert.match(autoChips(chipPlan({ waits: null, ...fast })), /⚡ fast/);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, ...fast, hasPipeline: false })), /⚡ fast/, 'a generic launcher: no chip');
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /⚡ fast/, 'no lane line: no chip');
 });
 
 // the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers

@@ -204,6 +204,7 @@
   .chip.st { border-color:var(--accent); color:var(--stfg); }
   .chip.live { color:var(--run); border-color:var(--run); }
   .chip.ok { color:var(--ok); border-color:var(--ok); }
+  .chip.fl-fast { color:var(--ok); border-color:var(--ok); }
   .chip.warn { color:var(--warn); border-color:var(--warn); }
   .chip.bad { color:var(--bad); border-color:var(--bad); }
   .chip.merged { background:var(--merge); border-color:var(--merge); color:var(--mergefg); font-weight:600; }

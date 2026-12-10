@@ -20,6 +20,7 @@ import { FLEET_NEEDS } from '../routes/fleet.mjs';
 import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
 import { LAUNCH_NEEDS } from '../routes/launch.mjs';
+import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
@@ -696,13 +697,16 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
   // a key with a value (`sprintsLoad: (group) => …`) counts by its name
   const keys = m[1].split(',').map((k) => k.split(':')[0].trim()).filter(Boolean);
-  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS].filter((k) => !keys.includes(k)), []);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, SPRINTS_NEEDS, 'sprints')"), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane')"), 'the check reads FAST_LANE_NEEDS');
+  assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const fastLane = fastLaneRoutes(CTX);'));
+  assert.ok(server.includes('...fastLane.routes,'), 'the fast-lane row is in ROUTES');
   assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
     'a missing key prints "Bad server context" and exits with code 1');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const scout = scoutRoutes(CTX);'));
@@ -1328,12 +1332,14 @@ test('an archived plan counts its validation rounds from the same index', async 
   mkdirSync(vdir, { recursive: true });
   mkdirSync(doneDir, { recursive: true });
   try {
-    writeFileSync(files[0], '# Plan: Archived plan\n');
+    writeFileSync(files[0], '# Plan: Archived plan\n\n- **Lane**: fast\n');
     writeFileSync(files[1], '# report\n');
     writeFileSync(files[2], '# report\n');
     const row = (await state())[0].plans.find((p) => p.slug === 'arch-plan');
     assert.equal(row.archived, true);
     assert.equal(row.validations, 2);
+    // an archived row reads the lane line of its plan in done/, with no owner pick
+    assert.deepEqual([row.planLane, row.fastLanePick], [{ value: 'fast', why: null, text: 'fast' }, null]);
   } finally {
     for (const f of files) rmSync(f, { force: true });
   }
@@ -2859,6 +2865,85 @@ test('resume continues in the mode the run was launched with', async () => {
   // no Mode line and no pick: the first mode, as before
   await post('/api/resume', { project: 'resume-pipe', slug: 'no-mode' });
   assert.deepEqual((await argsLog(root, 4))[3], '--resume no-mode --stop-at-verify');
+});
+
+// a pipeline repo whose plans carry lane lines; `fast` adds a `--fast)` case to the recording launcher
+const LANE_FULL = '- **Lane**: full (R6 risky path: src/auth/jwt.ts)';
+const laneRepo = async (name, fast, plans) => {
+  const root = await pipeRepo(name, PR_MODES, Object.keys(plans));
+  for (const [slug, line] of Object.entries(plans))
+    writeFileSync(path.join(root, '.plans', slug + '.md'), '# Plan: ' + slug + '\n\n' + (line ? line + '\n' : '') + '\n## Steps\n');
+  const script = path.join(root, '.claude', 'scripts', 'auto-pipeline.sh');
+  writeFileSync(script, `case "$1" in\n  --describe) echo '${JSON.stringify(PR_MODES)}'; exit 0 ;;\n` +
+    (fast ? '  --fast) ;;\n' : '') + 'esac\necho "$*" >> "$(dirname "$0")/args.log"\n');
+  // the server caches the launcher check by mtimeMs: a new time makes it read the new text
+  const t = new Date(Date.now() + 5000);
+  utimesSync(script, t, t);
+  return root;
+};
+const postStatus = async (p, data, headers = {}) => {
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+
+test('launch adds --fast for a fast plan only when the launcher has it and the owner did not pick full', async () => {
+  const root = await laneRepo('fast-pipe', true, { 'fast-one': '- **Lane**: fast', 'fast-two': '- **Lane**: fast', 'full-one': LANE_FULL });
+  assert.deepEqual(await post('/api/launch', { project: 'fast-pipe',
+    items: [{ slug: 'fast-one', mode: 'pr' }, { slug: 'full-one', mode: 'pr' }] }), { ok: true });
+  assert.deepEqual((await argsLog(root, 2)).sort(), ['--to-pr --fast fast-one.md', '--to-pr full-one.md']);
+
+  assert.deepEqual(await post('/api/fast-lane', { project: 'fast-pipe', slug: 'fast-two', lane: 'full' }), { ok: true, lane: 'full' });
+  assert.deepEqual(await post('/api/launch', { project: 'fast-pipe', items: [{ slug: 'fast-two', mode: 'pr' }] }), { ok: true });
+  assert.equal((await argsLog(root, 3))[2], '--to-pr fast-two.md', 'the owner picked full: no --fast');
+
+  // a launcher with no --fast) case never gets the flag
+  const plain = await laneRepo('nofast-pipe', false, { 'fast-plan': '- **Lane**: fast' });
+  assert.deepEqual(await post('/api/launch', { project: 'nofast-pipe', items: [{ slug: 'fast-plan', mode: 'pr' }] }), { ok: true });
+  assert.deepEqual(await argsLog(plain, 1), ['--to-pr fast-plan.md']);
+});
+
+test('state gives the lane of each plan, the owner pick, the run lane and whether the launcher has --fast', async () => {
+  const root = path.join(tmp, 'fast-pipe');
+  report(root, 'full-one', ['- **Mode**: pr (to PR)', '- **Lane**: full (guard: R6 risky path: src/auth/token.ts)', '## Status: RUNNING']);
+  const p = await projState('fast-pipe');
+  assert.equal(p.fastLaunch, true);
+  const row = (slug) => p.plans.find((x) => x.slug === slug);
+  assert.deepEqual(row('fast-one').planLane, { value: 'fast', why: null, text: 'fast' });
+  assert.deepEqual(row('full-one').planLane, { value: 'full', why: 'R6 risky path: src/auth/jwt.ts', text: 'full (R6 risky path: src/auth/jwt.ts)' });
+  assert.equal(row('fast-one').fastLanePick, null);
+  assert.equal(row('fast-two').fastLanePick, 'full', 'the /api/fast-lane pick of the launch test');
+  assert.deepEqual(row('full-one').run.lane,
+    { value: 'full', why: 'guard: R6 risky path: src/auth/token.ts', text: 'full (guard: R6 risky path: src/auth/token.ts)' });
+  assert.equal((await projState('nofast-pipe')).fastLaunch, false);
+});
+
+test('/api/fast-lane goes through planPost and the cross-site check; /api/meta keeps the pick', async () => {
+  await laneRepo('pick-pipe', true, { 'fast-a': '- **Lane**: fast', 'full-a': LANE_FULL });
+  const body = (slug, lane) => ({ project: 'pick-pipe', slug, lane });
+  assert.equal((await postStatus('/api/fast-lane', body('fast-a', 'full'))).status, 200);
+  const conflict = await postStatus('/api/fast-lane', body('full-a', 'fast'));
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.body.output, /not fast: full \(R6 risky path: src\/auth\/jwt\.ts\)/);
+  assert.equal((await postStatus('/api/fast-lane', body('fast-a', 'quick'))).status, 400);
+  assert.equal((await postStatus('/api/fast-lane', body('../x', 'full'))).status, 400);
+  assert.equal((await postStatus('/api/fast-lane', body('no-such-plan', 'full'))).status, 404);
+  assert.equal(await raw('POST', '/api/fast-lane', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+    JSON.stringify(body('fast-a', 'fast'))), 403);
+
+  // a status or tag edit keeps the pick
+  assert.deepEqual(await post('/api/meta', { project: 'pick-pipe', slug: 'fast-a', status: 'ready', tags: ['x'] }), { ok: true });
+  const row = (await projState('pick-pipe')).plans.find((x) => x.slug === 'fast-a');
+  assert.equal(row.fastLanePick, 'full');
+  assert.deepEqual(row.tags, ['x']);
+  assert.equal(row.status, 'ready');
+});
+
+test('resume of a fast plan passes no --fast: the launcher reads the report', async () => {
+  const root = await laneRepo('fast-resume-pipe', true, { 'fast-r': '- **Lane**: fast' });
+  report(root, 'fast-r', ['- **Mode**: pr (to PR)', '- **Lane**: fast', '## Status: BLOCKED: gate failed']);
+  await post('/api/resume', { project: 'fast-resume-pipe', slug: 'fast-r' });
+  assert.deepEqual(await argsLog(root, 1), ['--resume fast-r --to-pr']);
 });
 
 test('the guide suggests --describe for a pipeline script that lacks it', async () => {
@@ -5275,9 +5360,20 @@ test('the page: the run strip has the 🚦 Ready, waiting for a run slot group w
   assert.match(fn, /sWaiting\.length/, 'the strip shows when only waiting plans exist');
 });
 
+test('the page: the plan view draws the Lane switch, a pick saves, and the batch launch keeps the plans whose pick did not save', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  assert.match(src, /\$\{p\.live \? '' : launcherModes\}\$\{pipelineModes\}\$\{fastLaneSwitch\(p\)\}/, 'the switch follows "Where to stop"');
+  assert.match(src, /querySelectorAll\('input\[name=fl\]'\)\.forEach\(\(el\) =>\n\s+el\.addEventListener\('change', \(\) => laneSaves\.set\(p\.key, \{ project: p\.project, slug: p\.slug, lane: el\.value \}\)\)\);/,
+    'a Lane pick posts through the save queue');
+  assert.match(src, /for \(const p of all\) if \(await laneSaved\(p\)\) items\.push\(p\); else unsaved\.add\(p\.key\);/, '#launchbtn skips a plan whose pick did not save');
+  assert.match(src, /for \(const k of \[\.\.\.picked\]\) if \(!unsaved\.has\(k\)\) picked\.delete\(k\);/, 'such a plan stays ticked');
+  assert.match(src, /hasPipeline: proj\.hasPipeline, fastLaunch: !!proj\.fastLaunch,/, 'the state mapping carries fastLaunch');
+});
+
 test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', \(\) => \{/, 'a held plan gets no ▶ Launch (the server answers 409)');
+  assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
+    'a held plan gets no ▶ Launch (the server answers 409); a launch waits for the saved lane pick');
   assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? '▶ Release' : '⏸ Hold', \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
 });
 
@@ -5370,6 +5466,7 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.match(src, /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
   assert.match(src, /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
   assert.ok(!/const stripName = .*prChip\(/.test(src), 'run strip: no second PR chip');
+  assert.match(src, /const stripName = .*\+ fastLaneChip\(p\);$/m, 'run strip: the lane chip, so a run that fell back to full shows it');
   // the run strip names the tickets of a plan and the time a finished run took
   const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
     '\nreturn { minutesText, ticketUrl };')();
@@ -5378,7 +5475,7 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, 'https://github.com/demo/app/issues/'), 'https://github.com/demo/app/issues/57');
   assert.equal(helpers.ticketUrl({ repo: 'demo/api', number: 9 }, ''), 'https://github.com/demo/api/issues/9');
   assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, ''), '', 'no issues address: no link');
-  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\);/, 'run strip: tickets after the name');
+  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\) \+ fastLaneChip\(p\);/, 'run strip: tickets after the name, then the lane chip');
   assert.match(src, /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
   assert.match(src, /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
   assert.match(src, /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');

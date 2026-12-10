@@ -51,6 +51,8 @@ import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import { githubRoutes, GITHUB_NEEDS } from './routes/github.mjs';
 import { launchRoutes, LAUNCH_NEEDS } from './routes/launch.mjs';
+import { fastLaneRoutes, FAST_LANE_NEEDS } from './routes/fast-lane.mjs';
+import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
   CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
@@ -459,6 +461,8 @@ const parseReport = (content) => {
     status: ((content.match(/^## Status:\s*(.+)$/m) || [])[1] || '').trim() || null,
     outcome: OUTCOMES.includes(outcome) ? outcome : null,
     mode: (content.match(/^- \*\*Mode\*\*:\s*([\w-]+)/m) || [])[1] || null,
+    // the lane the run took (fast-lane.mjs): the launcher writes it, and a guard fall back rewrites it
+    lane: reportLane(content),
     links: [...content.matchAll(/^- \*\*Link\*\*:\s*(.+?)\s*\|\s*(https?:\/\/\S+)\s*$/gm)]
       .map((m) => ({ label: m[1].slice(0, 40), url: m[2] })).slice(0, 5),
   };
@@ -700,6 +704,8 @@ const listPlans = async (proj) => {
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
+        // the plan's lane line and the owner's "full" pick of the fast-lane switch (fast-lane.mjs)
+        planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
         master: hasMasterMarker(content),
         slug, file: f, key,
         title: planTitle(content) || slug,
@@ -744,9 +750,11 @@ const listPlans = async (proj) => {
       let todo = 0;
       let sprint = null;
       let master = false;
+      let lane = null;
       try {
         const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
         master = hasMasterMarker(content);
+        lane = planLane(content);
         title = planTitle(content) || slug;
         tickets = parseTickets(content);
         parent = planParent(content);
@@ -756,7 +764,7 @@ const listPlans = async (proj) => {
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master,
+        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master, planLane: lane, fastLanePick: null,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
@@ -785,6 +793,8 @@ const fullState = async (keep = () => true) => {
       color: proj.color, short: proj.short,
       hasPipeline: proj.hasPipeline, hasLanes: proj.hasLanes,
       modes: pipelineModes(proj).map(({ flag, ...m }) => m),
+      // the project's auto-pipeline.sh knows --fast: the plan view shows the fast-lane switch
+      fastLaunch: !!proj.hasPipeline && fastLaunchOf(proj.launcherScript),
       launchers: proj.launchers, issuesUrl: proj.issuesUrl,
       // only a repo on GitHub can have PRs, so only there is a gh failure worth saying
       prError: proj.issuesUrl ? (prLists[proj.root] || {}).error || '' : '',
@@ -6462,13 +6472,14 @@ const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, l
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
   writeJsonFile, loadOrder, startReadyNow: () => startReady });
 const ctxErrs = [...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
-  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch')];
+  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const scout = scoutRoutes(CTX);
 const fleet = fleetRoutes(CTX);
 const sprints = sprintsRoutes(CTX);
 const github = githubRoutes(CTX);
 const launch = launchRoutes(CTX);
+const fastLane = fastLaneRoutes(CTX);
 
 // ---------- page ----------
 
@@ -6778,8 +6789,9 @@ const ROUTES = [
   { method: 'POST', path: '/api/meta', handler: planPost(async ({ res, b, proj }) => {
     const m = loadMeta(proj);
     m[b.slug] = {
-      // a status or tag edit keeps the owner's ⏸ Hold
+      // a status or tag edit keeps the owner's ⏸ Hold and the fast-lane pick
       ...(m[b.slug]?.hold ? { hold: m[b.slug].hold } : {}),
+      ...(m[b.slug]?.lane ? { lane: m[b.slug].lane } : {}),
       status: typeof b.status === 'string' && b.status ? b.status.slice(0, 40) : null,
       tags: Array.isArray(b.tags) ? b.tags.map((t) => String(t).slice(0, 30)).slice(0, 12) : [],
     };
@@ -6829,6 +6841,7 @@ const ROUTES = [
   ...sprints.routes,
   ...github.routes,
   ...launch.routes,
+  ...fastLane.routes,
 ];
 // the server does not start with a bad route table: a duplicate row would make the answer depend on the row order
 const routeErrs = routeProblems(ROUTES);

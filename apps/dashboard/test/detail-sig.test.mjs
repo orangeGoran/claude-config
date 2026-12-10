@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { detailSig } from '../page/js/detail-sig.js';
+import { detailSig, detailTyping } from '../page/js/detail-sig.js';
 
 const APP_FILE = new URL('../page/app.js', import.meta.url);
 
@@ -26,9 +26,24 @@ test('detailSig: a state tick that changes only another plan keeps the fingerpri
   assert.notEqual(detailSig('demo/b', find(tick(100), 'demo/b')), detailSig('demo/b', find(tick(200), 'demo/b')));
 });
 
+test('detailTyping: a text field, a checkbox, a select and a text area are typing; a clicked radio is not', () => {
+  assert.equal(detailTyping({ tagName: 'INPUT', type: 'text' }), true);
+  assert.equal(detailTyping({ tagName: 'INPUT', type: '' }), true, 'an input with no type is a text field');
+  assert.equal(detailTyping({ tagName: 'SELECT' }), true);
+  assert.equal(detailTyping({ tagName: 'TEXTAREA' }), true);
+  // the Lane switch: a click on "full" focuses the radio, and the view must still show the new chip
+  assert.equal(detailTyping({ tagName: 'INPUT', type: 'radio' }), false);
+  // the merge boxes of the PR view (#mdel, #madmin) live only in the view: a redraw would undo the owner's tick
+  assert.equal(detailTyping({ tagName: 'INPUT', type: 'checkbox' }), true);
+  assert.equal(detailTyping({ tagName: 'BUTTON' }), false);
+  assert.equal(detailTyping(null), false);
+});
+
 test('app.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
   const app = readFileSync(APP_FILE, 'utf8');
-  assert.ok(app.includes("import { detailSig } from './js/detail-sig.js';"));
+  assert.ok(app.includes("import { detailSig, detailTyping } from './js/detail-sig.js';"));
+  assert.match(app, /const typing = byId\('detail'\)\.contains\(document\.activeElement\) && detailTyping\(document\.activeElement\);/,
+    'the state tick asks detailTyping() whether the owner types');
   const rd = app.slice(app.indexOf('async function renderDetail('), app.indexOf('async function renderDetail(') + 600);
   assert.match(rd, /const p = find\(selected\);\n\s*lastDetailSig = detailSig\(selected, p\);/, 'every drawing records what it drew');
   assert.match(app, /if \(selected && !typing\) \{ if \(detailSig\(selected, find\(selected\)\) !== lastDetailSig\) renderDetail\(false\); \}/,
