@@ -126,6 +126,12 @@ By default, a pipeline project gets two "Where to stop" modes: `--stop-at-verify
 
 The dashboard shows one radio button per mode. ▶ Launch runs `auto-pipeline.sh <flag> <plan>.md`. ⟳ Resume runs `--resume <slug> <flag>` in the mode the run was launched with: the report's `- **Mode**: <id>` line preselects that mode. A run that stopped with `NEEDS DECISION` waits on you and also shows ⟳ Resume: answer the questions in its chat or in the plan, then click it.
 
+The lane chip of a plan row and of its run strip row shows `⚡ fast` or `full`, from the plan's `- **Lane**:` line. Its tooltip shows the rule that made the plan full. When the run report has a `- **Lane**:` line, that line wins.
+
+The Lane switch (◉ fast lane ○ full pipeline) shows in the plan view of a fast plan before its launch, when `auto-pipeline.sh` has a `--fast)` case. The default is fast. "full" is stored as `lane: "full"` in `plan-meta.json` (`POST /api/fast-lane`), and every start path uses it. A plan in the launch line uses the pick of the moment it starts. A fast plan in a project whose launcher has no `--fast)` case shows `full`.
+
+▶ Launch of a fast plan runs `auto-pipeline.sh <flag> --fast <plan>.md`. ⟳ Resume passes no `--fast`: the launcher reads the lane from the report. A launch waits until the lane pick is saved.
+
 A launch fails when the script exits non-zero, or when it prints a line that starts with `SKIP:` and names the plan (`<slug>` or `<slug>.md`) as a whole word. Then the plan shows "⚠ didn't start", and "⚠ Why it didn't start" shows the `SKIP:` line or the script's last output.
 
 `default` is optional and names the mode a new plan starts on; without it, the first mode. The dashboard also remembers the last mode you picked for each project, in this browser, and that pick wins over the default.
@@ -137,8 +143,9 @@ The report `<plansDir>/auto-runs/<slug>.md` can contain these lines:
 | `## Status: <text>` | Shown as is. |
 | `- **Outcome**: running \| needs-you \| failed` | Puts the run in "in progress", "✓ waiting on you" or the failed state. It must be correct when no session runs; while one runs, the dashboard shows "● running now" and ignores it. A `failed` whose status no longer starts with `BLOCKED`, `FAILED` or `ENDED` is stale (a chat fixed the run after the launcher wrote it), and the status words decide. Without this line, the dashboard uses the status words: `VERIFIED`, `REVIEWED`, `COMMITTED`, `FINISHED` and `PR OPEN` mean needs-you; `BLOCKED`, `FAILED` and `ENDED` mean failed. |
 | `- **Link**: <label> \| <url>` | One button per line (up to 5) in the "waiting on you" strip and in the plan view, for example `- **Link**: Open PR \| https://github.com/…/pull/42`. |
+| `- **Lane**: fast \| full (<reason>)` | The lane chip of the run. |
 
-A generic launcher can write the same lines. The dashboard passes the file path in `$PLAN_REPORT` and clears the file before each run. When the process has ended, an `Outcome` of `needs-you` or `failed` wins, together with the report's `Status`. Otherwise, the exit code decides as before: 0 means "waiting on you", anything else means failed. `Mode` has no effect for launchers. Example, at the end of `run-skill.sh`:
+A generic launcher can write the same lines. The dashboard passes the file path in `$PLAN_REPORT` and clears the file before each run. When the process has ended, an `Outcome` of `needs-you` or `failed` wins, together with the report's `Status`. Otherwise, the exit code decides as before: 0 means "waiting on you", anything else means failed. `Mode` has no effect for launchers. `Lane` has no effect for launchers either. Example, at the end of `run-skill.sh`:
 
 ```bash
 echo "## Status: PR OPEN — 2 DECISIONS WAITING" >> "$PLAN_REPORT"
@@ -148,7 +155,7 @@ echo "- **Link**: Open PR | $pr_url" >> "$PLAN_REPORT"
 
 For a pipeline project without `--describe`, the setup guide shows a tip with a prompt that adds it.
 
-Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses and tags are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
+Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses, tags, ⏸ Hold and the fast-lane pick are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
 
 ## Launch queue
 
