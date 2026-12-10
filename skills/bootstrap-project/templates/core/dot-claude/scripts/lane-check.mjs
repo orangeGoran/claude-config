@@ -15,6 +15,8 @@
 //   R4 migration  — a migrations/ folder, or (plan mode) a migration hint word in the plan text.
 //   R5 owner question — plan mode only: an open bullet under "## Questions for the owner".
 //   R6 risky path — a path that matches a pipeline.fastLane.riskyPaths pattern.
+// Plan mode: a folder entry also fails R3 when the contract source is below it, and R3, R4 or R6
+// when a tracked file below it fails that rule (`src/db/` above `src/db/migrations/`).
 // The paths that never count: .plans/**, changelog.d/**, and the version file (changelog.versionFile)
 // when only its version changed (plan mode: its Affected files item says "version" and names no
 // dependency, script, engine, peer, overrides or resolutions change).
@@ -286,18 +288,28 @@ function versionOnlyItem(text) {
 /**
  * Checks the rules R1–R6 on the paths of a plan ({path, text} items) or of a diff (path texts).
  * opts: lines (diff mode: the changed line count), planText (plan mode: the R4 hints), questions
- * (plan mode: the open owner questions), submodules (the submodule paths). Drops the paths that
- * never count first. A plan path with no trailing "/" is also tested as a folder by R3 (globs), R4
- * and R6. The R4 hints skip the "- **Lane**:" line. Returns null (fast) or the reason text of the
- * first rule that fails.
+ * (plan mode: the open owner questions), submodules (the submodule paths), repoFiles (plan mode:
+ * the tracked file paths of the repo). Drops the paths that never count first. A plan path with no
+ * trailing "/" is also tested as a folder by R3 (globs), R4 and R6. A plan path is also a folder
+ * above other paths: it fails R3 when the contract source is below it, and R3, R4 or R6 when a
+ * tracked file below it fails that rule (`src/db/` above `src/db/migrations/`). The R4 hints skip
+ * the "- **Lane**:" line. Returns null (fast) or the reason text of the first rule that fails.
  */
-export function checkPaths(paths, cfg, { lines, planText, questions, submodules = [] } = {}) {
+export function checkPaths(paths, cfg, { lines, planText, questions, submodules = [], repoFiles = [] } = {}) {
   const kept = [];
   // plan mode: a folder entry can lack its trailing "/" (`src/migrations`), so the path rules also test "<path>/"
   const planFolder = new Set();
+  const planPath = new Set();
   const forms = (p) => (planFolder.has(p) ? [p, p + '/'] : [p]);
+  // plan mode: the tracked files below a plan path (none for a file, or for a folder that does not exist yet)
+  const below = (p) => {
+    if (!planPath.has(p) || !noSlash(p)) return [];
+    const dir = noSlash(p) + '/';
+    return repoFiles.filter((f) => f.startsWith(dir));
+  };
   for (const x of paths) {
     const p = typeof x === 'string' ? x : x.path;
+    if (typeof x !== 'string') planPath.add(p);
     if (typeof x !== 'string' && !p.endsWith('/')) planFolder.add(p);
     if (ignored(p)) continue;
     // plan mode: the version file is dropped only when its item text says it is a version raise
@@ -314,9 +326,12 @@ export function checkPaths(paths, cfg, { lines, planText, questions, submodules 
   });
   if (dep !== undefined) return `R2 dependency: ${dep}`;
   const cs = cfg.contractSource;
-  const contract = kept.find((p) => (cs && (noSlash(p) === cs || p.startsWith(cs + '/'))) || forms(p).some((f) => cfg.protected.some((re) => re.test(f))));
+  const isContract = (f) => (cs && (noSlash(f) === cs || f.startsWith(cs + '/'))) || cfg.protected.some((re) => re.test(f));
+  // a plan folder above the contract source (`src/` above `src/contracts`) holds it
+  const holdsSource = (p) => Boolean(cs && planPath.has(p) && noSlash(p) && cs.startsWith(noSlash(p) + '/'));
+  const contract = kept.find((p) => forms(p).some(isContract) || holdsSource(p) || below(p).some(isContract));
   if (contract !== undefined) return `R3 contract: ${contract}`;
-  const mig = kept.find((p) => forms(p).some((f) => MIGRATION_PATH_RE.test(f)));
+  const mig = kept.find((p) => forms(p).some((f) => MIGRATION_PATH_RE.test(f)) || below(p).some((f) => MIGRATION_PATH_RE.test(f)));
   if (mig !== undefined) return `R4 migration: ${mig}`;
   if (planText) {
     // the lane line holds an earlier reason (`the plan names "<hint>"`): it must not fail R4 again
@@ -325,7 +340,8 @@ export function checkPaths(paths, cfg, { lines, planText, questions, submodules 
     if (hint !== undefined) return `R4 migration: the plan names "${hint}"`;
   }
   if (questions > 0) return `R5 owner question: ${questions} open`;
-  const risky = kept.find((p) => forms(p).some((f) => cfg.riskyPaths.some((re) => re.test(f))));
+  const isRisky = (f) => cfg.riskyPaths.some((re) => re.test(f));
+  const risky = kept.find((p) => forms(p).some(isRisky) || below(p).some(isRisky));
   if (risky !== undefined) return `R6 risky path: ${risky}`;
   return null;
 }
@@ -404,10 +420,15 @@ export function diffChange(root, base, versionFile) {
   return { paths, lines, submodules: [...submodules].filter((s) => !ignored(s)).sort() };
 }
 
-/** Returns the Affected files paths that the index records as a submodule (mode 160000). */
-function planSubmodules(root, items) {
-  const subs = new Set(lines0(git(['ls-files', '-s', '-z'], root)).filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1)));
-  return [...new Set(items.filter((x) => x.path && subs.has(noSlash(x.path))).map((x) => noSlash(x.path)))];
+/**
+ * Reads the index of the repo with one `git ls-files -s -z` call. Returns {files, submodules}: the
+ * tracked paths, and the Affected files paths that the index records as a submodule (mode 160000).
+ */
+function planIndex(root, items) {
+  const recs = lines0(git(['ls-files', '-s', '-z'], root));
+  const files = recs.map((l) => l.slice(l.indexOf('\t') + 1));
+  const subs = new Set(recs.filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1)));
+  return { files, submodules: [...new Set(items.filter((x) => x.path && subs.has(noSlash(x.path))).map((x) => noSlash(x.path)))] };
 }
 
 /** Parses the command line. Returns {cmd: 'plan', file} or {cmd: 'diff', base}, or {usage: true}. */
@@ -438,7 +459,10 @@ export function main(argv, cwd = process.cwd()) {
       const bad = pp.found ? pp.items.find((x) => x.bad !== undefined) : undefined;
       if (!pp.found) reason = 'R1 size: no Affected files section';
       else if (bad) reason = `R1 size: Affected files item without a path: "${bad.bad}"`;
-      else reason = checkPaths(pp.items, cfg, { planText, questions: ownerQuestionCount(planText), submodules: planSubmodules(root, pp.items) });
+      else {
+        const idx = planIndex(root, pp.items);
+        reason = checkPaths(pp.items, cfg, { planText, questions: ownerQuestionCount(planText), submodules: idx.submodules, repoFiles: idx.files });
+      }
     } else {
       const d = diffChange(root, a.base, cfg.versionFile);
       reason = checkPaths(d.paths, cfg, { lines: d.lines, submodules: d.submodules });

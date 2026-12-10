@@ -184,6 +184,28 @@ test('plan: a migration folder or a migration hint fails R4', () => {
   } finally { cleanup(r); }
 });
 
+test('plan: a folder above the contract source, a protected file, a migrations folder or a risky file fails R3, R4 or R6', () => {
+  const r = repo({
+    answers: { ...ANSWERS, rules: { contracts: { source: 'api/contracts' }, protectedPaths: ['src/generated/**'] } },
+    extra: { 'src/db/migrations/0001-init.sql': 'create table t (id int);\n', 'src/db/pool.ts': 'export const pool = 1;\n',
+      'src/generated/api/types.ts': 'export type T = 1;\n', 'server/auth/jwt.ts': 'export const jwt = 1;\n' },
+  });
+  try {
+    // the contract source is below the folder (it does not need to exist yet)
+    expect(plan(r, [item('api/', 'new: the order endpoint')]), 1, 'full (R3 contract: api/)');
+    expect(plan(r, [item('api', 'new: the order endpoint')]), 1, 'full (R3 contract: api)');
+    // a tracked protected file below the folder (R3 comes before R4)
+    expect(plan(r, [item('src/', 'modified: the pool')]), 1, 'full (R3 contract: src/)');
+    // a tracked migrations folder below the folder, with and with no trailing "/"
+    expect(plan(r, [item('src/db/', 'modified: the pool')]), 1, 'full (R4 migration: src/db/)');
+    expect(plan(r, [item('src/db', 'modified: the pool')]), 1, 'full (R4 migration: src/db)');
+    // a tracked risky file below the folder
+    expect(plan(r, [item('server/', 'modified: the setup')]), 1, 'full (R6 risky path: server/)');
+    // a file has nothing below it; a new folder and a look-alike folder have no tracked file below them
+    expect(plan(r, [item('src/db/pool.ts'), item('src/dbx/', 'new'), item('scripts/'), item('serv/', 'new')]), 0, 'fast');
+  } finally { cleanup(r); }
+});
+
 test('plan: the lane line of an earlier run does not fail R4 again', () => {
   const r = repo();
   try {
