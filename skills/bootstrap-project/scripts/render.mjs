@@ -630,7 +630,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
     '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
-    '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or pr-body> --report <report .md>` |',
+    '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or pr-body or sheet> --report <report .md>` |',
     '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
     '| Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |'];

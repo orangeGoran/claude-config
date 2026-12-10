@@ -1924,6 +1924,23 @@ test('the CI check counts one open box in the sheet shape, and none after the ow
   } finally { rmSync(def.dir, { recursive: true, force: true }); }
 });
 
+test('the decision sheet is written through a temp file and the report keeps its Timeline lines', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const pipe = pipelineOf(repo);
+    const doc = readF(repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md');
+    const check = doc.slice(doc.indexOf('The **sheet check**'), doc.indexOf('A resume finds no `decision sheet: done` entry'));
+    for (const want of ['a `decision sheet: written` line after the newest `decision sheet: start` line', 'write the Timeline line `decision sheet: start` with `node .claude/scripts/run-report.mjs timeline`',
+      'never write the `--out` file empty', '`decision sheet: written — <file>`']) assert.ok(check.includes(want), want);
+    assert.ok(!pipe.includes('write the `--out` file empty with the Write tool'));
+    const protocol = readF(repo, '.claude/skills/skill-auto-pipeline/SKILL.md');
+    const section = protocol.slice(protocol.indexOf('## Report protocol'), protocol.indexOf('\n## ', protocol.indexOf('## Report protocol') + 3));
+    assert.ok(section.includes('Never remove or rewrite a Timeline line'), section);
+    const sheet = readF(repo, '.claude/skills/decision-sheet/SKILL.md');
+    assert.ok(sheet.includes('run-report.mjs sheet --from <out>.tmp --out <out>'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the pipeline applies the policy first, only with the decision-sheet module', () => {
   const def = bootstrapRepo();
   const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
@@ -1933,7 +1950,7 @@ test('the pipeline applies the policy first, only with the decision-sheet module
       'apply the policy now', 'policy: file missing', 'is the Needs you kind `open decision`', 'BLOCKED: decision sheet (<reason>)', 'decision sheet: failed (',
       '(the Needs you items)', 'needs you: <kind>', 'also when that is not option A',
       // an old sheet file never passes the sheet check (codex F6)
-      'write the `--out` file empty with the Write tool each time before you follow the sheet']) {
+      'write the Timeline line `decision sheet: start`']) {
       assert.ok(pipe.includes(want), want);
     }
     assert.ok(!pipe.includes('A sheet failure without a changed file never blocks the run'));
@@ -4345,7 +4362,7 @@ const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto
   `- **Plan**: .plans/${CHAIN_SLUG}.md`, `- **Mode**: ${mode} (made-up label)`, '- **Outcome**: running', '',
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
-  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'handoff_cuts', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
+  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'cut_lines', 'new_cut_line', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
   'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
 const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
@@ -4353,7 +4370,8 @@ const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed
 // and for each kind of prompt does what FAKE_FIRST, FAKE_TEST, FAKE_VERIFY, FAKE_DOCUMENT or
 // FAKE_FINISH say (a prompt with --suite-result= uses FAKE_AFTER_SUITE):
 // "<status>;<1 = write the handoff file>;<Test|Verify|Document|Finish = add the cut line>;<test|verify|document|finish = add the suite cut line>",
-// with no wait. A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
+// with no wait. With FAKE_INSERT_ABOVE=<heading line>, the suite cut line goes before that heading line
+// (as run-report.mjs timeline puts it inside ## Timeline), else at the end of the file. A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
 // Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_TRANSCRIPT_DIR it
 // writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
 // compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
@@ -4403,7 +4421,15 @@ IFS=';' read -r st file cut suite <<< "$act"
 if [ -n "$st" ]; then sed -i.bak "s|^## Status: .*|## Status: $st|" "${report}"; rm -f "${report}.bak"; fi
 if [ "$file" = 1 ]; then echo "# Handoff of session $n" > "${handoff}"; fi
 if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut starts in a new session" >> "${report}"; fi
-if [ -n "$suite" ]; then echo "- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: final unit-suite run)" >> "${report}"; fi
+if [ -n "$suite" ]; then
+  line="- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: final unit-suite run)"
+  if [ -n "\${FAKE_INSERT_ABOVE:-}" ]; then
+    FAKE_LINE="$line" awk -v h="$FAKE_INSERT_ABOVE" '$0 == h { print ENVIRON["FAKE_LINE"]; print ""; } { print }' "${report}" > "${report}.ins"
+    mv "${report}.ins" "${report}"
+  else
+    echo "$line" >> "${report}"
+  fi
+fi
 exit 0
 `;
 
@@ -4630,15 +4656,18 @@ test('the rendered skills: skill-2-implement writes Step lines with --report, an
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t) => {
+test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
   t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const cut = (p) => `- 09:30:00 — handoff: written; ${p} starts in a new session`;
-  const phase = (mode, status, timeline, { before = 0, started = '', file = true } = {}) => {
-    writeFileSync(s.report, chainReport(mode, status, timeline));
+  // before: the cut lines before the session (written to the copy file); text: the whole report in place of chainReport
+  const copy = path.join(s.dir, 'cuts-before.txt');
+  const phase = (mode, status, timeline, { before = [], started = '', file = true, text = null } = {}) => {
+    writeFileSync(s.report, text ?? chainReport(mode, status, timeline));
+    writeFileSync(copy, before.map((l) => `${l}\n`).join(''));
     if (file) writeFileSync(s.handoff, '# Handoff\n'); else rmSync(s.handoff, { force: true });
-    const r = pipelineBash(s.repo, ['report_status', 'report_mode', 'handoff_cuts', 'phase_rank', 'next_fresh_phase'],
-      `next_fresh_phase "${s.report}" "${s.handoff}" ${before} "${started}"; echo "|rc=$?"`);
+    const r = pipelineBash(s.repo, ['report_status', 'report_mode', 'cut_lines', 'new_cut_line', 'phase_rank', 'next_fresh_phase'],
+      `next_fresh_phase "${s.report}" "${s.handoff}" "${copy}" "${started}"; echo "|rc=$?"`);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
@@ -4651,7 +4680,7 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
   assert.equal(phase('verify', 'VERIFIED', [cut('Document')]), '|rc=0');
   assert.equal(phase('pr', 'VERIFIED — AWAITING REVIEW', [cut('Document')]), '|rc=0');
   assert.equal(phase('pr', 'BLOCKED: x', [cut('Verify')]), '|rc=0');
-  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: 1 }), '|rc=0', 'count not up');
+  assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: [cut('Verify')] }), '|rc=0', 'no new cut line');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { file: false }), '|rc=0', 'no handoff file');
   // the cuts of every step and the suite cut
   const suiteCut = (p) => `- 09:40:00 — handoff: written; suite full runs between sessions; then ${p} continues (gate: final unit-suite run)`;
@@ -4668,7 +4697,7 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
   for (const st of ['FAILED: test', 'BLOCKED: x', 'NEEDS DECISION — 1 questions', 'ENDED — session exited before finishing; Resume']) {
     assert.equal(phase('pr', st, [suiteCut('document')]), '|rc=0', st);
   }
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { before: 1 }), '|rc=0', 'suite cut: count not up');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { before: [suiteCut('document')] }), '|rc=0', 'suite cut: no new cut line');
   assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { file: false }), '|rc=0', 'suite cut: no handoff file');
   // the newest cut line wins over an older line of another kind
   assert.equal(phase('pr', 'VERIFIED', [cut('Verify'), cut('Document')], { started: 'verify' }), 'document\n|rc=0');
@@ -4676,6 +4705,31 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
   assert.equal(phase('pr', 'VERIFIED', [cut('Document'), suiteCut('document')], { started: 'document' }), 'suite:document\n|rc=0');
   // a step after a suite re-entry of an earlier phase goes on forward
   assert.equal(phase('pr', 'PR OPEN — x', [cut('Finish')], { started: 'document suite:document' }), 'finish\n|rc=0');
+  // (a) the web report shape: run-report.mjs timeline puts the suite cut inside ## Timeline, above the
+  // older cut lines that a launcher or an Edit appended after ## Implementation
+  const web = (status) => [chainReport('pr', status, [suiteCut('document')]).trimEnd(), '', '## Implementation', '', '- files: 2 changed',
+    cut('Verify'), cut('Document'), ''].join('\n');
+  const older = [cut('Verify'), cut('Document')];
+  assert.equal(phase('pr', '', [], { text: web('DOCUMENTED'), before: older, started: 'test verify document' }), 'suite:document\n|rc=0', 'the cut line the session added');
+  // (b) the same report with an empty copy: the last cut line of the file (Document starts) and DOCUMENTED → nothing
+  assert.equal(phase('pr', '', [], { text: web('DOCUMENTED'), before: [], started: 'test verify document' }), '|rc=0');
+  const newCut = (copyArg) => {
+    const r = pipelineBash(s.repo, ['cut_lines', 'new_cut_line'], `new_cut_line "${s.report}" "${copyArg}"; echo "|rc=$?"`);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  // (d) a missing and an empty copy file: the last cut line of the file
+  writeFileSync(s.report, web('DOCUMENTED'));
+  assert.equal(newCut(path.join(s.dir, 'no-copy.txt')), `${cut('Document')}\n|rc=0`);
+  writeFileSync(copy, '');
+  assert.equal(newCut(copy), `${cut('Document')}\n|rc=0`);
+  // (e) the same text twice (the same second), the copy holds it once: the second copy is new
+  writeFileSync(s.report, chainReport('pr', 'TESTED', [cut('Verify'), cut('Verify')]));
+  writeFileSync(copy, `${cut('Verify')}\n`);
+  assert.equal(newCut(copy), `${cut('Verify')}\n|rc=0`);
+  // (f) the copy holds every cut line: nothing
+  writeFileSync(copy, `${cut('Verify')}\n${cut('Verify')}\n`);
+  assert.equal(newCut(copy), '|rc=0');
 
   // an empty value counts as unset (${...:-1}), so the caller's environment cannot change the default
   const fresh = (args, env = {}) => {
@@ -4718,16 +4772,18 @@ test('next_fresh_phase, fresh_args and handoff_cuts alone', { skip: NO_JQ }, (t)
 
   const cuts = (timeline) => {
     writeFileSync(s.report, chainReport('pr', 'TESTED', timeline));
-    const c = pipelineBash(s.repo, ['handoff_cuts'], `n="$(handoff_cuts "${s.report}")"; echo "[$n]"`);
+    const c = pipelineBash(s.repo, ['cut_lines'], `cut_lines "${s.report}"; echo "|rc=$?"`);
     assert.equal(c.status, 0, c.stderr);
     return c.stdout.trim();
   };
-  assert.equal(cuts([]), '[0]');
-  assert.equal(cuts([cut('Verify'), cut('Document')]), '[2]');
+  assert.equal(cuts([]), '|rc=0');
+  assert.equal(cuts([cut('Verify'), cut('Document')]), `${cut('Verify')}\n${cut('Document')}\n|rc=0`);
   // a Timeline line with other text before the cut text counts too
-  assert.equal(cuts(['- 09:30:00 — status TESTED; handoff: written; Verify starts in a new session']), '[1]');
-  const missing = pipelineBash(s.repo, ['handoff_cuts'], `n="$(handoff_cuts "${path.join(s.dir, 'no-report.md')}")"; echo "[$n]"`);
-  assert.equal(missing.stdout.trim(), '[0]', missing.stderr);
+  const mixed = '- 09:30:00 — status TESTED; handoff: written; Verify starts in a new session';
+  assert.equal(cuts([mixed]), `${mixed}\n|rc=0`);
+  // (c) a missing report: nothing, exit 0
+  const missing = pipelineBash(s.repo, ['cut_lines'], `cut_lines "${path.join(s.dir, 'no-report.md')}"; echo "|rc=$?"`);
+  assert.equal(missing.stdout.trim(), '|rc=0', missing.stderr);
 });
 
 test('the launch and resume lines pass --fresh-sessions, the launch drops an old handoff file, and the script parses', () => {
@@ -5104,12 +5160,34 @@ test('stop at verify: a suite cut that no suite run follows ends ENDED, not VERI
   assert.deepEqual(r.suite, []);
   assert.match(r.out, /^## Status: ENDED — session ended at a suite cut that no suite run followed; Resume$/m);
   assert.match(r.out, /^- \*\*Outcome\*\*: failed$/m);
+  // the web report shape: the suite cut inside ## Timeline, an older cut line after ## Implementation
+  const later = ['', '## Implementation', '', '- files: 2 changed', '- 09:20:00 — handoff: written; Document starts in a new session'];
+  r = s.run({ mode: 'verify', timeline: later, env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;0;;verify', FAKE_INSERT_ABOVE: '## Implementation' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.deepEqual(r.suite, []);
+  assert.match(r.out, /^## Status: ENDED — session ended at a suite cut that no suite run followed; Resume$/m, r.out);
   // positive control: the suite runs, the session after it ends at VERIFIED — AWAITING REVIEW
   r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;1;;verify', FAKE_AFTER_SUITE: 'VERIFIED — AWAITING REVIEW;;' } });
   assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
   assert.ok(r.suite.includes('SLOT full'));
   assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
   assert.doesNotMatch(r.out, /ENDED/);
+});
+
+test('fresh sessions: a suite cut above a later section still runs the suite', { skip: NO_JQ }, (t) => {
+  // the web report shape: run-report.mjs timeline puts the suite cut inside ## Timeline, and an older
+  // "Document starts" cut line stands after ## Implementation, so it is the last cut line of the file
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const later = ['', '## Implementation', '', '- files: 2 changed', '- 09:20:00 — handoff: written; Document starts in a new session'];
+  const r = s.run({ timeline: later, env: { FAKE_FIRST: 'DOCUMENTED;1;;document', FAKE_INSERT_ABOVE: '## Implementation', FAKE_AFTER_SUITE: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' } });
+  const cutAt = r.out.indexOf('suite full runs between sessions; then document continues');
+  assert.ok(cutAt > 0 && cutAt < r.out.indexOf('## Implementation'), r.out);
+  assert.ok(r.suite.includes('SLOT full'), r.suite.join('\n'));
+  assert.equal(r.prompts.length, 2, r.prompts.join('\n'));
+  assert.ok(r.prompts[1].includes('--suite-result='), r.prompts[1]);
+  assert.doesNotMatch(r.out, /headless session exited/);
+  assert.match(r.out, /^## Status: PR OPEN/m);
 });
 
 test('the session cap: a chain stops after 12 sessions, also when every cut would go on', { skip: NO_JQ }, (t) => {

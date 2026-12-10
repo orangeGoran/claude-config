@@ -130,7 +130,9 @@ With nothing left, the list has one step, `Merge. After merge: see "After merge"
 
 ## Step 5: Write the sheet
 
-Write `--out` with the Write tool, in exactly this shape. The markers and the checkbox format are a contract: the "Decision Sheet" CI check and the follow-up turns read them.
+Write the sheet with the Write tool to `<out>.tmp` (the `--out` path with `.tmp` added), in exactly this shape. Then run `node .claude/scripts/run-report.mjs sheet --from <out>.tmp --out <out>`, with `--report <path>` when you have one. It checks the markers and the two headings and renames the file to `--out` in one step, so a compaction never leaves a half or an empty sheet. When `<out>.tmp` is there from an earlier try, read it first (the Write tool writes over a file only after a read). When the `--out` path holds `|`, `'`, a backtick or `$` (the command refuses such a value), write `--out` itself with the Write tool, as before, and with a `--report` path write `decision sheet: written — <file name>` with `run-report.mjs timeline` (the pipeline sheet check needs that line), with each `|`, `'`, backtick and `$` of the file name written as `_` (the command refuses them in a line too). Exit 2 with `renamed … but the Timeline line failed`: the sheet is in place; write `decision sheet: written — <file name>` with `run-report.mjs timeline`. Any other exit 2: read the reason, write `<out>.tmp` again and run the command again; when the second try fails with the same reason (for example a path or a symlink refusal), stop and report that reason: the sheet failed, and the caller never uses the old `--out` file as the new sheet. Apart from that fallback, never write `--out` itself.
+
+The markers and the checkbox format are a contract: the "Decision Sheet" CI check and the follow-up turns read them.
 
 ```markdown
 <!-- decision-sheet:start v1 -->

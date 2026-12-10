@@ -303,6 +303,91 @@ test('bad calls: bad stdin, a report outside .plans/auto-runs, a missing report,
   }
 });
 
+test('a subagent compaction (agent_id in the input): pre and post print nothing and write no line; agent_type alone works as today', () => {
+  const w = work();
+  try {
+    const before = w.read(REPORT);
+    const sub = { input: JSON.stringify({ session_id: 'sess-1', agent_id: 'a1b2c3', agent_type: 'general-purpose', cwd: w.dir }) };
+    for (const cmd of ['pre', 'post']) {
+      const r = hook(w, [cmd, '--report', REPORT], sub);
+      assert.equal(r.stdout, '', cmd);
+      assert.equal(w.read(REPORT), before, `${cmd}: the report is unchanged`);
+    }
+    // positive control: the same input without agent_id
+    const main = { input: JSON.stringify({ session_id: 'sess-1', agent_type: 'general-purpose', cwd: w.dir }) };
+    assert.ok(hook(w, ['pre', '--report', REPORT], main).stdout.startsWith('Keep this marker line in the summary: [pipeline-compact-v1]\n'));
+    const afterPre = w.read(REPORT);
+    assert.equal(afterPre.split('\n').length, before.split('\n').length + 1, 'pre adds one line');
+    assert.match(afterPre.slice(before.length), /— compaction inside a step: session sess-1 /);
+    context(hook(w, ['post', '--report', REPORT], main));
+    assert.match(w.read(REPORT).slice(afterPre.length), /^- \d\d:\d\d:\d\d — compaction inside a step: context restored\n$/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+/** The stdin of a PreToolUse hook: tool and tool input, the cwd of the work repo. */
+const toolInput = (w, tool, input) => ({ input: JSON.stringify({ session_id: 's-1', hook_event_name: 'PreToolUse', cwd: w.dir, tool_name: tool, tool_input: input }) });
+
+test('guard: an Edit of the report that removes two Timeline lines is refused; the report is unchanged', () => {
+  const lines = ['- 18:21:09 — compaction inside a step: session sess-2 (last step: none)', '- 18:22:02 — compaction inside a step: context restored'];
+  const w = work(reportText([...THREE_STEPS, ...lines]));
+  try {
+    const before = w.read(REPORT);
+    const r = hook(w, ['guard', '--report', REPORT], toolInput(w, 'Edit', { file_path: w.file(REPORT), old_string: lines.join('\n'), new_string: '- 18:22:02 — compaction: summary' }));
+    const out = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.equal(out.hookEventName, 'PreToolUse');
+    assert.equal(out.permissionDecision, 'deny');
+    assert.match(out.permissionDecisionReason, /This edit removes 2 Timeline lines of the run report \(for example "- 18:21:09 — compaction inside a step/);
+    assert.match(out.permissionDecisionReason, /run-report\.mjs timeline/);
+    assert.equal(r.stderr, '');
+    assert.equal(w.read(REPORT), before);
+    // a subagent edit (agent_id in the input) is refused too: the subagent skip is only for pre and post
+    const sub = JSON.parse(toolInput(w, 'Edit', { file_path: w.file(REPORT), old_string: lines.join('\n'), new_string: '' }).input);
+    const rs = hook(w, ['guard', '--report', REPORT], { input: JSON.stringify({ ...sub, agent_id: 'a1b2c3' }) });
+    assert.equal(JSON.parse(rs.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('guard allows: other sections, an append, another file, another tool and bad stdin; no output and no stderr', () => {
+  const w = work(reportText(THREE_STEPS, '\n## Implementation\n\n- files: 2 changed\n'));
+  try {
+    const report = w.read(REPORT);
+    w.put(HANDOFF, '# Handoff\n- 09:10:00 — Step 1: done — a\n');
+    const cases = [
+      ['an Edit of a ## Implementation line', toolInput(w, 'Edit', { file_path: w.file(REPORT), old_string: '- files: 2 changed', new_string: '- files: 3 changed' })],
+      ['a Write with every line and one new Timeline line', toolInput(w, 'Write', { file_path: REPORT, content: report.replace('- 09:30:00 — Step 3: done — c', '- 09:30:00 — Step 3: done — c\n- 09:40:00 — Step 4: done — d') })],
+      ['an Edit of the handoff file that removes a Timeline-shaped line', toolInput(w, 'Edit', { file_path: w.file(HANDOFF), old_string: '- 09:10:00 — Step 1: done — a\n', new_string: '' })],
+      ['a Read', toolInput(w, 'Read', { file_path: w.file(REPORT) })],
+      ['bad stdin', { input: 'not json{' }],
+    ];
+    for (const [name, opts] of cases) {
+      const r = hook(w, ['guard', '--report', REPORT], opts);
+      assert.equal(r.stdout, '', name);
+      assert.equal(r.stderr, '', name);
+    }
+    assert.equal(w.read(REPORT), report);
+    // fail open: a --report outside .plans/auto-runs (checkReport throws) gives no output, exit 0
+    w.put('notes/r.md', report);
+    const removeAll = toolInput(w, 'Write', { file_path: w.file('notes/r.md'), content: '# empty\n' });
+    const r = hook(w, ['guard', '--report', 'notes/r.md'], removeAll);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, '');
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('guard, the web report shape: a Write that drops only a launcher line after ## Implementation is refused', () => {
+  const extra = '\n## Implementation\n\n- files: 2 changed\n- 2026-12-10 09:40:00 — fresh session for verify started\n';
+  const w = work(reportText(THREE_STEPS, extra));
+  try {
+    const report = w.read(REPORT);
+    const content = report.replace('- 2026-12-10 09:40:00 — fresh session for verify started\n', '');
+    const r = hook(w, ['guard', '--report', REPORT], toolInput(w, 'Write', { file_path: w.file(REPORT), content }));
+    const out = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.equal(out.permissionDecision, 'deny');
+    assert.match(out.permissionDecisionReason, /removes 1 Timeline line of the run report \(for example "- 2026-12-10 09:40:00 — fresh session for verify started"\)/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
 test('write_run_settings: the two hooks with a slug and the window on; each command keeps a path with an apostrophe as one word', { skip: NO_JQ }, () => {
   const { dir, repo } = bootstrapRepo();
   try {
@@ -330,7 +415,8 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     assert.equal(on.hooks.SessionStart[0].matcher, 'compact');
     const script = path.join(main, '.claude/scripts/compact-hooks.mjs');
     const report = path.join(main, '.plans/auto-runs', `${SLUG}.md`);
-    for (const [event, cmd] of [['PreCompact', 'pre'], ['SessionStart', 'post']]) {
+    assert.equal(on.hooks.PreToolUse[0].matcher, 'Edit|MultiEdit|Write');
+    for (const [event, cmd] of [['PreCompact', 'pre'], ['SessionStart', 'post'], ['PreToolUse', 'guard']]) {
       const h = on.hooks[event][0].hooks[0];
       assert.equal(h.type, 'command');
       const r = spawnSync('bash', ['-c', h.command], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
@@ -341,10 +427,17 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offFresh = settings('off-fresh.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' });
     const noSlug = settings('no-slug.json', 'pr');
     const lean = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
-    for (const s of [offWindow, offFresh, noSlug]) {
-      assert.ok(!('hooks' in s), JSON.stringify(s).slice(0, 200));
-      assert.deepEqual(s.env, lean, 'no window key, the lean keys stay');
+    // the window off: only the report guard stays (it is tied to the slug, not to the window)
+    for (const s of [offWindow, offFresh]) {
+      assert.deepEqual(Object.keys(s.hooks), ['PreToolUse'], JSON.stringify(s).slice(0, 200));
+      assert.deepEqual(s.hooks.PreToolUse, on.hooks.PreToolUse);
     }
+    assert.ok(!('hooks' in noSlug), JSON.stringify(noSlug).slice(0, 200));
+    for (const s of [offWindow, offFresh, noSlug]) assert.deepEqual(s.env, lean, 'no window key, the lean keys stay');
+    // with the lean start off too: no env at all
+    const offWindowLean = settings('off-window-lean.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0', AUTO_PIPELINE_LEAN_START: '0' });
+    assert.ok(!('env' in offWindowLean) && Object.keys(offWindowLean.hooks).join() === 'PreToolUse', JSON.stringify(offWindowLean).slice(0, 200));
+    assert.deepEqual(offFresh.permissions, offWindow.permissions);
     const offBoth = settings('off-both.json', 'pr', { AUTO_PIPELINE_LEAN_START: '0' });
     assert.ok(!('hooks' in offBoth) && !('env' in offBoth), JSON.stringify(offBoth).slice(0, 200));
     assert.deepEqual(on.permissions, offWindow.permissions);
