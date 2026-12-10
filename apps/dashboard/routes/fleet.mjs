@@ -9,7 +9,7 @@ import { templatesHash, baseBranch } from '../../../skills/bootstrap-project/scr
 import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from '../fleet.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const FLEET_NEEDS = ['json', 'allProjects', 'CENTRAL', 'WAVE_TEMPLATES', 'ownRepo', 'ownsWatcher', 'holdsLock', 'fence', 'bootstrapStatus', 'bootstrapStatusFresh', 'bootstrapRunOf', 'bootstrapUpgrade', 'bootstrapCache', 'startBootstrapCollect', 'prLists', 'addEvents', 'notifyMac'];
+export const FLEET_NEEDS = ['json', 'allProjects', 'CENTRAL', 'WAVE_TEMPLATES', 'ownsWatcher', 'holdsLock', 'fence', 'bootstrapStatus', 'bootstrapStatusFresh', 'bootstrapRunOf', 'bootstrapUpgrade', 'bootstrapCache', 'startBootstrapCollect', 'prLists', 'addEvents', 'notifyMac'];
 
 /**
  * Makes the fleet area of one server from the server context `ctx` (the keys of FLEET_NEEDS).
@@ -28,15 +28,6 @@ export function fleetRoutes(ctx) {
   const FLEET_OTHER = 'The fleet runs in the dashboard that runs the watcher.';
   const FLEET_ACTIONS = ['start', 'pause', 'resume', 'retry', 'next'];
   let lastTemplates = null;   // the templatesState() of the last tick, for GET /api/fleet
-  const selfMemo = new Map(); // root -> { self, at }: ownRepo() runs git, and the fleet asks on every tick
-  /** Tells if `proj` is this dashboard's own repo (ownRepo()), with the answer kept for 10 minutes per root. */
-  const fleetSelf = (proj) => {
-    const m = selfMemo.get(proj.root);
-    if (m && Date.now() - m.at < 10 * 60 * 1000) return m.self;
-    const self = ctx.ownRepo(proj);
-    selfMemo.set(proj.root, { self, at: Date.now() });
-    return self;
-  };
   let fleetBadLogged = false;
   const isoNow = (now) => new Date(now).toISOString();
   const blankFleet = (hash) => ({ v: 1, baseline: hash, paused: false, seen: null, force: null, waves: [] });
@@ -100,7 +91,6 @@ export function fleetRoutes(ctx) {
    */
   const fleetTick = (projects) => {
     const t = templatesState();
-    const self = new Set(projects.filter((p) => fleetSelf(p)).map((p) => p.name));
     const f = loadFleet();
     if (f && f.bad) {
       if (!fleetBadLogged) console.log('watcher: fleet: bootstrap-fleet.json cannot be read');
@@ -118,7 +108,7 @@ export function fleetRoutes(ctx) {
     if (t.ready && (t.hash !== last || f.force === t.hash)) {
       if (f.seen?.hash !== t.hash) { f.seen = { hash: t.hash, at: isoNow(now) }; saveFleet(f); }
       const since = Date.parse(f.seen.at);
-      const checked = projects.filter((p) => p.issuesUrl && !self.has(p.name))
+      const checked = projects.filter((p) => p.issuesUrl)
         .map((p) => [p, ctx.bootstrapStatusFresh(p.root, since)]);
       if (checked.some(([, s]) => s === undefined)) return;   // a check runs: the next tick tries again
       const members = checked.filter(([, s]) => s?.state === 'outdated')
@@ -257,8 +247,6 @@ export function fleetRoutes(ctx) {
     // a result older than 30 s is checked again: a dashboard with no fleet tick (watcher off, or another dashboard has it)
     // would show the first result for ever
     const t = lastTemplates && Date.now() - lastTemplates.at < 30000 ? lastTemplates : templatesState();
-    // fleetSelf() keeps each answer: the drawer reloads every 5 s, and ownRepo() runs git per project
-    const self = new Set(projects.filter((p) => fleetSelf(p)).map((p) => p.name));
     const bad = !!(f && f.bad);
     const wave = bad ? null : f?.waves?.at(-1) || null;
     // the error of render.mjs --status is command output: redacted before it leaves the server
@@ -268,7 +256,7 @@ export function fleetRoutes(ctx) {
     };
     return { templatesHash: t.hash, ready: bad ? false : t.ready, why: bad ? FLEET_BAD : t.why,
       paused: !bad && !!f?.paused, baseline: bad ? null : f?.baseline ?? null, wave,
-      projects: fleetRows(projects, wave, statusOf, (n) => self.has(n)) };
+      projects: fleetRows(projects, wave, statusOf) };
   };
 
   const routes = [
