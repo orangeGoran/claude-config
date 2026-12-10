@@ -45,7 +45,10 @@ const USAGE = [
 ].join('\n');
 
 const TIMELINE_RE = /^- (?:[0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}:[0-9]{2} — (.*)$/;
-const STEP_RE = /^Step ([0-9]+): (done|skipped) — /;
+// a Step line names one step ("Step 3: done — …") or a range ("Step 1-5: done — …", also with an en dash)
+const STEP_RE = /^Step ([0-9]+)(?:[-–]([0-9]+))?: (done|skipped) — /;
+/** The widest step range that one Step line can name; a wider range counts only its first step. */
+const MAX_RANGE = 60;
 
 export const CONTINUE_RULE = 'This session was compacted inside a phase. The uncommitted work is in the worktree. '
   + 'Continue the phase that the status and the Timeline lines show: read git status, the skill of that phase and the plan again before you continue. '
@@ -68,7 +71,7 @@ export function cut(text, max = MAX_CHARS) {
  * Timeline lines are the lines of the whole file that match "- [date ]HH:MM:SS — ". inSection: the
  * texts of the last 5 inside the ## Timeline section; after: the last 5 after that section; both
  * leave out the Step lines, which only the Step part shows (so a hook prints each Step line once). steps:
- * the newest "Step <n>: done|skipped — " text per step number, sorted by number, at most 60;
+ * the newest "Step <n>: done|skipped — " (or "Step <n>-<m>: …") text per step number, each text once, sorted by number, at most 60;
  * stepsLeft: the count left out; lastStep: the last Step text in file order, or null.
  */
 export function readReport(text) {
@@ -88,11 +91,18 @@ export function readReport(text) {
     if (!m) continue;
     const t = m[1];
     const s = STEP_RE.exec(t);
-    if (s) { byStep.set(Number(s[1]), t); lastStep = t; continue; }
+    if (s) {
+      const from = Number(s[1]);
+      const to = s[2] !== undefined && Number(s[2]) >= from && Number(s[2]) - from < MAX_RANGE ? Number(s[2]) : from;
+      for (let n = from; n <= to; n++) byStep.set(n, t);
+      lastStep = t;
+      continue;
+    }
     if (at >= 0 && i > at && i < end) inSection.push(t);
     else if (at >= 0 && i >= end) after.push(t);
   }
-  const all = [...byStep.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t);
+  // a range line covers several step numbers: it is listed once, at its first step
+  const all = [...new Set([...byStep.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t))];
   return {
     plan, status,
     inSection: inSection.slice(-GROUP), after: after.slice(-GROUP),

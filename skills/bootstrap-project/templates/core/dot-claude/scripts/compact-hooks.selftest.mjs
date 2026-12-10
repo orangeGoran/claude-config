@@ -119,3 +119,27 @@ test('a missing report: exit 0 and the fallback text, for pre and post', () => {
     assert.match(JSON.parse(post.stdout).hookSpecificOutput.additionalContext, /The report could not be read/);
   } finally { cleanup(r); }
 });
+
+test('a range Step line ("Step 1-5: done") counts for each step in it and is shown once', async () => {
+  const { readReport } = await import(SCRIPT);
+  const text = [
+    '## Timeline',
+    '',
+    '- 09:10:00 — Step 1-5: done — models and service',
+    '- 09:20:00 — Step 6–7: done — controller (en dash)',
+    '- 09:30:00 — Step 8: skipped — needs the owner',
+    '- 09:40:00 — Step 3: done — fixed again',
+    '',
+  ].join('\n');
+  const r = readReport(text);
+  assert.deepEqual(r.steps, [
+    'Step 1-5: done — models and service',
+    'Step 3: done — fixed again',
+    'Step 6–7: done — controller (en dash)',
+    'Step 8: skipped — needs the owner',
+  ]);
+  assert.equal(r.lastStep, 'Step 3: done — fixed again');
+  // a backwards or too wide range counts only its first step
+  assert.deepEqual(readReport('- 09:00:00 — Step 5-2: done — x\n').steps, ['Step 5-2: done — x']);
+  assert.deepEqual(readReport('- 09:00:00 — Step 1-500: done — y\n').steps, ['Step 1-500: done — y']);
+});
