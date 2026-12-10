@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard shows the lane of each plan and lets you pick it at launch. A plan row has a chip: "⚡ fast" for a plan whose Lane line is fast, or "full" with the reason in the tooltip; the run's own Lane line wins. The plan view of a fast plan has a Lane switch (fast or full) before the launch, when the project's auto-pipeline.sh has --fast. ▶ Launch, the launch line, Waits for starts and the conductor go pass --fast for a fast plan, unless you picked full. ⟳ Resume passes no --fast. A launch waits until the lane pick is saved. After the merge, run npm run restart.
+internal: |
+  New apps/dashboard/fast-lane.mjs (planLane, reportLane, launcherFast, fastLaunchOf with an mtime cache, fastLaunchArg) and its test. New routes/fast-lane.mjs: POST /api/fast-lane { project, slug, lane: fast|full } (lane: "full" in plan-meta.json; 400 bad request or not a pipeline project, 404 no plan, 409 when the plan is not fast), FAST_LANE_NEEDS in the CTX check. routes/launch.mjs: launchPipeline() groups the items by mode flag and lane and passes --fast by fastLaunchArg(). server.mjs: /api/state plan rows get planLane and fastLanePick, run.lane from the report, each project gets fastLaunch; POST /api/meta keeps lane. New page/js/fast-lane.js (fastLaneOf, fastLaneChip, fastLaneSwitch, fastLaneSaves) and its test; page/app.js draws the chip and the switch, and ▶ Launch and ▶ Launch queued wait for the saved pick; app.css gets .chip.fl-fast.

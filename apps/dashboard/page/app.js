@@ -8,8 +8,9 @@ import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
 import { slotWaiting, slotReason, slotLabel } from './js/slot-wait.js';
+import { fastLaneChip, fastLaneSwitch, fastLaneSaves } from './js/fast-lane.js';
 import { setReady, stopIfNotReady, clearHint } from './js/not-ready.js';
-import { detailSig } from './js/detail-sig.js';
+import { detailSig, detailTyping } from './js/detail-sig.js';
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -450,6 +451,7 @@ const autoChips = (p) => {
   else if (p.run) c += '<span class="chip ' + OUT_CLASS[outOf(p)] +
     '">' + esc(String(p.run.status || outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
   if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held</span>';
+  c += fastLaneChip(p);
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + escA('Starts by itself when: ' + p.waits.map((w) =>
@@ -783,7 +785,8 @@ function renderList() {
     return '<span class="chip tkt"' + (url ? ' data-url="' + escA(url) + '"' : '') + ' title="' + escA('Ticket ' + (t.repo || '') + '#' + t.number) +
       '">' + esc(label) + '</span>';
   }).join('');
-  const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + ticketChips(p) + chatChip(p);
+  // the lane chip shows here too, so a run that fell back to full (guard) is visible in the strip
+  const stripName = (p) => (p.pr ? prNumChip(p.pr) : '') + (p.key === selected ? openMark : '') + projPill(p.project) + p.file + ticketChips(p) + chatChip(p) + fastLaneChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
   const stripRow = (p, dot, sub, acts) => '<div class="rp" data-go="' + p.key + '"><span class="dot ' + dot + '"></span>' +
     '<div class="t"><div class="n">' + stripName(p) + '</div>' +
@@ -1303,7 +1306,7 @@ async function renderDetail(loadPlan) {
     ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
     ${withPr ? '' : lastStep}
-    ${p.live ? '' : launcherModes}${pipelineModes}
+    ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}
     ${withPr ? '<div id="prview" class="pvpr"></div>' : planFold}`;
@@ -1320,6 +1323,8 @@ async function renderDetail(loadPlan) {
     el.addEventListener('click', () => saveMetaFor(p, p.status, p.tags.filter((t) => t !== el.dataset.del))));
   byId('detail').querySelectorAll('input[name=m]').forEach((el) =>
     el.addEventListener('change', () => { pickMode(p, el.value); renderBar(); renderList(); }));
+  byId('detail').querySelectorAll('input[name=fl]').forEach((el) =>
+    el.addEventListener('change', () => laneSaves.set(p.key, { project: p.project, slug: p.slug, lane: el.value })));
   const editL = byId('editL');
   if (editL) editL.addEventListener('click', () => openLauncherSetup(p.project));
   // state-aware actions: primary buttons only; the rest behind "⋯ more"
@@ -1381,7 +1386,8 @@ async function renderDetail(loadPlan) {
       if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
       else {
         // a held plan cannot launch (the server answers 409): its ▶ Release below comes first
-        if (!p.hold) btn('▶ Launch', () => {
+        if (!p.hold) btn('▶ Launch', async () => {
+          if (!(await laneSaved(p))) return;
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
@@ -4191,21 +4197,29 @@ async function post(url, data, thenRefresh) {
   if (thenRefresh) setTimeout(refresh, 1200);
   return r;
 }
+// the saves of the Lane switch: a launch waits until the plan's last pick is saved
+const laneSaves = fastLaneSaves((u, b) => post(u, b, true));
+const laneSaved = async (p) => (await laneSaves.ready(p.key)) || (alert('The lane pick of ' + p.slug + ' did not save. Check the Lane switch, then launch again.'), false);
 byId('launchbtn').addEventListener('click', async () => {
   if (!picked.size) return alert('Tick at least one plan in the left list.');
   const byProj = {};
   for (const k of picked) { const p = find(k); if (p) (byProj[p.project] = byProj[p.project] || []).push(p); }
-  for (const [proj, items] of Object.entries(byProj)) {
-    if (items[0].hasPipeline)
-      await post('/api/launch', { project: proj,
-        items: items.map((p) => ({ slug: p.slug, mode: modeOf(p) })) });
-    else
-      for (const p of items) {
+  const unsaved = new Set(); // plans whose lane pick did not save: not launched, they stay ticked
+  for (const [proj, all] of Object.entries(byProj)) {
+    if (all[0].hasPipeline) {
+      const items = [];
+      for (const p of all) if (await laneSaved(p)) items.push(p); else unsaved.add(p.key);
+      if (items.length)
+        await post('/api/launch', { project: proj,
+          items: items.map((p) => ({ slug: p.slug, mode: modeOf(p) })) });
+    } else
+      for (const p of all) {
         if (!(p.launchers || []).length) { alert('No launcher configured for ' + proj + ' — set one up first.'); continue; }
         await post('/api/launch-generic', { project: proj, slug: p.slug, launcher: +modeOf(p) });
       }
   }
-  picked.clear(); renderBar();
+  for (const k of [...picked]) if (!unsaved.has(k)) picked.delete(k);
+  renderBar();
   afterLaunch();
 });
 // show the launch at once, then check every second while anything is still starting
@@ -5758,7 +5772,7 @@ async function refreshOnce() {
     if (sp && !scopeHas(projScope, sp.name, state)) { projScope = scopeFor(projScope, sp.name, state); saveScope(); }
     plans = state.flatMap((proj) => proj.plans.map((p) => ({
       ...p, pr: p.pr || knownPr[proj.name + '/' + p.slug] || null, project: proj.name, client: proj.client,
-      hasPipeline: proj.hasPipeline, modes: proj.modes, launchers: proj.launchers, issuesUrl: proj.issuesUrl,
+      hasPipeline: proj.hasPipeline, fastLaunch: !!proj.fastLaunch, modes: proj.modes, launchers: proj.launchers, issuesUrl: proj.issuesUrl,
       prError: proj.prError,
     })));
     // a worktree item looks like a plan to the PR tabs: key, slug ("wt.<name>"), file, title, pr
@@ -5780,9 +5794,8 @@ async function refreshOnce() {
       worktree: false, sessions: [], tags: [], status: null, pr: null, asked: true,
       project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))).sort(byLastActive);
     for (const p of [...plans, ...wts, ...ups, ...pcs]) if (p.pr) knownPr[p.key] = p.pr;
-    // don't clobber the pane (and steal focus) while the user is typing in it
-    const typing = byId('detail').contains(document.activeElement)
-      && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+    // don't clobber the pane (and steal focus) while the user is typing or ticking in it; a clicked radio (the Lane switch) is no typing
+    const typing = byId('detail').contains(document.activeElement) && detailTyping(document.activeElement);
     drawScopeBtn();   // the picker label and the ⚡ button follow the state
     drawChatsBtn();
     if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();   // an open picker list keeps its counts current

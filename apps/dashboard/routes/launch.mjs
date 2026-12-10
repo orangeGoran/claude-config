@@ -3,7 +3,7 @@
 // lanes, the run log and the run report rows.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
-// Pure helpers: ../launch-gate.mjs, ../watch.mjs, ../start-order.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Pure helpers: ../launch-gate.mjs, ../watch.mjs, ../start-order.mjs, ../fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,6 +13,7 @@ import { runningCount, redact } from '../watch.mjs';
 import { localRepos } from '../run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../launch-gate.mjs';
 import { byOrder, firstBlocker } from '../start-order.mjs';
+import { fastLaunchArg, fastLaunchOf } from '../fast-lane.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow'];
@@ -89,11 +90,25 @@ export function launchRoutes(ctx) {
     const modes = ctx.pipelineModes(proj);
     return (modes.find((m) => m.id === id) || modes.find((m) => m.default) || modes[0]).flag;
   };
+  /**
+   * Starts the pipeline runs of `items` (`[{ slug, mode }]`). A fast plan (lane line `fast`, no `lane: "full"` pick in
+   * plan-meta.json, a launcher with `--fast`) gets `--fast` after the mode flag; one launcher call per mode and lane.
+   * The pick is read now, so a plan in the launch line uses the pick of the moment it starts.
+   */
   const launchPipeline = (proj, items) => {
-    const groups = {}; // flag -> slugs
-    for (const it of items) (groups[modeFlag(proj, it.mode)] ||= []).push(it.slug);
-    for (const [flag, slugs] of Object.entries(groups))
-      runLauncher(proj, [flag, ...slugs.map((s) => s + '.md')], slugs);
+    const supports = fastLaunchOf(proj.launcherScript);
+    const meta = supports ? ctx.loadMeta(proj) : {};
+    const groups = new Map(); // "<flag>|<fast or ''>" -> { flag, fast, slugs }
+    for (const it of items) {
+      const flag = modeFlag(proj, it.mode);
+      let planText = '';
+      if (supports) try { planText = readFileSync(path.join(proj.plansDir, it.slug + '.md'), 'utf8'); } catch {}
+      const fast = fastLaunchArg({ supports, planText, pick: meta[it.slug]?.lane });
+      const k = flag + '|' + (fast || '');
+      (groups.get(k) || groups.set(k, { flag, fast, slugs: [] }).get(k)).slugs.push(it.slug);
+    }
+    for (const g of groups.values())
+      runLauncher(proj, [g.flag, ...(g.fast ? [g.fast] : []), ...g.slugs.map((s) => s + '.md')], g.slugs);
   };
   // The plan view preselects the mode the run was launched with (the report's `**Mode**:`
   // line), so `picked` is that mode unless the user changed it. Without a pick, the line.
