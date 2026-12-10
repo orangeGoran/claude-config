@@ -1,0 +1,11 @@
+kind: fixed
+audience: internal
+scope: pipeline
+summary: |
+  Four defects of the headless pipeline are fixed. A subagent that compacts no longer writes lines into the run report. The model can no longer remove Timeline lines of the report with an edit. The decision sheet is never left half or empty after a compaction. The full test suite runs between two sessions again when the suite cut line is not the last cut line of the report.
+internal: |
+  compact-hooks.mjs: pre and post print nothing and write no line when the hook input has agent_id (a subagent compaction).
+  New guard command: the run settings of each run with a slug get a PreToolUse hook (matcher Edit|MultiEdit|Write) that refuses an edit of the run report that removes a Timeline line. An error lets the edit through.
+  run-report.mjs sheet --from <out>.tmp --out <out> [--report <r>]: checks the decision sheet (markers and headings) and renames it into place in one step; with --report it adds "decision sheet: written — <file>". /decision-sheet Step 5 writes the sheet through it; the pipeline sheet check needs a written line after the newest "decision sheet: start" line.
+  auto-pipeline.sh: cut_lines and new_cut_line replace handoff_cuts. The launcher keeps a copy of the cut lines before each session and reads the cut line that the session added, so a cut line that run-report.mjs timeline put inside ## Timeline, above older appended lines, is found.
+  Projects get the change with their bootstrap upgrade.

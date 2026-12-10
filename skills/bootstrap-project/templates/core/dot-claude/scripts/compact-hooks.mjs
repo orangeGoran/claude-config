@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// compact-hooks.mjs — the two compaction hooks of a pipeline run. auto-pipeline.sh puts them in the
-// run settings, so only pipeline sessions get them.
+// compact-hooks.mjs — the two compaction hooks and the report guard of a pipeline run. auto-pipeline.sh
+// puts them in the run settings, so only pipeline sessions get them.
 //
 //   node .claude/scripts/compact-hooks.mjs pre --report <report .md>    (PreCompact, matcher auto)
 //   node .claude/scripts/compact-hooks.mjs post --report <report .md>   (SessionStart, matcher compact)
+//   node .claude/scripts/compact-hooks.mjs guard --report <report .md>  (PreToolUse, matcher Edit|MultiEdit|Write)
 //
-// Both read the hook input (JSON) on stdin: session_id and cwd.
+// All read the hook input (JSON) on stdin: session_id, agent_id, cwd, tool_name and tool_input.
+// A compaction inside a subagent (the hook input has agent_id) gets no output and no Timeline line:
+// the hooks are for the main session only.
 // pre  — prints the summary instructions (they start with the marker line [pipeline-compact-v1]):
 //        keep the /skill-auto-pipeline call, the phase, the plan, the Step lines, the changed files,
 //        the decisions, the open test failures and the paths. Appends the Timeline line
@@ -16,10 +19,16 @@
 //        Timeline line "compaction inside a step: context restored".
 //        With AUTO_PIPELINE_RUN_ENDED=1 (the end-of-run /compact of auto-pipeline.sh) it adds only
 //        the paths and "This run has ended", and writes no Timeline line.
+// guard — refuses an Edit, MultiEdit or Write of the run report that removes a Timeline line (a line
+//        "- [date ]HH:MM:SS — …" anywhere in the file): it prints the PreToolUse deny JSON with the
+//        reason. Any other call (another file, another tool, a call that removes no Timeline line)
+//        gets no output. It is wired for every run with a slug, also with the compaction window off.
+//        It fails open: an error lets the edit through, so the hook never blocks a session by its own fault.
 //
 // A Timeline line is appended at the end of the report (the launcher's ">>" pattern), never a
-// rewrite. Each output is at most 10,000 characters. Both commands always exit 0: a hook must never
-// block a compaction. An error gives a short fallback text and no Timeline line.
+// rewrite. Each output is at most 10,000 characters. All three commands always exit 0: a hook must never
+// block a compaction or a tool call by its own fault. In pre and post, an error gives a short fallback
+// text and no Timeline line; in guard, an error gives no output.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { readFileSync, appendFileSync, existsSync, realpathSync } from 'node:fs';
@@ -42,7 +51,9 @@ const USAGE = [
   'usage:',
   '  node .claude/scripts/compact-hooks.mjs pre --report <report .md>',
   '  node .claude/scripts/compact-hooks.mjs post --report <report .md>',
+  '  node .claude/scripts/compact-hooks.mjs guard --report <report .md>',
 ].join('\n');
+const COMMANDS = ['pre', 'post', 'guard'];
 
 const TIMELINE_RE = /^- (?:[0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}:[0-9]{2} — (.*)$/;
 // a Step line names one step ("Step 3: done — …") or a range ("Step 1-5: done — …", also with an en dash)
@@ -317,6 +328,86 @@ export function fallbackText(cmd, report, reason) {
   return cut(`This session was compacted. ${why} Read the report${report ? ` (${report})` : ''}, git status, the plan and the skill of the current phase (and \`.claude/skills/skill-auto-pipeline/SKILL.md\` with the file that its **Where you are** table names, when that section exists) again before you continue.`);
 }
 
+/** Returns the full lines of the text that are Timeline lines ("- [date ]HH:MM:SS — …"), in file order. */
+export function timelineOf(text) {
+  return String(text).split('\n').filter((l) => TIMELINE_RE.test(l));
+}
+
+/**
+ * Returns the text after one string replacement, or null when from is not in the text. all: replace
+ * every match. It uses indexOf and slice (split and join for all), never String.prototype.replace,
+ * so a "$&" or "$1" in to stays as it is.
+ */
+function replaceText(text, from, to, all) {
+  if (typeof from !== 'string' || typeof to !== 'string' || from === '') return null;
+  const at = text.indexOf(from);
+  if (at < 0) return null;
+  if (all) return text.split(from).join(to);
+  return text.slice(0, at) + to + text.slice(at + from.length);
+}
+
+/**
+ * Returns the Timeline lines that a tool call removes from oldText, or null when the call cannot be
+ * applied. toolName: Write (toolInput.content is the new text), Edit (old_string → new_string, the
+ * first match, or every match with replace_all: true) or MultiEdit (the edits array, in order, the
+ * same rule per edit). A missing string, an old_string that is not in the text, or another tool gives
+ * null. The lines are counted as a multiset: a moved line is kept, and a line that the new text has
+ * fewer times is returned once for each missing copy. No line removed gives [].
+ */
+export function guardEdit(oldText, toolName, toolInput) {
+  if (typeof oldText !== 'string' || !toolInput || typeof toolInput !== 'object') return null;
+  let newText;
+  if (toolName === 'Write') {
+    if (typeof toolInput.content !== 'string') return null;
+    newText = toolInput.content;
+  } else if (toolName === 'Edit') {
+    newText = replaceText(oldText, toolInput.old_string, toolInput.new_string, toolInput.replace_all === true);
+  } else if (toolName === 'MultiEdit') {
+    if (!Array.isArray(toolInput.edits)) return null;
+    newText = oldText;
+    for (const e of toolInput.edits) {
+      if (!e || typeof e !== 'object') return null;
+      newText = replaceText(newText, e.old_string, e.new_string, e.replace_all === true);
+      if (newText === null) return null;
+    }
+  } else return null;
+  if (newText === null) return null;
+  const left = new Map();
+  for (const l of timelineOf(newText)) left.set(l, (left.get(l) || 0) + 1);
+  const removed = [];
+  for (const l of timelineOf(oldText)) {
+    const n = left.get(l) || 0;
+    if (n > 0) left.set(l, n - 1);
+    else removed.push(l);
+  }
+  return removed;
+}
+
+/**
+ * Runs the guard command for one parsed hook input. Returns the stdout: the PreToolUse deny JSON when
+ * the call is an edit of the report that removes a Timeline line, else ''. Every error gives ''
+ * (fail open: the edit goes through).
+ */
+export function guardRun(hook, dir, report) {
+  try {
+    const input = hook.tool_input;
+    if (!input || typeof input !== 'object' || typeof input.file_path !== 'string' || !input.file_path) return '';
+    let target, own;
+    try {
+      target = realpathSync(path.resolve(dir, input.file_path));
+      own = realpathSync(path.resolve(dir, report));
+    } catch { return ''; }
+    if (target !== own) return '';
+    const file = checkReport(dir, report);
+    const removed = guardEdit(readFileSync(file, 'utf8'), hook.tool_name, input);
+    if (!removed || !removed.length) return '';
+    const n = removed.length;
+    const reason = `This edit removes ${n} Timeline line${n === 1 ? '' : 's'} of the run report (for example "${clip(removed[0], 160)}"). `
+      + 'Timeline lines are append-only: read the report again, add new lines with node .claude/scripts/run-report.mjs timeline, and change only other sections.';
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+  } catch { return ''; }
+}
+
 /** Parses the stdin text of a hook. Bad JSON gives {}. */
 export function parseInput(text) {
   try {
@@ -333,9 +424,12 @@ export function run(argv, { input = '', env = process.env, cwd = process.cwd(), 
   const [cmd, ...rest] = argv;
   let report = null;
   for (let i = 0; i < rest.length; i++) if (rest[i] === '--report') report = rest[++i] ?? null;
-  if (!['pre', 'post'].includes(cmd) || !report) return { stdout: '', stderr: `compact-hooks: ${cmd && ['pre', 'post'].includes(cmd) ? '--report is missing' : `unknown command: ${cmd ?? '(none)'}`}\n${USAGE}\n` };
+  if (!COMMANDS.includes(cmd) || !report) return { stdout: '', stderr: `compact-hooks: ${cmd && COMMANDS.includes(cmd) ? '--report is missing' : `unknown command: ${cmd ?? '(none)'}`}\n${USAGE}\n` };
   const hook = parseInput(input);
   const dir = typeof hook.cwd === 'string' && hook.cwd ? hook.cwd : cwd;
+  if (cmd === 'guard') return { stdout: guardRun(hook, dir, report), stderr: '' };
+  // a compaction inside a subagent: the hooks are for the main session only
+  if (typeof hook.agent_id === 'string' && hook.agent_id) return { stdout: '', stderr: '' };
   const ended = cmd === 'post' && env.AUTO_PIPELINE_RUN_ENDED === '1';
   try {
     let file, facts, root = dir;

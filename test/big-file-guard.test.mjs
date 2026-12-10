@@ -181,9 +181,9 @@ test('write_run_settings: the Read hook with a slug, also with the window off; o
       return JSON.parse(readFileSync(out, 'utf8'));
     };
     const on = settings('on.json', `pr "" ${SLUG}`);
-    assert.equal(on.hooks.PreToolUse.length, 1);
-    assert.equal(on.hooks.PreToolUse[0].matcher, 'Read');
-    const h = on.hooks.PreToolUse[0].hooks[0];
+    // PreToolUse holds the report guard of compact-hooks.mjs first, then the Read hook
+    assert.deepEqual(on.hooks.PreToolUse.map((e) => e.matcher), ['Edit|MultiEdit|Write', 'Read']);
+    const h = on.hooks.PreToolUse[1].hooks[0];
     assert.equal(h.type, 'command');
     const r = spawnSync('bash', ['-c', h.command], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
     assert.equal(r.status, 0, r.stderr);
@@ -191,17 +191,19 @@ test('write_run_settings: the Read hook with a slug, also with the window off; o
       '--report', path.join(main, '.plans/auto-runs', `${SLUG}.md`), '--slug', SLUG, '--project', "Ana's repo"]);
     assert.ok('PreCompact' in on.hooks);
     const offWindow = settings('off-window.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0' });
-    assert.equal(offWindow.hooks.PreToolUse[0].matcher, 'Read');
+    assert.deepEqual(offWindow.hooks.PreToolUse, on.hooks.PreToolUse);
     assert.ok(!('PreCompact' in offWindow.hooks) && !('env' in offWindow));
     const offRule = settings('off-rule.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_BIG_FILE_RULE: '0' });
-    assert.ok(!('PreToolUse' in offRule.hooks) && 'PreCompact' in offRule.hooks && 'SessionStart' in offRule.hooks, JSON.stringify(offRule.hooks));
+    // the rule off: no Read hook; the report guard stays
+    assert.deepEqual(offRule.hooks.PreToolUse, [on.hooks.PreToolUse[0]]);
+    assert.ok('PreCompact' in offRule.hooks && 'SessionStart' in offRule.hooks, JSON.stringify(offRule.hooks));
     // only the exact value 0 turns the rule off: any other value keeps it on
     for (const v of ['false', 'off', '1']) {
       const kept = settings(`kept-${v}.json`, `pr "" ${SLUG}`, { AUTO_PIPELINE_BIG_FILE_RULE: v });
       assert.deepEqual(kept.hooks.PreToolUse, on.hooks.PreToolUse, v);
     }
     const bothOff = settings('both-off.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_BIG_FILE_RULE: '0', AUTO_PIPELINE_COMPACT_WINDOW: '0' });
-    assert.ok(!('hooks' in bothOff), JSON.stringify(bothOff).slice(0, 200));
+    assert.deepEqual(bothOff.hooks, { PreToolUse: [on.hooks.PreToolUse[0]] }, JSON.stringify(bothOff).slice(0, 200));
     // the two-argument preflight call under set -euo pipefail
     const noSlug = settings('no-slug.json', 'pr');
     assert.ok(!('hooks' in noSlug), JSON.stringify(noSlug).slice(0, 200));
