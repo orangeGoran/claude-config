@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  Bootstrapped projects can now mark a small, safe plan as a fast plan. A new check reads the
+  plan's list of affected files and says "fast" when the plan is small and touches no
+  dependency, contract, migration, owner question or risky path. A fast plan gets one Claude
+  validation round. When a validation edit makes the plan bigger or riskier, the plan becomes
+  full again and gets the full validation. Projects get this with their bootstrap upgrade and
+  must fill the fast-lane answer to get fast plans.
+internal: |
+  New core script `.claude/scripts/lane-check.mjs` (`plan <plan .md>` and `diff --base <ref>`)
+  and its self-test `lane-check.selftest.mjs`. It checks the rules R1-R6 (size, dependency,
+  contract, migration, owner question, risky path) against the new answer
+  `pipeline.fastLane.{riskyPaths[],maxFiles,maxLines}` (defaults 4 files, 150 lines), reads it
+  when it runs, and writes no file. Exit 0 `fast`, exit 1 `full (<reason>)`, exit 2 error.
+  `render.mjs` exports `FAST_LANE_DEFAULTS` (backend, frontend, e2e), checks `pipeline.fastLane`
+  in `checkParams()`, and adds three Commands rows and two allow rules. `/skill-1-plan` writes
+  the plan header line `- **Lane**: fast` or `- **Lane**: full (<reason>)` in its new Step 5.5;
+  `/skill-auto-validate-plan` runs one Claude round on a fast plan and runs the lane check again
+  after its last edit. Without `pipeline.fastLane` every plan is full.

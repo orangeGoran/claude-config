@@ -176,6 +176,18 @@
       "^package\\.json$",
       "^pnpm-lock\\.yaml$"
     ],
+    "fastLane": {
+      "riskyPaths": [
+        "(^|/)(auth|guards?|permissions?)(/|\\.)",
+        "\\.(guard|controller|entity)\\.[^/]+$",
+        "(^|/)migrations?/",
+        "(^|/)config/",
+        "(^|/)[^/]*\\.config\\.[^/]+$",
+        "(^|/)\\.env"
+      ],
+      "maxFiles": 4,
+      "maxLines": 150
+    },
     "unitPaths": [
       "^src/",
       "^package\\.json$",
