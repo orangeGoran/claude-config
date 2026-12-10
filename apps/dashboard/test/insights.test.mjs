@@ -1215,6 +1215,11 @@ test('liveRunUsage: counts a growing run log, finished sessions from their resul
     assert.deepEqual(liveRunUsage(file, cache), { tokens: 450, cost: 1.25, live: true }, 'the rest of the cut line counts');
     writeFileSync(file, msg('n1', 7));
     assert.deepEqual(liveRunUsage(file, cache), { tokens: 7, cost: null, live: true }, 'a shorter log is read again from the start');
+    const resetAt = /^=== session /, up = path.join(dir, 'upgrade.log');
+    writeFileSync(up, '=== session a\n' + result(400, 1.25) + '=== session b\n' + msg('k1', 60));
+    assert.deepEqual(liveRunUsage(up, cache, { resetAt }), { tokens: 60, cost: null, live: true }, 'only the session after the last reset line counts');
+    appendFileSync(up, '=== session c\n');
+    assert.equal(liveRunUsage(up, cache, { resetAt }), null, 'a new session with no usage yet');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
