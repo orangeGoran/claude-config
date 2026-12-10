@@ -845,12 +845,15 @@ run_suite_between() {
   return 0
 }
 
-# Returns 0 when the newest cut line of the report is a suite cut and no suite run started
-# after it: the session ended at a suite cut that the launcher did not follow (no handoff file,
-# a second suite cut in the chain, the forward rule or the session cap). Else returns 1.
-suite_cut_unfollowed() { # $1 = report
+# Returns 0 when the last session of the chain wrote a new cut line and the newest cut line is a
+# suite cut: the chain ended there, so the launcher did not follow it (no handoff file, a second
+# suite cut in the chain, the forward rule or the session cap). Else returns 1. Only the cut
+# lines count: the skill writes them in the Timeline section, so their file order is their time
+# order; the launcher's lines go to the end of the file and can come after a newer cut line.
+suite_cut_unfollowed() { # $1 = report, $2 = the count of "handoff: written; " lines before the last session
   local line
-  line="$(grep -F -e 'handoff: written; ' -e 'suite full between sessions: started' "$1" 2>/dev/null | tail -n 1 || true)"
+  [ "$(handoff_cuts "$1")" -gt "${2:-0}" ] || return 1
+  line="$(grep -F -- 'handoff: written; ' "$1" 2>/dev/null | tail -n 1 || true)"
   case "$line" in *"suite full runs between sessions; then "*) return 0 ;; esac
   return 1
 }
@@ -937,7 +940,7 @@ start_session() {
       mark_ended_if_unfinished "$3" "$rc"
       # a suite cut with no suite run after it: the Final run did not run, so the status of
       # its phase (for example VERIFIED in "stop at verify") must not look finished
-      if suite_cut_unfollowed "$3"; then
+      if suite_cut_unfollowed "$3" "$cuts_before"; then
         case "$(report_status "$3")" in
           BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
           *)
