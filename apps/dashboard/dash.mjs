@@ -22,6 +22,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
@@ -49,6 +50,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
+  node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
@@ -310,7 +312,7 @@ const sprint = async (rest) => {
     const open = (t.plans || []).filter((p) => p.step !== 'done'), done = (t.plans || []).length - open.length;
     const steps = [...open.map((p) => p.project + ' ' + p.slug + ' ' + p.step), ...(done ? [done + ' done plan' + (done > 1 ? 's' : '')] : [])].join(', ');
     out.push('  ' + t.ref + ' ' + t.label + ((t.projects || []).length ? ' @' + t.projects.join(' @') : '') + ' — '
-      + (t.done ? 'done' : steps || 'no plan yet') + ((t.alsoIn || []).length ? ' (also in ' + t.alsoIn.map((x) => x.name).join(', ') + ')' : '')
+      + (t.done ? (t.doneByHand ? 'done (marked by hand)' : 'done') : steps || 'no plan yet') + ((t.alsoIn || []).length ? ' (also in ' + t.alsoIn.map((x) => x.name).join(', ') + ')' : '')
       + (t.note ? ' — waits for: ' + t.note.text : ''));
   }
   for (const c of s.checkpoints || []) out.push('  [' + (c.reached ? '✓' : c.missed ? 'missed' : '✗') + '] ' + c.text);
@@ -327,6 +329,14 @@ const sprintNote = async (rest) => {
   const clear = words.length === 1 && words[0] === '--clear';
   const d = refused(await call('/api/sprint/note', { method: 'POST', body: { group, name, ref, text: clear ? '' : words.join(' ') } }));
   console.log(d.cleared ? 'cleared' : 'noted');
+};
+
+/** Marks a sprint ticket done by hand, for work done with no plan, or removes the mark with --undo (POST /api/sprint/done); prints `marked done` or `unmarked`. */
+const sprintDone = async (rest) => {
+  const [group, name, ref, ...more] = rest;
+  if (!group || !name || !ref || more.length > 1 || (more.length && more[0] !== '--undo')) bad();
+  const d = refused(await call('/api/sprint/done', { method: 'POST', body: { group, name, ref, done: !more.length } }));
+  console.log(d.done ? 'marked done' : 'unmarked');
 };
 
 /** Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline); prints `deadline: <from> → <to>`. */
@@ -376,7 +386,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

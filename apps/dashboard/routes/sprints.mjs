@@ -138,6 +138,49 @@ export function sprintsRoutes(ctx) {
     renameSync(tmp, f);
     return { code: 200, body: { ok: true, cleared: !text } };
   };
+  /** Gives the path of the done-by-hand marks of `group`: `{ <sprint>: { <ref key>: { at } } }` (sprintRefKey()). */
+  const sprintDoneFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-done.json');
+  /** Gives the saved done-by-hand marks of `group` (an object; a missing or bad file gives {}). */
+  const loadSprintDone = (group) => {
+    const s = ctx.loadJson(sprintDoneFile(group), {});
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  };
+  /** Writes the done-by-hand marks `next` of `group` (a temp file and a rename). */
+  const saveSprintDone = (group, next) => {
+    const f = sprintDoneFile(group), tmp = f + '.tmp.' + process.pid;
+    mkdirSync(path.dirname(f), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    renameSync(tmp, f);
+  };
+  /**
+   * Marks one ticket of a sprint done by hand, or removes the mark (POST /api/sprint/done, dash sprint-done, the ✓ Mark
+   * done button of a sprint row): the body is `{ group, name, ref, done }` (`done` true or false). It is for work that
+   * was done with no plan (a closed issue, a PR made by hand): sprintView() then counts the ticket as done. The sprint
+   * must be proposed, active or paused and list the ticket. Gives `{ code, body }` with `{ ok, done }`.
+   * Example: `{ group: 'acme', name: 'lang-demo', ref: '#42', done: true }` moves #42 from "needs plan" to "done".
+   */
+  const sprintDone = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const key = sprintRefKey(b.ref);
+    if (!key) return no(400, 'bad ref');
+    if (typeof b.done !== 'boolean') return no(400, 'bad done: true or false');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    if (!LIVE_STATUSES.includes(s.sprint.status)) return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line'));
+    if (!s.sprint.tickets.some((t) => sprintRefKey(t.ref) === key)) return no(404, b.ref + ' is not a ticket of sprint ' + name);
+    const all = loadSprintDone(group);
+    const mine = { ...(all[name] || {}) };
+    if (b.done) mine[key] = { at: new Date().toISOString() };
+    else delete mine[key];
+    const next = { ...all, [name]: mine };
+    if (!Object.keys(mine).length) delete next[name];
+    saveSprintDone(group, next);
+    return { code: 200, body: { ok: true, done: b.done } };
+  };
   /** Gives the saved checkpoint state of `group` (an object; a missing or bad file gives {}). */
   const loadSprintState = (group) => {
     const s = ctx.loadJson(sprintStateFile(group), {});
@@ -155,7 +198,7 @@ export function sprintsRoutes(ctx) {
   const sprintsState = (group, st, { all = false } = {}) => {
     const now = Date.now();
     const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
-    const saved = loadSprintState(group), notes = loadSprintNotes(group);
+    const saved = loadSprintState(group), notes = loadSprintNotes(group), marks = loadSprintDone(group);
     const files = loadSprints(group);
     const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
@@ -163,7 +206,7 @@ export function sprintsRoutes(ctx) {
     const open = (r) => !r.archived && r.step !== 'done';
     const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
     const list = files.map((s) => {
-      const v = sprintView(s.name, s.sprint, rows, saved[s.name], now);
+      const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
       const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
       return {
         ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
@@ -389,6 +432,11 @@ export function sprintsRoutes(ctx) {
       writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
       renameSync(tmp, f);
     }
+    const marks = loadSprintDone(group);
+    if (marks[name]) {
+      const { [name]: _gone, ...next } = marks;
+      saveSprintDone(group, next);
+    }
     if (ctx.holdsLock()) {
       try {
         ctx.addEvents(ctx.groupChatProj(group), [{ type: 'sprint-discarded', sprint: name }]);
@@ -434,9 +482,9 @@ export function sprintsRoutes(ctx) {
     const act = list.filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
     if (st && act.length) {
       const now = Date.now();
-      const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
+      const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS), marks = loadSprintDone(group);
       for (const s of act) {
-        const r = checkpointChanges(sprintView(s.name, s.sprint, rows, next[s.name], now), next[s.name] || { reached: {}, missed: {} }, now);
+        const r = checkpointChanges(sprintView(s.name, s.sprint, rows, next[s.name], now, marks[s.name]), next[s.name] || { reached: {}, missed: {} }, now);
         if (r.events.length) { next[s.name] = r.state; events.push(...r.events); }
       }
     }
@@ -483,11 +531,12 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/ticket', handler: post(sprintAddTicket) },
     { method: 'POST', path: '/api/sprint/discard', handler: post(sprintDiscard) },
     { method: 'POST', path: '/api/sprint/note', handler: post(sprintNote) },
+    { method: 'POST', path: '/api/sprint/done', handler: post(sprintDone) },
     { method: 'POST', path: '/api/sprint/open', handler: post(sprintOpen) },
   ];
   return {
     routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, addTicket: sprintAddTicket,
-    discard: sprintDiscard, note: sprintNote, open: sprintOpen,
+    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen,
   };
 }

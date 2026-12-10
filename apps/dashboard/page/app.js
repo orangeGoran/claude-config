@@ -7428,7 +7428,9 @@ const CK_TK_STATE = { you: ['needs you', 'chip bad'], review: ['review PR', 'chi
  * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
  * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
  * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
- * time), else what the state waits for, dimmed. `next` marks the row of the Next card. All text is escaped.
+ * time), else what the state waits for, dimmed. `next` marks the row of the Next card. `live` is the name of the sprint
+ * when it is proposed, active or paused (else ''): then a "needs plan" row gets ✓ Mark done (work done with no plan,
+ * POST /api/sprint/done) and a ticket marked done by hand (`t.doneByHand`) gets Undo. All text is escaped.
  */
 /**
  * Gives the HTML of the ref of the sprint ticket `t` (`{ ref, repo, number, projects }`): a link to its GitHub issue, or the
@@ -7458,7 +7460,7 @@ function sprintPlanning(t) {
   return !!url && state.some((s) => projects.includes(s.name) && (s.planning || [])
     .some((l) => (l.tickets || []).some((k) => ticketUrl(k, s.issuesUrl).toLowerCase() === url)));
 }
-function sprintRowHtml(t, n, now, next) {
+function sprintRowHtml(t, n, now, next, live) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
   const missing = sprintNeed(t);
@@ -7473,7 +7475,7 @@ function sprintRowHtml(t, n, now, next) {
     ? '<span class="dim">merged:</span> ' + prs.map((p) => (many ? projPill(p.project) : '') + '<a href="' + escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + esc(String(p.pr.number)) + '</a>').join(' ')
     : '<span class="dim">' + plans.length + ' done plan' + (plans.length > 1 ? 's' : '') + '</span>';
   if (missing.length && b !== 'done') plan += '<span class="ck-tk-p dim">no plan: ' + missing.map((p) => projPill(p)).join('') + '</span>';
-  if (!plan) plan = '<span class="dim">no plan yet</span>';
+  if (!plan) plan = '<span class="dim">' + (t.doneByHand ? 'done by hand' : 'no plan yet') + '</span>';
   let [state, cls] = CK_TK_STATE[b];
   if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
   // a lead writes a plan for the ticket now: it is planning, not waiting (a running plan still says running)
@@ -7481,8 +7483,12 @@ function sprintRowHtml(t, n, now, next) {
   const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
   const auto = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(esc).join(' and ') + ' lead' : 'a plan from its lead',
     planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
-  const waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
+  let waits = t.note && t.note.text ? esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
     : auto ? '<span class="dim">' + auto + '</span>' : '';
+  // work done with no plan: the owner marks the ticket done by hand (and can take the mark back)
+  const mark = (done, label, tip) => ' <button class="mini" data-sprint-done="' + (done ? '1' : '0') + '" data-sprint="' + escA(live) + '" data-ref="' + escA(t.ref || '') + '" title="' + escA(tip) + '">' + label + '</button>';
+  if (live && b === 'plan') waits += mark(true, '✓ Mark done', 'The work was done with no plan: count this ticket as done');
+  else if (live && t.doneByHand) waits += '<span class="dim">marked done by hand' + (Date.parse(t.doneByHand) ? ' · ' + esc(ckWhen(Date.parse(t.doneByHand), now)) : '') + '</span>' + mark(false, 'Undo', 'Remove the done-by-hand mark');
   return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
     '<td class="ck-tk-l">' + esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + esc(a.name) + '</span>').join('') + '</td>' +
     '<td class="ck-tk-ref">' + sprintRefHtml(t) + '</td><td class="ck-tk-repo">' + projects.map((p) => projPill(p)).join('') + '</td>' +
@@ -7675,7 +7681,7 @@ function sprintDetailHtml(s, now, nxI, next) {
   if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
     '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
     '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
-    rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI)).join('') + '</tbody></table></div>';
+    rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '')).join('') + '</tbody></table></div>';
   return h;
 }
 /**
@@ -7786,6 +7792,7 @@ function sprintHistoryHtml(list, now = Date.now()) {
  */
 function ckCellText(td) {
   const c = td.cloneNode(true);
+  c.querySelectorAll('button').forEach((b) => b.remove());
   c.querySelectorAll('.ppill').forEach((p) => p.replaceWith('@' + (p.getAttribute('title') || p.textContent) + ' '));
   c.querySelectorAll('.ck-tk-p').forEach((p, k) => { if (k) p.before(', '); });
   return c.textContent.replace(/\s+/g, ' ').replace(/ ,/g, ',').trim();
@@ -7913,6 +7920,18 @@ function bindSprintBox(body, group) {
         : await post('/api/sprint/status', { group, name, status: act });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot change the sprint: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // ✓ Mark done / Undo of a sprint row: a ticket whose work was done with no plan (POST /api/sprint/done)
+  body.querySelectorAll('[data-sprint-done]').forEach((b) => b.addEventListener('click', async () => {
+    const done = b.dataset.sprintDone === '1', name = b.dataset.sprint, ref = b.dataset.ref;
+    if (done && !confirm('Mark ' + ref + ' done? Use it only when its work was done with no plan.')) return;
+    b.disabled = true;
+    try {
+      const r = await post('/api/sprint/done', { group, name, ref, done });
+      if (!r || r.error) alert('⚠️ ' + ((r && r.error) || 'Cannot mark the ticket.'));
+    } catch (e) { alert('⚠️ Cannot mark the ticket: ' + String((e && e.message) || e)); }
     body._ck = null;
     renderChecklist(true);
   }));

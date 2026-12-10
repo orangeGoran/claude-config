@@ -6694,7 +6694,7 @@ const ckSprintParts = (pick) => [
   pick(/^function sprintLineHtml\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const CK_STEP_RANK = .*$/m),
   pick(/^const CK_TK_BUCKETS = \[[\s\S]*?\n\];$/m), pick(/^const CK_STEP_BUCKET = .*$/m), pick(/^const ckSprintTab = .*$/m),
   'let state = [];', pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m), pick(/^function sprintRefHtml\(t\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPlanning\(t\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintNeed\(t\) \{[\s\S]*?\n\}$/m),   pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintNeed\(t\) \{[\s\S]*?\n\}$/m),   pick(/^function sprintBucket\(t\) \{[\s\S]*?\n\}$/m), pick(/^const CK_TK_STATE = \{[\s\S]*?\};$/m), pick(/^function sprintRowHtml\(t, n, now, next, live\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
@@ -6828,7 +6828,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
     '<td class="ck-tk-st"><span class="chip ok">✓ done</span></td><td class="ck-tk-w"></td></tr>'));
   // #50 has no plan: needs plan, and Waits for says who writes it
   assert.ok(h.includes('<td class="ck-tk-ref">#50</td><td class="ck-tk-repo"></td><td class="ck-tk-plan"><span class="dim">no plan yet</span></td><td class="ck-tk-st"><span class="chip warn">needs plan</span></td>' +
-    '<td class="ck-tk-w"><span class="dim">a plan from its lead</span></td>'), 'a ticket with no @project names no repo');
+    '<td class="ck-tk-w"><span class="dim">a plan from its lead</span> <button class="mini" data-sprint-done="1"'), 'a ticket with no @project names no repo; a live sprint offers Mark done');
   assert.ok(h.includes('data-sopen="acme-api/a42" title="a42">a42</a>'), 'a plan with no title shows its slug');
   const titled = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: '20261204-115508-picker-ui-42', title: 'Picker <b>UI</b>', step: 'running', pr: { number: 7, url: 'https://example.test/pull/7' } }] }] })], now);
   assert.ok(titled.includes('data-sopen="acme-api/20261204-115508-picker-ui-42" title="Picker &lt;b&gt;UI&lt;/b&gt;">picker-ui-42</a> <a class="dim" href="https://example.test/pull/7" target="_blank" rel="noopener">#7</a>'),
@@ -6837,13 +6837,13 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   // #41 of two repos with only an api plan that is not done yet: needs a plan, and the Plan cell names the repo with no plan
   const half = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[0], done: false, plans: [{ project: 'acme-api', slug: 'a41', step: 'planned', pr: null }] }] })], now);
   assert.ok(half.includes('<span class="ck-tk-p dim">no plan: <span class="ppill">acme-web</span></span>'));
-  assert.ok(half.includes('<td class="ck-tk-w"><span class="dim">a plan from the acme-web lead</span></td>'));
+  assert.ok(half.includes('<td class="ck-tk-w"><span class="dim">a plan from the acme-web lead</span> <button class="mini" data-sprint-done="1"'));
   // plans all done, ticket not done: waits for merge; done plans with PRs show the merged PR links
   const merged = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], plans: [{ project: 'acme-api', slug: 'a42', step: 'done', pr: { number: 9, url: 'https://example.test/pull/9' } }] }] })], now);
   assert.ok(merged.includes('<span class="dim">merged:</span> <a href="https://example.test/pull/9" target="_blank" rel="noopener">#9</a>') && merged.includes('<span class="chip warn">waits for merge</span>'));
   // the conductor's note fills Waits for, with its time; escaped
   const noted = t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[2], note: { text: 'merge after <b>#41</b>', at: new Date(2026, 11, 1, 13, 5).toISOString() } }] })], now);
-  assert.ok(noted.includes('<td class="ck-tk-w">merge after &lt;b&gt;#41&lt;/b&gt; <span class="dim">· 13:05</span></td>'));
+  assert.ok(noted.includes('<td class="ck-tk-w">merge after &lt;b&gt;#41&lt;/b&gt; <span class="dim">· 13:05</span> <button class="mini" data-sprint-done="1"'));
   // a filter shows the rows of one state; a filter whose state has no ticket shows all
   t.ckSprintTab.set('lang-demo', 'plan');
   const f = t.sprintBoxHtml([sprintItem()], now);
@@ -6960,6 +6960,18 @@ test('the page: sprintBucket puts each ticket in one section', () => {
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('waiting', 'acme-web')] })), 'going');
   assert.equal(t.sprintBucket(tk({ plans: [p('planned'), p('done', 'acme-web')] })), 'planned');
   assert.equal(t.sprintBucket(tk({ plans: [p('done')] })), 'going', 'its plans are done, it waits for its last merge');
+});
+
+test('the page: a needs-plan row of a live sprint gets Mark done; a ticket marked by hand is done and gets Undo', () => {
+  const t = sprintPage();
+  t.setState([]);
+  const tk = (over) => ({ ref: '#1120', projects: ['acme-web'], done: false, doneByHand: null, plans: [], ...over });
+  const open = t.sprintRowHtml(tk(), 12, Date.now(), false, 'demo');
+  assert.ok(open.includes('needs plan') && open.includes('data-sprint-done="1"') && open.includes('data-sprint="demo"') && open.includes('data-ref="#1120"'), open);
+  assert.ok(!t.sprintRowHtml(tk(), 12, Date.now(), false, '').includes('data-sprint-done'), 'no button in an ended sprint');
+  assert.ok(!t.sprintRowHtml(tk({ plans: [{ project: 'acme-web', slug: 's', step: 'running' }] }), 1, Date.now(), false, 'demo').includes('data-sprint-done'), 'no button while a plan runs');
+  const marked = t.sprintRowHtml(tk({ done: true, doneByHand: new Date().toISOString() }), 12, Date.now(), false, 'demo');
+  assert.ok(marked.includes('ck-tr-done') && marked.includes('done by hand') && marked.includes('data-sprint-done="0"') && !marked.includes('no plan yet'), marked);
 });
 
 test('the page: a sprint ticket that a lead plans now says planning, not waiting', () => {

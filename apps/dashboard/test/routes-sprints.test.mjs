@@ -102,12 +102,12 @@ test('routes/sprints.mjs imports only Node built-ins and repo files (AGENTS.md: 
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the eight /api/sprint rows, with no duplicate', () => {
+test('routes: the nine /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/ticket',
-    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/open',
+    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open',
   ]);
   assert.deepEqual(routeProblems(routes), []);
   done(ctx);
@@ -255,6 +255,29 @@ test('note: sets and clears the "Waits for" note of a ticket', () => {
   assert.equal(Object.values(notes['lang-demo'])[0].text, 'merge after #40');
   assert.deepEqual(s.note({ group: 'acme', name: 'lang-demo', ref: '#41', text: '' }), { code: 200, body: { ok: true, cleared: true } });
   assert.equal(JSON.parse(readFileSync(notesFile, 'utf8'))['lang-demo'], undefined);
+  done(ctx);
+});
+
+test('done: marks a ticket with no plan done by hand, and removes the mark', () => {
+  const ctx = fakeCtx();
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('lang-demo')).code, 200);
+  const doneFile = path.join(ctx.LEDGER_DIR, 'acme', 'sprint-done.json');
+  const tk = () => s.state('acme', []).find((x) => x.name === 'lang-demo').tickets.find((t) => t.ref === '#41');
+  assert.equal(tk().done, false, 'no plan: not done');
+  assert.deepEqual(s.done({ group: 'acme', name: 'lang-demo', ref: '#41', done: true }), { code: 200, body: { ok: true, done: true } });
+  assert.ok(JSON.parse(readFileSync(doneFile, 'utf8'))['lang-demo']['#41'].at);
+  assert.equal(tk().done, true, 'the mark makes the ticket done');
+  assert.ok(tk().doneByHand);
+  assert.equal(s.done({ group: 'acme', name: 'lang-demo', ref: '#999', done: true }).code, 404, 'not a ticket of the sprint');
+  assert.equal(s.done({ group: 'acme', name: 'lang-demo', ref: '#41', done: 'yes' }).code, 400, 'done is a boolean');
+  assert.equal(s.done({ group: 'acme', name: 'lang-demo', ref: 'x', done: true }).code, 400, 'bad ref');
+  assert.deepEqual(s.done({ group: 'acme', name: 'lang-demo', ref: '#41', done: false }), { code: 200, body: { ok: true, done: false } });
+  assert.equal(JSON.parse(readFileSync(doneFile, 'utf8'))['lang-demo'], undefined);
+  assert.equal(tk().done, false, 'Undo opens the ticket again');
+  s.done({ group: 'acme', name: 'lang-demo', ref: '#41', done: true });
+  assert.equal(s.discard({ group: 'acme', name: 'lang-demo' }).code, 200);
+  assert.equal(JSON.parse(readFileSync(doneFile, 'utf8'))['lang-demo'], undefined, 'Discard removes the marks of the sprint');
   done(ctx);
 });
 

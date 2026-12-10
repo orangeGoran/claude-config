@@ -210,7 +210,7 @@ test('validBoard and conductorSettings: the board of a group', () => {
 test('introText: names the sprint commands and the sprint rules', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
-    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"', 'sprint-add acme <name>', 'never ask the owner to add it with Edit',
+    'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"', 'sprint-add acme <name>', 'never ask the owner to add it with Edit', 'sprint-done acme <name> <ref> [--undo]',
     'Plan groups:', 'one /skill-1-plan request per plan group and repo', '(all tickets of the group)', 'never spans two checkpoints or cut levels'])
     assert.ok(t.includes(s), s);
 });

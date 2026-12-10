@@ -313,6 +313,7 @@ export function introText({ group, projects, dashCmd }) {
     '- propose-sprint ' + group + ' <name> --goal "<text>" --deadline "YYYY-MM-DD HH:MM" --ticket "<#n label @project…>"… [--checkpoint "YYYY-MM-DD HH:MM #n, #m"] [--hold "<text>"] [--cut "<text>"] [--priority n] [--everything-else waits|runs] — turns a pasted priority request into a sprint (tickets in order). Then ask the owner with ask to confirm it in the checklist: you cannot confirm or end a sprint.',
     '- sprint ' + group + ' <name> — one sprint with its tickets and checkpoints.',
     '- sprint-note ' + group + ' <name> <ref> "<text>"|--clear — what a sprint ticket waits for now, shown to the owner (e.g. "merge after #729"). Update it when that changes.',
+    '- sprint-done ' + group + ' <name> <ref> [--undo] — a sprint ticket whose work was done with no plan (issue closed) then counts as done.',
     '- sprint-deadline ' + group + ' <name> "YYYY-MM-DD HH:MM" — moves a sprint deadline when the owner asks.',
     '- sprint-add ' + group + ' <name> "<#n label @project…>" [--after <ref>] — adds a ticket to a proposed or active sprint, at its place in the order. Do it yourself for a new ticket of the sprint goal and tell the owner; never ask the owner to add it with Edit.',
     '- board ' + group + ' ["<column>"] — the columns of the group\'s GitHub Projects board, or the open tickets of one column.',

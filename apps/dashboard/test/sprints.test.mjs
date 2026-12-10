@@ -168,6 +168,21 @@ test('sprintView: a parent plan does not keep a sprint ticket open', () => {
   assert.equal(sprintView('lang-demo', s, [parent], null, at - 1).tickets[0].done, false, 'a ticket with only a parent plan follows it');
 });
 
+test('sprintView: a ticket marked done by hand is done with no plan, and reaches its checkpoint', () => {
+  const s = parseSprint(exampleText());
+  const at = parseTime('2026-12-01 14:00');
+  const before = sprintView('lang-demo', s, [], null, at - 1);
+  assert.equal(before.tickets[0].done, false, 'no plan: not done');
+  assert.equal(before.tickets[0].doneByHand, null);
+  assert.equal(before.checkpoints[0].reached, false);
+  const v = sprintView('lang-demo', s, [], null, at - 1, { '#41': { at: '2026-12-01T10:00:00.000Z' } });
+  assert.equal(v.tickets[0].done, true, 'the mark makes the ticket done');
+  assert.equal(v.tickets[0].doneByHand, '2026-12-01T10:00:00.000Z');
+  assert.equal(v.checkpoints[0].reached, true, 'the checkpoint of #41 is reached');
+  assert.equal(v.tickets[1].done, false, 'a ticket with no mark stays open');
+  assert.equal(sprintView('lang-demo', s, [], null, at - 1, { '#41': {} }).tickets[0].done, false, 'a mark with no time does not count');
+});
+
 test('sprintView: done tickets, the sprint filter, @project, ref matches and checkpoints', () => {
   const s = parseSprint(exampleText());
   const rows = [

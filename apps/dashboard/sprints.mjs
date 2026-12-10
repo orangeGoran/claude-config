@@ -320,9 +320,12 @@ export function plansSprintTicket(tickets, planTickets, project) {
  * open. Each checkpoint gets
  * `reached`, `missed`, `reachedAt` and `missedAt` (from `saved`, the sprint's entry of sprint-state.json, or null).
  * A checkpoint with a `reachedAt` is never `missed`: it was reached once.
+ * `marks` (the sprint's entry of sprint-done.json: `{ <ref key>: { at } }`, sprintRefKey()) holds the tickets that the
+ * owner or the conductor marked done by hand (work done with no plan): such a ticket is `done`, and its `doneByHand`
+ * is the mark time (else null). Example: `#1120` closed by a PR with no plan, marked done, counts as done.
  * The sprint is `done` when its deadline checkpoint is reached.
  */
-export function sprintView(name, sprint, rows, saved, now) {
+export function sprintView(name, sprint, rows, saved, now, marks) {
   const own = (rows || []).filter((r) => r.sprint === name || !r.sprint);
   const tickets = sprint.tickets.map((t) => {
     const inRepo = (r) => r.sprint === name || !(t.projects || []).length || t.projects.includes(r.project);
@@ -332,8 +335,10 @@ export function sprintView(name, sprint, rows, saved, now) {
     const counted = work.length ? work : match;
     // a repo of the ticket with no plan keeps it open only while no plan of the ticket is done: tickets often name
     // both repos when only one needs work (the page's sprintNeed() uses the same rule)
-    const done = counted.length > 0 && counted.every((r) => r.step === 'done');
-    return { ...t, done, plans: match.map(({ project, slug, title, step, pr, archived, parent }) => ({ project, slug, title: title || '', step, pr, archived, parent: !!parent })) };
+    const mark = (marks || {})[refKey(t)];
+    const doneByHand = mark && typeof mark.at === 'string' ? mark.at : null;
+    const done = !!doneByHand || (counted.length > 0 && counted.every((r) => r.step === 'done'));
+    return { ...t, done, doneByHand, plans: match.map(({ project, slug, title, step, pr, archived, parent }) => ({ project, slug, title: title || '', step, pr, archived, parent: !!parent })) };
   });
   const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
   const s = saved || {};
