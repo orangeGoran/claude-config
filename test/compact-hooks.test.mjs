@@ -341,10 +341,14 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offFresh = settings('off-fresh.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' });
     const noSlug = settings('no-slug.json', 'pr');
     const lean = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
-    for (const s of [offWindow, offFresh, noSlug]) {
-      assert.ok(!('hooks' in s), JSON.stringify(s).slice(0, 200));
+    // with a slug the Read hook (big-file-guard.mjs) stays, so only the compaction hooks go
+    for (const s of [offWindow, offFresh]) {
+      const h = s.hooks ?? {};
+      assert.ok(!('PreCompact' in h) && !('SessionStart' in h), JSON.stringify(s).slice(0, 200));
       assert.deepEqual(s.env, lean, 'no window key, the lean keys stay');
     }
+    assert.ok(!('hooks' in noSlug), JSON.stringify(noSlug).slice(0, 200));
+    assert.deepEqual(noSlug.env, lean, 'no window key, the lean keys stay');
     const offBoth = settings('off-both.json', 'pr', { AUTO_PIPELINE_LEAN_START: '0' });
     assert.ok(!('hooks' in offBoth) && !('env' in offBoth), JSON.stringify(offBoth).slice(0, 200));
     assert.deepEqual(on.permissions, offWindow.permissions);
