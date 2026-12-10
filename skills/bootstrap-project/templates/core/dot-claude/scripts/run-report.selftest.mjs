@@ -660,3 +660,54 @@ test('bad calls: exit 2 with the usage', () => {
     assert.equal(r.read(REPORT), REPORT_TEXT);
   } finally { cleanup(r); }
 });
+
+// ---- sheet: the decision sheet through a temp file ----
+
+test('checkSheet: a whole sheet is null; a missing or doubled marker or a missing heading is a reason', async () => {
+  const { checkSheet, parseArgs } = await import(SCRIPT);
+  assert.equal(checkSheet(sheet()), null);
+  assert.match(checkSheet(sheet().replace('<!-- decision-sheet:end -->', '')), /no end marker/);
+  assert.match(checkSheet(`<!-- decision-sheet:start v1 -->\n${sheet()}`), /more than one start marker/);
+  assert.match(checkSheet(sheet().replace('## Decided by policy', '## Other')), /## Decided by policy/);
+  assert.match(checkSheet(''), /no start marker/);
+  const swapped = sheet().replace('## Needs you', '## TMP').replace('## Decided by policy', '## Needs you').replace('## TMP', '## Decided by policy');
+  assert.match(checkSheet(swapped), /comes before the ## Needs you heading/);
+  assert.throws(() => parseArgs(['sheet', '--from', 'a.md', '--out', 'b.md']), /--from must be <--out>.tmp/);
+  assert.equal(parseArgs(['sheet', '--from', 'b.md.tmp', '--out', 'b.md']).cmd, 'sheet');
+});
+
+test('sheet: renames the checked temp file to --out and adds one Timeline line; a half sheet changes nothing', () => {
+  const r = repo();
+  try {
+    r.put(SHEET, sheet({ needs: ['Needs you: the old sheet.'] }));
+    r.put(`${SHEET}.tmp`, sheet());
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 0, /sheet: written/);
+    assert.equal(r.read(SHEET), sheet());
+    assert.ok(!existsSync(r.file(`${SHEET}.tmp`)));
+    const added = timelineOf(r.read(REPORT)).slice(-1)[0];
+    assert.match(added, new RegExp(`— decision sheet: written — ${SLUG}-decision-sheet.md$`));
+    const before = r.read(REPORT);
+    r.put(`${SHEET}.tmp`, sheet().replace('<!-- decision-sheet:end -->', ''));
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 2, /the sheet is not complete/);
+    assert.equal(r.read(SHEET), sheet());
+    assert.ok(existsSync(r.file(`${SHEET}.tmp`)));
+    assert.equal(r.read(REPORT), before);
+    // no temp file
+    rmSync(r.file(`${SHEET}.tmp`));
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${SHEET}.tmp`, '--out', SHEET]), 2, /temp file does not exist/);
+    // without --report, in any folder
+    r.put('notes/sheet.md.tmp', sheet());
+    expect(run(r, ['sheet', '--from', 'notes/sheet.md.tmp', '--out', 'notes/sheet.md']), 0, /sheet: written/);
+    assert.equal(r.read('notes/sheet.md'), sheet());
+    // refused: not .md, a symlink, the run report
+    r.put('notes/a.txt.tmp', sheet());
+    expect(run(r, ['sheet', '--from', 'notes/a.txt.tmp', '--out', 'notes/a.txt']), 2, /not a .md file/);
+    r.put('notes/b.md.tmp', sheet());
+    symlinkSync(r.file('notes/sheet.md'), r.file('notes/b.md'));
+    expect(run(r, ['sheet', '--from', 'notes/b.md.tmp', '--out', 'notes/b.md']), 2, /--out is a symlink/);
+    r.put(`${REPORT}.tmp`, sheet());
+    expect(run(r, ['sheet', '--from', `${REPORT}.tmp`, '--out', REPORT]), 2, /--out is a run report/);
+    expect(run(r, ['sheet', '--report', REPORT, '--from', `${REPORT}.tmp`, '--out', REPORT]), 2, /--out is a run report/);
+    assert.equal(r.read(REPORT), before);
+  } finally { cleanup(r); }
+});

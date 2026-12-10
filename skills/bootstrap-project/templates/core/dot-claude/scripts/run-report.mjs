@@ -9,6 +9,7 @@
 //   node .claude/scripts/run-report.mjs map --report <r> --line '- <path> (<n> lines): <name> <from>-<to>, …' [--line …]
 //   node .claude/scripts/run-report.mjs pr-body --report <r> --pr <n> --sheet <sheet .md> --base <ref> --out <file>
 //                                               [--live <file>] [--row '<check>::<result>' …]
+//   node .claude/scripts/run-report.mjs sheet --from <out>.tmp --out <out> [--report <r>]
 //
 // timeline — appends one line "- HH:MM:SS — <text>" per --line at the end of the ## Timeline section
 //            (local time, the same time for all lines of one call).
@@ -30,9 +31,18 @@
 // pr-body  — writes the new PR body to --out (never runs gh pr edit). The live body comes from
 //            --live, else from gh pr view. Exit 1 "fallback: <reason>" when the live body cannot be
 //            read safely; nothing is written then.
+// sheet    — checks the decision sheet in <out>.tmp (one start marker, one end marker after it, and
+//            the ## Needs you and ## Decided by policy headings between them), then renames it to
+//            <out> in one step, so a compaction never leaves a half or an empty sheet. With --report it
+//            adds the Timeline line "decision sheet: written — <out file name>". --out is any .md path
+//            whose folder exists, not a symlink, and not a run report; an existing <out> must be empty
+//            or a decision sheet, so the rename never replaces another file. A failed check (exit 2) keeps
+//            <out> as it was and keeps <out>.tmp for the next try. A failed Timeline write after the
+//            rename gives exit 2 with "renamed …, but the Timeline line failed": the sheet is in place.
 //
 // --report must be an existing regular .md file (not a symlink) in a folder whose real path ends in
-// /.plans/auto-runs, with a ## Timeline heading. --out must be <report dir>/<report name>-pr-body.md.
+// /.plans/auto-runs, with a ## Timeline heading. It is required for every command except sheet, where
+// it is optional. For pr-body, --out must be <report dir>/<report name>-pr-body.md.
 // No argument may hold a | character, a ', a backtick or $. Exit 0 = done, 1 = fallback (pr-body
 // only), 2 = a bad call or an error (the report is not changed). Each write goes to a temp file in
 // the same folder, then a rename. Only one writer at a time: the rename stops a half-written file, it
@@ -54,6 +64,7 @@ const USAGE = [
   '  node .claude/scripts/run-report.mjs finish --report <r> [--line <text> …] [--question <q<n>> --text <item text> …] [--bar <key>=<value> …] [--fixed-hash <sha>] [--timeline <text> …]',
   "  node .claude/scripts/run-report.mjs map --report <r> --line '- <path> (<n> lines): <name> <from>-<to>, …' [--line …]",
   '  node .claude/scripts/run-report.mjs pr-body --report <r> --pr <n> --sheet <sheet .md> --base <ref> --out <file> [--live <file>] [--row <check>::<result> …]',
+  '  node .claude/scripts/run-report.mjs sheet --from <out>.tmp --out <out> [--report <r>]',
   'No argument may hold a | character, a quote, a backtick or $.',
 ].join('\n');
 
@@ -64,6 +75,7 @@ const OPTIONS = {
   finish: { report: 'one', line: 'list', question: 'list', text: 'list', bar: 'list', 'fixed-hash': 'one', timeline: 'list' },
   map: { report: 'one', line: 'list' },
   'pr-body': { report: 'one', pr: 'one', sheet: 'one', base: 'one', out: 'one', live: 'one', row: 'list' },
+  sheet: { report: 'one', from: 'one', out: 'one' },
 };
 const BAD_CHARS = /[|'`$]/;
 
@@ -729,7 +741,11 @@ export function parseArgs(argv) {
       last.text = v;
     }
   }
-  if (!opts.report) throw new CallError('--report is missing');
+  if (!opts.report && cmd !== 'sheet') throw new CallError('--report is missing');
+  if (cmd === 'sheet') {
+    for (const k of ['from', 'out']) if (!opts[k]) throw new CallError(`sheet needs --${k}`);
+    if (opts.from !== `${opts.out}.tmp`) throw new CallError('--from must be <--out>.tmp');
+  }
   if (cmd === 'timeline' && !opts.line.length) throw new CallError('timeline needs one --line or more');
   if (cmd === 'map' && !opts.line.length) throw new CallError('map needs one --line or more');
   if (cmd === 'edit') {
@@ -819,6 +835,60 @@ export function checkOut(cwd, out, reportFile) {
   return file;
 }
 
+/** Throws a CallError when the path exists and is a symlink; any other error is ignored. */
+function refuseSymlink(file, what) {
+  let st;
+  try { st = lstatSync(file); } catch { return; }
+  if (st.isSymbolicLink()) throw new CallError(`${what} is a symlink: ${file}`);
+}
+
+/**
+ * Checks the --out path of the sheet command. Returns the <out> path in its real folder. Throws a
+ * CallError when it does not end in .md, its folder does not exist, <out> or <out>.tmp is a symlink,
+ * or <out> is a run report: the --report file (reportFile, a real path, when given) or a
+ * .plans/auto-runs/<name>.md file of this repo (repoRunDirs) that has a ## Timeline heading, or an
+ * existing <out> that is not empty and not a whole decision sheet (checkSheet), so the rename never
+ * replaces another file. There is no folder limit: /decision-sheet accepts any --out path. Nothing
+ * changes before the check.
+ */
+export function checkSheetOut(cwd, out, reportFile = null) {
+  const abs = path.resolve(cwd, out);
+  if (!abs.endsWith('.md')) throw new CallError(`--out is not a .md file: ${out}`);
+  let dir;
+  try { dir = realpathSync(path.dirname(abs)); } catch { throw new CallError(`--out folder does not exist: ${out}`); }
+  const file = path.join(dir, path.basename(abs));
+  refuseSymlink(file, '--out');
+  refuseSymlink(`${file}.tmp`, '--from');
+  if (reportFile && file === reportFile) throw new CallError('--out is a run report');
+  let runDirs = [];
+  try { runDirs = repoRunDirs(cwd); } catch { /* not in a git repo: no run report of this repo */ }
+  let old = null;
+  try { old = readFileSync(file, 'utf8'); } catch { /* no such file */ }
+  if (runDirs.includes(dir) && old !== null && headingAt(old.split('\n'), 'Timeline') >= 0) throw new CallError('--out is a run report');
+  // the rename replaces only a new file, an empty file or an earlier sheet, never another file
+  if (old !== null && old.trim() !== '' && checkSheet(old) !== null) throw new CallError(`--out exists and is not a decision sheet: ${out}`);
+  return file;
+}
+
+/**
+ * Checks a decision sheet text. Returns null when it is whole, else the first reason: it needs
+ * exactly one start marker line, exactly one end marker line after it, and the lines ## Needs you
+ * and ## Decided by policy between them.
+ */
+export function checkSheet(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
+  const at = (m) => lines.reduce((acc, l, i) => (l === m ? [...acc, i] : acc), []);
+  const s = at(MARK_START), e = at(MARK_END);
+  if (s.length !== 1) return s.length ? 'the sheet has more than one start marker' : 'the sheet has no start marker';
+  if (e.length !== 1) return e.length ? 'the sheet has more than one end marker' : 'the sheet has no end marker';
+  if (e[0] < s[0]) return 'the end marker comes before the start marker';
+  const inside = lines.slice(s[0] + 1, e[0]);
+  for (const h of ['## Needs you', '## Decided by policy']) if (!inside.includes(h)) return `the sheet has no ${h} heading`;
+  // pr-body (splitSheet) reads part 1 from ## Needs you up to ## Decided by policy
+  if (inside.indexOf('## Decided by policy') < inside.indexOf('## Needs you')) return 'the ## Decided by policy heading comes before the ## Needs you heading';
+  return null;
+}
+
 /**
  * Writes text through a temp file in the same folder and a rename, so no reader sees half a file.
  * The temp file is made new (flag "wx"): an existing file or symlink of that name is an error, so a
@@ -842,6 +912,36 @@ export function writeAtomic(file, text) {
 /** Returns a message with no character that a Timeline call refuses (| ' ` $). */
 const safe = (s) => String(s).replace(/[|'`$]/g, '');
 
+/**
+ * Runs the sheet command (see the header). Returns the exit code: 0 when the sheet is in place, 2
+ * when the rename is done but the Timeline line failed. Throws a CallError for a failed check; then
+ * <out> and <out>.tmp are not changed.
+ */
+function sheetCommand(opts, cwd, now) {
+  let file = null, text = null;
+  if (opts.report) {
+    file = checkReport(cwd, opts.report);
+    text = readFileSync(file, 'utf8');
+  }
+  const out = checkSheetOut(cwd, opts.out, file);
+  const tmp = `${out}.tmp`;
+  let sheet;
+  try { sheet = readFileSync(tmp, 'utf8'); } catch { throw new CallError(`the temp file does not exist: ${opts.from}`); }
+  const reason = checkSheet(sheet);
+  if (reason) throw new CallError(`the sheet is not complete: ${reason}; ${opts.out} is not changed`);
+  renameSync(tmp, out);
+  if (file) {
+    try {
+      writeAtomic(file, addTimeline(text, [`decision sheet: written — ${path.basename(out)}`], now));
+    } catch (e) {
+      console.error(`run-report ${safe(`sheet: renamed ${out}, but the Timeline line failed (${String(e && e.message ? e.message : e).split('\n')[0]}): write it with run-report.mjs timeline`)}`);
+      return 2;
+    }
+  }
+  console.log(`sheet: written ${out}`);
+  return 0;
+}
+
 /** Runs one command. Writes its messages and returns the exit code (0, 1 or 2). */
 export function main(argv, cwd = process.cwd(), now = new Date()) {
   let a;
@@ -854,6 +954,7 @@ export function main(argv, cwd = process.cwd(), now = new Date()) {
   }
   const { cmd, opts } = a;
   try {
+    if (cmd === 'sheet') return sheetCommand(opts, cwd, now);
     const file = checkReport(cwd, opts.report);
     const text = readFileSync(file, 'utf8');
     if (cmd === 'timeline') {

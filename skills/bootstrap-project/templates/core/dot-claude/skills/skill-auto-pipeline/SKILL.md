@@ -95,7 +95,7 @@ Each step starts in a fresh session that reads the handoff file, not in one long
 - A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the Timeline lines exactly as the cut rules say: the launcher and the dashboard read `Test starts`, `Verify starts`, `Document starts` and `suite full runs between sessions; then <phase> continues`.
 @@END@@
 - When the handoff file and the report differ, the report wins.
-- A session can also compact itself inside a phase (the launcher sets the window, default 200k). After it, the `SessionStart` hook adds the plan, the report, the status, the last Timeline lines, the `Step` lines and the handoff file: read them, git status, the skill of the current phase and the file that **Where you are** names for it, and continue that phase. A compaction is no cut: write no handoff line for it.
+- A session can also compact itself inside a phase (the launcher sets the window, default 200k). After it, the `SessionStart` hook adds the plan, the report, the status, the last Timeline lines, the `Step` lines and the handoff file: read them, git status, this core, the skill of the current phase and the file that **Where you are** names for it, and continue that phase. A compaction is no cut: write no handoff line for it.
 - An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement` (`needs-decision.md`, `## Needs decision`): the Verify session applies that section after the Verify phase, so it sets `NEEDS DECISION`, not cut (b), when a question is left.
 - `--start-at=test` skips the Implement phase; `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify.
 @@IF MOD_DECISION_SHEET@@
@@ -114,14 +114,14 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 - In pr mode the status goes `PR OPEN` → `RUNNING` (items 7.5 and 7.6) → `PR OPEN` again.
 @@END@@
 - Use no other status words. The dashboard reads `REVIEWED`, `VERIFIED`, `COMMITTED` and `PR OPEN` as "needs you". A status such as "TESTS REVIEWED" shows a running run as finished.
-- Never edit the `- **Mode**:`, `- **Outcome**:` or `- **Link**:` lines. The launcher owns them.
+- Never edit the `- **Mode**:`, `- **Outcome**:` or `- **Link**:` lines (the launcher owns them). Never remove or rewrite a Timeline line: add lines with `run-report.mjs timeline`.
 - On `FAILED` or `BLOCKED`: add `## Diagnosis` — what failed, evidence (output excerpt, file:line), what you tried, a suggested next step.
 
 **Failure budget:** each phase gets at most 2 fix-and-retry rounds beyond the skills' own loops. Then set `FAILED: <phase>` with a diagnosis and end the session.
 
 ## Where you are
 
-This file is the core. The phase text is in other files of this folder. Before you start a phase, Read its file in this folder (`.claude/skills/skill-auto-pipeline/<file>`) with the Read tool, whole. Never run a phase from memory. After a compaction, read the core and the file of the current phase again.
+This file is the core. The phase text is in other files of this folder. Before you start a phase, Read its file in this folder (`.claude/skills/skill-auto-pipeline/<file>`) with the Read tool, whole. Never run a phase from memory.
 
 Find the first file from the `--start-at` option and the Timeline, not from the Status line (the preflight sets `RUNNING` on every resume):
 
