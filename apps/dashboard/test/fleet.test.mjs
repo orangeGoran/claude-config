@@ -319,17 +319,18 @@ test('fleetRows: member rows and the non-member states in order', () => {
     { name: 'late', issuesUrl: 'x' },
   ];
   const st = { bare: { state: 'missing' }, broken: { state: 'error', error: 'bad json' }, fresh: { state: 'ok', differ: 0 },
-    late: { state: 'outdated', differ: 3 }, local: { state: 'ok' } };
-  const rows = fleetRows(projects, w, (n) => st[n] || null, (n) => n === 'claude-config');
+    late: { state: 'outdated', differ: 3 }, local: { state: 'ok' }, 'claude-config': { state: 'ok', differ: 0 } };
+  const rows = fleetRows(projects, w, (n) => st[n] || null);
   const by = Object.fromEntries(rows.map((r) => [r.name, r]));
   assert.deepEqual([by.api.role, by.api.state], ['canary', 'starting']);
   assert.deepEqual([by.web.role, by.web.state], ['follower', 'waiting']);
-  assert.deepEqual([by['claude-config'].role, by['claude-config'].state], [null, 'self']);
+  // the dashboard's own repo is an ordinary project: no 'self' state
+  assert.deepEqual([by['claude-config'].role, by['claude-config'].state], [null, 'up-to-date']);
   assert.equal(by.local.state, 'no-github');
   assert.equal(by.bare.state, 'no-bootstrap');
   assert.equal(by.broken.state, 'status-error');
   assert.equal(by.broken.error, 'bad json');
   assert.equal(by.fresh.state, 'up-to-date');
   assert.equal(by.late.state, 'not-in-wave');
-  assert.equal(fleetRows(projects, null, () => null, () => false)[0].state, 'not-in-wave');
+  assert.equal(fleetRows(projects, null, () => null)[0].state, 'not-in-wave');
 });

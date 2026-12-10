@@ -31,6 +31,10 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
+# and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
+# AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
+# no auto memory, no built-in git instructions, and the user-level skills off (except browser-usability-test); 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -68,7 +72,7 @@ ENV_FILES=('.env')
 # EDIT 4: extra allow rules for every run (install, services, migrations). A command
 # the plan's "How to verify" uses must be here or in .claude/settings.json, or the
 # headless run is BLOCKED. Never put push or PR rules here: the PR overlay below has them.
-RUN_EXTRA_ALLOW=('Bash(DASH_PORT=* node apps/dashboard/server.mjs*)' 'Bash(node .claude/scripts/suite-mark.mjs *)' 'Bash(node .claude/scripts/check-slot.mjs *)' 'Bash(bash .claude/scripts/workflow-complete-step.sh*)' 'Bash(command -v codex)' 'Bash(test -x ~/.local/bin/codex)' 'Bash(codex exec*)' 'Bash(codex login status*)' 'Bash(~/.local/bin/codex exec*)' 'Bash(~/.local/bin/codex login status*)' "Bash($HOME/.local/bin/codex exec*)" "Bash($HOME/.local/bin/codex login status*)" 'Bash(node scripts/test-cost.mjs*)' 'Read(~/.claude/skills/browser-usability-test/**)' 'Read(~/.claude/browser-usability-test/**)' 'Bash(node ~/.claude/skills/browser-usability-test/scripts/*)' 'Bash(QA_*=* node ~/.claude/skills/browser-usability-test/scripts/*)' "Bash(node $HOME/.claude/skills/browser-usability-test/scripts/*)" "Bash(QA_*=* node $HOME/.claude/skills/browser-usability-test/scripts/*)" 'Bash(curl -s -o /dev/null -w *)')
+RUN_EXTRA_ALLOW=('Bash(DASH_PORT=* node apps/dashboard/server.mjs*)' 'Bash(node .claude/scripts/suite-mark.mjs *)' 'Bash(node .claude/scripts/run-report.mjs *)' 'Bash(node .claude/scripts/check-slot.mjs *)' 'Bash(bash .claude/scripts/workflow-complete-step.sh*)' 'Bash(command -v codex)' 'Bash(test -x ~/.local/bin/codex)' 'Bash(codex exec*)' 'Bash(codex login status*)' 'Bash(~/.local/bin/codex exec*)' 'Bash(~/.local/bin/codex login status*)' "Bash($HOME/.local/bin/codex exec*)" "Bash($HOME/.local/bin/codex login status*)" 'Bash(node scripts/test-cost.mjs*)' 'Read(~/.claude/skills/browser-usability-test/**)' 'Read(~/.claude/browser-usability-test/**)' 'Bash(node ~/.claude/skills/browser-usability-test/scripts/*)' 'Bash(QA_*=* node ~/.claude/skills/browser-usability-test/scripts/*)' "Bash(node $HOME/.claude/skills/browser-usability-test/scripts/*)" "Bash(QA_*=* node $HOME/.claude/skills/browser-usability-test/scripts/*)" 'Bash(curl -s -o /dev/null -w *)')
 # EDIT 5: the mode the dashboard preselects (verify | commit | pr).
 DEFAULT_MODE="pr"
 # EDIT 6: bare commands every run needs (for example a generator the browser test reads).
@@ -108,7 +112,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -313,15 +317,51 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   while IFS= read -r rule; do [ -n "$rule" ] && derived+=("$rule"); done < <(real_read_rules; home_bash_rules; local_git_rules "${3:-}"; browser_port_rules)
   # the compaction hooks (compact-hooks.mjs of the main checkout, not the worktree copy that the
   # run edits): only for a run with a slug and the compaction window on (compact_window). The window
-  # also goes into env: an env value of the user settings would else override the exported one
-  local hooks=off window=""
+  # also goes into env: an env value of the user settings would else override the exported one.
+  # The report guard (PreToolUse, compact-hooks.mjs guard) is on for every run with a slug, also
+  # with the window off: a session without compaction can still remove Timeline lines with an edit
+  local hooks=off window="" guard=off
+  # the Read hook (big-file-guard.mjs of the main checkout): only for a run with a slug, unless
+  # AUTO_PIPELINE_BIG_FILE_RULE=0
+  local read_guard=off
   if [ -n "${4:-}" ]; then
     window="$(compact_window)"
     case "$window" in off*) ;; *) hooks=on ;; esac
+    guard=on
+    [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ] || read_guard=on
+  fi
+  # lean start (lean_start): no claude.ai connectors, no auto memory, no built-in git
+  # instructions, and the user-level skills off, except browser-usability-test and the names
+  # that the repo has in .claude/skills/ (the repo's own skill wins over a user skill of that name)
+  local lean=off skills='{}' d name own="${3:-$REPO}" names=()
+  if [ "$(lean_start)" = on ]; then
+    lean=on
+    for d in "$HOME"/.claude/skills/*/; do
+      [ -f "${d}SKILL.md" ] || continue
+      name="$(basename "$d")"
+      [ "$name" != browser-usability-test ] || continue
+      [ ! -d "$own/.claude/skills/$name" ] || continue
+      names+=("$name")
+    done
+    skills="$(jq -n '$ARGS.positional | map({ key: ., value: "off" }) | from_entries' --args ${names[@]+"${names[@]}"})"
   fi
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
+    --arg guard "$guard" --arg lean "$lean" --argjson skills "$skills" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
-    --args '($repo | ltrimstr("/")) as $r | {
+    --arg readGuard "$read_guard" --arg guardScript "$REPO/.claude/scripts/big-file-guard.mjs" --arg slug "${4:-}" --arg project "$(basename "$REPO")" \
+    --args '($repo | ltrimstr("/")) as $r
+  | (if $hooks == "on" then {
+      PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+      SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+    } else {} end) as $compact
+  | ((if $guard == "on" then [
+      { matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " guard --report " + ($report|@sh)) }] }
+    ] else [] end)
+    + (if $readGuard == "on" then [
+      { matcher: "Read", hooks: [{ type: "command", command: ("node " + ($guardScript|@sh) + " --report " + ($report|@sh) + " --slug " + ($slug|@sh) + " --project " + ($project|@sh)) }] }
+    ] else [] end)) as $pre
+  | (if $pre == [] then {} else { PreToolUse: $pre } end) as $guardHooks
+  | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -333,10 +373,11 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       ("Read(//" + $r + "/.plans/auto-runs/**)"),
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
-  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window }, hooks: {
-    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
-    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
-  } } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  } + (((if $hooks == "on" then { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window } else {} end)
+    + (if $lean == "on" then { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } else {} end))
+    | if . == {} then {} else { env: . } end)
+  + (if ($compact + $guardHooks) == {} then {} else { hooks: ($compact + $guardHooks) } end)
+  + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -537,7 +578,7 @@ This headless auto-pipeline run has ended. The owner continues this session late
 10. The browser test report: its link, its file, the path of its items.json, the QA_DIR and the account that took the shots, and the screenshot names of each finding. Keep this rule word for word: "When a later turn fixes a browser-test finding, or the owner says they fixed one, re-read section 8 of ~/.claude/skills/browser-usability-test/SKILL.md, retake that finding's shots with QA_PHASE=after, set its result in the same items.json and run compare.mjs again, before you say the fix is done."
 A code-review fix that changes a screen gets a new browser test of that screen.
 Before answering a follow-up, re-read the run report, git and gh. Do not answer from this summary alone.
-A later turn that changes code or answers an open question of the PR ends with the steps of AGENTS.md, Git, "Follow-ups on an open PR".
+A later turn that changes code or answers an open question of the PR ends with the steps of .claude/skills/skill-5-ship/follow-ups.md (read it first).
 EOF
 }
 
@@ -573,13 +614,25 @@ run_session_id() { # $1 = log, $2 = log offset, $3 = session dir, $4 = start mar
 # AUTO_PIPELINE_FRESH_SESSIONS=3 gives three sessions (the cuts before verify and document, the
 # suite in the session); 0 gives one session for the whole run.
 
-# Prints the count of the report's lines that mark a cut ("handoff: written; " anywhere in the
-# line, so a Timeline line with other text before it counts too). Prints 0 when there is none
-# or the report is missing; returns 0.
-handoff_cuts() { # $1 = report
-  local n
-  n="$(grep -c -F -- 'handoff: written; ' "$1" 2>/dev/null || true)"
-  printf '%s\n' "${n:-0}"
+# Prints the report's lines that mark a cut ("handoff: written; " anywhere in the line, so a
+# Timeline line with other text before it counts too), in file order. Prints nothing when there
+# is none or the report is missing; returns 0.
+cut_lines() { # $1 = report
+  grep -F -- 'handoff: written; ' "$1" 2>/dev/null || true
+}
+
+# Prints the last cut line, in file order, that the session added: a cut line of the report that
+# the copy file (the cut lines before the session) does not hold. It compares as a multiset, so a
+# new line with the same text as an old line (the same second) still counts. A missing or empty
+# copy file makes every cut line new. Prints nothing when the session added none; returns 0.
+# Why not the last cut line of the file: run-report.mjs timeline inserts lines at the end of the
+# ## Timeline section, while the launcher, the hooks and the model's own Edit appends put lines at
+# the end of the file, so the last cut line of the file is not always the newest.
+new_cut_line() { # $1 = report, $2 = the file with the cut lines before the session
+  local copy="$2"
+  [ -f "$copy" ] || copy=/dev/null
+  # FILENAME == ARGV[1], not NR == FNR: with an empty copy file, NR == FNR is also true for the report lines
+  cut_lines "$1" | awk 'FILENAME == ARGV[1] { c[$0]++; next } { if (c[$0] > 0) c[$0]--; else last = $0 } END { if (last != "") print last }' "$copy" - || true
 }
 
 # Prints the rank of a chain phase (test 1, verify 2, document 3, finish 4); a "suite:<phase>"
@@ -591,17 +644,17 @@ phase_rank() { # $1 = phase
 }
 
 # Prints the phase of the next fresh session (test, verify, document, finish or
-# suite:<phase>), or nothing. A cut needs a new "handoff: written; " line in this session and
-# the handoff file. The phase comes from the newest cut line, and the status must fit its kind.
+# suite:<phase>), or nothing. A cut needs a cut line that the session added (new_cut_line, against
+# the copy of the cut lines before the session) and the handoff file. The phase comes from that
+# line, and the status must fit its kind.
 # The chain goes only forward (test < verify < document < finish): a step phase needs a rank
 # above every phase this chain started; a suite cut re-enters its own phase, needs a rank equal
 # to or above every started phase, and comes once per chain. Returns 0.
-next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the count of "handoff: written; " Timeline lines before the session, $4 = the phases this chain started (space-separated)
-  local status count line phase="" suite="" rank max=0 p
+next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the file with the cut lines before the session (cut_lines), $4 = the phases this chain started (space-separated)
+  local status line phase="" suite="" rank max=0 p
   status="$(report_status "$1")"
-  count="$(handoff_cuts "$1")"
-  { [ "$count" -gt "${3:-0}" ] && [ -f "$2" ]; } || return 0
-  line="$(grep -F -- 'handoff: written; ' "$1" 2>/dev/null | tail -n 1 || true)"
+  line="$(new_cut_line "$1" "${3:-}")"
+  { [ -n "$line" ] && [ -f "$2" ]; } || return 0
   case "$line" in
     *"suite full runs between sessions; then "*" continues"*)
       p="${line#*suite full runs between sessions; then }"
@@ -685,6 +738,19 @@ compact_window() {
   return 0
 }
 
+# Prints the lean start state of a session for AUTO_PIPELINE_LEAN_START: "on" (unset, empty or
+# any value but 0), or "off: AUTO_PIPELINE_LEAN_START=0". On: the run settings turn off the
+# claude.ai connectors, the user-level skills that the run does not use, auto memory and the
+# built-in git instructions (write_run_settings), and both claude -p calls get --strict-mcp-config
+# (no MCP server of the repo or the user). A pure case on the value: it never fails under set -e.
+lean_start() {
+  case "${AUTO_PIPELINE_LEAN_START:-1}" in
+    0) echo "off: AUTO_PIPELINE_LEAN_START=0" ;;
+    *) echo "on" ;;
+  esac
+  return 0
+}
+
 # the context size of a transcript, in tokens: what the last main-thread answer reported,
 # or the size after the last compaction when no answer came after it
 context_tokens() { # $1 = transcript
@@ -722,9 +788,12 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   boundaries="$(grep -cF '"subtype":"compact_boundary"' "$file")"
   echo "-> compacting session $id ($before tokens)"
   add_dir_args
+  local lean_args=()
+  [ "$(lean_start)" != on ] || lean_args=(--strict-mcp-config)
   # AUTO_PIPELINE_RUN_ENDED=1: the SessionStart hook (compact-hooks.mjs post) says "the run has ended"
   ( cd "$1" && AUTO_PIPELINE_RUN_ENDED=1 claude -p "/compact $(compact_instructions)" --resume "$id" \
       --permission-mode acceptEdits --settings "$4" ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
+      ${lean_args[@]+"${lean_args[@]}"} \
       --verbose --output-format stream-json ) || rc=$?
   if [ "$(grep -cF '"subtype":"compact_boundary"' "$file")" -le "$boundaries" ]; then
     echo "- $(now) — compaction failed (exit code $rc): session $id keeps its full context" >> "$2"
@@ -786,12 +855,14 @@ run_suite_between() {
   return 0
 }
 
-# Returns 0 when the newest cut line of the report is a suite cut and no suite run started
-# after it: the session ended at a suite cut that the launcher did not follow (no handoff file,
-# a second suite cut in the chain, the forward rule or the session cap). Else returns 1.
-suite_cut_unfollowed() { # $1 = report
+# Returns 0 when the cut line that the last session added (new_cut_line, against the copy of the
+# cut lines before that session) is a suite cut: the session ended at a suite cut that the
+# launcher did not follow (no handoff file, a second suite cut in the chain, the forward rule or
+# the session cap). A followed suite cut always starts one more session, which takes a new copy
+# first, so the line is no longer new then. Else returns 1.
+suite_cut_unfollowed() { # $1 = report, $2 = the file with the cut lines before the last session
   local line
-  line="$(grep -F -e 'handoff: written; ' -e 'suite full between sessions: started' "$1" 2>/dev/null | tail -n 1 || true)"
+  line="$(new_cut_line "$1" "${2:-}")"
   case "$line" in *"suite full runs between sessions; then "*) return 0 ;; esac
   return 1
 }
@@ -817,11 +888,25 @@ start_session() {
         export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$window"
         echo "- $(now) — compaction window: $(( window / 1000 ))k (AUTO_PIPELINE_COMPACT_WINDOW)" >> "$3" ;;
     esac
+    # lean start: the run settings hold its keys; the launcher adds --strict-mcp-config
+    local lean_args=()
+    case "$(lean_start)" in
+      on)
+        lean_args=(--strict-mcp-config)
+        echo "- $(now) — lean start: on" >> "$3" ;;
+      *) echo "- $(now) — lean start: off (AUTO_PIPELINE_LEAN_START=0)" >> "$3" ;;
+    esac
+    # the Read hook of the run settings (write_run_settings): one line per launch or resume
+    if [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ]; then
+      echo "- $(now) — big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)" >> "$3"
+    else
+      echo "- $(now) — big-file rule: on (over 800 lines, max 200-line ranges)" >> "$3"
+    fi
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
       # where the last session starts in the shared log, for compact_session
-      local log_offset="" start_mark="" cuts_before
+      local log_offset="" start_mark="" cuts_before=""
       # keep the Mac awake during the run (macOS only)
       local awake=()
       command -v caffeinate >/dev/null && awake=(caffeinate -i)
@@ -836,12 +921,15 @@ start_session() {
         log_offset="$(wc -c < "$4" | tr -d ' ')"
         [ -z "$start_mark" ] || rm -f "$start_mark"
         start_mark="$(mktemp)"
-        cuts_before="$(handoff_cuts "$3")"
+        [ -z "$cuts_before" ] || rm -f "$cuts_before"
+        cuts_before="$(mktemp)"
+        cut_lines "$3" > "$cuts_before"
         nohup ${awake[@]+"${awake[@]}"} claude -p "$prompt" \
           --permission-mode acceptEdits \
           --settings "$5" \
           ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
           ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} \
+          ${lean_args[@]+"${lean_args[@]}"} \
           --allowedTools ${ALLOW_RULES[@]+"${ALLOW_RULES[@]}"} \
           --verbose \
           --output-format stream-json || rc=$?
@@ -863,7 +951,7 @@ start_session() {
       mark_ended_if_unfinished "$3" "$rc"
       # a suite cut with no suite run after it: the Final run did not run, so the status of
       # its phase (for example VERIFIED in "stop at verify") must not look finished
-      if suite_cut_unfollowed "$3"; then
+      if suite_cut_unfollowed "$3" "$cuts_before"; then
         case "$(report_status "$3")" in
           BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
           *)
@@ -875,6 +963,7 @@ start_session() {
       # now, while the prompt cache is warm; the copy below must start from the summary
       compact_session "$1" "$3" "$4" "$5" "$log_offset" "$start_mark" || true
       rm -f "$start_mark"
+      rm -f "$cuts_before"
       # the VS Code extension hides headless sessions; fork this one into a copy it lists
       node "$REPO/.claude/scripts/vscode-session-copy.mjs" "$1" || true
       rm -f "${3%.md}-chain.pid"

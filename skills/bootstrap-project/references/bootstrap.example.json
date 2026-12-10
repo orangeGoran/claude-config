@@ -188,6 +188,13 @@
       "maxFiles": 4,
       "maxLines": 150
     },
+    "unitPaths": [
+      "^src/",
+      "^package\\.json$",
+      "^pnpm-lock\\.yaml$",
+      "^tsconfig\\.json$",
+      "^jest\\.config\\."
+    ],
     "shards": { "full": 1, "e2e": 1 },
     "services": [
       {

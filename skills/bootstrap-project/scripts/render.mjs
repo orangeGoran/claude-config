@@ -262,13 +262,14 @@ export function checkParams(p) {
       }
     }
   }
-  // suite-mark.mjs covers e2e reads this list when it runs
-  const e2ePaths = p.pipeline?.e2ePaths;
-  if (e2ePaths !== undefined) {
-    if (!strList(e2ePaths)) errs.push('pipeline.e2ePaths must be a list of texts');
-    else for (const x of e2ePaths) {
-      if (x === '') { errs.push('pipeline.e2ePaths: an empty pattern matches every path'); continue; }
-      try { new RegExp(x); } catch { errs.push(`pipeline.e2ePaths: "${x}" is not a valid regular expression`); }
+  // suite-mark.mjs covers e2e and covers full read these lists when they run
+  for (const key of ['e2ePaths', 'unitPaths']) {
+    const list = p.pipeline?.[key];
+    if (list === undefined) continue;
+    if (!strList(list)) { errs.push(`pipeline.${key} must be a list of texts`); continue; }
+    for (const x of list) {
+      if (x === '') { errs.push(`pipeline.${key}: an empty pattern matches every path`); continue; }
+      try { new RegExp(x); } catch { errs.push(`pipeline.${key}: "${x}" is not a valid regular expression`); }
     }
   }
   // lane-check.mjs reads this answer when it runs; null is the same as missing (off)
@@ -659,7 +660,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
     '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
     '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
-    '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+    '| Suite mark: covers e2e (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+    '| Suite mark: covers full (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref>` |',
     '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
     '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',

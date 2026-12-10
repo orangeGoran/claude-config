@@ -4632,18 +4632,19 @@ test('POST /api/bootstrap-upgrade starts a run, removes a stale lock and refuses
   } finally { writeFileSync(reg, was); }
 });
 
-test("the dashboard's own repo has no upgrade run: no run fields, and POST refuses", async () => {
+test("the dashboard's own repo gets its bootstrap status, like any project", async () => {
+  // reads the state only: a POST here would start a real upgrade run of this repo
   const root = path.resolve(path.dirname(SCRIPT), '..', '..');
   const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
   writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
     { name: 'dashself', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
   try {
-    const p = (await state()).find((x) => x.name === 'dashself');
-    assert.equal(p.bootstrapRun, null);
-    assert.equal(p.bootstrapHash, null);
-    const r = await post('/api/bootstrap-upgrade', { project: 'dashself' });
-    assert.equal(r.ok, false);
-    assert.match(r.output, /this dashboard repo has no bootstrap upgrade/);
+    let p;
+    for (const end = Date.now() + 15000; Date.now() < end; await sleep(200)) {
+      p = (await state()).find((x) => x.name === 'dashself');
+      if (p && p.bootstrapHash) break;
+    }
+    assert.match(p.bootstrapHash, /^[0-9a-f]{16}$/, 'the own repo has the hash of its templates status');
   } finally { writeFileSync(reg, was); }
 });
 

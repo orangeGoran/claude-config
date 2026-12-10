@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, coveredPaths, e2ePathsOf, nameKey, isUnitTestPath, normalizeFailed } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, nameKey, isUnitTestPath, normalizeFailed } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -576,11 +576,11 @@ test('covers e2e: no e2e mark or a bad mark exits 2 and deletes no file', () => 
   } finally { cleanup(r); }
 });
 
-test('covers takes only the suite e2e and no --base or --version-file', () => {
+test('covers: e2e takes no --base or --version-file; full needs --report and --base; any other suite is a usage error', () => {
   const r = e2eRepo();
   try {
     greenE2e(r);
-    expect(run(r, 'covers', 'full', '--report', REPORT), 2, /usage:/);
+    expect(run(r, 'covers', 'unit', '--report', REPORT), 2, /usage:/);
     expect(covers(r, '--base', 'x'), 2, /usage:/);
     expect(covers(r, '--version-file', 'package.json'), 2, /usage:/);
     assert.ok(existsSync(e2eMark(r)), 'a bad covers call deletes no mark');
@@ -605,6 +605,198 @@ test('coveredPaths keeps the matching paths in their order', () => {
   assert.deepEqual(coveredPaths(['a.controller.js', 'b.js'], [/\.controller\.js$/]), ['a.controller.js']);
   assert.deepEqual(coveredPaths(['z.controller.js', 'b.js', 'src/migrations/1.js'], [/\.controller\.js$/, /^src\/migrations\//]), ['z.controller.js', 'src/migrations/1.js']);
   assert.deepEqual(coveredPaths(['a.js'], []), []);
+});
+
+// covers full: the base commit holds the answers file with pipeline.unitPaths; the work branch
+// starts with no change (src/app.js is put back to its base text)
+const UNIT_PATHS = ['^src/', '^package\\.json$'];
+const unitAnswers = (unitPaths) => JSON.stringify({ pipeline: { unitPaths } }, null, 2) + '\n';
+function unitRepo(unitPaths = UNIT_PATHS, text = unitAnswers(unitPaths)) {
+  const r = repo(text === null ? {} : { [ANSWERS]: text });
+  r.put('src/app.js', 'export const app = 1;\n');
+  return r;
+}
+const coversFull = (r, ...extra) => run(r, 'covers', 'full', '--report', REPORT, '--base', 'main', ...extra);
+const NOT_COVERED_UNIT = (n) => new RegExp(`^not covered: ${n} changed files, none matches a unit-suite path$`, 'm');
+const filesOf = (r) => [r.mark(), pendingPath(path.join(r.dir, REPORT), 'full')].map((f) => (existsSync(f) ? readFileSync(f, 'utf8') : null));
+
+test('covers full, no mark: a change outside the paths exits 0; one inside, or a new untracked file inside, exits 1', () => {
+  const r = unitRepo();
+  try {
+    r.put('scripts/tool.js', 'export const tool = 1;\n');
+    expect(coversFull(r), 0, NOT_COVERED_UNIT(1));
+    r.put('src/app.js', 'export const app = 2;\n');
+    expect(coversFull(r), 1, /^covered: src\/app\.js$/m);
+  } finally { cleanup(r); }
+  const u = unitRepo();
+  try {
+    u.put('src/new.js', 'export const fresh = 1;\n');
+    expect(coversFull(u), 1, /^covered: src\/new\.js$/m);
+  } finally { cleanup(u); }
+});
+
+test('covers full, no mark: a version-only raise does not count with --version-file, and counts without it', () => {
+  const r = unitRepo();
+  try {
+    r.put('package.json', PKG.replace('1.0.0', '1.0.1'));
+    expect(coversFull(r, '--version-file', 'package.json'), 0, NOT_COVERED_UNIT(0));
+    expect(coversFull(r), 1, /^covered: package\.json$/m);
+  } finally { cleanup(r); }
+});
+
+test('covers full: edits under .plans/ and changelog.d/ exit 0, unless a pattern names them (also with a mark)', () => {
+  const r = unitRepo();
+  try {
+    r.put('.plans/done/20261201-090000-demo.md', '# Plan\n');
+    r.put('changelog.d/20261201-demo.yaml', 'summary: made up\n');
+    expect(coversFull(r), 0, NOT_COVERED_UNIT(0));
+  } finally { cleanup(r); }
+  const paths = ['^src/', '^changelog\\.d/'];
+  const n = unitRepo(paths);
+  try {
+    n.put('changelog.d/x.yaml', 'summary: made up\n');
+    expect(coversFull(n), 1, /^covered: changelog\.d\/x\.yaml$/m);
+  } finally { cleanup(n); }
+  const m = unitRepo(paths);
+  try {
+    green(m);
+    m.put('changelog.d/x.yaml', 'summary: made up\n');
+    expect(coversFull(m), 1, /^covered: changelog\.d\/x\.yaml$/m);
+  } finally { cleanup(m); }
+});
+
+test('covers full: an unregistered nested repository counts as covered, with and without a mark', () => {
+  const nested = (r) => {
+    const tool = r.file('vendor/tool');
+    mkdirSync(tool, { recursive: true });
+    git(tool, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(tool, 'tool.js'), 'export const tool = 1;\n');
+    git(tool, 'add', '-A');
+    git(tool, 'commit', '-q', '-m', 'tool');
+  };
+  const r = unitRepo();
+  try {
+    nested(r);
+    expect(coversFull(r), 1, /^covered: vendor\/tool\/$/m);
+  } finally { cleanup(r); }
+  const m = unitRepo();
+  try {
+    green(m);
+    nested(m);
+    expect(coversFull(m), 1, /^covered: vendor\/tool\/$/m);
+  } finally { cleanup(m); }
+});
+
+test('covers full, with a mark: only the files changed since the green run count', () => {
+  const r = unitRepo();
+  try {
+    r.put('src/app.js', 'export const app = 2;\n');
+    green(r);
+    r.put('scripts/tool.js', 'export const tool = 1;\n');
+    expect(check(r), 1, /^changed: scripts\/tool\.js$/m);
+    expect(coversFull(r), 0, NOT_COVERED_UNIT(1));
+    r.put('src/other.js', 'export const other = 2;\n');
+    expect(coversFull(r), 1, /^covered: src\/other\.js$/m);
+    // two covered paths: sorted, each once
+    r.put('src/a.js', 'export const a = 1;\n');
+    expect(coversFull(r), 1, /^covered: src\/a\.js, src\/other\.js$/m);
+  } finally { cleanup(r); }
+});
+
+test('covers full: a bad mark or a bad base exits 2, with or without a mark', () => {
+  const r = unitRepo();
+  try {
+    r.put('scripts/tool.js', 'export const tool = 1;\n');
+    expect(run(r, 'covers', 'full', '--report', REPORT, '--base', 'no-such-ref'), 2, /suite-mark covers:/);
+    green(r);
+    expect(run(r, 'covers', 'full', '--report', REPORT, '--base', 'no-such-ref'), 2, /suite-mark covers:/);
+    const bad = JSON.stringify({ ...JSON.parse(readFileSync(r.mark(), 'utf8')), v: 2 });
+    writeFileSync(r.mark(), bad);
+    expect(coversFull(r), 2, /no mark:/);
+    assert.equal(readFileSync(r.mark(), 'utf8'), bad, 'the bad mark is still there');
+  } finally { cleanup(r); }
+});
+
+test('covers full: an empty list, no pipeline key, no answers file or only e2ePaths exits 2 with "no unit-suite paths"', () => {
+  for (const text of [unitAnswers([]), JSON.stringify({ stack: {} }), null, answers(E2E_PATHS)]) {
+    const r = unitRepo(UNIT_PATHS, text);
+    try {
+      r.put('scripts/tool.js', 'export const tool = 1;\n');
+      expect(coversFull(r), 2, /no unit-suite paths: pipeline\.unitPaths in \.claude\/bootstrap\.json is empty/);
+    } finally { cleanup(r); }
+  }
+});
+
+test('covers e2e: an answers file with only unitPaths still exits 2 with "no end-to-end paths"', () => {
+  const r = unitRepo();
+  try {
+    greenE2e(r);
+    expect(covers(r), 2, /no end-to-end paths/);
+  } finally { cleanup(r); }
+});
+
+test('covers full: bad JSON or a bad pattern exits 2', () => {
+  for (const text of ['{ not json', unitAnswers(['('])]) {
+    const r = unitRepo(UNIT_PATHS, text);
+    try {
+      expect(coversFull(r), 2, /suite-mark covers: .*(bad JSON|not a valid regular expression)/);
+    } finally { cleanup(r); }
+  }
+});
+
+test('covers full: no --base or no --report is a usage error', () => {
+  const r = unitRepo();
+  try {
+    expect(run(r, 'covers', 'full', '--report', REPORT), 2, /usage:/);
+    expect(run(r, 'covers', 'full', '--base', 'main'), 2, /usage:/);
+    expect(run(r, 'covers', 'full', '--report', REPORT, '--base', 'main', '--file', 'x.test.js'), 2, /usage:/);
+  } finally { cleanup(r); }
+});
+
+test('covers full only reads: the mark and the pending mark are as they were before', () => {
+  const r = unitRepo();
+  try {
+    r.put('src/app.js', 'export const app = 2;\n');
+    coversFull(r);
+    assert.deepEqual(filesOf(r), [null, null], 'no mark is written');
+    // each call really runs (no usage exit): a usage error would read no file at all
+    const calls = (code) => {
+      for (const [base, extra, want] of [['main', [], code], ['no-such-ref', [], 2], ['main', ['--version-file', 'package.json'], code]]) {
+        assert.equal(run(r, 'covers', 'full', '--report', REPORT, '--base', base, ...extra).status, want, `--base ${base} ${extra.join(' ')}`);
+      }
+    };
+    green(r);
+    const mark = filesOf(r);
+    assert.notEqual(mark[0], null);
+    // with the mark: nothing changed since the green run (exit 0)
+    calls(0);
+    assert.deepEqual(filesOf(r), mark, 'the mark is kept');
+    // start deletes the mark and leaves the pending mark of a running suite
+    assert.equal(start(r).status, 0);
+    const pending = filesOf(r);
+    assert.notEqual(pending[1], null);
+    // no mark: src/app.js differs from the merge base (exit 1)
+    calls(1);
+    assert.deepEqual(filesOf(r), pending, 'the pending mark is kept');
+  } finally { cleanup(r); }
+});
+
+test('unitPathsOf: [] for a missing file or field; throws on a list that is not texts; e2ePathsOf keeps its messages', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'suite-mark-answers-'));
+  try {
+    assert.deepEqual(unitPathsOf(dir), []);
+    mkdirSync(path.join(dir, '.claude'));
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: {} }));
+    assert.deepEqual(unitPathsOf(dir), []);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { unitPaths: '^src/' } }));
+    assert.throws(() => unitPathsOf(dir), /pipeline\.unitPaths is not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { unitPaths: [1] } }));
+    assert.throws(() => unitPathsOf(dir), /pipeline\.unitPaths is not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { e2ePaths: '^e2e/' } }));
+    assert.throws(() => e2ePathsOf(dir), /pipeline\.e2ePaths is not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), unitAnswers(['^src/', '^package\\.json$']));
+    assert.deepEqual(unitPathsOf(dir).map(String), ['/^src\\//', '/^package\\.json$/']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // scope full and flaky full: the base fixture edits src/app.js (named by src/app.test.js) on the

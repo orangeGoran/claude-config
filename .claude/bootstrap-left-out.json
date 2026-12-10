@@ -1,0 +1,8 @@
+{
+  "leftOut": [
+    {
+      "text": "README.md keeps its public product text (why, quick start, skills, license) in place of the template's short developer README, because it already links AGENTS.md, docs/roadmap.md and .plans/ and points to AGENTS.md for the full command list.",
+      "since": "88e6918e7869ea2d"
+    }
+  ]
+}
