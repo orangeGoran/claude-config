@@ -2154,7 +2154,8 @@ const SUITE_MARK_ROWS = [
   '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
   '| Suite mark: record (pipeline runs) | `node .claude/scripts/suite-mark.mjs record <suite> --report <report .md>` |',
   '| Suite mark: check (pipeline runs) | `node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>` |',
-  '| Suite mark: covers (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+  '| Suite mark: covers e2e (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>` |',
+  '| Suite mark: covers full (pipeline runs) | `node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref>` |',
   '| Suite mark: scope (pipeline runs) | `node .claude/scripts/suite-mark.mjs scope full --base <ref>` |',
   '| Suite mark: flaky (pipeline runs) | `node .claude/scripts/suite-mark.mjs flaky full --base <ref> --file <path>` |',
   '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
@@ -2331,6 +2332,12 @@ test('the suite-mark start lines take --version-file only with a version bump; n
       const scoped = pipelineOf(r).split('\n').filter((l) => /suite-mark\.mjs (scope|flaky) full/.test(l) && l.trim().startsWith('`'));
       assert.equal(scoped.length, 2, scoped.join('\n'));
       for (const l of scoped) assert.equal(l.includes('--version-file package.json'), r === def.repo, l);
+      // the Covers bullet of the Final run: one covers full line, with the version file only with a version bump
+      const final = between(between(pipelineOf(r), '\n## Unit-suite runs\n', '\n## Phases\n'), '- **Final run**', '- **Flaky rule**');
+      const coversLines = final.split('\n').filter((l) => l.includes('suite-mark.mjs covers full') && l.trim().startsWith('`'));
+      assert.equal(coversLines.length, 1, coversLines.join('\n'));
+      const want = r === def.repo ? '`node .claude/scripts/suite-mark.mjs covers full --report <report> --base origin/<base> --version-file package.json`' : '`node .claude/scripts/suite-mark.mjs covers full --report <report> --base origin/<base>`';
+      assert.equal(coversLines[0].trim(), want);
     }
   } finally {
     for (const r of [def, noBump]) rmSync(r.dir, { recursive: true, force: true });
@@ -2415,7 +2422,26 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
         at = i;
       }
       assert.ok(flaky.includes('`/skill-3-test` Step 3 item 2a decides, as today (its pass records nothing)'));
+      // the Flaky rule writes the fix-round line before it hands the run over
+      const failedLine = flaky.indexOf('first write the Timeline line `<gate>: full run failed — fix round`');
+      assert.ok(failedLine >= 0, flaky);
+      assert.ok(failedLine < flaky.indexOf('The run failed, as today'), 'before "The run failed, as today"');
+      assert.ok(failedLine < flaky.indexOf('`/skill-3-test` Step 3 item 2a decides'), 'before "item 2a decides"');
+      // the Final run: Suite result → Covers → Suite cut
+      const final = between(units, '- **Final run**', '- **Flaky rule**');
+      const [resAt, covAt, cutAt] = ['- **Suite result**', '- **Covers**', '- **Suite cut**'].map((x) => final.indexOf(x));
+      assert.ok(resAt >= 0 && resAt < covAt && covAt < cutAt, final);
+      const coversBullet = between(final, '- **Covers**', '- **Suite cut**');
+      for (const want of ['covers full --report <report> --base origin/<base>', 'Timeline line `<gate>: covers full exit <code> — <its output',
+        'the line ends with `— skipped`', '`Test (full): skipped — <its output> (suite-mark covers)`', 'full run failed — fix round',
+        '`suite full between sessions: exit` line, if any, is not `exit 1`', 'Exit 1 or 2 → the next bullet.']) {
+        assert.ok(coversBullet.includes(want), want);
+      }
+      assert.ok(final.includes('Any other case (no file,') && between(final, '- **Suite result**', '- **Covers**').includes('→ the next bullet.'), 'an unusable result goes to Covers');
+      assert.ok(between(final, '- **Suite cut**', 'The ordinary path').includes('**Covers** did not skip'));
+      assert.ok(!units.includes('@@'), 'no leftover @@');
       const fix = units.slice(units.indexOf('- **Fix round**'));
+      assert.ok(fix.includes('without the **Covers** bullet'));
       for (const want of ['the type check and the check-only lint (or "Lint") for the touched files', '`fix(<scope>): fix the final unit-suite run`', 'Still failing → the stop state of the caller']) {
         assert.ok(fix.includes(want), want);
       }
@@ -2458,6 +2484,7 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
     assert.ok(finalAt >= 0 && finalAt < part4.indexOf('--body-file'), 'the Final run comes before the body');
     assert.ok(part4.indexOf('--json state') < part4.indexOf('git push'));
     for (const want of ['with its Fix round', 'finish part 4: committed', 'fix the final unit-suite run']) assert.ok(part4.includes(want), want);
+    assert.ok(part4.includes('`covers full` exits 0 and nothing runs'), 'Part 4 names the covers full skip');
     // the Fix round writes edit lines before each edit, and Step 0 puts those files back on a resume
     const fixEdits = part4.indexOf('`finish part 4: edit <path> <hash>`');
     assert.ok(part4.indexOf('`finish part 4: started`') >= 0 && fixEdits > part4.indexOf('`finish part 4: started`'), 'started line before the edit lines');
@@ -2506,9 +2533,10 @@ test('ship: "Test (full)" is the Final run after both merge outcomes and in a re
   const { dir, repo } = bootstrapRepo();
   try {
     const step3 = between(skillOf(repo, 'skill-5-ship'), '## Step 3 — Checks', '## Step 3.5');
-    assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" is the Final run of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`## Unit-suite runs`): it reuses a green run that `suite-mark.mjs check full` reports unchanged, after either merge outcome and in a retry, and reruns flaky files alone (below).'));
+    assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" is the Final run of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`## Unit-suite runs`): it reuses a green run that `suite-mark.mjs check full` reports unchanged, or skips a suite that `suite-mark.mjs covers full` reports not covered, after either merge outcome and in a retry, and reruns flaky files alone (below).'));
     const reuse = between(step3, '**Reuse of a green suite.**', '\n\n');
     for (const want of ['after both merge outcomes and in a retry, "Test (full)" is the Final run', 'do its Final run (with its Flaky rule and its Fix round)',
+      'Else the Final run\'s **Covers** bullet can skip it: the PR-body Verification row is then `Test (full): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line.',
       '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
       '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
       'The lint and the type check still run.']) {
@@ -2548,7 +2576,7 @@ test('ship: one end-to-end flow (check e2e, then covers e2e) for both merge outc
     // the Verification table and the Checks: line rule
     // inside the body block without the em dash (the block has none): the row is named by its end
     assert.ok(between(ship, '### Verification', '### Code review').includes('`(suite-mark covers)`'));
-    assert.ok(ship.includes('The `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too.'));
+    assert.ok(ship.includes('A `Test (full)` or `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too.'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -2660,6 +2688,12 @@ test('checkParams: pipeline.e2ePaths is a list of valid, non-empty regular expre
   assert.ok(errsOf((p) => { p.pipeline.e2ePaths = ['']; }).includes('pipeline.e2ePaths: an empty pattern matches every path'));
   assert.deepEqual(errsOf((p) => { p.pipeline.e2ePaths = ['^src/']; }), []);
   assert.deepEqual(errsOf((p) => { delete p.pipeline.e2ePaths; }), []);
+  // pipeline.unitPaths has the same rule (suite-mark.mjs covers full reads it)
+  assert.ok(errsOf((p) => { p.pipeline.unitPaths = 'x'; }).includes('pipeline.unitPaths must be a list of texts'));
+  assert.ok(errsOf((p) => { p.pipeline.unitPaths = ['(']; }).includes('pipeline.unitPaths: "(" is not a valid regular expression'));
+  assert.ok(errsOf((p) => { p.pipeline.unitPaths = ['']; }).includes('pipeline.unitPaths: an empty pattern matches every path'));
+  assert.deepEqual(errsOf((p) => { p.pipeline.unitPaths = ['^src/']; }), []);
+  assert.deepEqual(errsOf((p) => { delete p.pipeline.unitPaths; }), []);
   assert.ok(errsOf((p) => { p.stack.commands.refresh = 'pnpm build && rm x'; }).some((e) => /command "pnpm build && rm x" has a shell operator/.test(e)));
   assert.deepEqual(errsOf((p) => { p.stack.commands.refresh = 'pnpm build:shared'; }), []);
 });
