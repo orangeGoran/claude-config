@@ -13,7 +13,7 @@ const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../ski
 const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
 const RUN_REPORT_RULE = 'Bash(node .claude/scripts/run-report.mjs *)';
 const ROWS = [
-  '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or pr-body> --report <report .md>` |',
+  '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or map or pr-body> --report <report .md>` |',
   '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
 ];
 
@@ -66,6 +66,26 @@ test('run-report.mjs ships as a core script: its self-test passes, Commands rows
     // the run overlay of auto-pipeline.sh holds the rule (source text of the CONFIG line)
     const line = readF(repo, '.claude/scripts/auto-pipeline.sh').split('\n').find((l) => l.startsWith('RUN_EXTRA_ALLOW=('));
     assert.ok(line && (line.includes(`'${RUN_REPORT_RULE}'`) || line.includes(`"${RUN_REPORT_RULE}"`)), line);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('map on the rendered repo: writes ## File map after the Timeline, replaces a line by its path, a bad line is exit 2', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const report = '.plans/auto-runs/20261210-090000-order-notes.md';
+    mkdirSync(path.join(repo, '.plans/auto-runs'), { recursive: true });
+    writeFileSync(path.join(repo, report), '# Auto-pipeline run: order-notes\n\n## Status: RUNNING\n\n## Timeline\n\n- 09:00:00 — preflight passed\n');
+    const map = (...lines) => spawnSync(process.execPath, ['.claude/scripts/run-report.mjs', 'map', '--report', report, ...lines.flatMap((l) => ['--line', l])], { cwd: repo, encoding: 'utf8' });
+    let r = map('- src/orders.service.ts (1240 lines): createOrder 40-180', '- src/notes.ts (900 lines): addNote 10-90');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^map: 2 lines set$/m);
+    r = map('- ./src/orders.service.ts (1240 lines): createOrder 40-180, addNote 600-720');
+    assert.equal(r.status, 0, r.stderr);
+    const text = readF(repo, report);
+    assert.ok(text.endsWith('- 09:00:00 — preflight passed\n\n## File map\n\n- src/orders.service.ts (1240 lines): createOrder 40-180, addNote 600-720\n- src/notes.ts (900 lines): addNote 10-90\n'), text);
+    r = map('src/notes.ts has 900 lines');
+    assert.equal(r.status, 2);
+    assert.equal(readF(repo, report), text);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

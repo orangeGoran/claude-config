@@ -4565,6 +4565,19 @@ test('compaction window: every session gets 200000 by default, and one Timeline 
   assert.deepEqual(windowLines(r.out).map((l) => l.replace(/^.* — /, '')), ['compaction window: off (AUTO_PIPELINE_COMPACT_WINDOW=0)']);
 });
 
+test('big-file rule: one Timeline line per launch, on by default and off with AUTO_PIPELINE_BIG_FILE_RULE=0', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const ruleLines = (out) => out.split('\n').filter((l) => / — big-file rule: /.test(l)).map((l) => l.replace(/^.* — /, ''));
+  const clean = { AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', AUTO_PIPELINE_BIG_FILE_RULE: '' };
+  let r = s.run({ env: { ...PR_FAKE, ...clean } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  assert.deepEqual(ruleLines(r.out), ['big-file rule: on (over 800 lines, max 200-line ranges)']);
+  assert.ok(r.out.indexOf('big-file rule: ') < r.out.indexOf('pipeline session started'), r.out);
+  r = s.run({ env: { ...PR_FAKE, ...clean, AUTO_PIPELINE_BIG_FILE_RULE: '0' } });
+  assert.deepEqual(ruleLines(r.out), ['big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)']);
+});
+
 test('an automatic compaction inside a session keeps its id: the end-of-run compaction resumes it, with AUTO_PIPELINE_RUN_ENDED=1', { skip: NO_JQ }, (t) => {
   // regression guards: they pass on the code before the compaction window, and fail when the id
   // logic reads the compact_boundary or the second init line as a new session

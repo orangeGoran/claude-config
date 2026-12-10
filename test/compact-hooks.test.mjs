@@ -336,7 +336,11 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offWindow = settings('off-window.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0' });
     const offFresh = settings('off-fresh.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' });
     const noSlug = settings('no-slug.json', 'pr');
-    for (const s of [offWindow, offFresh, noSlug]) assert.ok(!('hooks' in s) && !('env' in s), JSON.stringify(s).slice(0, 200));
+    for (const s of [offWindow, offFresh]) {
+      const h = s.hooks ?? {};
+      assert.ok(!('env' in s) && !('PreCompact' in h) && !('SessionStart' in h), JSON.stringify(s).slice(0, 200));
+    }
+    assert.ok(!('hooks' in noSlug) && !('env' in noSlug), JSON.stringify(noSlug).slice(0, 200));
     assert.deepEqual(on.permissions, offWindow.permissions);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

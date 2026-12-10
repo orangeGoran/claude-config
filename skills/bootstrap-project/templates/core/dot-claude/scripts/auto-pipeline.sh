@@ -31,6 +31,8 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
+# and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -110,7 +112,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -317,13 +319,26 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # run edits): only for a run with a slug and the compaction window on (compact_window). The window
   # also goes into env: an env value of the user settings would else override the exported one
   local hooks=off window=""
+  # the Read hook (big-file-guard.mjs of the main checkout): only for a run with a slug, unless
+  # AUTO_PIPELINE_BIG_FILE_RULE=0
+  local guard=off
   if [ -n "${4:-}" ]; then
     window="$(compact_window)"
     case "$window" in off*) ;; *) hooks=on ;; esac
+    [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ] || guard=on
   fi
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
-    --args '($repo | ltrimstr("/")) as $r | {
+    --arg guard "$guard" --arg guardScript "$REPO/.claude/scripts/big-file-guard.mjs" --arg slug "${4:-}" --arg project "$(basename "$REPO")" \
+    --args '($repo | ltrimstr("/")) as $r
+  | (if $hooks == "on" then {
+      PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+      SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+    } else {} end) as $compact
+  | (if $guard == "on" then {
+      PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: ("node " + ($guardScript|@sh) + " --report " + ($report|@sh) + " --slug " + ($slug|@sh) + " --project " + ($project|@sh)) }] }]
+    } else {} end) as $guardHooks
+  | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -335,10 +350,8 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       ("Read(//" + $r + "/.plans/auto-runs/**)"),
       ("Edit(//" + $r + "/.plans/auto-runs/**)")
     ] + $ARGS.positional + $pr) }
-  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window }, hooks: {
-    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
-    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
-  } } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  } + (if $hooks == "on" then { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window } } else {} end)
+    + (if ($compact + $guardHooks) == {} then {} else { hooks: ($compact + $guardHooks) } end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -826,6 +839,12 @@ start_session() {
         export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$window"
         echo "- $(now) — compaction window: $(( window / 1000 ))k (AUTO_PIPELINE_COMPACT_WINDOW)" >> "$3" ;;
     esac
+    # the Read hook of the run settings (write_run_settings): one line per launch or resume
+    if [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ]; then
+      echo "- $(now) — big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)" >> "$3"
+    else
+      echo "- $(now) — big-file rule: on (over 800 lines, max 200-line ranges)" >> "$3"
+    fi
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
