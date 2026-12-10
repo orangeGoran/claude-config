@@ -48,6 +48,12 @@ No endpoint changes its path, method, request or answer. Nothing changes for the
 - **`CTX` gets nineteen new keys; it reuses eight keys that plans 2 and 3a already add.** Plan 2 adds `json`, `planPost`, `safeName`, `allProjects`, `tilde`, `ENV`, `prLists` (and others this module does not read); plan 3a adds `groupChatProj` (and others). The nineteen new keys: `gh`, `ghProblem`, `PR_TTL`, `refreshPrList`, `prsFor`, `issuesUrlFor`, `buttonMerged`, `pullRoot`, `loadConductor`, `sprintsLoad`, `saveQuestionSettings`, `gitRaw`, `localLocks`, `extWorktree`, `worktreeOf`, `pipelineBase`, `chats`, `pipelineLive`, `prUpdateHeld`. Reason: each is declared in `server.mjs` and read by the moved code; a key that a merged plan already put into `CTX` is not added twice (step 5).
 - **The module keeps its own `const SHA = /^[0-9a-f]{40}$/`; `SHA` in `server.mjs` stays.** Reason: the PR update reads `SHA` in `server.mjs` (`grep -n -w SHA apps/dashboard/server.mjs`: the `baseSha` check), and a regular expression constant is not server state.
 
+## Drift fixed at implementation
+
+- `localGuard()` now also refuses while a parked chat of the plan works (`parkedWorking()`, added to `server.mjs` after this plan was written). `parkedWorking` is one more `CTX` key and one more entry of `GITHUB_NEEDS`: twenty new keys, not nineteen.
+- `readBoard()` already read the sprints through `sprints.load(group)` (plan 3a merged); the module calls `ctx.sprintsLoad(group)` as planned.
+- The line numbers of the 2026-12-06 greps moved (`const ROUTES` is near line 7441 before the move); the sections, functions and rows are the same.
+
 ## Hard rules
 
 - **Restart after dashboard changes:** the plan changes `server.mjs` and adds a module it imports. The run works in a worktree, so it does not restart; the run report lists under Open items: "after the merge and `git pull`: run `npm run restart` (the live chats run under the chat relay and keep running)". The changelog entry says the same.
