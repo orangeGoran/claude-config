@@ -2876,14 +2876,14 @@ const prSecIsOpen = (title) => Object.hasOwn(prSecOpen, title) ? !!prSecOpen[tit
  * Items: `{ kind: 'text', src }`, `{ kind: 'sec', title, src, dec }` (a top-level `## ` section),
  * `{ kind: 'checks', text }` (a top-level `Checks: ` line) and `{ kind: 'fold', title, src }` (a top-level
  * `<details>` block). Fenced code and the inside of a fold are never split. No line moves, so the task boxes
- * keep the order of taskLines() in server.mjs.
+ * keep the order of taskLines() in routes/github.mjs.
  */
 function prSections(body) {
   const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, ''));
   const fenceRe = new RegExp('^\\s*' + BT + BT + BT);
   const OPEN = /^<details\b[^>]*>/, CLOSE = /^<\/details>/, SUM = /^<summary>([\s\S]*?)<\/summary>/;
   // inComment: the lines after the line that opens a multi-line HTML comment, up to the line that closes it
-  // (the same lines that taskLines() in server.mjs skips): they never split, so render() drops the whole comment
+  // (the same lines that taskLines() in routes/github.mjs skips): they never split, so render() drops the whole comment
   const CMT_OPEN = '<!-' + '-', CMT_CLOSE = '-' + '->', CMT_ONE = /<!-{2}[\s\S]*?-{2}>/g;
   // opens: a line that opens a multi-line comment; it is text too, so its heading or tag never splits the body.
   // A line that closes a comment and opens the next one keeps the comment going, as in taskLines().
