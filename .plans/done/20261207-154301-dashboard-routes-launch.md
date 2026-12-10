@@ -47,6 +47,16 @@ No endpoint changes its path, method, request or answer. Nothing changes for the
 - **The functions declared above `CTX` that call the module (`listPlans()`, `prUpdateBusy()`, `watchProject()`, `startWatcher()`, `tickBusy()`, `runTestTick()`) read `launch` only when they run.** Reason: `const launch = launchRoutes(CTX)` is a module-level `const` near `ROUTES`; these functions run only on a request or a watcher tick (`server.listen` → `startWatcher()`), after the module is built. Plan 3a uses the same order for `sprints`.
 - **The line `Waits for: … 20261206-210252-dashboard-routes-github merged` stays, against the parent's item 3 note "each waits for plan 2, not for the other child plans".** Reason: the conductor's request names it; plans 3a, 3b and 3c all change `CTX`, the context check and the end of `ROUTES`, and plan 3b already waits for 3a for the same reason.
 
+## Drift fixed at implementation
+
+- The launch line now follows the owner's start order (added after this plan was written): `startFromLine()` and `readQueue()` read `loadOrder()` and `startReady` of `server.mjs`, and import `byOrder()` and `firstBlocker()` from `../start-order.mjs`. Two more `CTX` keys: `loadOrder` and `startReadyNow` (a getter, because `refreshOrder()` assigns `startReady` again).
+- `startFromLine()` and `queuedLaunch()` also read `parkedWorking()` (a chat parked in the background); it is in `CTX` since plan 3b.
+- `writeJsonFile()` stays in `server.mjs` and goes into `CTX`: the start order (`refreshOrder()` and the `/api/start-order` row, both not moved) writes with it too.
+- `testGateDelay()` (a test hook added after this plan) moves with the queue section; the watcher start step calls `launch.testGateDelay()`.
+- `listPlans()` reads the last gate result (`slotWhy`, added after this plan): the module gives `lastGate()`, a getter, and `listPlans()` calls `launch.lastGate()`.
+- More outside callers than the plan lists: `refreshOrder()` (`launch.readQueue()`) and the `/api/hold` row (`launch.queueTick()`).
+- `launchRoutes(ctx)` gives two more keys for these callers: `lastGate` and `testGateDelay`.
+
 ## Hard rules
 
 - **Restart after dashboard changes:** the plan changes `server.mjs` and adds a module it imports. The run works in a worktree, so it does not restart; the run report lists under Open items: "after the merge and `git pull`: run `npm run restart` (the live chats run under the chat relay and keep running)". The changelog entry says the same.

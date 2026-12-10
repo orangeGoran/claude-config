@@ -1,4 +1,4 @@
-// Pure helpers of the board read: a column of a group's GitHub Projects board (server.mjs, section "board").
+// Pure helpers of the board read: a column of a group's GitHub Projects board (routes/github.mjs).
 // No imports and no side effects: the server runs gh and gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Sprints" ("From a GitHub Projects board column").
 

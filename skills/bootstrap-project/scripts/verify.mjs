@@ -98,7 +98,7 @@ check('claudemd', 'dash-tip', 'CLAUDE.md', existsSync(R('CLAUDE.md')));
   }
   check('describe', 'required', 'auto-pipeline.sh --describe gives valid JSON', ok, detail);
 }
-// plan-lanes: "⚡ All" refuses until every project has it; the JSON contract is in apps/dashboard/server.mjs (lanesFixPrompt)
+// plan-lanes: "⚡ All" refuses until every project has it; the JSON contract is in apps/dashboard/routes/launch.mjs (lanesFixPrompt)
 {
   const f = R('.claude', 'scripts', 'plan-lanes.mjs');
   let ok = false, detail = 'missing';
