@@ -6,6 +6,7 @@
 //   node .claude/scripts/run-report.mjs edit --report <r> --prefix <text> [--hash work|head] (--path <p> … | --changed --known <text>)
 //   node .claude/scripts/run-report.mjs finish --report <r> [--line <text> …] [--question <q<n>> --text <item text> …]
 //                                               [--bar <key>=<value> …] [--fixed-hash <sha>] [--timeline <text> …]
+//   node .claude/scripts/run-report.mjs map --report <r> --line '- <path> (<n> lines): <name> <from>-<to>, …' [--line …]
 //   node .claude/scripts/run-report.mjs pr-body --report <r> --pr <n> --sheet <sheet .md> --base <ref> --out <file>
 //                                               [--live <file>] [--row '<check>::<result>' …]
 //   node .claude/scripts/run-report.mjs sheet --from <out>.tmp --out <out> [--report <r>]
@@ -23,6 +24,10 @@
 //            "- q<n>: <text> | open" once; --bar <key>=<value> replaces the part after the last " | ";
 //            --fixed-hash adds " (<sha>)" to each line that ends with ": fixed"; --timeline appends
 //            Timeline lines in the same write.
+// map      — sets lines of the ## File map section (made right after ## Timeline when it is missing):
+//            each --line '- <path> (<n> lines): <ranges>' replaces the line of the same path or is
+//            appended. A leading ./ of the path is removed; a line is cut to 1,000 characters. The
+//            Read hook (big-file-guard.mjs) gives the line of a file back with each refusal.
 // pr-body  — writes the new PR body to --out (never runs gh pr edit). The live body comes from
 //            --live, else from gh pr view. Exit 1 "fallback: <reason>" when the live body cannot be
 //            read safely; nothing is written then.
@@ -57,6 +62,7 @@ const USAGE = [
   '  node .claude/scripts/run-report.mjs timeline --report <r> --line <text> [--line <text> …]',
   '  node .claude/scripts/run-report.mjs edit --report <r> --prefix <text> [--hash work|head] (--path <p> … | --changed --known <text>)',
   '  node .claude/scripts/run-report.mjs finish --report <r> [--line <text> …] [--question <q<n>> --text <item text> …] [--bar <key>=<value> …] [--fixed-hash <sha>] [--timeline <text> …]',
+  "  node .claude/scripts/run-report.mjs map --report <r> --line '- <path> (<n> lines): <name> <from>-<to>, …' [--line …]",
   '  node .claude/scripts/run-report.mjs pr-body --report <r> --pr <n> --sheet <sheet .md> --base <ref> --out <file> [--live <file>] [--row <check>::<result> …]',
   '  node .claude/scripts/run-report.mjs sheet --from <out>.tmp --out <out> [--report <r>]',
   'No argument may hold a | character, a quote, a backtick or $.',
@@ -67,6 +73,7 @@ const OPTIONS = {
   timeline: { report: 'one', line: 'list' },
   edit: { report: 'one', prefix: 'one', hash: 'one', path: 'list', changed: 'flag', known: 'one' },
   finish: { report: 'one', line: 'list', question: 'list', text: 'list', bar: 'list', 'fixed-hash': 'one', timeline: 'list' },
+  map: { report: 'one', line: 'list' },
   'pr-body': { report: 'one', pr: 'one', sheet: 'one', base: 'one', out: 'one', live: 'one', row: 'list' },
   sheet: { report: 'one', from: 'one', out: 'one' },
 };
@@ -205,6 +212,61 @@ export function setFinishLines(text, { lines: add = [], questions = [], bars = [
       const key = lineKey(l);
       if (key && l === `- ${key}: fixed`) { lines[i] = `${l} (${fixedHash})`; set++; }
     }
+  }
+  return { text: lines.join('\n'), set };
+}
+
+/** The longest File map line; a longer one is cut. */
+const MAP_LINE_CHARS = 1000;
+
+/**
+ * Returns {text, set}: the report with the ## File map lines set, and the count of lines that
+ * changed. Each line must be "- <path> (<n> lines): <ranges>" (the path is everything before the
+ * last " (<n> lines): ", so a path with spaces works); a leading ./ of the path is removed and the
+ * line is cut to 1,000 characters. A line whose path has a line in the section replaces it, else it
+ * is appended. The section is made right after the Timeline section when it is missing. Throws a
+ * CallError for a line in another format, a path that starts with / or ~ (not from the repo root),
+ * a path too long to keep the "(<n> lines): " part in 1,000 characters, and a report with no
+ * ## Timeline heading.
+ */
+export function setMapLines(text, add) {
+  const parsed = add.map((raw) => {
+    const l = oneLineText(raw).replace(/\s+$/, '');
+    const m = /^- (.+) \((\d+) lines\): \S.*$/.exec(l);
+    if (!m) throw new CallError(`--line is not a "- <path> (<n> lines): <ranges>" line: ${l}`);
+    const p = m[1].replace(/^\.\//, '');
+    // the Read hook looks the line up by the path from the repo root: an absolute path never matches
+    if (/^[/~]/.test(p)) throw new CallError(`--line path is not from the repo root: ${p}`);
+    // the cut keeps "- <path> (<n> lines): " and one range character, so the line can still be found
+    if (`- ${p} (${m[2]} lines): `.length >= MAP_LINE_CHARS) throw new CallError(`--line path is too long: ${p}`);
+    let line = `- ${p}${l.slice(2 + m[1].length)}`.slice(0, MAP_LINE_CHARS);
+    // a cut between the two halves of a surrogate pair leaves half a character: drop it
+    if (/[\uD800-\uDBFF]$/.test(line)) line = line.slice(0, -1);
+    return { p, line };
+  });
+  const lines = text.split('\n');
+  let at = headingAt(lines, 'File map');
+  if (at < 0) {
+    const tl = headingAt(lines, 'Timeline');
+    if (tl < 0) throw new CallError('the report has no ## Timeline heading');
+    const last = lastFilled(lines, tl, sectionEnd(lines, tl));
+    lines.splice(last + 1, 0, '', '## File map');
+    at = last + 2;
+  }
+  let set = 0;
+  for (const { p, line } of parsed) {
+    const end = sectionEnd(lines, at);
+    let i = -1, lastMap = -1;
+    for (let k = at + 1; k < end; k++) {
+      const m = /^- (.+) \((\d+) lines\): /.exec(lines[k]);
+      if (!m) continue;
+      lastMap = k;
+      if (i < 0 && m[1] === p) i = k;
+    }
+    // a new path goes after the last map line, not after a launcher Timeline line appended below it
+    if (i < 0 && lastMap >= 0) { lines.splice(lastMap + 1, 0, line); set++; continue; }
+    if (i < 0) { appendToSection(lines, at, [line]); set++; continue; }
+    if (lines[i] !== line) { lines[i] = line; set++; }
   }
   return { text: lines.join('\n'), set };
 }
@@ -685,6 +747,7 @@ export function parseArgs(argv) {
     if (opts.from !== `${opts.out}.tmp`) throw new CallError('--from must be <--out>.tmp');
   }
   if (cmd === 'timeline' && !opts.line.length) throw new CallError('timeline needs one --line or more');
+  if (cmd === 'map' && !opts.line.length) throw new CallError('map needs one --line or more');
   if (cmd === 'edit') {
     if (!opts.prefix) throw new CallError('edit needs --prefix');
     if (opts.hash !== undefined && !['work', 'head'].includes(opts.hash)) throw new CallError('--hash is work or head');
@@ -919,6 +982,12 @@ export function main(argv, cwd = process.cwd(), now = new Date()) {
       const out = opts.timeline.length ? addTimeline(r.text, opts.timeline, now) : r.text;
       if (out !== text) writeAtomic(file, out);
       console.log(`finish: ${r.set} lines set, ${opts.timeline.length} timeline lines`);
+      return 0;
+    }
+    if (cmd === 'map') {
+      const r = setMapLines(text, opts.line);
+      if (r.text !== text) writeAtomic(file, r.text);
+      console.log(`map: ${r.set} lines set`);
       return 0;
     }
     // pr-body

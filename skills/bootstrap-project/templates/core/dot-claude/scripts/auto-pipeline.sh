@@ -31,6 +31,8 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
+# and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
 # no auto memory, no built-in git instructions, and the user-level skills off (except browser-usability-test); 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
@@ -112,7 +114,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -321,10 +323,14 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # The report guard (PreToolUse, compact-hooks.mjs guard) is on for every run with a slug, also
   # with the window off: a session without compaction can still remove Timeline lines with an edit
   local hooks=off window="" guard=off
-  [ -n "${4:-}" ] && guard=on
+  # the Read hook (big-file-guard.mjs of the main checkout): only for a run with a slug, unless
+  # AUTO_PIPELINE_BIG_FILE_RULE=0
+  local read_guard=off
   if [ -n "${4:-}" ]; then
     window="$(compact_window)"
     case "$window" in off*) ;; *) hooks=on ;; esac
+    guard=on
+    [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ] || read_guard=on
   fi
   # lean start (lean_start): no claude.ai connectors, no auto memory, no built-in git
   # instructions, and the user-level skills off, except browser-usability-test and the names
@@ -344,7 +350,20 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
     --arg guard "$guard" --arg lean "$lean" --argjson skills "$skills" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
-    --args '($repo | ltrimstr("/")) as $r | {
+    --arg readGuard "$read_guard" --arg guardScript "$REPO/.claude/scripts/big-file-guard.mjs" --arg slug "${4:-}" --arg project "$(basename "$REPO")" \
+    --args '($repo | ltrimstr("/")) as $r
+  | (if $hooks == "on" then {
+      PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
+      SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
+    } else {} end) as $compact
+  | ((if $guard == "on" then [
+      { matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " guard --report " + ($report|@sh)) }] }
+    ] else [] end)
+    + (if $readGuard == "on" then [
+      { matcher: "Read", hooks: [{ type: "command", command: ("node " + ($guardScript|@sh) + " --report " + ($report|@sh) + " --slug " + ($slug|@sh) + " --project " + ($project|@sh)) }] }
+    ] else [] end)) as $pre
+  | (if $pre == [] then {} else { PreToolUse: $pre } end) as $guardHooks
+  | {
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
@@ -359,14 +378,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   } + (((if $hooks == "on" then { CLAUDE_CODE_AUTO_COMPACT_WINDOW: $window } else {} end)
     + (if $lean == "on" then { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } else {} end))
     | if . == {} then {} else { env: . } end)
-  + (((if $guard == "on" then {
-    PreToolUse: [{ matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " guard --report " + ($report|@sh)) }] }]
-  } else {} end)
-    + (if $hooks == "on" then {
-    PreCompact: [{ matcher: "auto", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " pre --report " + ($report|@sh)) }] }],
-    SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: ("node " + ($script|@sh) + " post --report " + ($report|@sh)) }] }]
-  } else {} end))
-    | if . == {} then {} else { hooks: . } end)
+  + (if ($compact + $guardHooks) == {} then {} else { hooks: ($compact + $guardHooks) } end)
   + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
@@ -893,6 +905,12 @@ start_session() {
         echo "- $(now) — lean start: on" >> "$3" ;;
       *) echo "- $(now) — lean start: off (AUTO_PIPELINE_LEAN_START=0)" >> "$3" ;;
     esac
+    # the Read hook of the run settings (write_run_settings): one line per launch or resume
+    if [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ]; then
+      echo "- $(now) — big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)" >> "$3"
+    else
+      echo "- $(now) — big-file rule: on (over 800 lines, max 200-line ranges)" >> "$3"
+    fi
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0

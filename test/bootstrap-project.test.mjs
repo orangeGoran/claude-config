@@ -4627,6 +4627,19 @@ test('compaction window: every session gets 200000 by default, and one Timeline 
   assert.deepEqual(windowLines(r.out).map((l) => l.replace(/^.* — /, '')), ['compaction window: off (AUTO_PIPELINE_COMPACT_WINDOW=0)']);
 });
 
+test('big-file rule: one Timeline line per launch, on by default and off with AUTO_PIPELINE_BIG_FILE_RULE=0', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const ruleLines = (out) => out.split('\n').filter((l) => / — big-file rule: /.test(l)).map((l) => l.replace(/^.* — /, ''));
+  const clean = { AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', AUTO_PIPELINE_BIG_FILE_RULE: '' };
+  let r = s.run({ env: { ...PR_FAKE, ...clean } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  assert.deepEqual(ruleLines(r.out), ['big-file rule: on (over 800 lines, max 200-line ranges)']);
+  assert.ok(r.out.indexOf('big-file rule: ') < r.out.indexOf('pipeline session started'), r.out);
+  r = s.run({ env: { ...PR_FAKE, ...clean, AUTO_PIPELINE_BIG_FILE_RULE: '0' } });
+  assert.deepEqual(ruleLines(r.out), ['big-file rule: off (AUTO_PIPELINE_BIG_FILE_RULE=0)']);
+});
+
 test('an automatic compaction inside a session keeps its id: the end-of-run compaction resumes it, with AUTO_PIPELINE_RUN_ENDED=1', { skip: NO_JQ }, (t) => {
   // regression guards: they pass on the code before the compaction window, and fail when the id
   // logic reads the compact_boundary or the second init line as a new session
@@ -5188,6 +5201,29 @@ test('fresh sessions: a suite cut above a later section still runs the suite', {
   assert.ok(r.prompts[1].includes('--suite-result='), r.prompts[1]);
   assert.doesNotMatch(r.out, /headless session exited/);
   assert.match(r.out, /^## Status: PR OPEN/m);
+});
+
+test('suite_cut_unfollowed reads the cut lines of the Timeline, not a launcher line at the end of the file', { skip: NO_JQ }, (t) => {
+  const { dir, repo } = bootstrapRepo();
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const report = path.join(dir, 'r.md');
+  const cut = (time) => `- ${time} — handoff: written; suite full runs between sessions; then document continues (gate: final unit-suite run)`;
+  // the real layout: the skill writes its cut lines in the Timeline; the launcher appends its lines at the end
+  const layout = (timeline) => chainReport('pr', 'PR OPEN — https://github.com/acme/acme-api/pull/812', timeline)
+    + '\n## Questions\n\n- none\n- 2026-12-10 10:05:00 — suite full between sessions: started\n';
+  const check = (timeline, before) => {
+    writeFileSync(report, layout(timeline));
+    // the copy of the cut lines before the last session: the first <before> cut lines of the report
+    const r = pipelineBash(repo, ['cut_lines', 'new_cut_line', 'suite_cut_unfollowed'], `cut_lines "$R" | head -n ${before} > "$C"; if suite_cut_unfollowed "$R" "$C"; then echo UNFOLLOWED; else echo OK; fi`, { R: report, C: path.join(dir, 'cuts-before.txt') });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  // the last session wrote a second suite cut (newer than the old started line at the file end): unfollowed
+  assert.equal(check([cut('10:00:00'), '- 10:20:00 — Document done', cut('10:30:00')], 1), 'UNFOLLOWED');
+  // the same report, but the last session wrote no cut line: the newest suite cut was followed
+  assert.equal(check([cut('10:00:00'), '- 10:20:00 — Document done', cut('10:30:00')], 2), 'OK');
+  // a later step cut after the followed suite cut: not a suite cut
+  assert.equal(check([cut('10:00:00'), '- 10:40:00 — handoff: written; Finish starts in a new session'], 1), 'OK');
 });
 
 test('the session cap: a chain stops after 12 sessions, also when every cut would go on', { skip: NO_JQ }, (t) => {

@@ -427,7 +427,9 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offFresh = settings('off-fresh.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_FRESH_SESSIONS: '0' });
     const noSlug = settings('no-slug.json', 'pr');
     const lean = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
-    // the window off: only the report guard stays (it is tied to the slug, not to the window)
+    // the report guard comes first in PreToolUse, then the Read hook (big-file-guard.mjs)
+    assert.deepEqual(on.hooks.PreToolUse.map((e) => e.matcher), ['Edit|MultiEdit|Write', 'Read']);
+    // the window off: only the PreToolUse hooks stay (the report guard and the Read hook are tied to the slug, not to the window)
     for (const s of [offWindow, offFresh]) {
       assert.deepEqual(Object.keys(s.hooks), ['PreToolUse'], JSON.stringify(s).slice(0, 200));
       assert.deepEqual(s.hooks.PreToolUse, on.hooks.PreToolUse);
@@ -438,6 +440,9 @@ test('write_run_settings: the two hooks with a slug and the window on; each comm
     const offWindowLean = settings('off-window-lean.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0', AUTO_PIPELINE_LEAN_START: '0' });
     assert.ok(!('env' in offWindowLean) && Object.keys(offWindowLean.hooks).join() === 'PreToolUse', JSON.stringify(offWindowLean).slice(0, 200));
     assert.deepEqual(offFresh.permissions, offWindow.permissions);
+    // the big-file rule off: the report guard stays alone
+    const offRead = settings('off-read.json', `pr "" ${SLUG}`, { AUTO_PIPELINE_COMPACT_WINDOW: '0', AUTO_PIPELINE_BIG_FILE_RULE: '0' });
+    assert.deepEqual(offRead.hooks.PreToolUse, [on.hooks.PreToolUse[0]]);
     const offBoth = settings('off-both.json', 'pr', { AUTO_PIPELINE_LEAN_START: '0' });
     assert.ok(!('hooks' in offBoth) && !('env' in offBoth), JSON.stringify(offBoth).slice(0, 200));
     assert.deepEqual(on.permissions, offWindow.permissions);

@@ -47,6 +47,7 @@ Also:
 - Follow existing patterns. @@CONTRACTS_RULE@@
 - Write doc comments for new public functions as `AGENTS.md` says.
 - After each fix, search sibling code for the same defect, and fix it or report it.
+- **Big files.** A pipeline run refuses a `Read` of a file over 800 lines with no range or with a range over 200 lines (the refusal names the line count). Before you work on such a file, run `grep -n` for its function or section starts once. With `--report`, write their line ranges with `node .claude/scripts/run-report.mjs map --report <report> --line '- <path> (<n> lines): <name> <from>-<to>, …'` (the path from the repo root, at most 30 names, the parts the plan touches first; no `'`, backtick, `$` or `|`); one call per file, once per run. Then read ranges of at most 150 lines.
 - Do not change an existing test file unless the plan changes that behavior. If a change is necessary and the plan does not cover it, write it as an open question (Step 6) with what must change and why.
 - Install packages with the package manager at their latest version. Never type a version by hand.
 - If you find something the plan does not cover, do not deviate. Write it as an open question (Step 6) and continue with the steps that do not depend on it.
