@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page styles moved out of the one big CSS file of the dashboard into 22 small CSS files, one
+  per page area. The page gets the same CSS as before; nothing changes for the user.
+internal: |
+  `page/app.css` is gone. Its rules are in `page/js/<area>/*.css`, in the old order; `page/styles.mjs`
+  lists them (`CSS_FILES`) and `pageCss()` joins them for the `<!--@CSS-->` mark of `page.html`.
+  A new CSS file must be added to `CSS_FILES` in cascade order (rule in `apps/dashboard/AGENTS.md`).
+  New test: `page-styles.test.mjs`.

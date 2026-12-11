@@ -44,8 +44,12 @@ The dashboard code moves out of two very large files into small modules, one mod
 8. **Page modules: the Ship page, the left menu and the plans view** — `.plans/done/20261211-114500-dashboard-page-ship-list.md` (ticket #136). `page/js/ship/left-menu.js`, `page/js/ship/plans.js`, the plan tree. Waits for plan 6.
 9. **Page modules: the Ship views** — `.plans/done/20261211-140000-dashboard-page-ship-views.md` (ticket #137). One child plan per view of the left menu, in this order: plan chats and the chat panel (about 770 lines, split again), files and the diff views (Monaco about 520, selected lines about 320, not pushed yet about 155), the PR tabs (the PR body sections and the merged card), sprints, conductor chats, the Checklist (about 1,600 lines, split again). Waits for plan 8.
 10. **Page modules: the drawers, settings and the setup guide** — `.plans/done/20261211-113742-dashboard-page-drawers-settings.md` (ticket #138). The Scout and Fleet drawers, the settings panel (about 570 lines), the setup guide and the tour, the alerts. Waits for plan 6.
-11. **Page styles** — not written yet (ticket #139). `app.css` (1,765 lines) split into one CSS file per page area, next to its modules. Waits for plans 7 to 10.
-12. **Page modules: the entry rename** — not written yet (ticket #140). A rename of `app.js` to `page/js/main.js`, when most code has left `app.js`. Waits for plans 7 to 11.
+11. **Page styles** — `.plans/done/20261211-170000-dashboard-page-styles.md` (ticket #139). `app.css` (1,765 lines) split into one CSS file per page area, next to its modules. Waits for plans 7 to 10.
+12. **Page modules: the entry rename** — not written yet (ticket #140). A rename of `app.js` to `page/js/main.js`, when most code has left `app.js`. Waits for plans 7 to 11 and 13 to 16.
+13. **The event watcher out** — not written yet (ticket #159). The `// ---------- event watcher` section of `server.mjs` (about 1,280 lines) moves to route modules `apps/dashboard/routes/watcher*.mjs`, each under 800 lines, as plans 3a to 3f do.
+14. **The per-project data out** — not written yet (ticket #160). The `// ---------- per-project data` section and the background summarizer of `server.mjs` (about 640 lines) move to route modules.
+15. **The GitHub actions and worktrees out** — not written yet (ticket #161). The sections contracts jump, pull requests, needs-triage issues, PO questions and worktrees outside the plan pipeline of `server.mjs` (about 530 lines) move to route modules. After plans 13 to 15, `server.mjs` keeps the context, the route table, http and the page (about 800 lines).
+16. **Page modules: the rest of app.js** — not written yet (ticket #162). The favicon mood ring, Mermaid, the run log as chat rows, the session tabs, the Ctrl+Tab switcher, the command palette, the board, the new session sheet and the sticky note of `app.js` (about 2,700 lines) move to modules below `page/js/`, per the target page layout.
 
 ## Target page layout (owner, 2026-12-10, chat)
 
@@ -62,6 +66,7 @@ The page plans 6 to 12 move the code into this file layout. Each file stays unde
 
 ## Answered decisions
 
+- **Plans 13 to 16: the code that no plan moved (owner, 2026-12-11, 1A).** After the lanes, `server.mjs` (3,486 lines) and `app.js` (3,896 lines) still held the sections that no plan named. The owner chose to add plans 13 to 16 for them and to run plan 12 (the entry rename) last.
 - **Plan 2: where the route modules live.** Taken for the owner in plan 2 (`.plans/20261206-155243-dashboard-server-context.md`, Decisions taken for the owner): a new folder `apps/dashboard/routes/`, because `apps/dashboard/fleet.mjs` (the pure wave helpers) already has the area name.
 - **Plan 4: one request or several.** Answered: the owner chose A, serve the module files (recorded in `.plans/20261206-153220-dashboard-page-modules.md`).
 - **Plans 3e-1 to 10: how they run (owner, 2026-12-11).** Two lanes run at the same time, each on its own branch, one commit per ticket and one draft PR per lane that closes all its tickets. Server lane: #131 (3e-1), #132 (3e-2), #133 (3f) on `split/server-lane`. Page lane: #134 (6), #135 (7), #136 (8), #137 (9), #138 (10) on `split/page-lane`. #139 (11) and #140 (12) come after both lanes are merged.

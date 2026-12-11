@@ -52,7 +52,7 @@ An install from before the default changed keeps its old domain (for example pla
 ## After editing the dashboard code
 
 > [!IMPORTANT]
-> shipyard.test does **not** pick up edits by itself. The agent runs `apps/dashboard/server.mjs` straight from this repo but reads it, and the page files in `apps/dashboard/page/` (`page.html`, `app.css`, `app.js` and the modules in `page/js/`), only at startup. After every change, restart it:
+> shipyard.test does **not** pick up edits by itself. The agent runs `apps/dashboard/server.mjs` straight from this repo but reads it, and the page files in `apps/dashboard/page/` (`page.html`, `styles.mjs`, `app.js` and the modules and CSS files in `page/js/`), only at startup. After every change, restart it:
 >
 > ```bash
 > # Restart the dashboard so it loads your changes

@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -342,7 +343,7 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
 
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
@@ -446,7 +447,7 @@ test('the page: a clicked button that starts a request shows a spinner and takes
   assert.ok(ic.classList.has('loading') && ic.classList.has('iconload'));
   answers[answers.length - 1]('ok'); await flush();
   assert.ok(!ic.classList.has('loading') && !ic.classList.has('iconload'));
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   assert.match(css, /button\.loading\.iconload > svg \{ visibility:hidden; \}/);
   assert.match(css, /button\.loading\.iconload::after \{ position:absolute; inset:0; margin:auto; \}/);
 });
