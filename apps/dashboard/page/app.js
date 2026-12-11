@@ -4915,6 +4915,7 @@ const selectedLinesOperations = {
   get prDiff() { return prDiff; },
   get prLocal() { return prLocal; },
   get bindPrTabs() { return bindPrTabs; },
+  get prTabs() { return prTabs; },
   get drawPr() { return drawPr; },
   get drawFiles() { return drawFiles; },
   get prStateWord() { return prStateWord; },

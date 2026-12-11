@@ -160,3 +160,43 @@ test('checklist panel detects the open checklist drawer', () => {
   panel.initChecklistPanel({ byId: (id) => id === 'grpdlg' ? { addEventListener() {} } : id === 'logpane' ? { classList: { contains: (name) => name === 'open' } } : { textContent: panel.CK_DRAWER } });
   assert.equal(panel.ckDrawer(), true);
 });
+
+// Each module reads page values through the operations object that app.js passes to its init function. A name
+// that the module reads (`ctx.<name>` or the `({ … } = operations)` list) but the object does not give is
+// undefined at run time: the Pull request tab once threw "prTabs is not defined" this way.
+test('every operations object gives each name its modules read', async () => {
+  const { readFileSync } = await import('node:fs');
+  const page = new URL('../page/', import.meta.url);
+  const app = readFileSync(new URL('app.js', page), 'utf8');
+  const keysOf = (name) => {
+    const start = app.indexOf('const ' + name + ' = {');
+    assert.ok(start >= 0, name + ' is in app.js');
+    let depth = 0, i = app.indexOf('{', start);
+    const from = i;
+    for (; i < app.length; i++) {
+      if (app[i] === '{') depth++;
+      else if (app[i] === '}' && --depth === 0) break;
+    }
+    const body = app.slice(from + 1, i);
+    return new Set([...body.matchAll(/(?:^|[{,\n])\s*(?:get |set )?([A-Za-z_$][\w$]*)\s*(?=[,(:}\n]|$)/g)].map((m) => m[1]));
+  };
+  const modules = {
+    'pr/tabs.js': 'prOperations', 'pr/body-sections.js': 'prOperations', 'pr/merged-card.js': 'prOperations',
+    'files/monaco.js': 'monacoOperations', 'files/not-pushed.js': 'notPushedOperations',
+    'files/selected-lines.js': 'selectedLinesOperations',
+    'chat/composer.js': 'chatOperations', 'chat/panel.js': 'chatOperations', 'chat/stream.js': 'chatOperations',
+    'checklist/jump-card.js': 'checklistOperations', 'checklist/view.js': 'checklistOperations',
+    'checklist/panel.js': 'checklistOperations', 'checklist/sprints.js': 'checklistOperations',
+    'checklist/sprint-share.js': 'checklistOperations',
+  };
+  for (const [file, ops] of Object.entries(modules)) {
+    assert.match(app, new RegExp('\\(' + ops + '\\);'), ops + ' is passed to an init function');
+    const src = readFileSync(new URL('js/' + file, page), 'utf8');
+    const keys = keysOf(ops);
+    const read = new Set([...src.matchAll(/\bctx\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
+    const list = src.match(/^ {2}\(\{([^}]*)\} = operations\);/m);
+    if (list) for (const n of list[1].split(',')) if (n.trim()) read.add(n.trim());
+    const missing = [...read].filter((n) => !keys.has(n));
+    assert.deepEqual(missing, [], file + ' reads names that ' + ops + ' does not give');
+  }
+});

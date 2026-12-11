@@ -1,9 +1,9 @@
 let ctx;
-let byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
+let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
 export function initSelectedLines(operations) {
   ctx = operations;
-  ({ byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr } = operations);
+  ({ prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr } = operations);
   document.addEventListener('mouseup', (e) => {
     // a conductor chat takes no selected lines (D10): no chip that the send then drops
     if (!ctx.ch || chatNoPlan(ctx.ch.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
