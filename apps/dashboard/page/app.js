@@ -1,15 +1,11 @@
 import { initInsightsPage, renderInsights } from './js/stats/page.js';
-import { insState, initInsightsFilters, loadInsights, insNames, insChipNames, insPrKey, insGroups, insLook } from './js/stats/filters.js';
+import { insState, initInsightsFilters, loadInsights, insPrKey } from './js/stats/filters.js';
 import { scopeHas, scopeFor, scopeRecentShown, scopeValid, scopeFromUrl, scopeToUrl, scopeOpenSwitch, alertMuted, applyMuteLocal } from './js/shell/scope.js';
 import { initScopeMenu, scopeRecent, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu } from './js/shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './js/shell/top-menu.js';
 import { routerState, initRouter, applyPage, setPage } from './js/shell/router.js';
 // The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
-import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, insSpan, INS_MON, insDayShort, insPeriodText, insShift, insSpanDays,
-  insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
-  insToggle, insFreeHue, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insDur, insTop, insPhaseMinutes,
-  insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts,
-  INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insStep, insPlanUsage, insTok } from './js/insights-math.js';
+import { pageFromUrl, insUsd, insMin, insPlanUsage, insTok } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';

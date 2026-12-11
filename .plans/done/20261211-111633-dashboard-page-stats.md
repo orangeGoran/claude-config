@@ -18,7 +18,7 @@ Example, end to end:
 
 - The Insights state (`insData`, `insF`, `insMetric`, …) is one exported object, `insState` of `filters.js`, as `routerState` of plan 6 is.
 - One file per panel, named after what the panel shows: `weeks.js`, `chat-kinds.js`, `phases.js`, `projects.js`, `pull-requests.js`, `top.js`, `speed.js`, `quality.js`. Small helpers that several panels use are in `panel-kit.js`.
-- The panels are pure (data in, HTML out), so a Node test imports them directly.
+- The panels take their data as arguments and return HTML, so a Node test imports them directly. Some panels also read the shared view values of `insState` (the metric and the table mode), as the code in `app.js` did; this plan moves code only and does not change that.
 
 ## Hard rules
 

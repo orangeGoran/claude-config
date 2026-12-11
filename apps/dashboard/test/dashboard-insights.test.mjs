@@ -345,6 +345,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const tour = fn('startTour');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
   assert.ok(page.indexOf('initInsightsPage(') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing setup comes before the init lines');
+  assert.ok(page.includes('\ninitInsightsFilters(') && page.indexOf('\ninitInsightsFilters(') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the filter setup comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
   assert.match(page, /body\.insightsview #note, body\.insightsview #notefab \{ display:none; \}/, 'Stats hides the sticky note');
   assert.match(page, /try \{ insF = insFilter\(localStorage\.getItem\('dash-insights'\)\); \} catch \{\}/);
