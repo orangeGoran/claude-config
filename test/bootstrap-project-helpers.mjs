@@ -151,6 +151,7 @@ if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
   [ "\${FAKE_AUTO_COMPACT:-}" != "$n" ] || echo "$boundary" >> "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
 fi
 case "$2" in
+  *--start-at=finish*--suite-result=*) act="\${FAKE_AFTER_FINISH_SUITE:-}" ;;
   *--suite-result=*) act="\${FAKE_AFTER_SUITE:-}" ;;
   *--start-at=test*) act="\${FAKE_TEST:-}" ;;
   *--start-at=verify*) act="\${FAKE_VERIFY:-}" ;;
@@ -164,7 +165,9 @@ if [ -n "$st" ]; then sed -i.bak "s|^## Status: .*|## Status: $st|" "${report}";
 if [ "$file" = 1 ]; then echo "# Handoff of session $n" > "${handoff}"; fi
 if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut starts in a new session" >> "${report}"; fi
 if [ -n "$suite" ]; then
-  line="- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: final unit-suite run)"
+  gate="final unit-suite run"
+  [ "$suite" != finish ] || gate="finish final run"
+  line="- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: $gate)"
   if [ -n "\${FAKE_INSERT_ABOVE:-}" ]; then
     FAKE_LINE="$line" awk -v h="$FAKE_INSERT_ABOVE" '$0 == h { print ENVIRON["FAKE_LINE"]; print ""; } { print }' "${report}" > "${report}.ins"
     mv "${report}.ins" "${report}"
