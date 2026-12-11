@@ -107,7 +107,7 @@ test('feature assets are included and served', () => {
 });
 
 function featureImports(source, file, folder) {
-  const paths = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm;
+  const paths = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|(?:^|[;}])\s*import\s*['"]([^'"]+)['"]/gm;
   return [...source.matchAll(paths)].map((match) => match[1] || match[2] || match[3])
     .filter((name) => name.startsWith('.') && path.resolve(path.dirname(file), name).startsWith(folder));
 }
@@ -115,7 +115,7 @@ function featureImports(source, file, folder) {
 test('feature import scan finds multiline, dynamic, export and side-effect imports', () => {
   const folder = path.resolve('/example/features/sample') + path.sep;
   const file = '/example/page/view.js';
-  for (const source of ["import {\n thing\n} from '../features/sample/drawer.js';", "import('../features/sample/drawer.js')", "export { thing } from '../features/sample/drawer.js';", "import '../features/sample/drawer.js';"])
+  for (const source of ["import {\n thing\n} from '../features/sample/drawer.js';", "import('../features/sample/drawer.js')", "export { thing } from '../features/sample/drawer.js';", "import '../features/sample/drawer.js';", "const x = 1; import '../features/sample/drawer.js';"])
     assert.deepEqual(featureImports(source, file, folder), ['../features/sample/drawer.js']);
   assert.deepEqual(featureImports("// features/sample/drawer.js\nconst text = 'features/fleet/drawer.js';", file, folder), []);
 });

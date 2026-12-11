@@ -29,9 +29,9 @@ test('Scout and Fleet route modules supply their rows to ROUTES', () => {
   assert.doesNotMatch(server, /const fleetTick\b/);
   assert.doesNotMatch(server, /path: '\/api\/scout/);
   assert.doesNotMatch(server, /path: '\/api\/fleet'/);
-  assert.ok(FEATURES.some((entry) => entry.name === 'scout' && entry.needs === SCOUT_NEEDS));
+  assert.ok(FEATURES.some((entry) => entry.name === 'scout' && entry.needs === SCOUT_NEEDS && entry.routes?.name === 'scoutRoutes'));
   assert.ok(server.includes('...FEATURES.flatMap((entry) => features[entry.name]?.routes || [])'));
-  assert.ok(FEATURES.some((entry) => entry.name === 'fleet' && entry.needs === FLEET_NEEDS));
+  assert.ok(FEATURES.some((entry) => entry.name === 'fleet' && entry.needs === FLEET_NEEDS && entry.routes?.name === 'fleetRoutes'));
 });
 
 test('the sprints code lives in features/sprints/routes.mjs: server.mjs spreads its rows and calls it through the module object', () => {
@@ -55,11 +55,11 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS, ...PAGE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes('featureNeeds(FEATURES, CTX)'), 'the check reads feature needs');
-  assert.ok(FEATURES.some((entry) => entry.name === 'sprints' && entry.needs === SPRINTS_NEEDS), 'the check reads SPRINTS_NEEDS');
+  assert.ok(FEATURES.some((entry) => entry.name === 'sprints' && entry.needs === SPRINTS_NEEDS && entry.routes?.name === 'sprintsRoutes'), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, PAGE_NEEDS, 'page')"), 'the check reads PAGE_NEEDS');
-  assert.ok(FEATURES.some((entry) => entry.name === 'fast-lane' && entry.needs === FAST_LANE_NEEDS), 'the feature check reads FAST_LANE_NEEDS');
+  assert.ok(FEATURES.some((entry) => entry.name === 'fast-lane' && entry.needs === FAST_LANE_NEEDS && entry.routes?.name === 'fastLaneRoutes'), 'the feature check reads FAST_LANE_NEEDS');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const features = featureRoutes(FEATURES, CTX);'));
   assert.ok(server.includes('...FEATURES.flatMap((entry) => features[entry.name]?.routes || [])'), 'the fast-lane row is in ROUTES');
   assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
