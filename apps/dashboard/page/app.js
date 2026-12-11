@@ -350,7 +350,7 @@ initAlerts({
   set lastPrDraw(value) { lastPrDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
 initRouter({ byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
-  renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, ckGroups, scopeSet, showChecklist, startTour, openGuide,
+  renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, get ckGroups() { return ckGroups; }, scopeSet, showChecklist, startTour, openGuide,
   get firstPaint() { return firstPaint; }, get state() { return state; },
   get prTab() { return prTab; }, get prFile() { return prFile; }, get sessionTabs() { return sessionTabs; },
   get projScope() { return projScope; }, set projScope(v) { projScope = v; },
