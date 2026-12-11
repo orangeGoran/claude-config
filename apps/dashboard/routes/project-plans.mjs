@@ -1,0 +1,203 @@
+import path from 'node:path';
+import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { reportLane } from '../fast-lane.mjs';
+import { openedTickets } from '../conductor.mjs';
+import { runMinutes, planUsage } from '../insights.mjs';
+
+export const PROJECT_PLANS_NEEDS = ['loadJson'];
+
+export function projectPlansRoutes(ctx) {
+const planFiles = (proj) => {
+  try { return readdirSync(proj.plansDir).filter((f) => f.endsWith('.md')).sort(); }
+  catch { return []; }
+};
+const doneFiles = (proj) => {
+  try { return readdirSync(proj.doneDir).filter((f) => f.endsWith('.md')).sort(); }
+  catch { return []; }
+};
+const loadMeta = (proj) => { const { loadJson } = ctx; return loadJson(proj.metaFile); };
+const saveMeta = (proj, m) => {
+  mkdirSync(path.dirname(proj.metaFile), { recursive: true });
+  writeFileSync(proj.metaFile, JSON.stringify(m, null, 2) + '\n');
+};
+const loadSummaries = (proj) => { const { loadJson } = ctx; return loadJson(proj.summaryFile); };
+// slug -> SUMMARY_STYLE the summary was written with. Kept apart from plan-summaries.json
+// (which can live in the project repo) so that file stays a plain slug -> text map.
+const loadSummaryStyles = (proj) => { const { loadJson } = ctx; return loadJson(proj.summaryStyleFile); };
+const saveSummaries = (proj, s) => {
+  mkdirSync(path.dirname(proj.summaryFile), { recursive: true });
+  writeFileSync(proj.summaryFile, JSON.stringify(s, null, 2));
+};
+
+const planTitle = (content) => {
+  const m = content.match(/^#\s*(?:Plan:\s*)?(.+)$/m);
+  return m ? m[1].trim() : null;
+};
+// A plan may name its branch ("- **Branch**: fix/case-overview") when its PR is not on the
+// pipeline's auto/<slug>, for example a PR opened before the plan was written. Such a plan
+// gets that branch's PR and the worktree on that branch.
+const planBranch = (content) => {
+  const m = content.match(/^\s*[-*]\s*\*\*Branch\*\*:\s*`?([\w./-]+)`?\s*$/m);
+  return m ? m[1] : null;
+};
+// The base branch a plan names ("- **Base**: main"). A value that starts with "-" does not
+// match, so it can never reach `git fetch` as an option.
+const planBase = (content) => {
+  const m = content.match(/^\s*[-*]\s*\*\*Base\*\*:\s*`?([\w./][\w./-]*)`?\s*$/m);
+  return m ? m[1] : null;
+};
+// root -> { slug: branch named in the plan }. listPlans() fills its own map and puts it here only at its end,
+// so two builds that overlap never read a map that the other build has only started.
+const planBranches = {};
+// the branch a plan names, when it is not the pipeline's own auto/<slug>
+const ownBranch = (proj, slug, map = planBranches[proj.root] || {}) => {
+  const b = map[slug];
+  return b && b !== 'auto/' + slug ? b : null;
+};
+// Counts the rounds of a plan that have at least one validator report, with the new
+// (`validation-claude`, `validation-codex`) and old (`validation`, `codex-raw`) names.
+// A report name belongs to one plan only, so no list of plans is needed.
+// An empty report (only blank lines, for example a Codex run that stopped early) does not count.
+// The folder is read once for each change of its mtime, and each report once for each change of its mtime or size
+// (only after the mtime is RACY_MS old; before that, each build reads them again, the folder once per build).
+const VALIDATOR_REPORT = /^(?:validation-claude|validation-codex|validation|codex-raw)-(\d+)\.md$/;
+// A file system can keep the same mtime for two changes in a short time (1 s on HFS+, 2 s on FAT, a few ms on ext4).
+// So a cache keeps a result only when the mtime is RACY_MS or more in the past: a later change then gets a new mtime.
+const RACY_MS = 2000;
+const settled = (mtimeMs) => Date.now() - mtimeMs >= RACY_MS;
+// goes up at the start of each listPlans(): a folder index that is not settled holds for that pass only
+let indexPass = 0;
+// file path -> { key: 'mtimeMs:size', text }; the same pattern as sessionIdCache
+const textCache = new Map();
+const hasText = (file) => {
+  try {
+    const st = statSync(file);
+    const key = st.mtimeMs + ':' + st.size;
+    const hit = textCache.get(file);
+    if (hit && hit.key === key) return hit.text;
+    const text = readFileSync(file, 'utf8').trim() !== '';
+    if (settled(st.mtimeMs)) textCache.set(file, { key, text });
+    else textCache.delete(file);
+    return text;
+  } catch { return false; }
+};
+// folder path -> { mtime, bySlug: Map(slug -> [{ file, round }]) }
+const validIndexes = new Map();
+/**
+ * Gives the validator reports of a project, grouped by the plan slug that owns them.
+ * It reads the folder again only when the folder mtime changes. A missing folder gives an empty Map.
+ */
+const validationIndex = (proj) => {
+  const dir = proj.validDir;
+  let st;
+  try { st = statSync(dir); } catch {
+    // only a folder that had an index can have cached files: no scan of the cache for each plan of a project with no folder
+    if (validIndexes.delete(dir)) for (const f of textCache.keys()) if (path.dirname(f) === dir) textCache.delete(f);
+    return new Map();
+  }
+  const hit = validIndexes.get(dir);
+  // a settled index holds until the folder changes; one that is not settled holds for the rest of this
+  // listPlans() pass only (validationIndex runs once for each plan), so the next pass reads the folder again
+  if (hit && hit.mtime === st.mtimeMs && (hit.settled || hit.pass === indexPass)) return hit.bySlug;
+  let names;
+  try { names = readdirSync(dir); } catch { return new Map(); }
+  const bySlug = new Map();
+  for (const f of names) {
+    for (let i = f.indexOf('-', 1); i > 0; i = f.indexOf('-', i + 1)) {
+      const m = f.slice(i + 1).match(VALIDATOR_REPORT);
+      if (!m) continue;
+      const slug = f.slice(0, i);
+      if (!bySlug.has(slug)) bySlug.set(slug, []);
+      bySlug.get(slug).push({ file: f, round: m[1] });
+    }
+  }
+  const present = new Set(names);
+  for (const f of textCache.keys()) if (path.dirname(f) === dir && !present.has(path.basename(f))) textCache.delete(f);
+  validIndexes.set(dir, { mtime: st.mtimeMs, bySlug, settled: settled(st.mtimeMs), pass: indexPass });
+  return bySlug;
+};
+const validationRounds = (proj, slug) => {
+  const rounds = new Set();
+  for (const { file, round } of validationIndex(proj).get(slug) || []) {
+    if (!rounds.has(round) && hasText(path.join(proj.validDir, file))) rounds.add(round);
+  }
+  return rounds.size;
+};
+
+// Where a run stands, for the strips and buttons: 'running' | 'needs-you' | 'failed'.
+// A report that has no `**Outcome**:` line is judged by its status words.
+const OUTCOMES = ['running', 'needs-you', 'failed'];
+const outcomeOf = (status) =>
+  /^(VERIFIED|REVIEWED|COMMITTED|FINISHED|PR OPEN)/i.test(status) ? 'needs-you'
+  : /^(BLOCKED|FAILED|ENDED)/i.test(status) ? 'failed' : 'running';
+
+// The run-report lines both flavors read: `## Status:`, `- **Outcome**:`, `- **Mode**:`
+// and `- **Link**: <label> | <url>` (one button each in the strip and the plan view).
+// Missing lines come back as null / [].
+const parseReport = (content) => {
+  const outcome = ((content.match(/^- \*\*Outcome\*\*:\s*(\S+)/m) || [])[1] || '').toLowerCase();
+  return {
+    status: ((content.match(/^## Status:\s*(.+)$/m) || [])[1] || '').trim() || null,
+    outcome: OUTCOMES.includes(outcome) ? outcome : null,
+    mode: (content.match(/^- \*\*Mode\*\*:\s*([\w-]+)/m) || [])[1] || null,
+    // the lane the run took (fast-lane.mjs): the launcher writes it, and a guard fall back rewrites it
+    lane: reportLane(content),
+    links: [...content.matchAll(/^- \*\*Link\*\*:\s*(.+?)\s*\|\s*(https?:\/\/\S+)\s*$/gm)]
+      .map((m) => ({ label: m[1].slice(0, 40), url: m[2] })).slice(0, 5),
+  };
+};
+
+/**
+ * Gives the start of the last pipeline session of a run report as an ISO time, or null.
+ * The last "pipeline session started" line wins (a relaunch adds one); else the `**Launched**` line.
+ * auto-pipeline.sh writes local time (`date '+%Y-%m-%d %H:%M:%S'`), so the time is read as local time.
+ */
+const reportStartedAt = (content) => {
+  const at = [...content.matchAll(/^- (20\d\d-\d\d-\d\d \d\d:\d\d:\d\d) — pipeline session started/gm)].at(-1)?.[1]
+    || (content.match(/^- \*\*Launched\*\*:\s*(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)/m) || [])[1];
+  const t = at ? new Date(at.replace(' ', 'T')) : null;
+  return t && !isNaN(t) ? t.toISOString() : null;
+};
+// The phases of a pipeline run per mode, and the status that closes each one
+// (the status chain of skill-auto-pipeline: RUNNING → IMPLEMENTED → TESTED → VERIFIED → DOCUMENTED → …).
+const PHASES_OF_MODE = {
+  verify: ['Implement', 'Test', 'Verify'],
+  commit: ['Implement', 'Test', 'Verify', 'Document', 'Commit'],
+  pr: ['Implement', 'Test', 'Verify', 'Document', 'Ship'],
+};
+const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
+/**
+ * Gives the phase a pipeline run is in: { name, n, of } (n counts from 1), from its report.
+ * The status names the last phase that ended. A resumed run sets the status back to RUNNING,
+ * so a later "<Phase> starts" line of the timeline wins over it.
+ */
+const reportPhase = (content, status, mode) => {
+  const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
+  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
+  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
+  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
+  let i = doneAt(status);
+  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
+  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
+  const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
+  if (said) i = Math.max(i, names.indexOf(said[1]));
+  i = Math.min(i, names.length - 1);
+  return { name: names[i], n: i + 1, of: names.length };
+};
+// pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
+const pipelineRunInfo = (proj, slug) => {
+  const report = path.join(proj.autoRunsDir, slug + '.md');
+  if (!existsSync(report)) return null;
+  const content = readFileSync(report, 'utf8');
+  const r = parseReport(content);
+  const status = r.status || 'unknown';
+  const timeline = [...content.matchAll(/^- (20\d\d[^\n]+)$/gm)].map((m) => m[1]);
+  // the launcher writes Outcome only after its own sessions; a chat that later fixes
+  // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
+  const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
+  return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
+    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
+    opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
+};
+  return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationRounds, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };
+}

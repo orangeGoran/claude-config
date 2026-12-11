@@ -1,0 +1,282 @@
+import path from 'node:path';
+import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { prUpdateView } from '../pr-update.mjs';
+import { parseTickets } from '../groups.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
+import { parseSprintLine } from '../sprints.mjs';
+import { planLane } from '../fast-lane.mjs';
+import { gateText } from '../launch-gate.mjs';
+import { rankOf, firstBlocker } from '../start-order.mjs';
+import { planUsage, liveRunUsage } from '../insights.mjs';
+
+export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
+
+export function projectRunsRoutes(ctx) {
+// An interactive claude chat (VS Code, terminal) can continue a run inside the
+// worktree after the headless pipeline exits. pgrep does not see that chat, so the
+// card showed the report's frozen status. A chat counts as live when a claude
+// process has the worktree as its cwd and its transcript changed in the last
+// CHAT_ACTIVE_MS. The time check skips a chat that is open but idle.
+const CHAT_ACTIVE_MS = 10 * 60 * 1000;
+let claudeCwds = { at: 0, set: new Set() };
+const claudeProcessCwds = () => {
+  if (Date.now() - claudeCwds.at < 4000) return claudeCwds.set;
+  let out = '';
+  try { out = execFileSync('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { encoding: 'utf8' }); }
+  catch (e) { out = e.stdout || ''; } // lsof exits 1 when it cannot read one process
+  const set = new Set(out.split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1)));
+  claudeCwds = { at: Date.now(), set };
+  return set;
+};
+const chatActiveIn = (wtPath) => {
+  if (!claudeProcessCwds().has(wtPath)) return false;
+  const dir = transcriptDirFor(wtPath);
+  try {
+    return readdirSync(dir).some((f) => f.endsWith('.jsonl')
+      && Date.now() - statSync(path.join(dir, f)).mtimeMs < CHAT_ACTIVE_MS);
+  } catch { return false; }
+};
+// a run's worktree: the per-project folder, or the flat folder older runs still live in
+const worktreeOf = (proj, slug) => {
+  const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
+  return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
+};
+// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
+// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+let psRead = null;
+const processLines = () => psRead || (psRead = new Promise((resolve) =>
+  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
+    psRead = null;
+    resolve(err ? null : String(out).split('\n'));
+  })));
+/**
+ * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
+ * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ */
+const pipelineLive = async (proj, slug) => {
+  const chat = ctx.chatNow();
+  const mark = 'skill-auto-pipeline ' + slug + '.md';
+  if ((await processLines())?.some((l) => l.includes(mark))) return true;
+  // the chat panel's own claude runs there too, and chatting is not running the plan
+  return !chat.chats.has(proj.name + '/' + slug) && !chat.parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+};
+
+// generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
+const loadRuns = (proj) => ctx.loadJson(proj.runsFile);
+const saveRuns = (proj, r) => {
+  mkdirSync(proj.stateDir, { recursive: true });
+  writeFileSync(proj.runsFile, JSON.stringify(r, null, 2));
+};
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// Each run also records its own exit code to <stateDir>/<slug>.exit (see launchGeneric).
+// The in-memory 'exit' listener is lost whenever this server restarts — under launchd
+// it restarts on every edit of this file — so the file is the durable source of truth,
+// and it is also immune to the pid having been recycled by an unrelated process.
+const runExitFile = (proj, slug) => path.join(proj.stateDir, slug + '.exit');
+// A launcher may write the same report lines as a pipeline run to $PLAN_REPORT
+// (see launchGeneric). Without them, the exit code decides, as it always has.
+const runReportFile = (proj, slug) => path.join(proj.stateDir, slug + '.report.md');
+const readExit = (proj, slug) => {
+  try {
+    const f = runExitFile(proj, slug);
+    const raw = readFileSync(f, 'utf8').trim();
+    if (!raw) return null;
+    const code = Number(raw);
+    return { code: Number.isFinite(code) ? code : -1, at: new Date(statSync(f).mtimeMs).toISOString() };
+  } catch { return null; }
+};
+const genericRunInfo = (proj, slug) => {
+  const { parseReport, outcomeOf } = ctx;
+  const r = loadRuns(proj)[slug];
+  if (!r) return { run: null, live: false };
+  const onDisk = r.exitCode == null ? readExit(proj, slug) : null;
+  const code = r.exitCode != null ? r.exitCode : onDisk ? onDisk.code : null;
+  const finishedAt = r.finishedAt || (onDisk ? onDisk.at : null);
+  const live = code == null && pidAlive(r.pid);
+  let status;
+  if (live) status = 'RUNNING — ' + (r.label || 'launcher');
+  else if (code === 0) status = 'FINISHED — review the result';
+  else if (code != null) status = 'FAILED: exit ' + code;
+  else status = 'ENDED — process is gone and recorded no exit code';
+  let rep = { links: [] };
+  try { rep = parseReport(readFileSync(runReportFile(proj, slug), 'utf8')); } catch {}
+  // a report's needs-you or failed wins once the process is gone; its "running" does
+  // not, or a launcher that dies mid-run would stay in progress for ever
+  const told = !live && (rep.outcome === 'needs-you' || rep.outcome === 'failed');
+  return {
+    run: { status: told && rep.status || status, outcome: told ? rep.outcome : outcomeOf(status),
+      links: rep.links, startedAt: r.startedAt || null,
+      lastEvent: (finishedAt ? 'finished ' + finishedAt : 'started ' + r.startedAt) || '' },
+    live,
+  };
+};
+
+// claude stores headless transcripts under ~/.claude/projects/<encoded-cwd>/
+const transcriptDirFor = (cwd) =>
+  path.join(ctx.HOME, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+// Every generic run of every plan shares one transcript dir — the repo root's —
+// so listing it whole attributed all 92 sessions ever run in that repo, the
+// interactive ones included, to each individual plan, and pointed the "reopen
+// the latest session" command at whatever the user happened to do there last.
+// A plan's own captured log names the sessions that really belong to it: claude
+// stamps session_id on every stream-json event, and the log is appended across
+// runs, so a second run adds to the list rather than replacing it.
+// Cached on the log's size+mtime — /api/state is polled every 5s per plan.
+const sessionIdCache = {};
+const sessionIdsInLog = (proj, slug) => {
+  const f = path.join(proj.logsDir, slug + '.log');
+  try {
+    const st = statSync(f);
+    const key = st.mtimeMs + ':' + st.size;
+    const hit = sessionIdCache[f];
+    if (hit && hit.key === key) return hit.ids;
+    const ids = new Set(
+      [...readFileSync(f, 'utf8').matchAll(/"session_id"\s*:\s*"([^"]+)"/g)].map((m) => m[1]),
+    );
+    sessionIdCache[f] = { key, ids };
+    return ids;
+  } catch { return new Set(); }
+};
+// `only` limits the listing to those ids. Omitted for the auto-pipeline flavor,
+// whose transcript dir is the plan's own worktree and so is already per-plan.
+const sessionsIn = (dir, only) => {
+  try {
+    return readdirSync(dir).filter((f) => f.endsWith('.jsonl'))
+      .map((f) => f.replace(/\.jsonl$/, ''))
+      .filter((id) => !only || only.has(id))
+      .map((id) => {
+        const st = statSync(path.join(dir, id + '.jsonl'));
+        return { id, mtime: st.mtimeMs, size: st.size };
+      }).sort((a, b) => a.mtime - b.mtime);
+  } catch { return []; }
+};
+
+const listPlans = async (proj) => {
+  const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, planBranch, pipelineRunInfo, planWaits, planTitle, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
+  const projectPlans = ctx.projectPlansNow(), launch = ctx.launchNow(), conductor = ctx.conductorNow(), sprints = ctx.sprintsNow(), chat = ctx.chatNow();
+  projectPlans.indexPass++;
+  const summaries = loadSummaries(proj);
+  const meta = loadMeta(proj);
+  const prs = prsFor(proj);
+  const allPrs = (prLists[proj.root] || {}).allByBranch || {};
+  const branches = {};
+  const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
+  // the watcher's saved waits, read once (a dashboard without the watcher lock shows them too)
+  const w = loadJson(watchFile(proj), null);
+  const savedWaits = w && typeof w === 'object' ? w.waits : null;
+  // the launch line of the whole computer: a plan in line shows as launch { state: 'queued' }
+  let queue = [];
+  if (queueOn()) try { queue = launch.readQueue(); } catch {}
+  // the PR update of each plan for the chat's status line (queue and last stop from watch.json)
+  const watchNow = proj.hasPipeline && proj.autoUpdatePrs ? loadWatch(proj) : null;
+  const prUpdateOf = (slug, pr) => {
+    const branch = 'auto/' + slug;
+    if (!watchNow || !pr || pr.state !== 'OPEN') return null;
+    return prUpdateView({ pr, held: prUpdateHeld(proj, slug), queued: watchNow.prUpdates[branch], stop: watchNow.prStops[branch] });
+  };
+  // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
+  const goBy = new Map();
+  if (proj.group && proj.hasPipeline) try { for (const g of await conductor.goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
+  // the paused sprints of the group: the watcher does not start their plans by Waits for lines (conductor.sprintPaused())
+  let pausedSprints = new Set();
+  if (proj.group) try { pausedSprints = new Set(sprints.load(proj.group).filter((x) => x.sprint.status === 'paused').map((x) => x.name)); } catch {}
+  // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
+  const order = loadOrder();
+  const active = await Promise.all(
+    planFiles(proj).map(async (f) => {
+      const slug = f.replace(/\.md$/, '');
+      const key = proj.name + '/' + slug;
+      const content = readFileSync(path.join(proj.plansDir, f), 'utf8');
+      branches[slug] = planBranch(content);
+      let run, live;
+      if (proj.hasPipeline) {
+        run = pipelineRunInfo(proj, slug);
+        live = await pipelineLive(proj, slug);
+        // a run that runs now has no run log line yet: its tokens come from its growing .log
+        if (run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
+      } else ({ run, live } = genericRunInfo(proj, slug));
+      let reportAt = null;
+      try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
+      return {
+        reportAt, waits: planWaits(key, slug, content, savedWaits),
+        tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
+        // the plan's lane line and the owner's "full" pick of the fast-lane switch (fast-lane.mjs)
+        planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
+        master: hasMasterMarker(content),
+        slug, file: f, key,
+        title: planTitle(content) || slug,
+        summary: summaries[slug] || null,
+        summarizing: ctx.summarizingNow() === key || ctx.summaryQueue.some((q) => q.key === key),
+        // a launch starting now wins; a plan in line wins over an old "didn't start" of this server,
+        // so a re-launch through another dashboard on the same HOME shows in line here too
+        launch: live ? null : launch.launches.get(key)?.state === 'starting' ? launch.launches.get(key)
+          : launch.queuedLaunch(queue, key) || launch.launches.get(key) || null,
+        validations: validationRounds(proj, slug),
+        run, live,
+        worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
+        status: meta[slug]?.status || null,
+        // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
+        hold: meta[slug]?.hold || null,
+        // the plan's Sprint line names a paused sprint: the watcher does not start it by its Waits for lines
+        sprintPaused: pausedSprints.has(parseSprintLine(content)),
+        // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
+        slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
+        tags: meta[slug]?.tags || [],
+        ...chat.planSessions(proj, slug),
+        asked: existsSync(chat.chatFile(proj, slug)),
+        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
+        chatWaits: chat.chats.get(key)?.waits.size || 0,
+        pr: prOf(slug),
+        prUpdate: prUpdateOf(slug, prOf(slug)),
+        go: live ? null : goBy.get(slug) || null,
+        startRank: live || rankOf(order, key) === Infinity ? null : rankOf(order, key),
+        startAfter: live ? null : firstBlocker(order, ctx.startReadyNow(), key),
+      };
+    }),
+  );
+  // archived plans (doneDir): read-only rows — no run state, no summarizer cost
+  const activeSlugs = new Set(active.map((p) => p.slug));
+  const archived = doneFiles(proj)
+    .map((f) => f.replace(/\.md$/, ''))
+    .filter((slug) => !activeSlugs.has(slug))
+    .map((slug) => {
+      let title = slug;
+      let tickets = [];
+      let parent = null;
+      let todo = 0;
+      let sprint = null;
+      let master = false;
+      let lane = null;
+      try {
+        const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
+        master = hasMasterMarker(content);
+        lane = planLane(content);
+        title = planTitle(content) || slug;
+        tickets = parseTickets(content);
+        parent = planParent(content);
+        todo = planTodo(content);
+        sprint = parseSprintLine(content);
+        branches[slug] = planBranch(content);
+      } catch {}
+      const key = proj.name + '/' + slug;
+      return {
+        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master, planLane: lane, fastLanePick: null,
+        summary: summaries[slug] || null, summarizing: false,
+        validations: validationRounds(proj, slug),
+        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
+        status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
+        ...chat.planSessions(proj, slug),
+        asked: existsSync(chat.chatFile(proj, slug)),
+        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
+        chatWaits: chat.chats.get(key)?.waits.size || 0,
+        pr: prOf(slug),
+      };
+    });
+  projectPlans.planBranches[proj.root] = branches;
+  return kidCounts([...active, ...archived]);
+};
+
+
+  return { routes: [], CHAT_ACTIVE_MS, sessionIdCache, claudeProcessCwds, chatActiveIn, worktreeOf, processLines, pipelineLive, loadRuns, saveRuns, pidAlive, runExitFile, runReportFile, readExit, genericRunInfo, transcriptDirFor, sessionIdsInLog, sessionsIn, listPlans, get claudeCwds() { return claudeCwds; }, set claudeCwds(value) { claudeCwds = value; }, get psRead() { return psRead; }, set psRead(value) { psRead = value; } };
+}

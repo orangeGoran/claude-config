@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const dir = process.env.WATCHER_SOURCE_DIR || new URL('../routes/', import.meta.url);
-const files = ['watcher.mjs', 'watcher-notify.mjs', 'watcher-conditions.mjs', 'watcher-pr-update.mjs'];
+const files = ['watcher.mjs', 'watcher-notify.mjs', 'watcher-conditions.mjs', 'watcher-pr-update.mjs',
+  'project-plans.mjs', 'project-runs.mjs', 'project-state.mjs'];
 
 for (const file of files) {
   test(`${file} uses its context bindings and declares its reads`, () => {

@@ -36,13 +36,11 @@ import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, redact, sameConditions, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
-import { gateText } from './launch-gate.mjs';
-import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, repoOf, triageEvents, ticketKey } from './groups.mjs';
+import { cleanOrder, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
+import { safeGroup, repoOf, triageEvents, ticketKey } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks } from './questions.mjs';
-import { parseSprintLine, slotOrder, plansSprintTicket } from './sprints.mjs';
-import { prUpdateView } from './pr-update.mjs';
-import { planParent, planTodo, kidCounts, hasMasterMarker } from './plan-tree.mjs';
+import { slotOrder, plansSprintTicket } from './sprints.mjs';
+import { hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
@@ -62,18 +60,20 @@ import { projectChatRoutes, PROJECT_CHAT_NEEDS } from './routes/project-chat.mjs
 import { onboardingRoutes, ONBOARDING_NEEDS } from './routes/onboarding.mjs';
 import { registryRoutes, REGISTRY_NEEDS } from './routes/registry.mjs';
 import { shipyardRoutes, SHIPYARD_NEEDS } from './routes/shipyard.mjs';
+import { projectPlansRoutes, PROJECT_PLANS_NEEDS } from './routes/project-plans.mjs';
+import { projectRunsRoutes, PROJECT_RUNS_NEEDS } from './routes/project-runs.mjs';
+import { projectStateRoutes, PROJECT_STATE_NEEDS } from './routes/project-state.mjs';
 import { watcherRoutes, WATCHER_NEEDS } from './routes/watcher.mjs';
 import { watcherConditionsRoutes, WATCHER_CONDITIONS_NEEDS } from './routes/watcher-conditions.mjs';
 import { watcherPrUpdateRoutes, WATCHER_PR_UPDATE_NEEDS } from './routes/watcher-pr-update.mjs';
 import { watcherNotifyRoutes, WATCHER_NOTIFY_NEEDS, LOST_LOCK, ASK_BUTTONS } from './routes/watcher-notify.mjs';
-import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
   CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings,
-  ownerDecisions, ownerQuestions, createdTickets, openedTickets, changedParents,
+  ownerDecisions, ownerQuestions, createdTickets, changedParents,
 } from './conductor.mjs';
 import { parseSubPaths, parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
+import { syncLedger, LEDGER, chatTurnLine, appendChatTurn } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
 const VERSION = '1.0.0';
@@ -259,646 +259,40 @@ const mutedNow = (...args) => registry.mutedNow(...args);
 
 // ---------- per-project data ----------
 
-const planFiles = (proj) => {
-  try { return readdirSync(proj.plansDir).filter((f) => f.endsWith('.md')).sort(); }
-  catch { return []; }
-};
-const doneFiles = (proj) => {
-  try { return readdirSync(proj.doneDir).filter((f) => f.endsWith('.md')).sort(); }
-  catch { return []; }
-};
-const loadMeta = (proj) => loadJson(proj.metaFile);
-const saveMeta = (proj, m) => {
-  mkdirSync(path.dirname(proj.metaFile), { recursive: true });
-  writeFileSync(proj.metaFile, JSON.stringify(m, null, 2) + '\n');
-};
-const loadSummaries = (proj) => loadJson(proj.summaryFile);
-// slug -> SUMMARY_STYLE the summary was written with. Kept apart from plan-summaries.json
-// (which can live in the project repo) so that file stays a plain slug -> text map.
-const loadSummaryStyles = (proj) => loadJson(proj.summaryStyleFile);
-const saveSummaries = (proj, s) => {
-  mkdirSync(path.dirname(proj.summaryFile), { recursive: true });
-  writeFileSync(proj.summaryFile, JSON.stringify(s, null, 2));
-};
+const planFiles = (...args) => projectPlans.planFiles(...args);
+const doneFiles = (...args) => projectPlans.doneFiles(...args);
+const loadMeta = (...args) => projectPlans.loadMeta(...args);
+const saveMeta = (...args) => projectPlans.saveMeta(...args);
+const loadSummaries = (...args) => projectPlans.loadSummaries(...args);
+const loadSummaryStyles = (...args) => projectPlans.loadSummaryStyles(...args);
+const saveSummaries = (...args) => projectPlans.saveSummaries(...args);
+const planTitle = (...args) => projectPlans.planTitle(...args);
+const planBranch = (...args) => projectPlans.planBranch(...args);
+const planBase = (...args) => projectPlans.planBase(...args);
+const ownBranch = (...args) => projectPlans.ownBranch(...args);
+const validationRounds = (...args) => projectPlans.validationRounds(...args);
+const outcomeOf = (...args) => projectPlans.outcomeOf(...args);
+const parseReport = (...args) => projectPlans.parseReport(...args);
+const pipelineRunInfo = (...args) => projectPlans.pipelineRunInfo(...args);
+const worktreeOf = (...args) => projectRuns.worktreeOf(...args);
+const pipelineLive = (...args) => projectRuns.pipelineLive(...args);
+const loadRuns = (...args) => projectRuns.loadRuns(...args);
+const saveRuns = (...args) => projectRuns.saveRuns(...args);
+const pidAlive = (...args) => projectRuns.pidAlive(...args);
+const runExitFile = (...args) => projectRuns.runExitFile(...args);
+const runReportFile = (...args) => projectRuns.runReportFile(...args);
+const genericRunInfo = (...args) => projectRuns.genericRunInfo(...args);
+const transcriptDirFor = (...args) => projectRuns.transcriptDirFor(...args);
+const sessionIdsInLog = (...args) => projectRuns.sessionIdsInLog(...args);
+const sessionsIn = (...args) => projectRuns.sessionsIn(...args);
+const listPlans = (...args) => projectRuns.listPlans(...args);
 
-const planTitle = (content) => {
-  const m = content.match(/^#\s*(?:Plan:\s*)?(.+)$/m);
-  return m ? m[1].trim() : null;
-};
-// A plan may name its branch ("- **Branch**: fix/case-overview") when its PR is not on the
-// pipeline's auto/<slug>, for example a PR opened before the plan was written. Such a plan
-// gets that branch's PR and the worktree on that branch.
-const planBranch = (content) => {
-  const m = content.match(/^\s*[-*]\s*\*\*Branch\*\*:\s*`?([\w./-]+)`?\s*$/m);
-  return m ? m[1] : null;
-};
-// The base branch a plan names ("- **Base**: main"). A value that starts with "-" does not
-// match, so it can never reach `git fetch` as an option.
-const planBase = (content) => {
-  const m = content.match(/^\s*[-*]\s*\*\*Base\*\*:\s*`?([\w./][\w./-]*)`?\s*$/m);
-  return m ? m[1] : null;
-};
-// root -> { slug: branch named in the plan }. listPlans() fills its own map and puts it here only at its end,
-// so two builds that overlap never read a map that the other build has only started.
-const planBranches = {};
-// the branch a plan names, when it is not the pipeline's own auto/<slug>
-const ownBranch = (proj, slug, map = planBranches[proj.root] || {}) => {
-  const b = map[slug];
-  return b && b !== 'auto/' + slug ? b : null;
-};
-// Counts the rounds of a plan that have at least one validator report, with the new
-// (`validation-claude`, `validation-codex`) and old (`validation`, `codex-raw`) names.
-// A report name belongs to one plan only, so no list of plans is needed.
-// An empty report (only blank lines, for example a Codex run that stopped early) does not count.
-// The folder is read once for each change of its mtime, and each report once for each change of its mtime or size
-// (only after the mtime is RACY_MS old; before that, each build reads them again, the folder once per build).
-const VALIDATOR_REPORT = /^(?:validation-claude|validation-codex|validation|codex-raw)-(\d+)\.md$/;
-// A file system can keep the same mtime for two changes in a short time (1 s on HFS+, 2 s on FAT, a few ms on ext4).
-// So a cache keeps a result only when the mtime is RACY_MS or more in the past: a later change then gets a new mtime.
-const RACY_MS = 2000;
-const settled = (mtimeMs) => Date.now() - mtimeMs >= RACY_MS;
-// goes up at the start of each listPlans(): a folder index that is not settled holds for that pass only
-let indexPass = 0;
-// file path -> { key: 'mtimeMs:size', text }; the same pattern as sessionIdCache
-const textCache = new Map();
-const hasText = (file) => {
-  try {
-    const st = statSync(file);
-    const key = st.mtimeMs + ':' + st.size;
-    const hit = textCache.get(file);
-    if (hit && hit.key === key) return hit.text;
-    const text = readFileSync(file, 'utf8').trim() !== '';
-    if (settled(st.mtimeMs)) textCache.set(file, { key, text });
-    else textCache.delete(file);
-    return text;
-  } catch { return false; }
-};
-// folder path -> { mtime, bySlug: Map(slug -> [{ file, round }]) }
-const validIndexes = new Map();
-/**
- * Gives the validator reports of a project, grouped by the plan slug that owns them.
- * It reads the folder again only when the folder mtime changes. A missing folder gives an empty Map.
- */
-const validationIndex = (proj) => {
-  const dir = proj.validDir;
-  let st;
-  try { st = statSync(dir); } catch {
-    // only a folder that had an index can have cached files: no scan of the cache for each plan of a project with no folder
-    if (validIndexes.delete(dir)) for (const f of textCache.keys()) if (path.dirname(f) === dir) textCache.delete(f);
-    return new Map();
-  }
-  const hit = validIndexes.get(dir);
-  // a settled index holds until the folder changes; one that is not settled holds for the rest of this
-  // listPlans() pass only (validationIndex runs once for each plan), so the next pass reads the folder again
-  if (hit && hit.mtime === st.mtimeMs && (hit.settled || hit.pass === indexPass)) return hit.bySlug;
-  let names;
-  try { names = readdirSync(dir); } catch { return new Map(); }
-  const bySlug = new Map();
-  for (const f of names) {
-    for (let i = f.indexOf('-', 1); i > 0; i = f.indexOf('-', i + 1)) {
-      const m = f.slice(i + 1).match(VALIDATOR_REPORT);
-      if (!m) continue;
-      const slug = f.slice(0, i);
-      if (!bySlug.has(slug)) bySlug.set(slug, []);
-      bySlug.get(slug).push({ file: f, round: m[1] });
-    }
-  }
-  const present = new Set(names);
-  for (const f of textCache.keys()) if (path.dirname(f) === dir && !present.has(path.basename(f))) textCache.delete(f);
-  validIndexes.set(dir, { mtime: st.mtimeMs, bySlug, settled: settled(st.mtimeMs), pass: indexPass });
-  return bySlug;
-};
-const validationRounds = (proj, slug) => {
-  const rounds = new Set();
-  for (const { file, round } of validationIndex(proj).get(slug) || []) {
-    if (!rounds.has(round) && hasText(path.join(proj.validDir, file))) rounds.add(round);
-  }
-  return rounds.size;
-};
-
-// Where a run stands, for the strips and buttons: 'running' | 'needs-you' | 'failed'.
-// A report that has no `**Outcome**:` line is judged by its status words.
-const OUTCOMES = ['running', 'needs-you', 'failed'];
-const outcomeOf = (status) =>
-  /^(VERIFIED|REVIEWED|COMMITTED|FINISHED|PR OPEN)/i.test(status) ? 'needs-you'
-  : /^(BLOCKED|FAILED|ENDED)/i.test(status) ? 'failed' : 'running';
-
-// The run-report lines both flavors read: `## Status:`, `- **Outcome**:`, `- **Mode**:`
-// and `- **Link**: <label> | <url>` (one button each in the strip and the plan view).
-// Missing lines come back as null / [].
-const parseReport = (content) => {
-  const outcome = ((content.match(/^- \*\*Outcome\*\*:\s*(\S+)/m) || [])[1] || '').toLowerCase();
-  return {
-    status: ((content.match(/^## Status:\s*(.+)$/m) || [])[1] || '').trim() || null,
-    outcome: OUTCOMES.includes(outcome) ? outcome : null,
-    mode: (content.match(/^- \*\*Mode\*\*:\s*([\w-]+)/m) || [])[1] || null,
-    // the lane the run took (fast-lane.mjs): the launcher writes it, and a guard fall back rewrites it
-    lane: reportLane(content),
-    links: [...content.matchAll(/^- \*\*Link\*\*:\s*(.+?)\s*\|\s*(https?:\/\/\S+)\s*$/gm)]
-      .map((m) => ({ label: m[1].slice(0, 40), url: m[2] })).slice(0, 5),
-  };
-};
-
-/**
- * Gives the start of the last pipeline session of a run report as an ISO time, or null.
- * The last "pipeline session started" line wins (a relaunch adds one); else the `**Launched**` line.
- * auto-pipeline.sh writes local time (`date '+%Y-%m-%d %H:%M:%S'`), so the time is read as local time.
- */
-const reportStartedAt = (content) => {
-  const at = [...content.matchAll(/^- (20\d\d-\d\d-\d\d \d\d:\d\d:\d\d) — pipeline session started/gm)].at(-1)?.[1]
-    || (content.match(/^- \*\*Launched\*\*:\s*(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)/m) || [])[1];
-  const t = at ? new Date(at.replace(' ', 'T')) : null;
-  return t && !isNaN(t) ? t.toISOString() : null;
-};
-// The phases of a pipeline run per mode, and the status that closes each one
-// (the status chain of skill-auto-pipeline: RUNNING → IMPLEMENTED → TESTED → VERIFIED → DOCUMENTED → …).
-const PHASES_OF_MODE = {
-  verify: ['Implement', 'Test', 'Verify'],
-  commit: ['Implement', 'Test', 'Verify', 'Document', 'Commit'],
-  pr: ['Implement', 'Test', 'Verify', 'Document', 'Ship'],
-};
-const PHASE_DONE_STATUS = ['IMPLEMENTED', 'TESTED', 'VERIFIED', 'DOCUMENTED'];
-/**
- * Gives the phase a pipeline run is in: { name, n, of } (n counts from 1), from its report.
- * The status names the last phase that ended. A resumed run sets the status back to RUNNING,
- * so a later "<Phase> starts" line of the timeline wins over it.
- */
-const reportPhase = (content, status, mode) => {
-  const names = PHASES_OF_MODE[mode] || PHASES_OF_MODE.pr;
-  // the finish step (skill-6-finish) runs after the PR is open and sets the status back to RUNNING
-  if (/^- .*\bfinish part \d/m.test(content)) return { name: 'Finish', n: names.length, of: names.length };
-  const doneAt = (s) => PHASE_DONE_STATUS.findIndex((w) => new RegExp('^' + w + '\\b').test(s)) + 1;
-  let i = doneAt(status);
-  // a resume sets the status back to RUNNING, so the furthest "status <X>" line of the timeline counts too
-  for (const m of content.matchAll(/^- .*\bstatus ([A-Z][A-Z ]*[A-Z])\b/gm)) i = Math.max(i, /^PR OPEN/.test(m[1]) ? names.length - 1 : doneAt(m[1]));
-  const said = [...content.matchAll(new RegExp('^- .*\\b(' + names.join('|') + ') starts', 'gm'))].at(-1);
-  if (said) i = Math.max(i, names.indexOf(said[1]));
-  i = Math.min(i, names.length - 1);
-  return { name: names[i], n: i + 1, of: names.length };
-};
-// pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
-const pipelineRunInfo = (proj, slug) => {
-  const report = path.join(proj.autoRunsDir, slug + '.md');
-  if (!existsSync(report)) return null;
-  const content = readFileSync(report, 'utf8');
-  const r = parseReport(content);
-  const status = r.status || 'unknown';
-  const timeline = [...content.matchAll(/^- (20\d\d[^\n]+)$/gm)].map((m) => m[1]);
-  // the launcher writes Outcome only after its own sessions; a chat that later fixes
-  // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
-  const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
-  return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
-    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
-    opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
-};
-// An interactive claude chat (VS Code, terminal) can continue a run inside the
-// worktree after the headless pipeline exits. pgrep does not see that chat, so the
-// card showed the report's frozen status. A chat counts as live when a claude
-// process has the worktree as its cwd and its transcript changed in the last
-// CHAT_ACTIVE_MS. The time check skips a chat that is open but idle.
-const CHAT_ACTIVE_MS = 10 * 60 * 1000;
-let claudeCwds = { at: 0, set: new Set() };
-const claudeProcessCwds = () => {
-  if (Date.now() - claudeCwds.at < 4000) return claudeCwds.set;
-  let out = '';
-  try { out = execFileSync('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { encoding: 'utf8' }); }
-  catch (e) { out = e.stdout || ''; } // lsof exits 1 when it cannot read one process
-  const set = new Set(out.split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1)));
-  claudeCwds = { at: Date.now(), set };
-  return set;
-};
-const chatActiveIn = (wtPath) => {
-  if (!claudeProcessCwds().has(wtPath)) return false;
-  const dir = transcriptDirFor(wtPath);
-  try {
-    return readdirSync(dir).some((f) => f.endsWith('.jsonl')
-      && Date.now() - statSync(path.join(dir, f)).mtimeMs < CHAT_ACTIVE_MS);
-  } catch { return false; }
-};
-// a run's worktree: the per-project folder, or the flat folder older runs still live in
-const worktreeOf = (proj, slug) => {
-  const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
-  return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
-};
-// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
-// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
-let psRead = null;
-const processLines = () => psRead || (psRead = new Promise((resolve) =>
-  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
-    psRead = null;
-    resolve(err ? null : String(out).split('\n'));
-  })));
-/**
- * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
- * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
- */
-const pipelineLive = async (proj, slug) => {
-  const mark = 'skill-auto-pipeline ' + slug + '.md';
-  if ((await processLines())?.some((l) => l.includes(mark))) return true;
-  // the chat panel's own claude runs there too, and chatting is not running the plan
-  return !chat.chats.has(proj.name + '/' + slug) && !chat.parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
-};
-
-// generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
-const loadRuns = (proj) => loadJson(proj.runsFile);
-const saveRuns = (proj, r) => {
-  mkdirSync(proj.stateDir, { recursive: true });
-  writeFileSync(proj.runsFile, JSON.stringify(r, null, 2));
-};
-const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-// Each run also records its own exit code to <stateDir>/<slug>.exit (see launchGeneric).
-// The in-memory 'exit' listener is lost whenever this server restarts — under launchd
-// it restarts on every edit of this file — so the file is the durable source of truth,
-// and it is also immune to the pid having been recycled by an unrelated process.
-const runExitFile = (proj, slug) => path.join(proj.stateDir, slug + '.exit');
-// A launcher may write the same report lines as a pipeline run to $PLAN_REPORT
-// (see launchGeneric). Without them, the exit code decides, as it always has.
-const runReportFile = (proj, slug) => path.join(proj.stateDir, slug + '.report.md');
-const readExit = (proj, slug) => {
-  try {
-    const f = runExitFile(proj, slug);
-    const raw = readFileSync(f, 'utf8').trim();
-    if (!raw) return null;
-    const code = Number(raw);
-    return { code: Number.isFinite(code) ? code : -1, at: new Date(statSync(f).mtimeMs).toISOString() };
-  } catch { return null; }
-};
-const genericRunInfo = (proj, slug) => {
-  const r = loadRuns(proj)[slug];
-  if (!r) return { run: null, live: false };
-  const onDisk = r.exitCode == null ? readExit(proj, slug) : null;
-  const code = r.exitCode != null ? r.exitCode : onDisk ? onDisk.code : null;
-  const finishedAt = r.finishedAt || (onDisk ? onDisk.at : null);
-  const live = code == null && pidAlive(r.pid);
-  let status;
-  if (live) status = 'RUNNING — ' + (r.label || 'launcher');
-  else if (code === 0) status = 'FINISHED — review the result';
-  else if (code != null) status = 'FAILED: exit ' + code;
-  else status = 'ENDED — process is gone and recorded no exit code';
-  let rep = { links: [] };
-  try { rep = parseReport(readFileSync(runReportFile(proj, slug), 'utf8')); } catch {}
-  // a report's needs-you or failed wins once the process is gone; its "running" does
-  // not, or a launcher that dies mid-run would stay in progress for ever
-  const told = !live && (rep.outcome === 'needs-you' || rep.outcome === 'failed');
-  return {
-    run: { status: told && rep.status || status, outcome: told ? rep.outcome : outcomeOf(status),
-      links: rep.links, startedAt: r.startedAt || null,
-      lastEvent: (finishedAt ? 'finished ' + finishedAt : 'started ' + r.startedAt) || '' },
-    live,
-  };
-};
-
-// claude stores headless transcripts under ~/.claude/projects/<encoded-cwd>/
-const transcriptDirFor = (cwd) =>
-  path.join(HOME, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-// Every generic run of every plan shares one transcript dir — the repo root's —
-// so listing it whole attributed all 92 sessions ever run in that repo, the
-// interactive ones included, to each individual plan, and pointed the "reopen
-// the latest session" command at whatever the user happened to do there last.
-// A plan's own captured log names the sessions that really belong to it: claude
-// stamps session_id on every stream-json event, and the log is appended across
-// runs, so a second run adds to the list rather than replacing it.
-// Cached on the log's size+mtime — /api/state is polled every 5s per plan.
-const sessionIdCache = {};
-const sessionIdsInLog = (proj, slug) => {
-  const f = path.join(proj.logsDir, slug + '.log');
-  try {
-    const st = statSync(f);
-    const key = st.mtimeMs + ':' + st.size;
-    const hit = sessionIdCache[f];
-    if (hit && hit.key === key) return hit.ids;
-    const ids = new Set(
-      [...readFileSync(f, 'utf8').matchAll(/"session_id"\s*:\s*"([^"]+)"/g)].map((m) => m[1]),
-    );
-    sessionIdCache[f] = { key, ids };
-    return ids;
-  } catch { return new Set(); }
-};
-// `only` limits the listing to those ids. Omitted for the auto-pipeline flavor,
-// whose transcript dir is the plan's own worktree and so is already per-plan.
-const sessionsIn = (dir, only) => {
-  try {
-    return readdirSync(dir).filter((f) => f.endsWith('.jsonl'))
-      .map((f) => f.replace(/\.jsonl$/, ''))
-      .filter((id) => !only || only.has(id))
-      .map((id) => {
-        const st = statSync(path.join(dir, id + '.jsonl'));
-        return { id, mtime: st.mtimeMs, size: st.size };
-      }).sort((a, b) => a.mtime - b.mtime);
-  } catch { return []; }
-};
-
-const listPlans = async (proj) => {
-  indexPass++;
-  const summaries = loadSummaries(proj);
-  const meta = loadMeta(proj);
-  const prs = prsFor(proj);
-  const allPrs = (prLists[proj.root] || {}).allByBranch || {};
-  const branches = {};
-  const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
-  // the watcher's saved waits, read once (a dashboard without the watcher lock shows them too)
-  const w = loadJson(watchFile(proj), null);
-  const savedWaits = w && typeof w === 'object' ? w.waits : null;
-  // the launch line of the whole computer: a plan in line shows as launch { state: 'queued' }
-  let queue = [];
-  if (queueOn()) try { queue = launch.readQueue(); } catch {}
-  // the PR update of each plan for the chat's status line (queue and last stop from watch.json)
-  const watchNow = proj.hasPipeline && proj.autoUpdatePrs ? loadWatch(proj) : null;
-  const prUpdateOf = (slug, pr) => {
-    const branch = 'auto/' + slug;
-    if (!watchNow || !pr || pr.state !== 'OPEN') return null;
-    return prUpdateView({ pr, held: prUpdateHeld(proj, slug), queued: watchNow.prUpdates[branch], stop: watchNow.prStops[branch] });
-  };
-  // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
-  const goBy = new Map();
-  if (proj.group && proj.hasPipeline) try { for (const g of await conductor.goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
-  // the paused sprints of the group: the watcher does not start their plans by Waits for lines (conductor.sprintPaused())
-  let pausedSprints = new Set();
-  if (proj.group) try { pausedSprints = new Set(sprints.load(proj.group).filter((x) => x.sprint.status === 'paused').map((x) => x.name)); } catch {}
-  // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
-  const order = loadOrder();
-  const active = await Promise.all(
-    planFiles(proj).map(async (f) => {
-      const slug = f.replace(/\.md$/, '');
-      const key = proj.name + '/' + slug;
-      const content = readFileSync(path.join(proj.plansDir, f), 'utf8');
-      branches[slug] = planBranch(content);
-      let run, live;
-      if (proj.hasPipeline) {
-        run = pipelineRunInfo(proj, slug);
-        live = await pipelineLive(proj, slug);
-        // a run that runs now has no run log line yet: its tokens come from its growing .log
-        if (run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
-      } else ({ run, live } = genericRunInfo(proj, slug));
-      let reportAt = null;
-      try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
-      return {
-        reportAt, waits: planWaits(key, slug, content, savedWaits),
-        tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
-        // the plan's lane line and the owner's "full" pick of the fast-lane switch (fast-lane.mjs)
-        planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
-        master: hasMasterMarker(content),
-        slug, file: f, key,
-        title: planTitle(content) || slug,
-        summary: summaries[slug] || null,
-        summarizing: summarizing === key || summaryQueue.some((q) => q.key === key),
-        // a launch starting now wins; a plan in line wins over an old "didn't start" of this server,
-        // so a re-launch through another dashboard on the same HOME shows in line here too
-        launch: live ? null : launch.launches.get(key)?.state === 'starting' ? launch.launches.get(key)
-          : launch.queuedLaunch(queue, key) || launch.launches.get(key) || null,
-        validations: validationRounds(proj, slug),
-        run, live,
-        worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
-        status: meta[slug]?.status || null,
-        // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
-        hold: meta[slug]?.hold || null,
-        // the plan's Sprint line names a paused sprint: the watcher does not start it by its Waits for lines
-        sprintPaused: pausedSprints.has(parseSprintLine(content)),
-        // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
-        slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
-        tags: meta[slug]?.tags || [],
-        ...chat.planSessions(proj, slug),
-        asked: existsSync(chat.chatFile(proj, slug)),
-        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
-        chatWaits: chat.chats.get(key)?.waits.size || 0,
-        pr: prOf(slug),
-        prUpdate: prUpdateOf(slug, prOf(slug)),
-        go: live ? null : goBy.get(slug) || null,
-        startRank: live || rankOf(order, key) === Infinity ? null : rankOf(order, key),
-        startAfter: live ? null : firstBlocker(order, startReady, key),
-      };
-    }),
-  );
-  // archived plans (doneDir): read-only rows — no run state, no summarizer cost
-  const activeSlugs = new Set(active.map((p) => p.slug));
-  const archived = doneFiles(proj)
-    .map((f) => f.replace(/\.md$/, ''))
-    .filter((slug) => !activeSlugs.has(slug))
-    .map((slug) => {
-      let title = slug;
-      let tickets = [];
-      let parent = null;
-      let todo = 0;
-      let sprint = null;
-      let master = false;
-      let lane = null;
-      try {
-        const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
-        master = hasMasterMarker(content);
-        lane = planLane(content);
-        title = planTitle(content) || slug;
-        tickets = parseTickets(content);
-        parent = planParent(content);
-        todo = planTodo(content);
-        sprint = parseSprintLine(content);
-        branches[slug] = planBranch(content);
-      } catch {}
-      const key = proj.name + '/' + slug;
-      return {
-        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master, planLane: lane, fastLanePick: null,
-        summary: summaries[slug] || null, summarizing: false,
-        validations: validationRounds(proj, slug),
-        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
-        status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
-        ...chat.planSessions(proj, slug),
-        asked: existsSync(chat.chatFile(proj, slug)),
-        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
-        chatWaits: chat.chats.get(key)?.waits.size || 0,
-        pr: prOf(slug),
-      };
-    });
-  planBranches[proj.root] = branches;
-  return kidCounts([...active, ...archived]);
-};
-
-/** Gives the project list of GET /api/state. With `keep`, only the projects for which keep(proj) is true. */
-const fullState = async (keep = () => true) => {
-  const out = [];
-  for (const entry of loadRegistry()) {
-    const proj = resolveProject(entry);
-    if (!keep(proj)) continue;
-    const health = onboarding.projectHealth(proj.root, entry);
-    const boot = health.checks.find((c) => c.id === 'bootstrap');
-    out.push({
-      name: proj.name, client: proj.client, group: proj.group, mute: proj.mute, root: proj.root, plansDir: proj.plansDir,
-      color: proj.color, short: proj.short,
-      hasPipeline: proj.hasPipeline, hasLanes: proj.hasLanes,
-      modes: pipelineModes(proj).map(({ flag, ...m }) => m),
-      // the project's auto-pipeline.sh knows --fast: the plan view shows the fast-lane switch
-      fastLaunch: !!proj.hasPipeline && fastLaunchOf(proj.launcherScript),
-      launchers: proj.launchers, issuesUrl: proj.issuesUrl,
-      // only a repo on GitHub can have PRs, so only there is a gh failure worth saying
-      prError: proj.issuesUrl ? (prLists[proj.root] || {}).error || '' : '',
-      setupLevel: health.level,
-      bootstrap: boot && !boot.ok ? boot.state : '',
-      // the chip copies this prompt on click, the same text the setup guide shows
-      bootstrapPrompt: boot && !boot.ok ? boot.fixPrompt : '',
-      // the unattended upgrade run (upgrade-run.mjs) and the hash the templates make now
-      bootstrapRun: onboarding.bootstrapRunLive(proj.root),
-      bootstrapHash: onboarding.bootstrapStatus(proj.root)?.hash ?? null,
-      // the chat of the last upgrade run's Claude session (💬 on the project row)
-      upgradeChat: onboarding.upgradeChatOf(proj),
-      // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
-      chats: projectChat.projectChatsOf(proj),
-      hasPlanSkill: projectChat.hasPlanSkill(proj),
-      // the lead chats that write a plan now (the "Planning now" group of the run strip)
-      planning: conductor.leadPlanning(proj),
-      // the template updates collector: only on the card of the collector repo
-      bootstrapCollect: onboarding.isCollectRepo(proj.root) ? (() => {
-        const run = onboarding.bootstrapCollectRunOf(proj.root);
-        // resume: the last run left a branch with no `collected` line; a start publishes or finishes it
-        return { wave: onboarding.cachedPendingWaves()[0] || null, run, resume: run?.state !== 'running' && onboarding.collectNeedsResume(run) };
-      })() : null,
-      plans: await listPlans(proj),
-      // a worktree on a branch that a plan names shows as that plan, not twice
-      worktrees: proj.issuesUrl ? worktreesFor(proj)
-        .filter((w) => !Object.values(planBranches[proj.root] || {}).includes(w.branch)) : [],
-    });
-  }
-  // the group bar in the sidebar shows the counts of its group's chain (the same chain as GET /api/ledger)
-  const now = Date.now();
-  for (const g of new Set(out.map((p) => p.group).filter(Boolean))) {
-    const sum = groupSummary(buildChain(ledger.groupProjects(g, out), now, STALE_RUN_MS));
-    for (const p of out) if (p.group === g) p.groupInfo = sum;
-  }
-  return out;
-};
-
-// One shared /api/state build: stateGen goes up on each change request, stateBuilds counts the builds.
-let stateGen = 0, stateBuilds = 0, stateBuild = null;
-/** Marks the shared /api/state build as old. The next GET /api/state starts a new build. */
-const invalidateState = () => { stateGen++; };
-/**
- * Gives the answer of GET /api/state as { n, body }: n is the build number, body is the JSON text.
- * All requests share one build while it is less than STATE_CACHE_MS old, from the start of the build,
- * while it runs and after it ended. The window starts at the start because the build reads the files from that time on.
- * A request that is not a GET clears the shared build (invalidateState). A failed build is not kept.
- * A newer build (after a clear) is never replaced by an older one (the check stateBuild === b).
- */
-const buildStateBody = () => {
-  // performance.now() is monotonic: a clock set back cannot keep an old build for the length of the jump
-  if (stateBuild && stateBuild.gen === stateGen && performance.now() - stateBuild.at < STATE_CACHE_MS) return stateBuild.promise;
-  const b = { gen: stateGen, n: ++stateBuilds, at: performance.now() };
-  stateBuild = b;
-  b.promise = (async () => {
-    try {
-      enqueueMissingSummaries();
-      const body = JSON.stringify(await fullState());
-      return { n: b.n, body };
-    } catch (e) {
-      if (stateBuild === b) stateBuild = null;
-      throw e;
-    }
-  })();
-  return b.promise;
-};
-// One shared build per group, with the same rules as buildStateBody (stateGen, STATE_CACHE_MS, a failed build is not kept).
-const groupBuilds = new Map();
-/**
- * Gives the state of the projects of `group` only, as a new array for each call (the JSON form of /api/state).
- * GET /api/ledger and GET /api/sprint need one group: a build of all projects reads every plan of every project.
- */
-const groupState = async (group) => {
-  let b = groupBuilds.get(group);
-  if (!b || b.gen !== stateGen || performance.now() - b.at >= STATE_CACHE_MS) {
-    const nb = { gen: stateGen, at: performance.now() };
-    nb.promise = fullState((p) => p.group === group).then((st) => JSON.stringify(st), (e) => {
-      if (groupBuilds.get(group) === nb) groupBuilds.delete(group);
-      throw e;
-    });
-    groupBuilds.set(group, nb);
-    b = nb;
-  }
-  return JSON.parse(await b.promise);
-};
-
-// One shared GET /api/insights body: insightsBuilds counts the builds; a request that is not a GET sets insightsCache to null.
-const INSIGHTS_CACHE_MS = 10000;
-/** Gives the PR flow rows of a project from its PR list, and loads the list when it is older than PR_TTL. */
-const prFlowFor = (proj) => { prsFor(proj); return prLists[proj.root]?.flow || []; };
-let insightsBuilds = 0, insightsCache = null;
-/**
- * Gives the JSON text of GET /api/insights: `{ build, runs, projects }`. `runs` comes from the
- * run log (insightsRuns(readLedger())), `projects` holds per registry entry the name, the plan counts,
- * `created` (the time stamps of the plan file names, planStamps()) and `prs` (the state, open and close
- * times of the newest 200 PRs that the PR list holds; [] until the list loads), with no local paths. The body is kept while the run log has the same size and
- * change time and the body is less than INSIGHTS_CACHE_MS old. A request that is not a GET clears it.
- * The function is synchronous, so two requests cannot build at the same time.
- */
-const insightsBody = () => {
-  let key = 'none';
-  try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
-  try { const st = statSync(CHAT_LEDGER); key += '|' + st.size + ':' + st.mtimeMs; } catch {}
-  if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
-  const body = JSON.stringify({
-    build: ++insightsBuilds,
-    runs: insightsRuns(readLedger(LEDGER)),
-    chats: insightsChats(CHAT_LEDGER),
-    projects: allProjects().map((p) => ({ name: p.name, group: p.group || null, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
-  });
-  insightsCache = { key, at: performance.now(), body };
-  return body;
-};
-
-// ---------- background summarizer (auto, sequential, cached per project) ----------
-
-let summarizing = null; // key = "<project>/<slug>"
-const summaryQueue = [];
-const summaryFailed = new Set();
-
-// bump when the prompt below changes: every summary written with an older style is remade
-const SUMMARY_STYLE = 2;
-const explain = (proj, slug) =>
-  new Promise((resolve, reject) => {
-    const content = readFileSync(path.join(proj.plansDir, slug + '.md'), 'utf8').slice(0, 24000);
-    const prompt =
-      'Summarize this implementation plan in 3-5 sentences for someone completely new to the project. ' +
-      'Say WHAT will be built and WHY it matters. No jargon, no file paths.\n' +
-      'Write in ASD-STE100 Simplified Technical English: ' +
-      'one word for one meaning; simple, common words ("use", not "leverage"); no phrasal verbs ("remove", not "get rid of"); ' +
-      'keep the articles; no noun clusters longer than three words; ' +
-      'one topic per sentence, 25 words maximum; active voice; simple present, past or future tense only; ' +
-      '"can" and "must", not "be able to" or "should be"; no contractions, no "basically", "simply" or "just". ' +
-      'Reply with the summary only.\n\n' + content;
-    execFile('claude', ['-p', prompt, '--model', SUMMARY_MODEL],
-      { env: ENV, timeout: 180000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-        if (err) return reject(err);
-        const s = loadSummaries(proj);
-        s[slug] = stdout.trim();
-        saveSummaries(proj, s);
-        const v = loadSummaryStyles(proj);
-        v[slug] = SUMMARY_STYLE;
-        mkdirSync(path.dirname(proj.summaryStyleFile), { recursive: true });
-        writeFileSync(proj.summaryStyleFile, JSON.stringify(v, null, 2));
-        resolve(s[slug]);
-      });
-  });
-const pumpSummaries = () => {
-  if (summarizing || !summaryQueue.length) return;
-  const job = summaryQueue.shift();
-  summarizing = job.key;
-  console.log(`summarizing ${job.key} …`);
-  const proj = projByName(job.project);
-  (proj ? explain(proj, job.slug) : Promise.reject(new Error('project gone')))
-    .then(() => console.log(`summary ready: ${job.key}`))
-    .catch((e) => { summaryFailed.add(job.key); console.log(`summary failed: ${job.key} (${e.code || e})`); })
-    .finally(() => { summarizing = null; setTimeout(pumpSummaries, 1000); });
-};
-const enqueueMissingSummaries = () => {
-  if (NO_SUMMARY) return;
-  for (const proj of allProjects()) {
-    const s = loadSummaries(proj);
-    const v = loadSummaryStyles(proj);
-    for (const f of planFiles(proj)) {
-      const slug = f.replace(/\.md$/, '');
-      const key = proj.name + '/' + slug;
-      if ((!s[slug] || v[slug] !== SUMMARY_STYLE) && !summaryFailed.has(key) && summarizing !== key
-          && !summaryQueue.some((q) => q.key === key))
-        summaryQueue.push({ key, project: proj.name, slug });
-    }
-  }
-  pumpSummaries();
-};
+const fullState = (...args) => projectState.fullState(...args);
+const invalidateState = (...args) => projectState.invalidateState(...args);
+const buildStateBody = (...args) => projectState.buildStateBody(...args);
+const groupState = (...args) => projectState.groupState(...args);
+const insightsBody = (...args) => projectState.insightsBody(...args);
+const enqueueMissingSummaries = (...args) => projectState.enqueueMissingSummaries(...args);
 
 // ---------- actions ----------
 
@@ -1661,7 +1055,7 @@ const planPost = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, triageLists, triageEvents, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, PR_JQ, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), prLists, addEvents, notifyMac,
+const CTX = Object.freeze({ projectPlansNow: () => projectPlans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, triageLists, triageEvents, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, PR_JQ, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), prLists, addEvents, notifyMac,
   WATCH_MS, psCommand, pidGone: (...args) => onboarding.pidGone(...args), openInVsCode: (...args) => onboarding.openInVsCode(...args),
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode: (...args) => onboarding.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
   gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
@@ -1671,6 +1065,9 @@ const CTX = Object.freeze({ lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICK
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
   upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+const projectPlans = projectPlansRoutes(CTX);
+const projectRuns = projectRunsRoutes(CTX);
+const projectState = projectStateRoutes(CTX);
 const watcher = watcherRoutes(CTX);
 const watcherPrUpdate = watcherPrUpdateRoutes(CTX);
 const watcherNotify = watcherNotifyRoutes(CTX);
@@ -1682,7 +1079,7 @@ const projectChat = projectChatRoutes(CTX);
 const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
-const ctxErrs = [...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
+const ctxErrs = [...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
   ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
@@ -1746,10 +1143,13 @@ const pageRoute = async ({ res }) => {
 };
 
 const ROUTES = [
+  ...projectState.routes,
   ...watcher.routes,
   ...watcherPrUpdate.routes,
   ...watcherConditions.routes,
   ...watcherNotify.routes,
+  ...projectPlans.routes,
+  ...projectRuns.routes,
   ...ledger.routes,
   ...conductor.routes,
   ...dashPush.routes,
@@ -1924,7 +1324,7 @@ const server = http.createServer(async (req, res) => {
   if (refused) { res.writeHead(403); return res.end('refused: ' + refused); }
   // a request that is not a GET can change the state: clear the shared /api/state build before and after it
   const changes = req.method !== 'GET';
-  if (changes) { invalidateState(); insightsCache = null; }
+  if (changes) { invalidateState(); projectState.insightsCache = null; }
   const url = new URL(req.url, 'http://x');
   const slug = url.searchParams.get('slug');
   const pname = url.searchParams.get('project');
@@ -1941,7 +1341,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     json(res, 500, { error: String(e) });
   } finally {
-    if (changes) { invalidateState(); insightsCache = null; }
+    if (changes) { invalidateState(); projectState.insightsCache = null; }
   }
 });
 
