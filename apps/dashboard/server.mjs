@@ -24,7 +24,7 @@
 import http from 'node:http';
 import {
   readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync,
-  writeFileSync, renameSync, statSync, closeSync, readSync, realpathSync, appendFileSync, linkSync, rmSync,
+  writeFileSync, renameSync, statSync, closeSync, readSync, realpathSync, linkSync, rmSync,
 } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,14 +33,14 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo } from './watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, redact, sameConditions, statMemo } from './watch.mjs';
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateText } from './launch-gate.mjs';
 import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
 import { safeGroup, parseTickets, buildChain, groupSummary, repoOf, triageEvents, ticketKey } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks } from './questions.mjs';
 import { parseSprintLine, slotOrder, plansSprintTicket } from './sprints.mjs';
-import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
+import { prUpdateView } from './pr-update.mjs';
 import { planParent, planTodo, kidCounts, hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
@@ -61,14 +61,17 @@ import { projectChatRoutes, PROJECT_CHAT_NEEDS } from './routes/project-chat.mjs
 import { onboardingRoutes, ONBOARDING_NEEDS } from './routes/onboarding.mjs';
 import { registryRoutes, REGISTRY_NEEDS } from './routes/registry.mjs';
 import { shipyardRoutes, SHIPYARD_NEEDS } from './routes/shipyard.mjs';
+import { watcherRoutes, WATCHER_NEEDS } from './routes/watcher.mjs';
+import { watcherConditionsRoutes, WATCHER_CONDITIONS_NEEDS } from './routes/watcher-conditions.mjs';
+import { watcherPrUpdateRoutes, WATCHER_PR_UPDATE_NEEDS } from './routes/watcher-pr-update.mjs';
+import { watcherNotifyRoutes, WATCHER_NOTIFY_NEEDS, LOST_LOCK, ASK_BUTTONS } from './routes/watcher-notify.mjs';
 import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
   CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
   conductorSettings,
-  ownerDecisions, ownerQuestions, createdTickets, openedTickets, changedParents, conductorSkips,
+  ownerDecisions, ownerQuestions, createdTickets, openedTickets, changedParents,
 } from './conductor.mjs';
-import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
-import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
+import { parseSubPaths, parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
@@ -1466,1246 +1469,51 @@ const GATE_FRESH_MS = envMs('DASH_GATE_FRESH_MS', 2 * Math.max(WATCH_MS || 0, QU
 const queueOn = () => WATCH_MS > 0 && QUEUE_MS > 0;
 const STALE_RUN_MS = 30 * 60 * 1000;       // a "running" report older than this and no process: a dead run
 // the PO questions on the tickets (docs/plans-dashboard.md, "Groups and the checklist")
-const QUESTION_TTL = 5 * WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
 const QUESTION_KEEP_MS = 14 * 24 * 60 * 60 * 1000;     // an archived plan's tickets are read while its PR is open or merged this recently
 const QUESTION_TICKETS_MAX = 20;                       // at most this many tickets per project, newest plan slug first
-const QUESTION_POOL = 5;                               // comment reads at the same time
-const QUESTION_TICK_READS = 20;                        // comment reads per watcher tick over all projects
-let questionReadsLeft = 0;                             // the reads left in this tick for a project with no list yet; watchTick() sets it
-const questionReadsOf = new Map();                     // project name -> its ticket list of the last tick (ticketsToRead)
-let questionPicked = new Set();                        // the ticket keys this tick reads: the oldest caches over all projects
 const WATCH_LOCK = path.join(CENTRAL, 'watcher.lock');
-const EVENTS_KEPT = 5000;
 const PENDING_MS = 10 * 60 * 1000;        // an auto-start that shows no run after this has failed
-const BUTTON_MARK_MS = 60 * 60 * 1000;
 // the PR update after a merge (docs/plans-dashboard.md, "Waits for and the event watcher")
-const PR_UPDATES_PER_TICK = 3;                   // PR updates per project per tick; the rest wait for the next tick
-const PR_UPDATE_MAX_MS = 24 * 60 * 60 * 1000;    // a queued PR that is not updated in this time is dropped
-const PR_UPDATE_BUDGET_MS = 5 * 60 * 1000;       // no new PR update after this much time of one project's tick
 const PR_UPDATE_DIR = (proj) => path.join(proj.stateDir, 'pr-update');
 const PR_UPDATE_BUSY = { ok: false, output: 'A PR update is running in this plan. Try again in a minute.' };
-// PR_JQ plus the change time the watcher compares
-const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', updatedAt: .updated_at}]');
-const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const waitStatus = new Map();     // plan key -> [{ text, met, error }] of the last tick
 const launchedNow = new Map();    // plan key -> its `launched` record in watch.json
 const buttonMerged = new Map();   // "<root>#<number>" -> when the merge button merged it
-const ledgerFailed = new Map();   // "project/slug" -> { src, at, log } of a run the insights ledger could not read
-const ledgerLogged = new Set();   // the log paths whose ledger error is logged already
 
-const watchFile = (proj) => path.join(proj.stateDir, 'watch.json');
-const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
-const loadWatch = (proj) => {
-  const w = loadJson(watchFile(proj), null);
-  const blank = { prs: null, outcomes: null, runTickets: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null, questions: null,
-    prBases: {}, prUpdates: {}, prStops: {}, since: new Date().toISOString(), checkedAt: null };
-  return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
-};
+const watchFile = (...args) => watcherNotify.watchFile(...args);
+const eventsFile = (...args) => watcherNotify.eventsFile(...args);
+const loadWatch = (...args) => watcherNotify.loadWatch(...args);
+const psCommand = (...args) => watcherNotify.psCommand(...args);
+const holdsLock = (...args) => watcherNotify.holdsLock(...args);
+const fence = (...args) => watcherNotify.fence(...args);
+const lockState = (...args) => watcherNotify.lockState(...args);
+const takeLock = (...args) => watcherNotify.takeLock(...args);
+const saveWatch = (...args) => watcherNotify.saveWatch(...args);
+const addEvents = (...args) => watcherNotify.addEvents(...args);
+const dashUrl = (...args) => watcherNotify.dashUrl(...args);
+const notifyParts = (...args) => watcherNotify.notifyParts(...args);
+const canNotify = (...args) => watcherNotify.canNotify(...args);
+const notifyMac = (...args) => watcherNotify.notifyMac(...args);
+const selQuery = (...args) => watcherNotify.selQuery(...args);
+const noteAsk = (...args) => watcherNotify.noteAsk(...args);
 
-// The lock: one JSON file that names the server that runs the watcher. Each side effect of a
-// tick checks it first (fence), so a server that lost the lock stops at once.
-const LOST_LOCK = new Error('lost the watcher lock');
-const psCommand = (pid) => {
-  try { return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5000 }).trim(); }
-  catch { return null; }
-};
-let ownCommand = null;
-const holdsLock = () => { try { return JSON.parse(readFileSync(WATCH_LOCK, 'utf8')).pid === process.pid; } catch { return false; } };
-const fence = () => { if (!holdsLock()) throw LOST_LOCK; };
-// link() fails when the file exists, so only one server gets it, and the lock is never half written
-const linkLock = () => {
-  const tmp = WATCH_LOCK + '.' + process.pid;
-  ownCommand ??= psCommand(process.pid);
-  // a lock with no command line could be judged stale by a server whose ps works: try next tick
-  if (!ownCommand) return false;
-  writeFileSync(tmp, JSON.stringify({ pid: process.pid, port: PORT, startedAt: new Date().toISOString(), cmd: ownCommand }));
-  try { linkSync(tmp, WATCH_LOCK); return true; } catch { return false; } finally { try { unlinkSync(tmp); } catch {} }
-};
-// stale: unreadable and older than 10 s, a dead PID, or a PID that another program has now
-const lockState = () => {
-  let raw;
-  try { raw = readFileSync(WATCH_LOCK, 'utf8'); } catch { return { gone: true }; }
-  let l = null;
-  try { l = JSON.parse(raw); } catch {}
-  if (!l || typeof l !== 'object') {
-    try { return { stale: Date.now() - statSync(WATCH_LOCK).mtimeMs > 10000, pid: null }; } catch { return { gone: true }; }
-  }
-  const pid = l.pid ?? null;
-  if (!pid || !pidAlive(pid)) return { stale: true, pid };
-  // a ps call that fails (load, timeout) says nothing: a live holder is never judged stale on it
-  const cmd = psCommand(pid);
-  if (cmd != null && cmd !== l.cmd) return { stale: true, pid };
-  return { stale: false };
-};
-/** Takes the watcher lock when it is free or stale. Returns true when this server holds it now. */
-const takeLock = () => {
-  mkdirSync(CENTRAL, { recursive: true });
-  if (linkLock()) return true;
-  const s = lockState();
-  if (s.gone) return linkLock();
-  if (!s.stale) return false;
-  // only one server can move the stale file away; the others get ENOENT and stop
-  const moved = WATCH_LOCK + '.stale.' + process.pid;
-  try { renameSync(WATCH_LOCK, moved); } catch { return false; }
-  let m = null;
-  try { m = JSON.parse(readFileSync(moved, 'utf8')); } catch {}
-  const movedPid = m && typeof m === 'object' ? m.pid ?? null : null;
-  if (movedPid !== s.pid) {   // another server replaced the lock in between: put it back
-    try { linkSync(moved, WATCH_LOCK); } catch {}
-    try { unlinkSync(moved); } catch {}
-    return false;
-  }
-  try { unlinkSync(moved); } catch {}
-  return linkLock();
-};
-const saveWatch = (proj, w) => {
-  fence();
-  mkdirSync(proj.stateDir, { recursive: true });
-  const f = watchFile(proj);
-  writeFileSync(f + '.tmp', JSON.stringify(w, null, 2) + '\n');
-  renameSync(f + '.tmp', f);
-};
-/**
- * Appends events to the project's events.jsonl, one JSON line each. The file keeps its last 5000 lines.
- * When the conductor of the project's group is on, the same lines go to its queue first.
- */
-const addEvents = (proj, list) => {
-  if (!list.length) return;
-  fence();
-  mkdirSync(proj.stateDir, { recursive: true });
-  const f = eventsFile(proj), at = new Date().toISOString();
-  const lines = list.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join('');
-  // the conductor's queue first, so a crash between the two writes repeats an event and never loses one (D5)
-  // a queue that cannot be written loses the events for the conductor only: the event log and the later watcher steps go on
-  // a run that stays running (only its status text moved) is not news for the conductor (plan 3e D19)
-  const news = list.filter((e) => !conductorSkips(e));
-  if (proj.group && news.length && ledger.loadConductor(proj.group).on) {
-    const qf = ledger.conductorQueueFile(proj.group);
-    try {
-      mkdirSync(path.dirname(qf), { recursive: true });
-      appendFileSync(qf, news.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join(''));
-    } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + news.length + ' events (' + redact(String(e.message || e)) + ')'); }
-  }
-  appendFileSync(f, lines);
-  let t = '';
-  try { t = readFileSync(f, 'utf8'); } catch {}
-  if (t.split('\n').length - 1 > EVENTS_KEPT) {
-    writeFileSync(f + '.tmp', capLines(t, EVENTS_KEPT));
-    renameSync(f + '.tmp', f);
-  }
-};
-// the address a click opens: the domain setup-macos.sh gave Caddy, else the local port (the scout's dashUrl)
-const dashUrl = () => {
-  let host = '';
-  try { host = (readFileSync(path.join(CENTRAL, 'caddy-site.caddy'), 'utf8').match(/^([^\s{]+)\s*\{/m) || [])[1] || ''; } catch {}
-  return host ? 'https://' + host : 'http://127.0.0.1:' + PORT;
-};
-/**
- * Gives { title, subtitle, message } of a plan notification, read like a dashboard tab: the project
- * label, what happened and the PR number in the title, the plan title under it, and the detail
- * without links (a click on the notification opens the plan).
- */
-const notifyParts = (proj, slug, plan, what, detail) => {
-  const pr = plan && plan.pr && plan.pr.number;
-  const name = String(plan && plan.title && plan.title !== slug ? plan.title : slug).replace(/^\d{8}-\d{6}-/, '');
-  const msg = String(detail || '').replace(/\s*[—–-]?\s*https?:\/\/\S+/g, '').trim();
-  return { title: [proj.short || proj.name, what, pr ? 'PR #' + pr : ''].filter(Boolean).join(' · '), subtitle: name, message: msg || what };
-};
-/** True when this server can send macOS notifications: DASH_NO_NOTIFY is not set, and it runs on macOS or has a DASH_NOTIFIER. */
-const canNotify = () => !process.env.DASH_NO_NOTIFY && (!!process.env.DASH_NOTIFIER || process.platform === 'darwin');
-/** Gives the flags of one notifier file: `extra` only for Shipyard and the custom DASH_NOTIFIER, never for terminal-notifier. */
-const notifierArgsFor = (file, args, extra, custom) => (file === SHIPYARD_NOTIFIER || (!!custom && file === custom) ? [...args, ...extra] : args);
-/**
- * Shows a macOS notification of notifyParts() with the first notifier that works (NOTIFIERS: Shipyard with its icon,
- * then terminal-notifier), else osascript. A click opens `query` on the dashboard (not with osascript).
- * `extra` are flags that only Shipyard and a custom DASH_NOTIFIER get (terminal-notifier does not know them);
- * `group` replaces the default group `plans-<query>`. It does not check the watcher lock: notifyMac does.
- */
-const notifySend = ({ title, subtitle, message }, query, { extra = [], group } = {}) => {
-  if (!canNotify()) return;
-  const custom = process.env.DASH_NOTIFIER;
-  const msg = redact(message);
-  // a query that is a whole https link (a PO answer on GitHub) opens that page, else a page of the dashboard
-  const open = /^https:\/\//.test(query) ? query : dashUrl() + '/' + query;
-  const args = ['-title', title, '-subtitle', subtitle, '-message', msg, '-open', open, '-group', group || 'plans-' + query];
-  notifyFirst(custom ? [custom] : NOTIFIERS, (f) => notifierArgsFor(f, args, extra, custom)).then((sent) => {
-    if (!sent) execFile('osascript', ['-e', `display notification ${JSON.stringify(msg)} with title ${JSON.stringify(title)} subtitle ${JSON.stringify(subtitle)}`], () => {});
-  });
-};
-/**
- * Tells if the registry entry `name` has `mute: true`. It reads the registry file at send time, so a mute that is
- * saved while a watcher tick runs counts for the notifications of that tick.
- */
-/**
- * Shows a watcher notification (notifySend) for the project `proj` only while this server holds the watcher lock
- * (fence). Sends nothing for a muted project (registry `mute`).
- */
-const notifyMac = (proj, parts, query) => {
-  // canNotify() first: with notifications off, no registry read
-  if (!proj || !canNotify() || mutedNow(proj.name)) return;
-  fence();
-  notifySend(parts, query);
-};
-const selQuery = (proj, slug) => '?sel=' + encodeURIComponent(proj.name + '/' + slug);
-// the tools whose ask shows its target, and the input field that holds it (as toolSummary reads it)
-const ASK_TARGET = { Bash: 'command', Edit: 'file_path', Write: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
-// the tools whose target is the whole input, so Allow / Deny approves only what the notification shows. A file tool
-// shows its path, but Allow would approve the new content too, which nobody saw: no buttons.
-const ASK_BUTTONS = new Set(['Bash']);
-const ASK_RUNG_KEPT = 20;
-/**
- * Rings one notification for a chat permission ask, once per request id (the chat file keeps the last 20 rung ids
- * in `rung`, saved before the notifier runs: at most once, also across a restart). The ask gets Allow / Deny
- * (the Shipyard flags -askProject, -askSlug, -askId) only when the notification shows its whole input unchanged:
- * an ASK_BUTTONS tool (Bash), 1 to 120 printable ASCII characters with no space at the start or the end, no link,
- * and nothing that redact() hides.
- * A file tool ask shows the tool and the path, with no buttons. Every other ask shows the tool name alone. A conductor's or a lead chat's ask never gets the buttons (its answer needs `group` or `lead`), and its click opens the group's checklist. No watcher lock: only the server that owns the chat sees its ask.
- * A muted project (registry `mute`, mutedNow()) rings nothing.
- */
-const noteAsk = (ch, id, request) => {
-  try {
-    if (!canNotify() || !id) return;
-    const { proj, slug } = ch;
-    // a muted project (registry `mute`) gets no server notification, also for an ask; the id is not marked as rung
-    if (!proj.isGroup && mutedNow(proj.name)) return;
-    const a = chat.loadChat(proj, slug);
-    const rung = Array.isArray(a.rung) ? a.rung : [];
-    if (rung.includes(id)) return;
-    chat.saveChat(proj, slug, { ...a, rung: [...rung, id].slice(-ASK_RUNG_KEPT) });
-    const tool = String(request?.tool_name || 'a tool');
-    const field = Object.hasOwn(ASK_TARGET, tool) ? ASK_TARGET[tool] : null;
-    const target = field ? request?.input?.[field] : undefined;
-    // the notification must show the target exactly: notifyParts() trims the text and removes links, redact() hides secrets
-    const full = typeof target === 'string' && /^[\x20-\x7e]{1,120}$/.test(target) && target.trim() === target
-      && !/https?:\/\//.test(target) && redact(target) === target;
-    const detail = full ? tool + ': ' + target : tool;
-    // a conductor's chat (group project "group:<name>") is answered with `group`, a lead chat ("lead:<name>") with
-    // `lead`, not `project`: no buttons
-    const extra = full && ASK_BUTTONS.has(tool) && !proj.isGroup && !proj.isLead ? ['-askProject', proj.name, '-askSlug', slug, '-askId', String(id)] : [];
-    // a click opens the chat: a conductor's chat shows beside its group's checklist, as the other group notifications
-    // open; a lead chat shows there too (its lead line has Open)
-    const query = proj.isGroup || proj.isLead ? '?checklist=' + encodeURIComponent(proj.group) : selQuery(proj, slug);
-    notifySend(notifyParts(proj, slug, null, 'asks for permission', detail), query, { extra, group: 'plans-ask-' + id });
-  } catch (e) { console.log('ask notification of ' + ch.key + ': ' + redact(String(e.message || e))); }
-};
+const once = (...args) => watcherConditions.once(...args);
+const checkCondition = (...args) => watcherConditions.checkCondition(...args);
+const checkWatchedSubs = (...args) => watcherConditions.checkWatchedSubs(...args);
+const checkUpgradeStale = (...args) => watcherConditions.checkUpgradeStale(...args);
+const autoMode = (...args) => watcherConditions.autoMode(...args);
+const gitCommonDir = (...args) => watcherConditions.gitCommonDir(...args);
+const ownRepo = (...args) => watcherConditions.ownRepo(...args);
+const readUpdatedPrs = (...args) => watcherConditions.readUpdatedPrs(...args);
+const isRunning = (...args) => watcherConditions.isRunning(...args);
 
-// a condition names its project by `name`, else by a `short` that only one project has
-const findProject = (ref, projects) => {
-  const named = projects.find((p) => p.name === ref);
-  if (named) return { proj: named };
-  const shorts = projects.filter((p) => p.short && p.short === ref);
-  if (shorts.length === 1) return { proj: shorts[0] };
-  return { reason: shorts.length ? 'two projects have this short name' : 'unknown project' };
-};
-// one git or gh call per key per tick, shared by every plan that asks
-const once = (cache, key, fn) => { if (!cache.has(key)) cache.set(key, fn()); return cache.get(key); };
-/**
- * Checks one `Waits for:` condition of a plan. Returns `{ met, error, fix }`: `error` is a short,
- * redacted reason or null; `fix` is true when the owner must change something.
- */
-const checkCondition = async (proj, planText, cond, cache, projects) => {
-  const fail = (error, fix) => ({ met: false, error: redact(error), fix });
-  if (cond.kind === 'bad') return fail('cannot read this condition', true);
-  if (cond.kind === 'pr' || cond.kind === 'plan') {
-    const f = findProject(cond.project, projects);
-    if (!f.proj) return fail(f.reason, true);
-    const other = f.proj;
-    if (cond.kind === 'pr') {
-      const r = await once(cache, 'pr ' + other.root + ' ' + cond.number,
-        () => gh(other, ['api', 'repos/{owner}/{repo}/pulls/' + cond.number, '--jq', '{merged_at}']));
-      if (!r.ok) return fail(ghProblem(r.output), false);
-      try { return { met: !!JSON.parse(r.out).merged_at, error: null }; } catch { return fail('gh gave no PR data', false); }
-    }
-    let branch = null, found = false;
-    for (const d of [other.plansDir, other.doneDir])
-      try { branch = planBranch(readFileSync(path.join(d, cond.slug + '.md'), 'utf8')); found = true; break; } catch {}
-    const list = prLists[other.root] || {};
-    if (list.error) return fail(list.error, false);
-    const pr = (list.allByBranch || {})[branch || 'auto/' + cond.slug];
-    // a slug with a typo has no plan file and no PR: say so, or the plan waits for ever in silence
-    if (!found && !pr) return fail('unknown plan', true);
-    return { met: !!pr && pr.state === 'MERGED', error: null };
-  }
-  // submodule <path> contains <sha>: the pointer on origin/<base> of this plan's own project
-  const base = planBase(planText);
-  if (!base) return fail('no Base line', true);
-  const sub = path.join(proj.root, cond.path);
-  if (!existsSync(path.join(sub, '.git'))) return fail('submodule not initialized in the main checkout', true);
-  if (!(await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]))).ok)
-    return fail('cannot fetch origin/' + base, false);
-  const tree = await gitIn(proj.root, ['ls-tree', 'origin/' + base, '--', cond.path]);
-  const ptr = (tree.out.match(/^160000 commit ([0-9a-f]{40})\t/) || [])[1];
-  if (!tree.ok || !ptr) return fail('not a submodule', true);
-  if (!(await once(cache, 'subfetch ' + sub, () => gitIn(sub, ['fetch', '-q', 'origin']))).ok)
-    return fail('cannot fetch the submodule', false);
-  if (!(await gitIn(sub, ['cat-file', '-e', cond.sha + '^{commit}'])).ok) return fail('commit not found (unknown or ambiguous)', true);
-  const r = await gitRaw(sub, ['merge-base', '--is-ancestor', cond.sha, ptr]);
-  if (r.code === 0) return { met: true, error: null };
-  if (r.code === 1) return { met: false, error: null };
-  return fail('cannot compare the commits', false);
-};
-/**
- * Reads the open PRs of `proj` in full (not the 200-PR cache): at most 5 pages of 100, with `&base=<branch>`
- * when `branch` is given. Returns `{ error, rows }`: `error` is '' or a short, redacted reason (then `rows` is empty).
- */
-const openPrsOf = async (proj, branch, cache) => {
-  const rows = [];
-  for (let n = 1; n <= 5; n++) {
-    const q = 'repos/{owner}/{repo}/pulls?state=open' + (branch ? '&base=' + encodeURIComponent(branch) : '') + '&per_page=100&page=' + n;
-    const r = await once(cache, 'openprs ' + proj.root + ' ' + (branch || '*') + ' ' + n, () => gh(proj, ['api', q, '--jq', PR_JQ]));
-    if (!r.ok) return { error: redact(ghProblem(r.output)), rows: [] };
-    let list;
-    try { list = JSON.parse(r.out); } catch { list = null; }
-    if (!Array.isArray(list)) return { error: 'gh gave no PR data', rows: [] };
-    rows.push(...list);
-    if (list.length < 100) return { error: '', rows };
-  }
-  return { error: '500 or more open PRs', rows: [] };
-};
-/** Tells if `head` is the branch of a jump plan of `subPath` (`auto/<stamp>-contracts-jump-<path part>`). */
-const isJumpBranch = (head, subPath) => {
-  const h = String(head || '');
-  return h.startsWith('auto/') && h.endsWith('-contracts-jump-' + jumpPathPart(subPath));
-};
-/**
- * Checks one watched submodule of `proj` (registry `watchSubmodules`): the pin on origin/<base> against the tip of
- * the upstream branch, the upstream project (same origin repo), its open PRs on that branch and the open jump PRs
- * of `proj`. Returns `{ base, branch, pin, tip, relation, behind, upstream, remote, prs, jumpPrs, error }`;
- * a failure gives `error` (a short, redacted reason) and null in the other fields.
- */
-const checkSubmodule = async (proj, subPath, cache, projects) => {
-  const fail = (reason) => ({ base: null, branch: null, pin: null, tip: null, relation: null, behind: false,
-    upstream: null, remote: null, prs: null, jumpPrs: null, error: redact(reason) });
-  if (!proj.hasPipeline) return fail('needs .claude/scripts/auto-pipeline.sh');
-  let script = '';
-  try { script = readFileSync(proj.launcherScript, 'utf8'); } catch {}
-  const base = launcherBase(script);
-  if (!base) return fail('no BASE_BRANCH in auto-pipeline.sh');
-  const sub = path.join(proj.root, subPath);
-  if (!existsSync(path.join(sub, '.git'))) return fail('submodule not initialized in the main checkout');
-  if (!(await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]))).ok)
-    return fail('cannot fetch origin/' + base);
-  const tree = await gitIn(proj.root, ['ls-tree', 'origin/' + base, '--', subPath]);
-  const pin = (tree.out.match(/^160000 commit ([0-9a-f]{40})\t/) || [])[1];
-  if (!tree.ok || !pin) return fail('not a submodule');
-  // the pin and the branch come from the same commit
-  const gm = await gitIn(proj.root, ['show', 'origin/' + base + ':.gitmodules']);
-  let branch = submoduleBranch(gm.ok ? gm.out : '', subPath);
-  if (branch === '.') branch = base;
-  if (branch == null) {
-    const h = await gitIn(sub, ['rev-parse', '--abbrev-ref', 'origin/HEAD']);
-    branch = h.ok ? h.out.replace(/^origin\//, '') : '';
-  }
-  // the name goes into a plan that an agent runs
-  if (!branch || !/^[\w.][\w./-]*$/.test(branch)) return fail('cannot find the upstream branch');
-  if (!(await once(cache, 'subfetch ' + sub + ' ' + branch,
-    () => gitIn(sub, ['fetch', '-q', 'origin', '+refs/heads/' + branch + ':refs/remotes/origin/' + branch]))).ok)
-    return fail('cannot fetch the submodule');
-  const t = await gitIn(sub, ['rev-parse', '--verify', '-q', 'origin/' + branch + '^{commit}']);
-  const tip = t.ok && /^[0-9a-f]{40}$/.test(t.out) ? t.out : null;
-  if (!tip) return fail('no origin/' + branch + ' in the submodule');
-  let relation;
-  if (tip === pin) relation = 'equal';
-  else {
-    const a = await gitRaw(sub, ['merge-base', '--is-ancestor', pin, tip]);
-    if (a.code === 0) relation = 'behind';
-    else {
-      const b = a.code === 1 ? await gitRaw(sub, ['merge-base', '--is-ancestor', tip, pin]) : { code: -1 };
-      if (b.code === 0) relation = 'ahead';
-      else if (a.code === 1 && b.code === 1) relation = 'diverged';
-      else return fail('cannot compare the commits');
-    }
-  }
-  const remote = repoKey((await gitIn(sub, ['remote', 'get-url', 'origin'])).out);
-  let up = null;
-  if (remote) for (const p of projects) {
-    if (p.name === proj.name) continue;
-    const u = await once(cache, 'remote ' + p.root, () => gitIn(p.root, ['remote', 'get-url', 'origin']));
-    if (u.ok && repoKey(u.out) === remote) { up = p; break; }
-  }
-  const own = await openPrsOf(proj, null, cache);
-  const jumpPrs = { error: own.error, rows: own.rows.filter((r) => r && isJumpBranch(r.headRefName, subPath))
-    .map((r) => ({ number: r.number, headRefName: r.headRefName, url: r.url })) };
-  const prs = up ? await openPrsOf(up, branch, cache) : null;
-  return { base, branch, pin, tip, relation, behind: relation === 'behind', upstream: up ? up.name : null,
-    remote, prs, jumpPrs, error: null };
-};
-/**
- * Watcher step 5b: checks each watched submodule of `proj` and writes `next.subs`. A new error gives one
- * `submodule-error` event; a pin that is behind gives one `submodule-behind` event per new upstream tip.
- */
-const checkWatchedSubs = async (proj, saved, next, events, cache, projects, tickAt) => {
-  next.subs = {};
-  for (const subPath of proj.watchSubmodules || []) {
-    const old = (saved.subs || {})[subPath] || {};
-    let r;
-    try { r = await checkSubmodule(proj, subPath, cache, projects); }
-    catch (e) { if (e === LOST_LOCK) throw e; r = { error: redact(e.message || e) }; }
-    next.subs[subPath] = { ...r, checkedAt: tickAt, notedTip: old.notedTip || null };
-    if (r.error) {
-      if (r.error !== old.error) events.push({ type: 'submodule-error', path: subPath, reason: r.error });
-    } else if (r.behind && r.tip !== old.notedTip) {
-      events.push({ type: 'submodule-behind', path: subPath, branch: r.branch, pin: r.pin, tip: r.tip, upstream: r.upstream });
-      next.subs[subPath].notedTip = r.tip;
-    }
-  }
-};
-/**
- * Watcher step 5c: checks if the open upgrade PR of `proj` is stale (the templates or the answers changed
- * since the PR) and writes `next.upgradeStale`. A new PR and templates hash gives one `upgrade-stale` event.
- * The templates status is read only when the project has an open upgrade PR (a merged or closed PR clears
- * the key with no status, so no render.mjs run every 10 minutes for an old PR); a status that a refresh may
- * still change counts as not known, so the saved key stays. A failed PR list read keeps the last good list,
- * so its PR state can be old: the step then keeps the saved key and gives no event.
- */
-const checkUpgradeStale = (proj, saved, next, events) => {
-  if (prLists[proj.root]?.error) return;
-  const run = onboarding.bootstrapRunOf(proj.root);
-  let bs = null;
-  if (run?.state === 'pr' && run.prState === 'OPEN') {
-    bs = onboarding.bootstrapStatus(proj.root);
-    if (onboarding.bootstrapCache.get(proj.root)?.busy) bs = null;
-  }
-  const { key, event } = upgradeStale(saved.upgradeStale ?? null, run, bs);
-  if (event) events.push({ type: 'upgrade-stale', ...event });
-  next.upgradeStale = key;
-};
-// an auto-start only merges with the owner: "to PR" when the project has it, else its default mode
-const autoMode = (proj) => {
-  const modes = pipelineModes(proj);
-  return modes.some((m) => m.id === 'pr') ? 'pr' : (modes.find((m) => m.default) || modes[0] || {}).id;
-};
-// the watcher never pulls the checkout it runs from: that needs the restart check of AGENTS.md.
-// A dashboard that runs from a worktree of its repo shares the main checkout's git folder
-// (--git-common-dir), so it does not pull the main checkout (the service's code) either.
-const gitCommonDir = (dir) => {
-  try {
-    const out = execFileSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'],
-      { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out ? realpathSync(path.resolve(dir, out)) : null;
-  } catch { return null; }
-};
-// the git folder of the dashboard's own checkout does not change while the server runs: one git call, not one per project
-let ownCommonDir = null;
-const ownRepo = (proj) => {
-  try {
-    if (realpathSync(proj.root) === realpathSync(DASH_REPO)) return true;
-  } catch { return true; }
-  const own = ownCommonDir || (ownCommonDir = gitCommonDir(DASH_REPO));
-  return own != null && own === gitCommonDir(proj.root);
-};
-// the PRs updated since the last tick, newest update first (a merge updates a PR, also an old one)
-const readUpdatedPrs = async (proj, saved) => {
-  const floor = Date.parse(saved.checkedAt || saved.since) - 2 * 60 * 1000;
-  const rows = [], seen = new Set();
-  for (let page = 1; page <= 10; page++) {
-    const r = await gh(proj, ['api', 'repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=' + page,
-      '--jq', WATCH_PR_JQ]);
-    if (!r.ok) return null;
-    let list;
-    try { list = JSON.parse(r.out); } catch { return null; }
-    if (!Array.isArray(list)) return null;
-    for (const x of list) if (x && !seen.has(x.number)) { seen.add(x.number); rows.push(x); }
-    if (list.length < 100 || Date.parse((list.at(-1) || {}).updatedAt) < floor) break;
-  }
-  return rows;
-};
-const isRunning = (p, now) => runningCount([p], now, STALE_RUN_MS) === 1;
+const prUpdateHeld = (...args) => watcherPrUpdate.prUpdateHeld(...args);
+const updateQueuedPrs = (...args) => watcherPrUpdate.updateQueuedPrs(...args);
 
-// ---- the PR update after a merge: merge the base into the other open auto/ PRs, set the next version, push ----
-// No LLM and no owner prompt; only a real conflict stops it (docs/plans-dashboard.md, "Waits for and the event watcher").
-/** Runs one git call of the PR update: no repo hooks, no rerere, and 300 s at most. */
-const prUpdateGit = (dir, args, timeout = 300000) =>
-  gitRaw(dir, ['-c', 'core.hooksPath=/dev/null', '-c', 'rerere.enabled=false', ...args], timeout);
-// the PR update's own in-process lock, apart from localLocks, so a Push never reads as "PR update is running"
-const prUpdateLocks = new Set();
-const prLockFile = (proj, slug) => path.join(PR_UPDATE_DIR(proj), slug + '.lock');
-const gitLastLine = (s) => String(s || '').trim().split('\n').filter(Boolean).slice(-1)[0] || 'git failed';
-/**
- * Tells if a PR update holds the plan: in this server, or in another dashboard of the same HOME (a lock file whose
- * PID is alive and still runs the same command; a ps call that fails counts as held, the lockState() rule).
- */
-const prUpdateHeld = (proj, slug) => {
-  if (!proj || !safeName(slug)) return false;
-  if (prUpdateLocks.has(proj.name + '/' + slug)) return true;
-  let l = null;
-  try { l = JSON.parse(readFileSync(prLockFile(proj, slug), 'utf8')); } catch { return false; }
-  if (!l || typeof l !== 'object' || !l.pid || !pidAlive(l.pid)) return false;
-  const cmd = psCommand(l.pid);
-  return cmd == null || cmd === l.cmd;
-};
-/** Takes the lock file of a plan's PR update atomically (link() fails when the file exists). Returns true when taken. */
-const takePrLock = (proj, slug) => {
-  fence();
-  ownCommand ??= psCommand(process.pid);
-  if (!ownCommand) return false;
-  const lock = prLockFile(proj, slug), tmp = lock + '.' + process.pid;
-  mkdirSync(path.dirname(lock), { recursive: true });
-  writeFileSync(tmp, JSON.stringify({ pid: process.pid, cmd: ownCommand }));
-  try { linkSync(tmp, lock); return true; } catch { return false; } finally { try { unlinkSync(tmp); } catch {} }
-};
-/** Removes the lock file of a plan's PR update, only when this server holds it. */
-const dropPrLock = (proj, slug) => {
-  const lock = prLockFile(proj, slug);
-  try { if (JSON.parse(readFileSync(lock, 'utf8')).pid === process.pid) unlinkSync(lock); } catch {}
-};
-/** Tells if a plan is busy: a live run, a running report, a launch that starts, a busy chat, or a Push or Discard. */
-const prUpdateBusy = async (proj, slug, plan, now) => {
-  const key = proj.name + '/' + slug, ch = chat.chats.get(key);
-  if (await pipelineLive(proj, slug)) return true;
-  return !!((plan && isRunning(plan, now)) || launch.launches.get(key)?.state === 'starting'
-    || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || localLocks.has(key));
-};
-/**
- * Updates one open auto/ PR (`item` = `{ branch, number, base, head }`): merges origin/<base> into its head in a
- * temporary worktree, sets the next version, commits and pushes with no force, then moves a clean run worktree
- * forward. Returns the event fields `{ result, sha?, version?, worktree?, reason?, kind?, files? }`; `result` is
- * 'updated', 'up-to-date', 'stopped', 'skipped' or 'retry' (keep the queue entry). A git failure never throws.
- */
-const updateOnePr = async (proj, item, plan) => {
-  const { branch, number, base } = item, slug = branch.slice(5), root = proj.root;
-  const skip = (reason) => ({ result: 'skipped', reason: redact(reason) });
-  const stop = (kind, reason, extra = {}) => ({ result: 'stopped', kind, reason: redact(reason), ...extra });
-  const retry = (reason) => ({ result: 'retry', reason: redact(reason) });
-  // 1. the slug becomes a path that is removed later
-  if (!branch.startsWith('auto/') || branch === base || !safeName(slug)) return skip('not a plan branch');
-  // 2. every fetch names its refs; the merge and the version reads use this one base commit
-  fence();
-  const f = await prUpdateGit(root, ['fetch', '--quiet', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base,
-    '+refs/heads/' + branch + ':refs/remotes/origin/' + branch]);
-  if (!f.ok) return retry('git fetch failed: ' + gitLastLine(f.err));
-  const hd = await prUpdateGit(root, ['rev-parse', '--verify', '-q', 'origin/' + branch + '^{commit}']);
-  if (hd.out.trim() !== item.head) return retry('the branch changed');
-  const bs = await prUpdateGit(root, ['rev-parse', '--verify', '-q', 'origin/' + base + '^{commit}']);
-  const baseSha = bs.out.trim();
-  if (!SHA.test(baseSha)) return retry('cannot read origin/' + base);
-  const cv = await prUpdateGit(root, ['show', baseSha + ':.claude/scripts/changelog-validate.mjs']);
-  const vf = versionFileOf(cv.ok ? cv.out : null), fields = versionFields(vf);
-  if (!fields) return stop('version', vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
-    : 'the version file ' + vf + ' is not a package.json: update by hand');
-  // 3. the run worktree: never one with the owner's work
-  const wt = worktreeOf(proj, slug);
-  const wtVerdict = async () => {
-    if (!existsSync(wt)) return worktreeVerdict({ exists: false });
-    const [br, st, ah] = await Promise.all([prUpdateGit(wt, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      prUpdateGit(wt, ['status', '--porcelain', '--untracked-files=no']),
-      prUpdateGit(wt, ['rev-list', '--count', 'origin/' + branch + '..HEAD'])]);
-    if (!br.ok || !st.ok || !ah.ok) return { skip: 'cannot read the run worktree' };
-    let isDashRepo = false;
-    try { isDashRepo = realpathSync(wt) === realpathSync(DASH_REPO); } catch {}
-    return worktreeVerdict({ exists: true, isDashRepo, branch: br.out.trim(), wanted: branch,
-      dirty: st.out.split('\n').filter(Boolean).length, ahead: +ah.out.trim() || 0 });
-  };
-  const verdict = await wtVerdict();
-  if (verdict.skip) return skip(verdict.skip);
-  // 4. the temporary worktree: per PID, so two servers of one HOME never share a folder
-  const dir = PR_UPDATE_DIR(proj), tmp = path.join(dir, slug + '.' + process.pid);
-  if (!path.resolve(tmp).startsWith(path.resolve(dir) + path.sep)) return skip('not a plan branch');
-  mkdirSync(dir, { recursive: true });
-  // a plain prune also clears the records of the owner's other worktrees whose folders are gone: only when needed
-  const dropTmp = async () => {
-    const r = await prUpdateGit(root, ['worktree', 'remove', '--force', tmp]);
-    rmSync(tmp, { recursive: true, force: true });
-    if (!r.ok) await prUpdateGit(root, ['worktree', 'prune']);
-  };
-  if (existsSync(tmp)) await dropTmp();
-  fence();
-  let add = await prUpdateGit(root, ['worktree', 'add', '--detach', tmp, item.head]);
-  if (!add.ok && !existsSync(tmp)) {   // a record of a folder that is gone: prune once, then try again
-    await prUpdateGit(root, ['worktree', 'prune']);
-    add = await prUpdateGit(root, ['worktree', 'add', '--detach', tmp, item.head]);
-  }
-  if (!add.ok) { await dropTmp(); return stop('git', 'git worktree add failed: ' + gitLastLine(add.err)); }
-  let out, sha = null, version = null;
-  // 5. merge, version, commit, check, push
-  try {
-    out = await (async () => {
-      const abort = () => prUpdateGit(tmp, ['merge', '--abort']);
-      const anc = await prUpdateGit(tmp, ['merge-base', '--is-ancestor', baseSha, 'HEAD']);
-      if (anc.code === 0) return { result: 'up-to-date' };
-      if (anc.code !== 1) return stop('git', 'git merge-base failed: ' + gitLastLine(anc.err));
-      const readV = async (ref) => {
-        const r = await prUpdateGit(tmp, ['show', ref + ':' + fields.file]);
-        if (!r.ok) return undefined;
-        let j;
-        try { j = JSON.parse(r.out); } catch { return null; }
-        return j && typeof j === 'object' && j.version !== undefined ? String(j.version) : undefined;
-      };
-      let mbV, headV, baseV;
-      if (!fields.none) {
-        const mb = await prUpdateGit(tmp, ['merge-base', 'HEAD', baseSha]);
-        if (!mb.ok) return stop('git', 'git merge-base failed: ' + gitLastLine(mb.err));
-        [mbV, headV, baseV] = [await readV(mb.out.trim()), await readV('HEAD'), await readV(baseSha)];
-      }
-      const m = await prUpdateGit(tmp, ['-c', 'merge.conflictStyle=merge', 'merge', '--no-ff', '--no-commit', baseSha]);
-      if (!m.ok && !(await prUpdateGit(tmp, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).ok)
-        return stop('git', 'git merge failed: ' + gitLastLine(m.err || m.out));
-      const unmerged = async () => {
-        const u = await prUpdateGit(tmp, ['diff', '--name-only', '-z', '--diff-filter=U']);
-        return u.ok ? u.out.split('\0').filter(Boolean) : null;
-      };
-      const U = await unmerged();
-      if (!U) { await abort(); return stop('git', 'cannot list the merge conflicts'); }
-      let kind = 'none';
-      if (U.length) {
-        const files = U.map((p) => {
-          let text = null;
-          try { text = readFileSync(path.join(tmp, p), 'utf8'); } catch {}
-          return { path: p, text };
-        });
-        kind = classifyConflicts(files, fields);
-        if (kind !== 'version') { await abort(); return stop('conflict', 'merge conflict in ' + U.join(', '), { files: U }); }
-        for (const x of files) writeFileSync(path.join(tmp, x.path), conflictSides(x.text).ours);
-      }
-      const wrote = [];
-      if (!fields.none) {
-        const t = targetVersion({ mergeBase: mbV, head: headV, base: baseV });
-        if (t.error) { await abort(); return stop('version', t.error); }
-        if (kind === 'version' && !t.version) {
-          await abort();
-          return stop('version', 'the version lines conflict, but the PR made no version step');
-        }
-        if (t.version) {
-          for (const [file, keys] of [[fields.file, [[]]], [fields.lock, fields.lockKeys]]) {
-            const fp = path.join(tmp, file);
-            let text;
-            try { text = readFileSync(fp, 'utf8'); } catch {
-              if (file === fields.lock) continue;
-              await abort();
-              return stop('version', 'cannot read ' + file + ' after the merge');
-            }
-            // a lock file with no version at these keys (another package's lock): nothing to follow
-            if (file === fields.lock && hasVersion(text, keys) === false) continue;
-            const nt = setVersion(text, t.version, keys);
-            if (nt === null) { await abort(); return stop('version', 'cannot write the version in ' + file + ' without changing its format'); }
-            if (nt !== text) { writeFileSync(fp, nt); wrote.push(file); }
-          }
-          version = t.version;
-        }
-      }
-      const toAdd = [...new Set([...U, ...wrote])];
-      if (toAdd.length) {
-        const a = await prUpdateGit(tmp, ['add', '--', ...toAdd]);
-        if (!a.ok) { await abort(); return stop('git', 'git add failed: ' + gitLastLine(a.err)); }
-      }
-      const left = await unmerged();
-      if (!left || left.length) { await abort(); return stop('git', 'conflicts are left after the version fix'); }
-      const c = await prUpdateGit(tmp, ['commit', '--no-verify', '-m', updateMessage(base, branch, version)]);
-      if (!c.ok) { await abort(); return stop('git', 'git commit failed: ' + gitLastLine(c.err || c.out)); }
-      // the PR must still be open on this base with the same head: no push to a PR that left the queue's conditions
-      const pv = await gh(proj, ['api', 'repos/{owner}/{repo}/pulls/' + number, '--jq', '{merged_at, state, baseRefName: .base.ref, head: .head.sha}']);
-      const lr = await prUpdateGit(tmp, ['ls-remote', 'origin', 'refs/heads/' + branch]);
-      if (!pv.ok) return retry('cannot read the PR: ' + ghProblem(pv.output));
-      if (!lr.ok) return retry('git ls-remote failed: ' + gitLastLine(lr.err));
-      let pj = null;
-      try { pj = JSON.parse(pv.out); } catch {}
-      if (!pj || typeof pj !== 'object') return retry('gh gave no PR data');
-      const remoteHead = (lr.out.match(/^([0-9a-f]{40})\s/) || [])[1] || '';
-      if (pj.merged_at || pj.state === 'closed' || pj.baseRefName !== base || (pj.head && pj.head !== item.head) || remoteHead !== item.head)
-        return skip('the PR changed during the update');
-      sha = (await prUpdateGit(tmp, ['rev-parse', 'HEAD'])).out.trim();
-      fence();
-      const p = await prUpdateGit(tmp, ['push', '--no-verify', 'origin', 'HEAD:refs/heads/' + branch]);
-      if (!p.ok) {
-        // a push to the branch between the check and the push: the next tick tries again on the new head
-        const again = await prUpdateGit(tmp, ['ls-remote', 'origin', 'refs/heads/' + branch]);
-        const nowHead = (again.ok && again.out.match(/^([0-9a-f]{40})\s/) || [])[1] || '';
-        if (nowHead && nowHead !== item.head) return retry('the branch changed');
-        return stop('git', 'git push refused: ' + p.err.split('\n').slice(-3).join(' '));
-      }
-      return { result: 'updated', sha, ...(version ? { version } : {}) };
-    })();
-  } finally { await dropTmp(); }
-  if (out.result !== 'updated') return out;
-  // 6. a clean run worktree moves forward; a run or a chat may have started since step 3
-  if (!verdict.use) return { ...out, worktree: 'none' };
-  const now = await prUpdateBusy(proj, slug, plan, Date.now()) ? { skip: 'a run or a chat works in it' } : await wtVerdict();
-  if (!now.use) return { ...out, worktree: 'not moved: ' + redact(now.skip || 'the run worktree is gone') };
-  fence();
-  const ff = await prUpdateGit(wt, ['merge', '--ff-only', sha]);
-  return { ...out, worktree: ff.ok ? 'moved' : 'not moved: ' + redact(gitLastLine(ff.err)) };
-};
-/**
- * Watcher step 8: reads the open PRs of each merged base, queues the open auto/ PRs on it, and updates at most
- * PR_UPDATES_PER_TICK of them (and none after PR_UPDATE_BUDGET_MS). Each result is saved, then written as a
- * `pr-update` event, then a stop rings one notification (state, event, notification: a crash never repeats one).
- */
-const updateQueuedPrs = async (proj, next, bySlug) => {
-  const start = Date.now(), dir = PR_UPDATE_DIR(proj);
-  mkdirSync(dir, { recursive: true });
-  // 0. the folders of a server that died and the lock files that nobody holds
-  let removeFailed = false;
-  for (const name of readdirSync(dir)) {
-    const full = path.join(dir, name);
-    let st;
-    try { st = statSync(full); } catch { continue; }
-    if (st.isDirectory()) {
-      const pid = +((name.match(/\.(\d+)$/) || [])[1] || 0);
-      if (!pid || pidAlive(pid)) continue;
-      fence();
-      const r = await prUpdateGit(proj.root, ['worktree', 'remove', '--force', full]);
-      rmSync(full, { recursive: true, force: true });
-      if (!r.ok) removeFailed = true;
-    } else if (name.endsWith('.lock') && !prUpdateHeld(proj, name.slice(0, -5))) {
-      try { unlinkSync(full); } catch {}
-    } else if (/\.lock\.\d+$/.test(name) && !pidAlive(+name.match(/\.(\d+)$/)[1])) {
-      // the temporary file of takePrLock() of a server that died between its write and its unlink
-      try { unlinkSync(full); } catch {}
-    }
-  }
-  if (removeFailed) await prUpdateGit(proj.root, ['worktree', 'prune']);
-  const baseInfo = new Map(), baseFailed = new Set();
-  // fetch the base, read its version file and its open PRs: { fields, open }, { stop: reason, open } or { failed: true }
-  const readBase = async (base) => {
-    fence();
-    const f = await prUpdateGit(proj.root, ['fetch', '--quiet', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base]);
-    if (!f.ok) return { failed: true };
-    const cv = await prUpdateGit(proj.root, ['show', 'origin/' + base + ':.claude/scripts/changelog-validate.mjs']);
-    const vf = versionFileOf(cv.ok ? cv.out : null), fields = versionFields(vf);
-    const r = await listOpenPrs(proj, base);
-    if (!r.ok) return { failed: true };
-    if (!fields) return { open: r.prs, stop: vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
-      : 'the version file ' + vf + ' is not a package.json: update by hand' };
-    return { fields, open: r.prs };
-  };
-  // a version file that the update cannot handle stops the whole base: one event and one notification per merge
-  const baseStop = (base, after, reason) => {
-    delete next.prBases[base];
-    for (const [b, e] of Object.entries(next.prUpdates)) if (e.base === base) delete next.prUpdates[b];
-    saveWatch(proj, next);
-    const ev = { type: 'pr-update', number: null, branch: null, base, after, result: 'stopped', kind: 'version', reason: redact(reason) };
-    addEvents(proj, [ev]);
-    // `prupdate` only makes the notifier's group key unique per base, so a second stop does not replace the first
-    notifyMac(proj, { title: (proj.short || proj.name) + ' · PR update stopped · ' + base, subtitle: base,
-      message: ev.reason + '. ' + stopHint('version') }, '?prupdate=' + encodeURIComponent(proj.name + '/' + base));
-  };
-  // a queue record older than PR_UPDATE_MAX_MS is dropped, also when its base cannot be read (a deleted base branch)
-  const expired = (at) => Date.now() - Date.parse(at) > PR_UPDATE_MAX_MS;
-  // 1. each merged base: queue its open auto/ PRs
-  for (const [base, rec] of Object.entries(next.prBases)) {
-    const info = await readBase(base);
-    if (info.stop) {
-      // no open auto/ PR on the base: nothing stops, so no event and no notification
-      if (prsToUpdate(info.open, { number: rec.after, branch: rec.branch, base }).length) baseStop(base, rec.after, info.stop);
-      else { delete next.prBases[base]; saveWatch(proj, next); }
-      continue;
-    }
-    if (info.failed) {   // the base stays queued for the next tick, for at most PR_UPDATE_MAX_MS
-      if (expired(rec.at)) { delete next.prBases[base]; saveWatch(proj, next); }
-      baseFailed.add(base);
-      continue;
-    }
-    baseInfo.set(base, info);
-    for (const it of prsToUpdate(info.open, { number: rec.after, branch: rec.branch, base }))
-      next.prUpdates[it.branch] = { ...next.prUpdates[it.branch], number: it.number, base, after: rec.after, at: rec.at, head: it.head };
-    delete next.prBases[base];
-    saveWatch(proj, next);
-  }
-  // 2. the bases of the PRs that wait from an earlier tick
-  for (const base of new Set(Object.values(next.prUpdates).map((e) => e.base))) {
-    if (baseInfo.has(base) || baseFailed.has(base)) continue;
-    const info = await readBase(base);
-    if (info.stop) {
-      baseStop(base, (Object.values(next.prUpdates).find((e) => e.base === base) || {}).after ?? null, info.stop);
-      continue;
-    }
-    if (info.failed) baseFailed.add(base);
-    else baseInfo.set(base, info);
-  }
-  // 3. the updates, in queue order
-  let ran = 0, updated = false;
-  const finish = (branch, e, r) => {
-    delete next.prUpdates[branch];
-    // the chat shows the last stop of the branch while its head is still e.head; any other result clears it
-    if (r.result === 'stopped') next.prStops[branch] = { at: new Date().toISOString(), head: e.head || null, kind: r.kind || null,
-      reason: r.reason || null, files: Array.isArray(r.files) ? r.files.slice(0, 20) : [] };
-    else delete next.prStops[branch];
-    saveWatch(proj, next);
-    const { result, ...rest } = r;
-    const ev = { type: 'pr-update', number: e.number, branch, base: e.base, after: e.after, result, ...rest };
-    addEvents(proj, [ev]);
-    if (result === 'stopped') {
-      const slug = branch.slice(5), plan = bySlug.get(slug);
-      notifyMac(proj, notifyParts(proj, slug, { ...plan, pr: { number: e.number } }, 'PR needs a merge', ev.reason + '. ' + stopHint(ev.kind)),
-        selQuery(proj, slug));
-    }
-  };
-  for (const [branch, e] of Object.entries(next.prUpdates)) {
-    const info = baseInfo.get(e.base);
-    if (!info) {
-      if (expired(e.at))
-        finish(branch, e, { result: 'skipped', reason: redact('not updated for 24 hours: ' + (e.lastReason || 'cannot read origin/' + e.base + ' or its open PRs')) });
-      continue;
-    }
-    // closed, merged, moved to another base, or a fork: dropped with no event
-    const row = prsToUpdate(info.open, { number: null, branch: null, base: e.base }).find((x) => x.branch === branch);
-    if (!row) { delete next.prUpdates[branch]; saveWatch(proj, next); continue; }
-    e.head = row.head;
-    e.number = row.number;
-    const slug = branch.slice(5);
-    if (!safeName(slug)) { finish(branch, e, { result: 'skipped', reason: 'not a plan branch' }); continue; }
-    if (expired(e.at)) {
-      finish(branch, e, { result: 'skipped', reason: redact('not updated for 24 hours: ' + (e.lastReason || 'no reason')) });
-      continue;
-    }
-    if (ran >= PR_UPDATES_PER_TICK || Date.now() - start >= PR_UPDATE_BUDGET_MS) continue;
-    if (prUpdateHeld(proj, slug)) { e.lastReason = 'held'; continue; }
-    const key = proj.name + '/' + slug;
-    prUpdateLocks.add(key);
-    let took = false;
-    try { took = takePrLock(proj, slug); } catch (err) { prUpdateLocks.delete(key); throw err; }
-    if (!took) { prUpdateLocks.delete(key); e.lastReason = 'held'; continue; }
-    try {
-      const plan = bySlug.get(slug);
-      if (await prUpdateBusy(proj, slug, plan, Date.now())) { e.lastReason = 'busy'; continue; }
-      ran++;
-      const r = await updateOnePr(proj, { branch, number: e.number, base: e.base, head: e.head }, plan);
-      if (r.result === 'retry') { e.lastReason = r.reason; continue; }
-      if (r.result === 'updated') updated = true;
-      finish(branch, e, r);
-    } finally { prUpdateLocks.delete(key); dropPrLock(proj, slug); }
-  }
-  saveWatch(proj, next);
-  // 4. the PR tabs show the new heads
-  if (updated) {
-    const c = prLists[proj.root];
-    if (c && c.loading) await c.loading;
-    await refreshPrList(proj);
-  }
-};
-/** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
-const watchProject = async (proj, projects, cache) => {
-  const tickAt = new Date().toISOString();
-  const saved = loadWatch(proj);
-  const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
-    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops } };
-  const events = [];
-  // 1. PRs: saved before any pull, so a crash never pulls twice
-  const rows = await readUpdatedPrs(proj, saved);
-  if (rows) {
-    const prEv = prEvents(saved.prs, rows, saved.since);
-    next.prs = prMap(rows, saved.prs);
-    next.checkedAt = tickAt;
-    // a merge queues its base for the PR update (step 8) in the same save as the PR state: a merge that is saved
-    // as seen never loses its queue; a later merge to the same base replaces the record, so `at` is the newest merge
-    if (proj.hasPipeline && proj.autoUpdatePrs)
-      for (const e of prEv) if (e.type === 'pr-merged' && e.base) next.prBases[e.base] = { after: e.number, branch: e.branch, at: tickAt };
-    saveWatch(proj, next);
-    for (const e of prEv) {
-      if (e.type === 'pr-merged') {
-        const mark = proj.root + '#' + e.number;
-        if (buttonMerged.has(mark)) { buttonMerged.delete(mark); e.pull = 'Pull left to the merge button.'; }
-        else if (ownRepo(proj)) e.pull = OWN_REPO_NOTE;
-        else { fence(); e.pull = redact(await pullRoot(proj, e.base)); }
-      }
-      events.push(e);
-    }
-    // written now: the PR state is saved already, so an error in a later step must not lose them
-    addEvents(proj, events.splice(0));
-  }
-  // 1b. needs-triage issues: one reader per repo; the first good read is a baseline with no event
-  const triRepo = repoOf(proj.issuesUrl);
-  // no group, no repo, or another entry reads the repo: a later turn as reader starts with a new baseline,
-  // so the issues that the other reader notified do not notify again
-  if (!proj.group || !triRepo || !triageReader(proj, projects)) next.triage = null;
-  else {
-    const tc = triageLists[triRepo.toLowerCase()];
-    if (tc && !tc.loading && !tc.error) {
-      const tEv = triageEvents(saved.triage, tc.items);
-      const nums = tc.items.map((i) => i.number);
-      // a full page can drop an issue that comes back later: keep the old numbers too, so it does not notify again
-      next.triage = tc.full && Array.isArray(saved.triage)
-        ? [...new Set([...nums, ...saved.triage])].sort((a, b) => b - a).slice(0, 1000) : nums;
-      // state, then events, then notifications (the step 7 rule): a crash can lose an event, never repeat one
-      saveWatch(proj, next);
-      addEvents(proj, tEv);
-      // the repo belongs to every grouped entry on it: the notification goes out (through the first unmuted one, with
-      // its label) unless every one of them is muted; then `proj`, which is muted, sends nothing. Only a tick with
-      // new issues looks for it, so a quiet tick reads no registry file
-      const voice = tEv.length && canNotify() && projects.find((p) => p.group
-        && (repoOf(p.issuesUrl) || '').toLowerCase() === triRepo.toLowerCase() && !mutedNow(p.name)) || proj;
-      for (const e of tEv)
-        notifyMac(voice, { title: [voice.short || voice.name, 'needs triage', '#' + e.number].join(' · '),
-          subtitle: redact(String(e.title).replace(/\s*https?:\/\/\S+/g, '').trim()),
-          message: 'A run could not tell which repo has the defect.' },
-        '?checklist=' + encodeURIComponent(proj.group) + '&issue=' + e.number);
-    }
-  }
-  // 2. plans, 3. run outcomes
-  const allPlans = await listPlans(proj);
-  const plans = allPlans.filter((p) => !p.archived);
-  const bySlug = new Map(plans.map((p) => [p.slug, p]));
-  // 2b. PO questions on the tickets of the plans (only with a group); the first good read of a ticket is a baseline
-  if (!proj.group) { next.questions = null; questionReadsOf.delete(proj.name); }
-  else {
-    const reads = ticketsToRead(proj.name, proj.issuesUrl, allPlans, Date.now(), QUESTION_KEEP_MS).slice(0, QUESTION_TICKETS_MAX);
-    const atOf = (k) => questionLists[k]?.at ?? null;
-    // a project with a list of the last tick reads only what watchTick() picked over all projects (a ticket that
-    // another project of this tick read already is fresh now); a new project gets the reads that are left
-    const known = questionReadsOf.has(proj.name);
-    const stale = known
-      ? pickStale(reads.filter((t) => questionPicked.has(t.key)), atOf, Date.now(), QUESTION_TTL, QUESTION_TICK_READS)
-      : pickStale(reads, atOf, Date.now(), QUESTION_TTL, questionReadsLeft);
-    if (!known) questionReadsLeft -= stale.length;
-    questionReadsOf.set(proj.name, reads);
-    for (let i = 0; i < stale.length; i += QUESTION_POOL)
-      await Promise.all(stale.slice(i, i + QUESTION_POOL).map((t) => {
-        const c = questionLists[t.key];
-        return c && c.loading ? c.loading : refreshQuestions(proj, t);
-      }));
-    const trusted = ledger.loadQuestionSettings(proj.group).trustedLogins;
-    // the rows of a failed read are the last good ones: only a changed trusted list can change their states (D10, D19, D24)
-    const okReads = reads.filter((t) => Array.isArray(questionLists[t.key]?.rows));
-    const items = okReads.flatMap((t) => planQuestions(questionsFor(t, trusted).items, t, proj.name));
-    const { next: nq, events: qEv } = answerEvents(saved.questions ?? null, okReads.map((t) => t.key), items);
-    next.questions = nq;
-    // state, then events, then notifications: a crash can lose an event, never repeat one
-    saveWatch(proj, next);
-    addEvents(proj, qEv);
-    const textOf = (id) => (items.find((q) => q.id === id) || {}).text || '';
-    for (const e of qEv)
-      notifyMac(proj, { title: [proj.short || proj.name, 'PO answered', '#' + e.ticket.slice(e.ticket.lastIndexOf('#') + 1)].join(' · '),
-        subtitle: redact(String(textOf(e.id)).replace(/\s*https?:\/\/\S+/g, '').trim()),
-        message: 'q' + e.n + ': ' + e.choice + (e.shipped && e.shipped !== e.choice ? ' (not the shipped ' + e.shipped + ')' : '') + ' by ' + e.by },
-      // the click opens the PO's answer on GitHub; with no answer link, the group's checklist
-      (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
-  }
-  if (proj.hasPipeline) {
-    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
-    // a run that opened issues names them in its next event that leaves running, once each
-    const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
-    const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
-    next.runTickets = ot.seen;
-    events.push(...ot.events.map((e) => (e.tickets ? { ...e, ...conductor.groupTickets(proj.group, e.tickets) } : e)));
-  }
-  // 4. what became of the plans the watcher started
-  for (const [slug, rec] of Object.entries(next.launched)) {
-    const inPlans = existsSync(path.join(proj.plansDir, slug + '.md')), inDone = existsSync(path.join(proj.doneDir, slug + '.md'));
-    if (!inPlans && !inDone) { delete next.launched[slug]; continue; }
-    if (rec.state !== 'pending') continue;
-    const p = bySlug.get(slug);
-    if (!p) { if (inDone) next.launched[slug] = { ...rec, state: 'started' }; continue; }
-    if (p.run || p.live) next.launched[slug] = { ...rec, state: 'started' };
-    else if (p.launch && p.launch.state === 'failed') {
-      next.launched[slug] = { ...rec, state: 'failed' };
-      events.push({ type: 'auto-launch-failed', slug, output: redact(p.launch.output || 'the launcher failed') });
-    } else if (!p.launch && Date.now() - Date.parse(rec.at) > PENDING_MS) {
-      next.launched[slug] = { ...rec, state: 'failed' };
-      events.push({ type: 'auto-launch-failed', slug, output: 'no run started' });
-    }
-  }
-  for (const slug of Object.keys(next.met)) if (!bySlug.has(slug)) delete next.met[slug];
-  for (const slug of Object.keys(next.waits)) if (!bySlug.has(slug)) delete next.waits[slug];
-  // 5. waits; a plan of a dash launch (a go record, plan 3b D4) has the one met condition GO_CONDITION, in memory only
-  const go = proj.group ? conductor.loadGo(proj) : {};
-  const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
-  for (const p of plans) {
-    const key = proj.name + '/' + p.slug;
-    let text = '';
-    try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { continue; }
-    const conds = parseWaitsFor(text);
-    // no Waits for line any more: the plan waits no more (no event)
-    if (!conds) {
-      waitStatus.delete(key); delete next.met[p.slug]; delete next.waits[p.slug];
-      if (go[p.slug] && !next.launched[p.slug] && !p.run) {
-        // a go plan that waits for the owner's push: one fetch of origin/<base> per tick, so a push from any clone counts
-        const base = pipelineBase(proj);
-        if (go[p.slug].push && (await conductor.goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
-          await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
-        waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
-      }
-      // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
-      else if (go[p.slug]) { fence(); conductor.dropGo(proj, p.slug); }
-      continue;
-    }
-    if (next.launched[p.slug] || p.run) continue;   // started: not checked again
-    // the owner changed the lines of a met plan: met goes, and the new lines are checked now
-    if (next.met[p.slug] && Array.isArray(saved.waits?.[p.slug]) && !sameConditions(saved.waits[p.slug], conds)) {
-      delete next.met[p.slug];
-      events.push({ type: 'wait-reset', slug: p.slug, was: saved.waits[p.slug].map((w) => (w && typeof w === 'object' ? w.text : null)), conditions: conds.map((c) => c.text) });
-    }
-    const waits = [];
-    for (const c of conds) {
-      const r = proj.hasPipeline ? await checkCondition(proj, text, c, cache, projects)
-        : { met: false, error: 'auto-start needs .claude/scripts/auto-pipeline.sh', fix: true };
-      waits.push({ text: c.text, met: !r.error && !!r.met, error: r.error || null });
-      if (!r.error) continue;
-      const ek = p.slug + '\n' + c.text;
-      errorsNow.add(ek);
-      if (next.errors[ek]) continue;
-      next.errors[ek] = { reason: r.error, fix: !!r.fix };
-      events.push({ type: 'wait-error', slug: p.slug, text: c.text, reason: r.error });
-      if (r.fix) newErrors.push({ slug: p.slug, reason: r.error });
-    }
-    waitStatus.set(key, waits);
-    next.waits[p.slug] = waits;
-    waitsOf.set(p.slug, waits);
-    if (waits.every((w) => w.met) && !next.met[p.slug]) {
-      next.met[p.slug] = true;
-      events.push({ type: 'wait-met', slug: p.slug, conditions: waits.map((w) => w.text) });
-    }
-  }
-  for (const ek of Object.keys(next.errors)) if (!errorsNow.has(ek)) delete next.errors[ek];
-  // 5b. watched submodules (registry watchSubmodules): one fetch per path, one event per new upstream tip
-  await checkWatchedSubs(proj, saved, next, events, cache, projects, tickAt);
-  // 5c. a stale upgrade PR: one event per new PR and templates hash
-  checkUpgradeStale(proj, saved, next, events);
-  // 6. auto-starts, when the launch gate is open (one per tick)
-  if (proj.hasPipeline) {
-    const now = Date.now(), startedNow = new Set();
-    // a go plan: the blob id that both the local file and origin/<base> still have, checked by goCheck() before notNow()
-    const isGo = (slug) => { const w = waitsOf.get(slug); return !!w && w.length === 1 && w[0].text === GO_CONDITION; };
-    const goSeen = new Map();
-    const goCheck = async (p) => {
-      if (!isGo(p.slug)) return;
-      const rec = conductor.loadGo(proj)[p.slug];
-      goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
-    };
-    // the synchronous checks of a start: true when the plan must not start now
-    const notNow = (p) => {
-      const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
-      if (launch.launches.get(key) || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || prUpdateHeld(proj, p.slug)) return true;
-      // the owner may have parked the plan or changed its Waits for lines during the awaits
-      let nowText;
-      try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
-      // a parent plan never starts by itself: dash push takes it with no validation log (#75)
-      if (hasMasterMarker(nowText)) return true;
-      const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
-      if (isGo(p.slug)) {
-        // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
-        const rec = conductor.loadGo(proj)[p.slug];
-        if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
-        // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
-        if (proj.group && conductor.sprintHold(proj.group, nowText, proj.name)) return true;
-      } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
-      // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
-      else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
-      // the owner may also have held the plan (⏸ Hold) during the awaits
-      const m = loadMeta(proj)[p.slug];
-      if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
-      if (!existsSync(path.join(proj.plansDir, p.file))) return true;
-      return existsSync(path.join(proj.autoRunsDir, p.slug + '.md')) || existsSync(worktreeOf(proj, p.slug))
-        || existsSync(launch.itemFile(proj.name, p.slug));   // in the launch line: the line owns it (D10)
-    };
-    // the run slots go to the plans of the active sprints of the group first (D11), then to the rest in today's order
-    const sprintsNow = proj.group ? sprints.active(proj.group, cache).map((s) => ({ name: s.name, priority: s.sprint.priority, tickets: s.sprint.tickets })) : [];
-    const keysOf = (p) => (p.tickets || []).map((t) => ticketKey(t, proj.issuesUrl, proj.name).key);
-    // the owner's start order wins over the sprints (docs/plans-dashboard.md, "Start order")
-    const order = loadOrder();
-    for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
-      // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
-      if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
-      // a plan before it in the start order can start: that plan goes first
-      if (firstBlocker(order, startReady, proj.name + '/' + p.slug)) continue;
-      // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
-      // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
-      if (cache.get('launch-gate-closed')) continue;
-      await goCheck(p);
-      if (notNow(p) || await pipelineLive(proj, p.slug)) continue;
-      // the gate check and the start run in the start lock that the launch queue uses too (D8);
-      // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
-      const r = await launch.withStartLock(async () => {
-        const gate = await launch.gateNow(projects);
-        if (!gate.open) { cache.set('launch-gate-closed', true); return 'stop'; }
-        await launch.testGateDelay();
-        if (await pipelineLive(proj, p.slug)) return 'skip';
-        await goCheck(p);
-        // from here to the launch no await: no request handler can start the plan in between
-        fence();
-        if (notNow(p)) return 'skip';
-        if (launch.loadLast() !== gate.lastStartAt) return 'stop';           // a start in any server during the awaits
-        const mode = autoMode(proj);
-        next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
-        saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
-        launch.noteStart();
-        launch.launchPipeline(proj, [{ slug: p.slug, mode }]);
-        startReady.delete(proj.name + '/' + p.slug);
-        events.push({ type: 'auto-launch', slug: p.slug, mode, ...(isGo(p.slug) ? { by: 'conductor' } : {}) });
-        startedNow.add(p.slug);
-        return 'started';
-      });
-      if (r === 'skip') continue;
-      break;
-    }
-  }
-  // 7. state, then events, then notifications: a crash can lose an event, never repeat one
-  saveWatch(proj, next);
-  for (const k of [...launchedNow.keys()]) if (k.startsWith(proj.name + '/')) launchedNow.delete(k);
-  for (const [slug, rec] of Object.entries(next.launched)) launchedNow.set(proj.name + '/' + slug, rec);
-  addEvents(proj, events);
-  const note = (slug, what, detail) => notifyMac(proj, notifyParts(proj, slug, bySlug.get(slug), what, detail), selQuery(proj, slug));
-  for (const e of events) {
-    if (e.type === 'auto-launch') note(e.slug, 'started', e.by === 'conductor' ? 'Started for the conductor' : 'Started by the plans watcher');
-    else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.output);
-    else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
-      const was = (saved.outcomes || {})[e.slug];
-      const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));
-      if (e.previous !== e.outcome || (prOpen(e.status) && !prOpen(was && was.status)))
-        note(e.slug, e.outcome === 'failed' ? 'run failed' : 'your turn', e.status);
-    }
-  }
-  for (const n of newErrors) note(n.slug, 'cannot start by itself', n.reason);
-  // a click opens the checklist of the project's group, where the Contracts jump card is
-  for (const e of events) if (e.type === 'submodule-behind')
-    notifyMac(proj, { title: [proj.short || proj.name, 'submodule behind'].join(' · '), subtitle: e.path,
-      message: e.path + ' pin ' + e.pin.slice(0, 7) + ' is behind origin/' + e.branch + ' ' + e.tip.slice(0, 7) },
-    // `sub` only makes the notifier's group key unique per path, so a second path does not replace the first
-    '?checklist=' + encodeURIComponent(proj.group || '') + '&sub=' + encodeURIComponent(proj.name + '/' + e.path));
-  // a click opens the dashboard picked to this project, where the run strip shows the STALE row;
-  // the query also makes the notifier's group key unique per project
-  for (const e of events) if (e.type === 'upgrade-stale')
-    notifyMac(proj, { title: [proj.short || proj.name, 'upgrade PR stale'].join(' · '), subtitle: 'PR #' + e.number,
-      message: 'The templates or the answers changed since PR #' + e.number + '. Start the upgrade again.' },
-    '?proj=' + encodeURIComponent(proj.name));
-  // 8. the PR update after a merge, last: the state, events and notifications of steps 1 to 7 are out already
-  const queued = Object.keys(next.prBases).length || Object.keys(next.prUpdates).length;
-  // off, or no auto-pipeline.sh any more: the queue is cleared, so it does not stay in watch.json for ever
-  if (!proj.autoUpdatePrs || !proj.hasPipeline) {
-    if (queued || Object.keys(next.prStops).length) { next.prBases = {}; next.prUpdates = {}; next.prStops = {}; saveWatch(proj, next); }
-  } else if (queued) await updateQueuedPrs(proj, next, bySlug);
-};
-/**
- * Reads the start order, drops the keys of plans that no longer wait to start (they started, or left the line or
- * their go), and sets startReady. A list that cannot be read keeps the order as it is. Returns the order.
- */
-const refreshOrder = async (projects) => {
-  const order = loadOrder();
-  const waiting = new Set(), ready = new Set();
-  if (!order.length) { startReady = ready; return order; }
-  try {
-    for (const q of queueOn() ? launch.readQueue() : []) {
-      const key = q.project + '/' + q.slug, ch = chat.chats.get(key);
-      waiting.add(key);
-      // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
-      const qp = projects.find((p) => p.name === q.project);
-      if (qp && loadMeta(qp)[q.slug]?.hold) continue;
-      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !chat.parkedWorking(key)) ready.add(key);
-    }
-    for (const proj of projects) {
-      if (!proj.group || !proj.hasPipeline) continue;
-      for (const g of await conductor.goList(proj)) {
-        waiting.add(proj.name + '/' + g.slug);
-        if (!g.held) ready.add(proj.name + '/' + g.slug);
-      }
-    }
-  } catch { return order; }
-  // read again with no await before the write: an order that the owner saved during the reads is kept
-  const now = loadOrder(), kept = pruneOrder(now, waiting);
-  if (kept.length !== now.length) try { writeJsonFile(ORDER_FILE, { order: kept }); } catch {}
-  startReady = new Set(kept.filter((k) => ready.has(k)));
-  return kept;
-};
-let watching = false, lockNoted = false;
-/** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
-const watchTick = async () => {
-  if (watching) return;
-  watching = true;
-  try {
-    if (!holdsLock() && !takeLock()) {
-      if (!lockNoted) console.log('watcher: another dashboard runs the watcher');
-      lockNoted = true;
-      return;
-    }
-    lockNoted = false;
-    conductor.leadFlush();
-    for (const [k, at] of buttonMerged) if (Date.now() - at > BUTTON_MARK_MS) buttonMerged.delete(k);
-    const projects = allProjects();
-    // the PO question reads of this tick, over all projects (D8): the oldest caches of the ticket lists of the last tick
-    // first, whatever the order of the projects; a project with no list yet gets the reads that are left
-    questionPicked = tickPicks(projects.filter((p) => p.group && questionReadsOf.has(p.name)).map((p) => questionReadsOf.get(p.name)),
-      (k) => questionLists[k]?.at ?? null, Date.now(), QUESTION_TTL, QUESTION_TICK_READS);
-    questionReadsLeft = QUESTION_TICK_READS - questionPicked.size;
-    // every PR list is read after the tick started, so no condition reads an old one
-    await Promise.all(projects.map(async (p) => {
-      const c = prLists[p.root];
-      if (c && c.loading) await c.loading;
-      await refreshPrList(p);
-      // the triage issues of each repo once, through its first grouped project
-      if (triageReader(p, projects)) {
-        const t = triageLists[repoOf(p.issuesUrl).toLowerCase()];
-        if (t && t.loading) await t.loading;
-        await refreshTriage(p);
-      }
-    }));
-    const cache = new Map();
-    // the projects with the first plans of the start order go first: one start per tick goes to the first plan
-    const order = await refreshOrder(projects);
-    const firstOf = (p) => order.findIndex((k) => k.startsWith(p.name + '/'));
-    const rankP = (p) => (firstOf(p) < 0 ? Infinity : firstOf(p));
-    for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || a.i - b.i).map((o) => o.x)) {
-      try { await watchProject(p, projects, cache); }
-      catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
-    }
-    // the comment cache keeps only the tickets that a registered project of a group reads: the rows of a ticket
-    // that no list names any more (an old plan, a removed project) leave memory
-    for (const n of questionReadsOf.keys()) if (!projects.some((p) => p.group && p.name === n)) questionReadsOf.delete(n);
-    const qLive = new Set([...questionReadsOf.values()].flatMap((l) => l.map((t) => t.key)));
-    for (const k of Object.keys(questionLists)) if (!qLive.has(k) && !questionLists[k].loading) delete questionLists[k];
-    // the fleet waves: a new templates hash upgrades the projects, canary first (docs/plans-dashboard.md, "Fleet waves")
-    try { fleet.tick(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: fleet: ' + redact(e.message || e)); }
-    // the insights run log: one line per finished run (docs/plans-dashboard.md, "Insights run log")
-    try {
-      const r = await syncLedger({
-        projects: projects.filter((p) => p.hasPipeline), limit: 20, maxBytes: 40e6, staleMs: STALE_RUN_MS,
-        isLive: (p, slug) => pipelineLive(projects.find((x) => x.name === p) || p, slug),
-        beforeWrite: fence, failed: ledgerFailed,
-      });
-      if (!r.busy) {   // busy: a --migrate holds the ledger lock; the next tick tries again
-        if (r.added > 0) console.log(`watcher: insights: ${r.added} new runs`);
-        if (r.upgraded > 0) console.log(`watcher: insights: ${r.upgraded} runs upgraded to the new line format`);
-        for (const f of r.errors) {
-          if (ledgerLogged.has(f)) continue;
-          ledgerLogged.add(f);
-          console.log(`watcher: insights: cannot read ${redact(f)}`);
-        }
-        // a run that is read now leaves `failed`: when it fails again later, the log says so again
-        const stillFailing = new Set([...ledgerFailed.values()].map((f) => f.log));
-        for (const f of ledgerLogged) if (!stillFailing.has(f)) ledgerLogged.delete(f);
-      }
-    } catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: insights: ${redact(e.message || e)}`); }
-    // the sprints: the plan state once per tick, only when a group has an active sprint (D17). fullState(), not
-    // buildStateBody(): the shared /api/state build also queues plan summaries, which a page request does, not the watcher
-    const groups = new Set(projects.map((p) => p.group).filter(Boolean));
-    let st = null;
-    if ([...groups].some((g) => sprints.active(g, cache).length)) {
-      try { st = await fullState(); } catch (e) { console.log(`watcher: sprints: ${redact(e.message || e)}`); }
-    }
-    // the conductors: the queued events of each group go out when its chat is idle (docs/plans-dashboard.md, "The conductor")
-    for (const g of groups) {
-      try { await sprints.tick(g, st, cache); }
-      catch (e) { if (e === LOST_LOCK) throw e; console.log(`sprints ${g}: ${redact(e.message || e)}`); }
-      try { await conductor.conductorDeliver(g); }
-      catch (e) { if (e === LOST_LOCK) throw e; console.log(`conductor ${g}: ${redact(e.message || e)}`); }
-    }
-  } catch (e) {
-    console.log(e === LOST_LOCK ? 'watcher: lost the lock, tick stopped' : `watcher: ${redact(e.message || e)}`);
-  } finally { watching = false; }
-};
-/**
- * Starts the watcher: a first tick after 2 s, then one every WATCH_MS. DASH_WATCH_MS=0 turns it off.
- * DASH_TEST_TICK=1 keeps it on with no timer: POST /api/test/tick runs each tick.
- */
-const startWatcher = () => {
-  for (const p of allProjects()) {
-    const w = loadJson(watchFile(p), null);
-    for (const [slug, rec] of Object.entries((w && w.launched) || {})) launchedNow.set(p.name + '/' + slug, rec);
-  }
-  if (!(WATCH_MS > 0)) return;
-  process.on('exit', () => { if (holdsLock()) try { unlinkSync(WATCH_LOCK); } catch {} });
-  if (TEST_TICK) return;
-  if (QUEUE_MS > 0) setInterval(launch.queueTick, QUEUE_MS).unref();
-  setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_MS).unref(); }, 2000).unref();
-};
-
-/**
- * Tells if this dashboard owns the watcher's work: it holds the watcher lock, or no live process holds it (a test
- * dashboard alone with DASH_WATCH_MS=0). The fleet actions and the conductors act only there.
- */
-const ownsWatcher = () => {
-  if (holdsLock()) return true;
-  const s = lockState();
-  return !!(s.gone || s.stale);
-};
+const refreshOrder = (...args) => watcher.refreshOrder(...args);
+const watchTick = (...args) => watcher.watchTick(...args);
+const startWatcher = (...args) => watcher.startWatcher(...args);
+const ownsWatcher = (...args) => watcher.ownsWatcher(...args);
 
 // ---------- launch queue: what stays in the server ----------
 // The launch line lives in routes/launch.mjs (the module object `launch`). The server keeps the JSON file writer (the
@@ -2721,7 +1529,7 @@ const writeJsonFile = (f, o) => {
 };
 let testTicks = 0, testTickChain = Promise.resolve();
 const tickBusy = async (watch) => {
-  while ((watch && watching) || launch.busy()) await new Promise((r) => setTimeout(r, 20));
+  while ((watch && watcher.watching) || launch.busy()) await new Promise((r) => setTimeout(r, 20));
 };
 /** One test tick (DASH_TEST_TICK): the whole watcher tick and queue check, after the ones that run or wait. */
 const runTestTick = async () => {
@@ -2852,7 +1660,7 @@ const planPost = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), prLists, addEvents, notifyMac,
+const CTX = Object.freeze({ lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, triageLists, triageEvents, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, PR_JQ, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), prLists, addEvents, notifyMac,
   WATCH_MS, psCommand, pidGone: (...args) => onboarding.pidGone(...args), openInVsCode: (...args) => onboarding.openInVsCode(...args),
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode: (...args) => onboarding.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
   gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
@@ -2862,6 +1670,10 @@ const CTX = Object.freeze({ get planSessions() { return chat.planSessions; }, ge
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
   upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+const watcher = watcherRoutes(CTX);
+const watcherPrUpdate = watcherPrUpdateRoutes(CTX);
+const watcherNotify = watcherNotifyRoutes(CTX);
+const watcherConditions = watcherConditionsRoutes(CTX);
 const shipyard = shipyardRoutes(CTX);
 const registry = registryRoutes(CTX);
 const onboarding = onboardingRoutes(CTX);
@@ -2869,7 +1681,7 @@ const projectChat = projectChatRoutes(CTX);
 const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
-const ctxErrs = [...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
+const ctxErrs = [...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
   ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
@@ -2933,6 +1745,10 @@ const pageRoute = async ({ res }) => {
 };
 
 const ROUTES = [
+  ...watcher.routes,
+  ...watcherPrUpdate.routes,
+  ...watcherConditions.routes,
+  ...watcherNotify.routes,
   ...ledger.routes,
   ...conductor.routes,
   ...dashPush.routes,
