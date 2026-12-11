@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PAGE_NEEDS, pageRoutes, readPageModules, pageModuleRoutes, featurePageRoutes } from '../routes/page.mjs';
 import { contextProblems } from '../router.mjs';
+import { FEATURES } from '../features/index.mjs';
 
 const SRC = readFileSync(new URL('../routes/page.mjs', import.meta.url), 'utf8');
 const JS_DIR = fileURLToPath(new URL('../page/js/', import.meta.url));
@@ -52,6 +53,17 @@ test('sendJs and pageRoute send their content with the correct types', async () 
   assert.equal(html.status, 200);
   assert.match(html.headers['Content-Type'], /^text\/html\b/);
   assert.equal(html.body, page.PAGE);
+});
+
+test('old fleet URL re-exports the feature module', () => {
+  const route = pageRoutes(fakeCtx(), FEATURES).routes.find((item) => item.method === 'GET' && item.path === '/js/drawers/fleet.js');
+  assert.ok(route);
+  const res = fakeRes();
+  route.handler({ res });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['Content-Type'], 'text/javascript; charset=utf-8');
+  assert.equal(res.headers['Cache-Control'], 'no-cache');
+  assert.equal(res.body, "export * from '/features/fleet/drawer.js';\n");
 });
 
 

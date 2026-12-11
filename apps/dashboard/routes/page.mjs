@@ -27,12 +27,19 @@ export function pageModuleRoutes(modules, sendJs) {
 
 /** Makes routes for the JavaScript files listed by features. */
 export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL('../features/', import.meta.url))) {
-  return features.flatMap(({ name, page }) => {
+  return features.flatMap(({ name, page, oldPage = {} }) => {
     if (!/^[a-z0-9-]+$/.test(name)) return [];
     return page.filter((file) => typeof file === 'string' && /^[a-z0-9-]+\.js$/.test(file))
-      .map((file) => {
+      .flatMap((file) => {
         const src = readFileSync(path.join(dir, name, file), 'utf8');
-        return { method: 'GET', path: `/features/${name}/${file}`, handler: ({ res }) => sendJs(res, src) };
+        const url = `/features/${name}/${file}`;
+        const routes = [{ method: 'GET', path: url, handler: ({ res }) => sendJs(res, src) }];
+        const old = oldPage[file];
+        if (typeof old === 'string' && /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/.test(old)) {
+          const shim = `export * from '${url}';\n`;
+          routes.push({ method: 'GET', path: `/js/${old}`, handler: ({ res }) => sendJs(res, shim) });
+        }
+        return routes;
       });
   });
 }

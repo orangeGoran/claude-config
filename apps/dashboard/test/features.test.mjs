@@ -52,9 +52,13 @@ test('feature entries and folders match and listed files exist', () => {
   const folders = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   assert.equal(new Set(FEATURES.map((entry) => entry.name)).size, FEATURES.length);
   assert.deepEqual(FEATURES.map((entry) => entry.name).sort(), folders.sort());
-  for (const { name, css, page } of FEATURES) {
+  for (const { name, css, page, oldPage = {} } of FEATURES) {
     assert.ok(statSync(new URL(`${name}/`, dir)).isDirectory());
     for (const file of [...css, ...page]) assert.ok(readFileSync(new URL(`${name}/${file}`, dir)) instanceof Buffer);
+    for (const file of Object.keys(oldPage)) {
+      assert.ok(page.includes(file));
+      assert.ok(readFileSync(new URL(`${name}/${file}`, dir)) instanceof Buffer);
+    }
   }
 });
 
@@ -68,6 +72,20 @@ test('fleet assets are included and served', () => {
   assert.equal(res.body, readFileSync(new URL('drawer.js', dir), 'utf8'));
 });
 
+function featureImports(source, file, folder) {
+  const paths = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/g;
+  return [...source.matchAll(paths)].map((match) => match[1] || match[2])
+    .filter((name) => name.startsWith('.') && path.resolve(path.dirname(file), name).startsWith(folder));
+}
+
+test('feature import scan finds multiline, dynamic and export imports', () => {
+  const folder = path.resolve('/example/features/sample') + path.sep;
+  const file = '/example/page/view.js';
+  for (const source of ["import {\n thing\n} from '../features/sample/drawer.js';", "import('../features/sample/drawer.js')", "export { thing } from '../features/sample/drawer.js';"])
+    assert.deepEqual(featureImports(source, file, folder), ['../features/sample/drawer.js']);
+  assert.deepEqual(featureImports("// features/sample/drawer.js\nconst text = 'features/fleet/drawer.js';", file, folder), []);
+});
+
 test('only the feature entry, page entry and test header import fleet', () => {
   const dashboard = path.resolve('apps/dashboard');
   const fleet = path.join(dashboard, 'features/fleet') + path.sep;
@@ -77,12 +95,7 @@ test('only the feature entry, page entry and test header import fleet', () => {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) { if (!file.startsWith(fleet) && file + path.sep !== fleet) scan(file); continue; }
       if (!/\.(?:mjs|js)$/.test(file) || allowed.has(file)) continue;
-      for (const line of readFileSync(file, 'utf8').split('\n')) {
-        if (!/^\s*(?:import|export)\b/.test(line)) continue;
-        for (const match of line.matchAll(/['"]([^'"]+)['"]/g)) {
-          if (match[1].startsWith('.')) assert.ok(!path.resolve(path.dirname(file), match[1]).startsWith(fleet), `${file}: ${line}`);
-        }
-      }
+      assert.deepEqual(featureImports(readFileSync(file, 'utf8'), file, fleet), [], file);
     }
   };
   scan(dashboard);

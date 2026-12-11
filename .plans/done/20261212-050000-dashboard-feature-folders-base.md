@@ -67,6 +67,7 @@ Example, end to end:
 - Tests that read the page code, the fleet tests and the guard: 884 tests, 883 pass, 1 skipped (the macOS-only build test).
 - Browser check: a test dashboard from the worktree in headless Chromium: no page error, the plan list shows the plans, `/features/fleet/drawer.js` is 200 `text/javascript`, `/api/fleet` is 200, the fleet CSS is in the page, and `/app.js` answers `import '/page/js/main.js';`.
 - `server.mjs` is 797 lines.
+- Codex review round 1: 1 MUST FIX (the old URL `/js/drawers/fleet.js` answered 404) and 1 SHOULD FIX (the import guard saw only one-line imports). Fixed: a feature entry can name the old URLs of its page files (`oldPage`), and each old URL answers `export * from '/features/<name>/<file>';`, so one module instance stays; the guard scans the whole file for static, multi-line and dynamic imports. The old-URL test fails without the fix.
 
 ## Open items
 
