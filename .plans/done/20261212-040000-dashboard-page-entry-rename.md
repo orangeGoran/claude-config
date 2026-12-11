@@ -43,7 +43,8 @@ Example, end to end:
 ## How to verify
 
 - `node --test` on every test file that reads the page code: all pass.
-- A test dashboard from this branch, loaded in headless Chromium: no page error, the side list shows the plans.
+- A test dashboard (port 4913) from this branch, loaded in headless Chromium: no page error, the side list shows the plans; `/js/main.js` is served filled (no `/*@` mark left) as `text/javascript`, and `/app.js` answers `import '/js/main.js';`.
+- The start fix of PR #180 (merged into this branch) is in `main.js`; its early-read test in `page-modules-c.test.mjs` reads `page/js/main.js`.
 - The full suite runs once at the end of the lane.
 
 ## Open items
