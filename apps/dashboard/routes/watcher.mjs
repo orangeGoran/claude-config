@@ -14,8 +14,8 @@ const ledgerLogged = new Set();   // the log paths whose ledger error is logged 
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
-  const { WATCH_MS, TEST_TICK, QUEUE_MS, STALE_RUN_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, WATCH_LOCK, PENDING_MS, ORDER_FILE, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, queueOn, pruneOrder, writeJsonFile, holdsLock, lockState, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, watchFile, loadJson, unlinkSync, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, launch, ledger, sprints, fleet] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
+  const [chat, conductor, launch, ledger, sprints] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow()];
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
@@ -310,8 +310,8 @@ const watchProject = async (proj, projects, cache) => {
  * their go), and sets ctx.startReady. A list that cannot be read keeps the order as it is. Returns the order.
  */
 const refreshOrder = async (projects) => {
-  const { WATCH_MS, TEST_TICK, QUEUE_MS, STALE_RUN_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, WATCH_LOCK, PENDING_MS, ORDER_FILE, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, queueOn, pruneOrder, writeJsonFile, holdsLock, lockState, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, watchFile, loadJson, unlinkSync, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, launch, ledger, sprints, fleet] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { ORDER_FILE, loadMeta, loadOrder, queueOn, pruneOrder, writeJsonFile, chatNow, conductorNow, launchNow } = ctx;
+  const [chat, conductor, launch] = [chatNow(), conductorNow(), launchNow()];
   const order = loadOrder();
   const waiting = new Set(), ready = new Set();
   if (!order.length) { ctx.startReady = ready; return order; }
@@ -341,8 +341,8 @@ const refreshOrder = async (projects) => {
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
-  const { WATCH_MS, TEST_TICK, QUEUE_MS, STALE_RUN_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, WATCH_LOCK, PENDING_MS, ORDER_FILE, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, queueOn, pruneOrder, writeJsonFile, holdsLock, lockState, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, watchFile, loadJson, unlinkSync, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, launch, ledger, sprints, fleet] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { STALE_RUN_MS, buttonMerged, fence, redact, repoOf, triageReader, triageLists, questionLists, once, pipelineLive, holdsLock, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, chatNow, conductorNow, ledgerNow, sprintsNow, fleetNow } = ctx;
+  const [chat, conductor, ledger, sprints, fleet] = [chatNow(), conductorNow(), ledgerNow(), sprintsNow(), fleetNow()];
   if (watching) return;
   watching = true;
   try {
@@ -431,8 +431,8 @@ const watchTick = async () => {
  * DASH_TEST_TICK=1 keeps it on with no timer: POST /api/test/tick runs each tick.
  */
 const startWatcher = () => {
-  const { WATCH_MS, TEST_TICK, QUEUE_MS, STALE_RUN_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, WATCH_LOCK, PENDING_MS, ORDER_FILE, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, queueOn, pruneOrder, writeJsonFile, holdsLock, lockState, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, watchFile, loadJson, unlinkSync, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, launch, ledger, sprints, fleet] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { WATCH_MS, TEST_TICK, QUEUE_MS, WATCH_LOCK, launchedNow, holdsLock, allProjects, watchFile, loadJson, unlinkSync, launchNow } = ctx;
+  const [launch] = [launchNow()];
   for (const p of allProjects()) {
     const w = loadJson(watchFile(p), null);
     for (const [slug, rec] of Object.entries((w && w.launched) || {})) launchedNow.set(p.name + '/' + slug, rec);
@@ -449,8 +449,8 @@ const startWatcher = () => {
  * dashboard alone with DASH_WATCH_MS=0). The fleet actions and the conductors act only there.
  */
 const ownsWatcher = () => {
-  const { WATCH_MS, TEST_TICK, QUEUE_MS, STALE_RUN_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, WATCH_LOCK, PENDING_MS, ORDER_FILE, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, queueOn, pruneOrder, writeJsonFile, holdsLock, lockState, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, watchFile, loadJson, unlinkSync, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, launch, ledger, sprints, fleet] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { holdsLock, lockState } = ctx;
+
   if (holdsLock()) return true;
   const s = lockState();
   return !!(s.gone || s.stale);
