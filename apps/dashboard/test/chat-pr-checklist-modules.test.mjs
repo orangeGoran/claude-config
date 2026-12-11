@@ -13,8 +13,8 @@ import * as merged from '../page/js/pr/merged-card.js';
 import * as sprints from '../features/sprints/sprints.js';
 import * as share from '../features/sprints/sprint-share.js';
 import * as jump from '../features/contracts-jump/jump-card.js';
-import * as view from '../page/js/checklist/view.js';
-import * as panel from '../page/js/checklist/panel.js';
+import * as view from '../features/checklist/view.js';
+import * as panel from '../features/checklist/panel.js';
 
 const escA = (s) => esc(String(s)).replace(/"/g, '&quot;');
 
@@ -185,8 +185,9 @@ test('every operations object gives each name its modules read', async () => {
     'files/monaco.js': 'monacoOperations', 'files/not-pushed.js': 'notPushedOperations',
     'files/selected-lines.js': 'selectedLinesOperations',
     '../features/chat/composer.js': 'chatOperations', '../features/chat/panel.js': 'chatOperations', '../features/chat/stream.js': 'chatOperations',
-    '../features/contracts-jump/jump-card.js': 'checklistOperations', 'checklist/view.js': 'checklistOperations',
-    'checklist/panel.js': 'checklistOperations', '../../features/sprints/sprints.js': 'checklistOperations',
+    '../features/contracts-jump/jump-card.js': 'checklistOperations', '../features/checklist/view.js': 'checklistOperations',
+    '../features/checklist/panel.js': 'checklistOperations',
+     '../../features/sprints/sprints.js': 'checklistOperations',
     '../../features/sprints/sprint-share.js': 'checklistOperations',
   };
   for (const [file, ops] of Object.entries(modules)) {

@@ -226,7 +226,7 @@ test('page modules: /page/js/insights-math.js is the file on disk, sent as JavaS
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
-  assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'insights-math.js'), 'utf8'));
+  assert.equal(await r.text(), "export * from '/features/insights/insights-math.js';\n");
 });
 
 test('page modules: one folder level is served with the same headers', async () => {
