@@ -1,0 +1,134 @@
+// Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
+// and a throwaway repo, so the real registry and the real ~/.claude are never touched.
+//
+//   npm test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import http from 'node:http';
+import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
+import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { planStamp } from '../contracts-jump.mjs';
+import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
+import { SCOUT_NEEDS } from '../routes/scout.mjs';
+import { FLEET_NEEDS } from '../routes/fleet.mjs';
+import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
+import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
+import { LAUNCH_NEEDS } from '../routes/launch.mjs';
+import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
+import * as insM from '../page/js/insights-math.js';
+import * as textM from '../page/js/text.js';
+import * as mdM from '../page/js/markdown.js';
+import { slotWaiting } from '../page/js/slot-wait.js';
+
+import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+
+let server;
+before(async () => { await setup(); server = sharedServer; });
+after(async () => { await cleanup(server); });
+
+test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
+  const page = await pageText();
+  const scope = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') + 'return scopeHas;')();
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
+  const set = fn('scopeSet');
+  assert.match(set, /if \(pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*dashSearch = '\?' \+ q;/);
+  assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\) && !boardOn && pageNow !== 'insights'\) return showChecklist/, 'a group pick on Stats stays on Stats');
+  assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*if \(look\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced');
+  // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan
+  assert.match(pageBlock(page, 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
+  // the narrow checklist (the drawer) also clears the closed plan's view, chat and header switch
+  assert.match(fn('showChecklist'), /renderChecklist\(true\);\n[^\n]*\n\s*markDetailProject\(null\); syncChat\(null\); drawHdTabs\(null\);[\s\S]*byId\('detail'\)\.innerHTML = '<span class="dim">Select a plan on the left\.<\/span>';\n\s*syncUrl\(\);\n\s*return;/);
+  // the queue count: run queuedLabel with made-up plans
+  const queuedLabel = new Function('picked', 'find', 'scopeHas', 'projScope', 'state', fn('queuedLabel') + '\n}\nreturn queuedLabel();');
+  const projects = [{ name: 'acme-web' }, { name: 'demo' }];
+  const find = (k) => ({ project: k.split('/')[0] });
+  assert.equal(queuedLabel(new Set(['acme-web/a', 'acme-web/b', 'demo/c']), find, scope, 'demo', projects), '3 queued (2 in other projects)');
+  assert.equal(queuedLabel(new Set(['demo/c']), find, scope, 'demo', projects), '1 queued');
+  assert.equal(queuedLabel(new Set(['acme-web/a']), find, scope, '', projects), '1 queued', 'all projects hide nothing');
+  assert.match(page, /<span class="dim" id="bqcount">' \+ esc\(queuedLabel\(\)\) \+ '<\/span>/, 'the Board toolbar uses the same count');
+  // the picker label names the project, not only its short tag
+  assert.match(fn('drawScopeBtn'), /: projPill\(s\) \+ ' ' \+ esc\(s\);/);
+  // an open picker list follows the state, and its redraw keeps the focused row
+  assert.match(page, /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) drawScopeMenu\(\);/);
+  assert.match(fn('drawScopeMenu'), /const had = [^\n]*\n[^\n]*list\.innerHTML = [^\n]*\n\s*if \(had != null\)[^\n]*\.focus\(\);/);
+  // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
+  const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n    };');
+  assert.ok(ck.indexOf("u.delete('checklist')") >= 0 && ck.indexOf('history.replaceState') < ck.indexOf("scopeSet('group:' + ckq)"));
+  // the checklist has no Questions fold: a "PO answered" notification opens the answer on GitHub
+  assert.ok(!ck.includes("u.get('q')") && !page.includes("ckFolds.set('questions'"));
+});
+
+test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
+  const page = await pageText();
+  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
+  assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
+  assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);
+  assert.match(fn('visibleWts'), /\(all \|\| scopeHas\(projScope, w\.project, state\)\)/);
+  assert.match(fn('revealInSide'), /visibleWts\(true\)/, 'an alert of another project keeps the search box');
+  const list = fn('renderList');
+  assert.match(list, /const shownProjs = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\) &&/);
+  // run strip and header counters count the pick; the tab icon counts every project
+  assert.match(list, /setMood\(\{ live: plans\.filter\(\(p\) => p\.live\)\.length, inflight: plans\.filter\(isInflight\)\.length,\n\s*bad: plans\.filter\(isBad\)\.length, ready: plans\.filter\(isReady\)\.length \}\);/);
+  assert.match(list, /const inPick = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\)\);\n\s*const live = inPick\.filter/);
+  assert.match(list, /const ready = inPick\.filter\(isReady\);/);
+  assert.match(list, /const ckOn = !selected && !boardOn \? \(projScope\.startsWith\('group:'\) \? projScope\.slice\(6\) : projScope \? null : ckPick\(ckGroups\(state\)\)\) : null;/);
+  // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
+  assert.match(page, /const shownTabs = \(\) => tabsShown\(sessionTabs, \(k\) => !!find\(k\) && scopeHas\(projScope, find\(k\)\.project, state\)\);/);
+  const tabs = fn('drawSessionTabs');
+  assert.match(tabs, /S\.hidden = !list\.length && !hidden\.length;/);
+  assert.match(tabs, /addEventListener\('click', \(\) => setProjScope\(''\)\)/);
+  // Board: the cards of the pick
+  assert.match(fn('renderBoard'), /const base = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\) && shownArch\(p\)/);
+  assert.match(fn('boardWithTag'), /scopeSet\(''\);\n\s*closeLog\(\); openBoard\(\);/, 'every proposal: all projects');
+  // open plan: the same key never switches the pick (scopeKey), a new key outside the pick does
+  assert.match(fn('renderDetail'), /const sw = p \? scopeOpenSwitch\(projScope, scopeKey, p\.key, p\.project, state\) : null;\n\s*scopeKey = p \? p\.key : null;/);
+  // URL: proj is always written; an owner pick pushes, a following pick replaces, a start link replaces everything
+  const sync = fn('syncUrl');
+  assert.match(sync, /proj: scopeToUrl\(projScope\) \};/);
+  assert.match(sync, /same\('view'\) && same\('proj'\)\) return;/);
+  assert.match(sync, /\|\| \(pickPush && !same\('proj'\)\);/);
+  assert.match(sync, /push && !replaceAll \? history\.pushState/);
+  assert.match(fn('readUrl'), /projScope = scopeFromUrl\(q\.get\('proj'\), projScope, atStart\);/);
+  // a state load drops a pick that is gone
+  assert.match(pageBlock(page, 'async function refreshOnce(', '\n}\n'), /const sv = scopeValid\(projScope, state\);\n\s*if \(sv !== projScope\) \{ projScope = sv; saveScope\(\); \}/);
+  // owner pick: a history entry; an open plan outside the pick closes (Board: the panel; else the first tab of the pick)
+  const set = fn('setProjScope');
+  assert.match(set, /^function setProjScope\(v\) \{\n  scopePush = true;/);
+  assert.match(set, /selected = boardOn \? null : tabsShown\(sessionTabs, \(k\) => !!find\(k\) && scopeHas\(v, find\(k\)\.project, state\)\)\[0\] \|\| null;/);
+  // checklist: the pick's own group first, and a single-project or other-group pick becomes the shown group
+  const ck = fn('showChecklist');
+  assert.match(ck, /const g = groups\.includes\(group\) \? group : groups\.includes\(own\) \? own : ckPick\(groups\);/);
+  assert.match(ck, /if \(g && projScope && projScope !== 'group:' \+ g\) scopeSet\('group:' \+ g\);/);
+  // empty area: a single-project pick shows no checklist, a group pick shows its own
+  const empty = fn('renderEmptyDetail');
+  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
+  assert.match(empty, /\n\s*if \(checklist\) \{/);
+  assert.match(fn('drawHdTabs'), /: '<div class="prtabs off" title="No plan open"><button disabled>Plan<\/button><button disabled>Files<\/button><\/div>';/, 'no plan: the switch shows greyed');
+  // ?checklist= start link: only a group that exists, and no new history entry
+  assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);
+  // ⚡: a project pick asks for its own batch; ⚡ All stays busy until its own request ends
+  assert.match(page, /if \(projScope && !projScope\.startsWith\('group:'\)\) openLanes\(projScope\);\n\s*else if \(!lanesAllBusy\) openLanes\('\*'\);/);
+  assert.match(fn('openLanes'), /if \(scope === '\*'\) \{ lanesAllBusy = true; drawScopeBtn\(\); \}/);
+  assert.match(fn('openLanes'), /finally \{ if \(scope === '\*'\) lanesAllBusy = false; drawScopeBtn\(\); \}/);
+  // Esc with the picker open closes only the picker
+  assert.match(page, /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) return;/);
+});
+
+test('the Board filters load drops the old project filter', async () => {
+  const page = await pageText();
+  const m = /^function boardFLoad\(text\) \{[\s\S]*?\n\}$/m.exec(page);
+  assert.ok(m, 'the page has boardFLoad');
+  const boardFLoad = new Function(m[0] + '\nreturn boardFLoad;')();
+  assert.deepEqual(boardFLoad('{"project":"p:demo","tag":"security","archived":true}'), { tag: 'security', archived: true });
+  for (const bad of ['nope', 'null', '{"tag":3,"archived":"yes"}', '[]'])
+    assert.deepEqual(boardFLoad(bad), { tag: '', archived: false }, bad);
+});
+

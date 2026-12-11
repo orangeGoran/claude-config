@@ -1,0 +1,447 @@
+// Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
+// and a throwaway repo, so the real registry and the real ~/.claude are never touched.
+//
+//   npm test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import http from 'node:http';
+import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
+import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { planStamp } from '../contracts-jump.mjs';
+import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
+import { SCOUT_NEEDS } from '../routes/scout.mjs';
+import { FLEET_NEEDS } from '../routes/fleet.mjs';
+import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
+import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
+import { LAUNCH_NEEDS } from '../routes/launch.mjs';
+import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
+import * as insM from '../page/js/insights-math.js';
+import * as textM from '../page/js/text.js';
+import * as mdM from '../page/js/markdown.js';
+import { slotWaiting } from '../page/js/slot-wait.js';
+
+import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+
+let server;
+before(async () => { await setup(); server = sharedServer; });
+after(async () => { await cleanup(server); });
+
+import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.mjs';
+
+test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
+  const t = sprintPage();
+  const base = (over = {}) => ({ group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...over });
+  const day = 864e5, at = (ms) => ({ at: Date.now() + ms });
+  const future = (over = {}) => sprintItem({ deadline: Date.now() + 2 * day, deadlineText: '2099-01-01 18:00',
+    checkpoints: [{ ...sprintItem().checkpoints[0], ...at(day), missed: false, missedAt: null }, { ...sprintItem().checkpoints[1], ...at(2 * day) }], ...over });
+  const h = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })] }));
+  const you = h.indexOf('Needs you now');
+  assert.ok(you >= 0 && h.indexOf('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00</span>') > you);
+  assert.ok(h.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">Confirm</button>'));
+  assert.ok(!h.includes('also in other sprints'));
+  const one = t.checklistHtml(base({ sprints: [future({ status: 'proposed', tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })] }));
+  assert.ok(one.includes('also in other sprints: 1 tickets'));
+  const err = t.checklistHtml(base({ sprints: [future({ status: 'proposed', errors: ['x', 'y'] })] }));
+  assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="active"'));
+  // the top row: one pill per live sprint; the Now tab counts what needs you (a proposed sprint waits for Confirm)
+  assert.ok(h.indexOf('<div class="ck-strip ck-sppills" role="list" aria-label="Sprints">') < you, 'the sprint pills come first');
+  assert.ok(h.includes('<button class="ck-spp cur" role="listitem" data-ckspr="lang-demo" title="Show sprint lang-demo"><span class="ck-spp-h"><i class="ck-sdot warn" aria-hidden="true"></i><b>lang-demo</b><span class="chip warn">proposed</span></span>'));
+  assert.ok(h.includes('<span>1/4 done</span><span class="ck-spp-tag hot">2 need you</span>'), 'the needs-you plan and the Confirm');
+  assert.ok(!h.includes('ck-stat'), 'no status cards');
+  assert.ok(h.includes('<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist"><button class="ck-pill cur hot" role="tab" aria-selected="true" data-ckview="now">Now · 1 needs you</button>' +
+    '<button class="ck-pill" role="tab" aria-selected="false" data-ckview="sprint">Sprint</button></div>'));
+  // an active sprint: its done count and a checkpoint that is due soon; a missed one wins
+  const a = t.checklistHtml(base({ sprints: [future({ checkpoints: [{ ...sprintItem().checkpoints[0], ...at(3600e3), missed: false, missedAt: null }] })] }));
+  assert.ok(a.includes('<i class="ck-sdot ok" aria-hidden="true"></i><b>lang-demo</b><span class="chip ok">active</span>'));
+  assert.ok(a.includes('<span>1/4 done</span><span class="ck-spp-tag hot">1 needs you</span><span class="ck-spp-tag ck-soon">#41 in '), a.slice(a.indexOf('ck-sppills'), a.indexOf('ck-sppills') + 1200));
+  const late = t.checklistHtml(base({ sprints: [sprintItem()] }));
+  assert.ok(late.includes('<span class="ck-spp-tag bad">#41 missed</span>'));
+  // the order: active, paused, proposed; an ended sprint gets no pill
+  const ord = t.checklistHtml(base({ sprints: [future({ name: 'p1', status: 'proposed' }), future({ name: 'z', status: 'paused' }), future({ name: 'a1' }), future({ name: 'old', status: 'ended' })] }));
+  const pos = (n) => ord.indexOf('data-ckspr="' + n + '" title');
+  assert.ok(pos('a1') >= 0 && pos('a1') < pos('z') && pos('z') < pos('p1') && pos('old') === -1, 'pill order');
+  // the Sprint view shows only the selected sprint: the first pill by default, else the owner's pick while it is live
+  assert.ok(ord.includes('<button class="ck-spp cur" role="listitem" data-ckspr="a1"'), 'the first pill is selected');
+  assert.ok(ord.includes('data-ckfold="sp:a1" open') && !ord.includes('data-ckfold="sp:z"') && !ord.includes('data-ckfold="sp:p1"'), 'only the card of a1');
+  assert.ok(!ord.includes('ck-sp-grp') && !ord.includes('ck-sp-count'), 'no group headings and no count line');
+  t.setPick('z');
+  const picked = t.checklistHtml(base({ sprints: [future({ name: 'z', status: 'paused' }), future({ name: 'a1' })] }));
+  assert.ok(picked.includes('<button class="ck-spp cur" role="listitem" data-ckspr="z"') && picked.includes('data-ckfold="sp:z" open') && !picked.includes('data-ckfold="sp:a1"'),
+    'a picked paused sprint shows alone and open');
+  t.setPick('gone');
+  assert.ok(t.checklistHtml(base({ sprints: [future({ name: 'a1' })] })).includes('data-ckfold="sp:a1" open'), 'a pick that is not live falls back to the first pill');
+  t.setPick('');
+  // no sprints field: no Sprints box and no history, but the Sprint view (goals, questions) and a "no active sprint" card
+  const c = t.checklistHtml(base());
+  assert.ok(!c.includes('>Sprints</h3>') && !c.includes('Sprint history'), 'no sprints field, no Sprints box');
+  assert.ok(!c.includes('ck-sppills'), 'no sprint, no pills');
+  assert.ok(c.indexOf('<div class="ck-view" data-ckv="sprint" hidden>') < c.indexOf('Goals &amp; rules'), 'the goals are in the Sprint view');
+  // the history is in the Sprint view, after the sprint cards
+  const hist = t.checklistHtml(base({ sprints: [future(), sprintItem({ name: 'old', status: 'ended' })] }));
+  assert.ok(hist.indexOf('>Sprints</h3>') < hist.indexOf('Sprint history') && hist.indexOf('Sprint history') < hist.indexOf('Goals &amp; rules'));
+  // two views: Now (Needs you now), Sprint (the sprints, the history and the goals); only Now shows
+  const order = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })], conductor: { on: true, leads: [], go: [] } }));
+  const at2 = (x) => order.indexOf(x);
+  assert.ok(at2('<div class="ck-view" data-ckv="now">') < at2('Needs you now') && at2('Needs you now') < at2('<div class="ck-view" data-ckv="sprint" hidden>') &&
+    at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('<h3>Questions') === -1,
+    'the views and their parts');
+  assert.ok(!order.includes('data-ckv="tickets"') && !order.includes('<h3>Tickets</h3>'), 'no Tickets view');
+  // the Now view ends with one line of the active sprint: its count, what is next and Open sprint
+  const nowLine = t.checklistHtml(base({ sprints: [future()] }));
+  assert.ok(nowLine.includes('<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint lang-demo</b><span class="dim">1/4 done · ') && /1\/4 done · [^<]+ left<\/span>/.test(nowLine) &&
+    nowLine.includes('<button class="mini" data-ckspr="lang-demo">Open sprint</button>') && nowLine.includes('<b>Next:</b> <span class="ck-tk-ref">#42</span> Language picker <span class="ck-nx-who warn">you</span>'));
+  assert.ok(nowLine.indexOf('ck-nowsp') < nowLine.indexOf('data-ckv="sprint"'), 'the sprint line is in the Now view');
+});
+
+test('the page: checklistHtml groups Needs you now by action, sorts the merges by sprint item, and folds the goals and questions', () => {
+  const t = sprintPage();
+  const pr = (n) => ({ number: n, state: 'OPEN', url: 'https://example.test/pull/' + n });
+  const r = (slug, over = {}) => ({ project: 'acme-web', slug, title: 'T ' + slug, step: 'needs-you', pr: null, waits: null, archived: false, ...over });
+  const m9 = r('m9', { pr: pr(9) }), m3 = r('m3', { pr: pr(3) }), m5 = r('m5', { pr: pr(5) }), rv = r('rv');
+  const done = r('old', { step: 'done', pr: { number: 2, state: 'MERGED', url: 'https://example.test/pull/2' } });
+  const parent = r('par', { step: 'planned', parent: true });
+  // m9 is item 1 of the active sprint, m5 item 2; m3 is in no sprint
+  const sprint = sprintItem({ deadline: Date.now() + 864e5, checkpoints: [], tickets: [
+    { ref: '#41', label: 'A', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-web', slug: 'm9', step: 'needs-you', pr: null, archived: false }] },
+    { ref: '#42', label: 'B', projects: [], done: false, alsoIn: [], plans: [{ project: 'acme-web', slug: 'm5', step: 'needs-you', pr: null, archived: false }] },
+  ] });
+  const d = { group: 'acme', projects: [{ name: 'acme-web' }], ledger: { path: '~/x', exists: false, text: '' }, questions: { items: [] }, sprints: [sprint],
+    chain: { tickets: [{ key: 'x/y#41', url: null, done: false, plans: [parent, m9, done] }], untracked: [m3, m5, rv] } };
+  const h = t.checklistHtml(d);
+  const you = h.slice(h.indexOf('Needs you now'), h.indexOf('>Sprints</h3>'));
+  // the title with its count and where the items come from; one pill and one section per action
+  assert.ok(you.startsWith('Needs you now <span class="ck-cnt">4</span></h3><span class="ck-you-scope">lang-demo + backlog</span>'));
+  assert.ok(you.includes('data-ck-you-tab="all">All (4)</button>') && you.includes('data-ck-you-tab="merge">Merge (3)</button>') && you.includes('data-ck-you-tab="review">Review plan (1)</button>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first</span></div>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-review"><div class="ck-sec-h"><b>Review a plan (1)</b>'));
+  assert.ok(!you.includes('ck-ask') && !you.includes('ck-ysec-confirm') && !you.includes('ck-ysec-triage') && !you.includes('data-ck-you-tab="answer"'), 'an empty kind does not show');
+  // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
+  const order = ['m9', 'm5', 'm3'].map((x) => you.indexOf('data-sopen="acme-web/' + x + '"'));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], 'the merge order: ' + order);
+  assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
+    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9 ↗</a></div>'));
+  // the plan with no open PR is in Review a plan, with a Review button and no PR link
+  assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
+  // a pill shows one kind; a pill of a kind with no items shows all
+  t.setYouTab('review');
+  const onlyRv = t.checklistHtml(d);
+  assert.ok(onlyRv.includes('ck-ysec-review') && !onlyRv.includes('ck-ysec-merge') && onlyRv.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-ck-you-tab="review">'));
+  t.setYouTab('confirm');
+  assert.ok(t.checklistHtml(d).includes('ck-ysec-merge'), 'an empty kind shows all');
+  t.setYouTab('all');
+  // a planned (parent) plan and a done plan are in no list: the checklist has no Tickets box
+  assert.ok(!h.includes('acme-web/par') && !h.includes('acme-web/old'));
+  // the reference parts fold: closed by default, open after the owner opens them (ckOpenAttr reads ckFolds)
+  assert.ok(h.includes('<details class="ck-box ck-fold" data-ckfold="goals"><summary><h3>Goals &amp; rules'));
+  assert.ok(!h.includes('data-ckfold="questions"'), 'no Questions box');
+});
+
+test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
+    pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
+    'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
+  assert.equal(t.ckOpenAttr('goals', false), '');
+  assert.equal(t.ckOpenAttr('you-merge', true), ' open');
+  t.ckFolds.set('goals', true); t.ckFolds.set('you-merge', false);
+  assert.equal(t.ckOpenAttr('goals', false), ' open', 'the owner opened it');
+  assert.equal(t.ckOpenAttr('you-merge', true), '', 'the owner closed it');
+  // acme-api has no lead field (an older server): slot lead
+  const K = { live: true, busy: false, asks: false, leads: [
+    { project: 'acme-api', live: false, busy: false, asks: false }, { project: 'acme-web', lead: 'lead', live: true, busy: true, asks: false },
+    { project: 'acme-e2e', lead: 'lead', live: true, busy: false, asks: true }] };
+  const h = t.ckChatTabsHtml(K, null);
+  assert.ok(h.startsWith('<button class="cktab cur" data-lead="" aria-pressed="true" title="idle"><i class="ckdot idle" aria-hidden="true"></i>Conductor</button>'));
+  assert.ok(h.includes('<button class="cktab" data-lead="acme-api" data-slot="lead" aria-pressed="false" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button>'));
+  assert.ok(h.includes('data-lead="acme-web" data-slot="lead" aria-pressed="false" title="working"><i class="ckdot busy"'));
+  assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
+  assert.ok(h.includes('<span class="ppill">acme-web</span> lead<span class="cktab-st busy">working</span></button>'), 'a working tab shows the word');
+  assert.ok(h.includes('<span class="ppill">acme-e2e</span> lead<span class="cktab-st asks">asks you</span></button>'), 'an asking tab shows the word');
+  const w = t.ckChatTabsHtml(K, { project: 'acme-web', slug: 'lead' });
+  assert.ok(w.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead" aria-pressed="true"') && w.includes('<button class="cktab" data-lead="" aria-pressed="false"'), 'the lead tab is the current one');
+  // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the current one
+  const K2 = { live: true, leads: [{ project: 'acme-web', lead: 'lead', live: true }, { project: 'acme-web', lead: 'lead-2', live: true, asks: true }] };
+  const w2 = t.ckChatTabsHtml(K2, { project: 'acme-web', slug: 'lead-2' });
+  assert.ok(w2.includes('<button class="cktab" data-lead="acme-web" data-slot="lead" aria-pressed="false" title="idle"><i class="ckdot idle" aria-hidden="true"></i><span class="ppill">acme-web</span> lead</button>'));
+  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2<span class="cktab-st asks">asks you</span></button>'));
+  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: false }] }, null).includes('<b>'), 'the slot is escaped');
+  assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
+  assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');
+  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: '<b>x</b>', live: false }] }, null).includes('data-lead="<b>'), 'the project is escaped in the attribute');
+});
+
+test('the page: ledgerBody, groupNameFor and the group bar', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
+    pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pick(/^const groupFold = [\s\S]*?;$/m),
+    pick(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pick(/^const FOLD_SVG = [\s\S]*?;$/m), pick(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
+    pick(/^function groupBarHtml\(group, info, on, fold = 'open', repos = 0\) \{[\s\S]*?\n\}$/m),
+    'return { ledgerBody, groupNameFor, groupBarHtml, groupFold, groupFoldNext };'].join('\n'))();
+  assert.equal(t.ledgerBody(''), '');
+  assert.equal(t.ledgerBody('# Ledger: g\n\nGoals, holds and notes of this group. The dashboard computes the tickets, plans and PRs by itself.\n\n## Goals\n\n## Holds\n\n## Notes\n'), '');
+  assert.equal(t.ledgerBody('# Ledger: g\r\n\r\n## Goals\r\n\r\n- Ship\r\n\r\n## Holds\r\n\r\n## Notes\r\n\r\nA note\r\n'), '## Goals\n\n- Ship\n\n## Notes\n\nA note');
+  assert.equal(t.ledgerBody('Intro text\n\n## Goals\n\n- Ship\n'), 'Intro text\n\n## Goals\n\n- Ship', 'own text before the first section stays');
+
+  assert.equal(t.groupNameFor('Acme'), 'acme');
+  assert.equal(t.groupNameFor('Acme Corp / EU'), 'acme-corp-eu');
+  assert.equal(t.groupNameFor('..'), 'group');
+  assert.equal(t.groupNameFor(''), 'group');
+  assert.equal(t.groupNameFor('x'.repeat(60)).length, 40);
+
+  const on = t.groupBarHtml('acme-product', { tickets: 2, needsYou: 1 }, true);
+  assert.ok(on.includes('data-ckgroup="acme-product"') && on.includes('class="grpbar on"') && on.includes('aria-pressed="true"'));
+  assert.ok(on.includes('☑ acme-product') && on.includes('2 tickets') && on.includes('1 needs you'));
+  const off = t.groupBarHtml('a"b', { tickets: 1, needsYou: 0 }, false);
+  assert.ok(off.includes('1 ticket<') && !off.includes('needs you</span>') && off.includes('data-ckgroup="a&quot;b"') && off.includes('aria-pressed="false"'));
+  assert.ok(t.groupBarHtml('g', undefined, false).includes('0 tickets'), 'a state from an older server has no groupInfo');
+  // the fold button is its own button beside the checklist button (a button in a button is not valid HTML)
+  assert.ok(on.includes('<button class="grpfold" data-grpfold="acme-product"') && on.includes('data-fold="open"') && on.includes('</svg></button><button class="grpopen"'));
+  assert.ok(!/<button[^>]*>[^<]*<button/.test(on));
+  const hidden = t.groupBarHtml('acme-product', { tickets: 2, needsYou: 0 }, false, 'hide', 3);
+  assert.ok(hidden.includes('data-fold="hide"') && hidden.includes('M8.5 3.5 13 8') && hidden.includes('2 tickets · 3 repos hidden'));
+  assert.ok(t.groupBarHtml('g', null, false, 'min', 1).includes('data-fold="min"'));
+  assert.ok(!on.includes('repos hidden'), 'an open group says nothing about hidden repos');
+
+  // one click folds the plans, the next hides the projects, the next shows all again
+  const names = ['acme-api', 'acme-web'];
+  const closed = new Set(['other']);
+  assert.equal(t.groupFold('acme-product', names, closed), 'open');
+  assert.equal(t.groupFoldNext('acme-product', names, closed), 'min');
+  assert.deepEqual([...closed].sort(), ['acme-api', 'acme-web', 'other']);
+  assert.equal(t.groupFoldNext('acme-product', names, closed), 'hide');
+  assert.ok(closed.has('grp:acme-product'));
+  assert.equal(t.groupFoldNext('acme-product', names, closed), 'open');
+  assert.deepEqual([...closed], ['other'], 'the folds of other projects stay');
+  // a project folded by hand: the group is still open until all of its projects are folded
+  assert.equal(t.groupFold('acme-product', names, new Set(['acme-api'])), 'open');
+  assert.equal(t.groupFold('acme-product', [], new Set()), 'open');
+});
+
+test('the page: the board form shows the board, saves the trimmed text or null, and shows a refused save', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
+  assert.match(html, /<dialog id="boarddlg" aria-labelledby="boarddlgt"><\/dialog>/);
+  const m = src.match(/^function openBoardForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has openBoardForm');
+  const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
+  const make = () => {
+    const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    const els = { boarddlg: D, boardcancel: el(), boardform: el(), boardval: el(), boarderr: el() };
+    return { D, els };
+  };
+  const run = (w, group, current, save) => new Function('byId', 'esc', 'escA', 'group', 'current', 'save',
+    m[0] + '\nopenBoardForm(group, current, save);')((id) => w.els[id], (x) => String(x).replace(/</g, '&lt;'), (x) => String(x).replace(/"/g, '&quot;'), group, current, save);
+  const submit = (w) => w.els.boardform.on.submit({ preventDefault() {} });
+  // the form opens with the escaped group and board, and the field is selected
+  const saves = [];
+  let w = make();
+  run(w, 'acme<b>', 'example/1"x', async (b) => { saves.push(b); return ''; });
+  assert.equal(w.D.open, true);
+  assert.ok(w.D.innerHTML.includes('GitHub board of acme&lt;b>') && w.D.innerHTML.includes('value="example/1&quot;x"'), w.D.innerHTML);
+  assert.equal(w.els.boardval.selected, true);
+  // Save gives the trimmed text and closes; an empty field gives null
+  w.els.boardval.value = '  example/2 ';
+  await submit(w);
+  assert.deepEqual(saves, ['example/2']);
+  assert.equal(w.D.open, false);
+  w = make();
+  run(w, 'acme', 'example/2', async (b) => { saves.push(b); return ''; });
+  w.els.boardval.value = '   ';
+  await submit(w);
+  assert.deepEqual(saves, ['example/2', null]);
+  // a refused save keeps the form open and shows the error
+  w = make();
+  run(w, 'acme', '', async () => 'bad board');
+  w.els.boardval.value = 'a/b/1';
+  await submit(w);
+  assert.equal(w.D.open, true);
+  assert.deepEqual([w.els.boarderr.hidden, w.els.boarderr.textContent], [false, 'bad board']);
+  // Cancel closes and saves nothing
+  w = make();
+  run(w, 'acme', 'example/1', async (b) => { saves.push(b); return ''; });
+  w.els.boardcancel.on.click();
+  assert.equal(w.D.open, false);
+  assert.equal(saves.length, 2);
+});
+
+test('the page: the PO logins form splits the logins, saves an empty list, and shows a refused save', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function openTrustedForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has openTrustedForm');
+  const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
+  const make = () => {
+    const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+    return { D, els: { boarddlg: D, trustcancel: el(), trustform: el(), trustval: el(), trusterr: el() } };
+  };
+  const run = (w, group, current, save) => new Function('byId', 'esc', 'escA', 'group', 'current', 'save',
+    m[0] + '\nopenTrustedForm(group, current, save);')((id) => w.els[id], (x) => String(x).replace(/</g, '&lt;'), (x) => String(x).replace(/"/g, '&quot;'), group, current, save);
+  const submit = (w) => w.els.trustform.on.submit({ preventDefault() {} });
+  const saves = [];
+  let w = make();
+  run(w, 'acme<b>', 'ana-po"x', async (b) => { saves.push(b); return ''; });
+  assert.equal(w.D.open, true);
+  assert.ok(w.D.innerHTML.includes('PO logins of acme&lt;b>') && w.D.innerHTML.includes('value="ana-po&quot;x"'), w.D.innerHTML);
+  assert.equal(w.els.trustval.selected, true);
+  // spaces, commas and semicolons split the logins; an empty field saves an empty list
+  w.els.trustval.value = ' ana-po, bea-po;cid-po  ';
+  await submit(w);
+  w = make();
+  run(w, 'acme', '', async (b) => { saves.push(b); return ''; });
+  w.els.trustval.value = '  ';
+  await submit(w);
+  assert.deepEqual(saves, [['ana-po', 'bea-po', 'cid-po'], []]);
+  assert.equal(w.D.open, false);
+  // a refused save keeps the form open and shows the error
+  w = make();
+  run(w, 'acme', '', async () => 'bad login: a b');
+  w.els.trustval.value = 'x';
+  await submit(w);
+  assert.equal(w.D.open, true);
+  assert.deepEqual([w.els.trusterr.hidden, w.els.trusterr.textContent], [false, 'bad login: a b']);
+  // Cancel closes and saves nothing
+  w = make();
+  run(w, 'acme', 'ana-po', async (b) => { saves.push(b); return ''; });
+  w.els.trustcancel.on.click();
+  assert.equal(w.D.open, false);
+  assert.equal(saves.length, 2);
+  // the conductor settings open it and post to /api/questions/trusted
+  assert.match(src, /openTrustedForm\(pick, trustBtn\.dataset\.trusted \|\| '', async \(logins\) => \{\n\s*try \{\n\s*const r = await post\('\/api\/questions\/trusted', \{ group: pick, trustedLogins: logins \}\);/);
+});
+
+test('the page: the group form, the group bar and the ⋯ Checklist all show the checklist in the right area', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
+  assert.match(html, /<dialog id="grpdlg" aria-labelledby="grpdlgt"><\/dialog>/);
+  assert.match(src, /querySelectorAll\('\[data-ckgroup\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(\) => showChecklist\(el\.dataset\.ckgroup\)\)\);/);
+  assert.match(src, /querySelectorAll\('\[data-grpadd\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(e\) => \{ e\.stopPropagation\(\); openGroupForm\(el\.dataset\.grpadd\); \}\)\);/);
+  assert.match(src, /byId\('checkBtn'\)\.addEventListener\('click', \(\) => showChecklist\(\)\);/);
+  // the fold button moves the group one fold on and keeps it in the folds the page remembers
+  assert.match(src, /groupFoldNext\(g, state\.filter\(\(s\) => s\.group === g\)\.map\(\(s\) => s\.name\), collapsedProjects\);\s*saveCollapsed\(\); renderList\(\);/);
+  // a hidden group shows its cards for a search, and a plan opened from a tab or the palette shows the group again
+  assert.match(src, /const cards = fold === 'hide' && !filtering \? '' :/);
+  assert.match(src, /if \(g\) folds\.push\('grp:' \+ g\);/);
+  // the form saves through the Settings save, and a shortcut does nothing while it is open
+  assert.match(src, /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
+  assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
+  // ⚙ Settings suggests the existing groups
+  assert.match(src, /list="grplist"/);
+  assert.match(src, /'<datalist id="grplist">'/);
+});
+
+test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const t = new Function([pick(/^const groupOffer = .*$/m), pick(/^function projDropGroup\(el, proj\) \{[\s\S]*?\n\}$/m),
+    pick(/^const FOLD_SVG = [\s\S]*?;$/m), pick(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
+    'return { groupOffer, projDropGroup, GROUP_FOLD };'].join('\n'))();
+  // a fake element: closest() finds the first ancestor that the selector names
+  const node = (chain) => ({ closest: (sel) => chain.find((n) => sel.split(',').some((s) => n.is(s.trim()))) || null });
+  const box = (g) => ({ is: (s) => s === '[data-grp]', dataset: { grp: g } });
+  const head = { is: (s) => s === '.ghead[data-client]', dataset: { client: 'Acme' } };
+  const plain = { is: () => false };
+  const api = { name: 'acme-api', group: 'acme-product' }, e2e = { name: 'acme-e2e', group: '' };
+  assert.equal(t.projDropGroup(node([plain, box('acme-product')]), e2e), 'acme-product', 'a project without a group joins the box');
+  assert.equal(t.projDropGroup(node([box('beta')]), api), 'beta', 'a project moves to another group');
+  assert.equal(t.projDropGroup(node([box('acme-product')]), api), null, 'its own group: nothing changes');
+  assert.equal(t.projDropGroup(node([head]), api), '', 'a client name takes the project out of its group');
+  assert.equal(t.projDropGroup(node([head]), e2e), null, 'a project without a group: the client name changes nothing');
+  assert.equal(t.projDropGroup(node([plain]), e2e), null);
+  assert.equal(t.projDropGroup(null, e2e), null);
+  assert.equal(t.projDropGroup(node([box('g')]), null), null, 'no drag on its way');
+
+  const st = [{ client: 'Acme', group: '' }, { client: 'Acme', group: '' }, { client: 'Beta', group: '' }, { client: 'Beta', group: 'b' }];
+  assert.equal(t.groupOffer('Acme', st), true, 'two projects without a group: the link shows');
+  assert.equal(t.groupOffer('Beta', st), false, 'one project without a group: no link');
+
+  // the three fold drawings share one 16 × 16 box, so each sits in the middle of its button
+  for (const [svg] of Object.values(t.GROUP_FOLD)) assert.match(svg, /^<svg viewBox="0 0 16 16"/);
+  assert.match(css, /\.grpfold \{[^}]*display:inline-flex; align-items:center; justify-content:center;[^}]*padding:0;/);
+
+  // the project header is the handle; the form and the drop save the same way
+  assert.match(src, /data-toggle="' \+ escA\(pr\) \+ '" draggable="true" data-drag-proj="'/);
+  assert.match(src, /const r = await saveGroups\(picked, name\);/);
+  assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
+  assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
+});
+
+test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'app.js has trackButtonFetches');
+  assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
+  const io = src.match(/^function iconOnly\(b\) \{[\s\S]*?\n\}$/m);
+  assert.ok(io, 'app.js has iconOnly');
+  const track = new Function(io[0] + '\n' + m[0] + '\nreturn trackButtonFetches;')();
+  const makeBtn = (childNodes = [{ nodeName: '#text', textContent: 'Save' }]) => {
+    const cls = new Set(), attrs = {};
+    const b = { classList: { add: (c) => cls.add(c), remove: (...cs) => cs.forEach((c) => cls.delete(c)), has: (c) => cls.has(c),
+      toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) },
+      setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; }, attrs, childNodes };
+    b.closest = (sel) => (sel === 'button' ? b : null);
+    return b;
+  };
+  let capture = null, laters = [], answers = [], fails = [], handlerRuns = 0;
+  const doc = { addEventListener: (type, fn, cap) => { if (type === 'click' && cap) capture = fn; } };
+  const realFetch = () => new Promise((res, rej) => { answers.push(res); fails.push(rej); });
+  const f = track(doc, realFetch, (fn) => laters.push(fn));
+  const click = (target) => {
+    const e = { target, stopped: false, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; } };
+    capture(e);
+    if (!e.stopped) { handlerRuns++; return true; }
+    return false;
+  };
+  const tick = () => { laters.splice(0).forEach((fn) => fn()); };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  const b = makeBtn();
+  assert.equal(click(b), true);
+  const r1 = f('/api/x'), r2 = f('/api/y');
+  tick();
+  assert.ok(b.classList.has('loading'), 'the button shows the spinner');
+  assert.equal(b.attrs['aria-busy'], 'true');
+  assert.equal(click(b), false, 'a second click is blocked');
+  answers[0]('one'); await flush();
+  assert.ok(b.classList.has('loading'), 'it waits for every request it started');
+  answers[1]('two'); await flush();
+  assert.equal(await r1, 'one'); assert.equal(await r2, 'two');
+  assert.ok(!b.classList.has('loading'), 'the spinner goes away when the requests answer');
+  assert.equal(b.attrs['aria-busy'], undefined);
+  assert.equal(click(b), true, 'the button takes clicks again');
+  tick();
+
+  // a request after the click turn (a poll) holds no button
+  const c = makeBtn();
+  click(c); tick(); f('/api/state');
+  assert.ok(!c.classList.has('loading'));
+  // a failed request frees the button too
+  const d = makeBtn();
+  click(d); const rd = f('/api/z'); tick();
+  assert.ok(d.classList.has('loading'));
+  fails[fails.length - 1](new Error('offline'));
+  await assert.rejects(rd, /offline/, 'the caller still sees the error');
+  await flush();
+  assert.ok(!d.classList.has('loading'), 'a failed request frees the button');
+  assert.equal(click(d), true);
+  tick();
+  assert.ok(!b.classList.has('iconload'), 'a button with a label keeps its spinner after the label');
+
+  // a button with only an icon: the spinner takes the icon's place, and leaves with the request
+  const ic = makeBtn([{ nodeName: '#text', textContent: ' ' }, { nodeName: 'svg', textContent: '' }]);
+  click(ic); f('/api/pr-refresh'); tick();
+  assert.ok(ic.classList.has('loading') && ic.classList.has('iconload'));
+  answers[answers.length - 1]('ok'); await flush();
+  assert.ok(!ic.classList.has('loading') && !ic.classList.has('iconload'));
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  assert.match(css, /button\.loading\.iconload > svg \{ visibility:hidden; \}/);
+  assert.match(css, /button\.loading\.iconload::after \{ position:absolute; inset:0; margin:auto; \}/);
+});

@@ -1,6 +1,6 @@
 // Tests for the QA reports icon: skills/browser-usability-test/qa-icon.svg, read by scripts/qa-icon.mjs, and
 // the report that compare.mjs writes. (The dashboard's list page and /favicon.ico are checked in
-// apps/dashboard/test/dashboard.test.mjs.)
+// apps/dashboard/test/dashboard-qa.test.mjs.)
 //   node --test test/browser-usability-qa-icon.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

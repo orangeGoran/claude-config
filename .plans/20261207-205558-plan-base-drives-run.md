@@ -35,7 +35,7 @@ Example: the owner makes `sprint/conductor-next` from `main` by hand and pushes 
 - Public repo: no private data: the tests use made-up branch names (`sprint/demo`) and `Ana Example` / `ana@example.test`; the templates stay generic (`@@BASE_BRANCH@@`).
 - Global rules affect every project: the change is in `skills/bootstrap-project/templates/` (every bootstrapped project gets it at its next upgrade). It keeps today's behavior for every plan whose Base is the repo's base branch or missing, and for every skill called without `--base`. No root `CLAUDE.md` change.
 - Never stop processes by name: the tests start no server by name; the fake `claude` exits by itself; the dashboard test uses its existing server helpers.
-- Tests for logic changes: new cases in `test/bootstrap-project.test.mjs` (launcher functions, a full launch against a local bare origin, plan-lanes) and `apps/dashboard/test/dashboard.test.mjs` (no-PR base); the full suite runs with `node .claude/scripts/check-slot.mjs full` (`npm test`).
+- Tests for logic changes: new cases in `test/bootstrap-project.test.mjs` (launcher functions, a full launch against a local bare origin, plan-lanes) and `apps/dashboard/test/dashboard-worktrees.test.mjs` (no-PR base); the full suite runs with `node .claude/scripts/check-slot.mjs full` (`npm test`).
 - Docs: current state only: `docs/plans-dashboard.md` and `skills/bootstrap-project/references/contracts.md` get current-state lines in ASD-STE100, no history.
 
 ## Contracts
@@ -47,7 +47,7 @@ Example: the owner makes `sprint/conductor-next` from `main` by hand and pushes 
 ## Reference implementation
 
 - Closest existing pattern: the per-plan base of `plan-lanes.mjs` (`noteHeader()` reads `field(text, 'Base') || BASE`, `baseOf(slug)`), the `planBase()` regex of `server.mjs`, and `report_mode()` of `auto-pipeline.sh` (reads one report header line).
-- Files read end to end: `skills/bootstrap-project/templates/core/dot-claude/scripts/auto-pipeline.sh` (CONFIG block, `report_mode()`, `mode_label()`, `write_run_settings()`, `worktree_problem()`, the `--chat-rules`, `--status`, `--cleanup` and `--resume` subcommands, the launch loop), `plan-lanes.mjs` (`noteHeader()`, the "did a run actually ship?" block, `runState()`), `server.mjs` `planBase()`, `localTarget()`, `pipelineBase()`; `skill-auto-pipeline/SKILL.md` (items 3, 5.2, 5.3), `skill-4-verify/SKILL.md` (changed files, Codex line, test-review line), `skill-3-test/SKILL.md` (scope line), `decision-sheet/SKILL.md` and `test-review/SKILL.md` (their `--base <ref>`); `test/bootstrap-project.test.mjs` `pipelineBash()`, `bootstrapRepo()` and the test `auto-pipeline.sh: --trust-worktree skips the trust question, and --status without plan-lanes reads landed runs from origin/<base>`; `apps/dashboard/test/dashboard.test.mjs` test `Files of a run with no PR yet: the worktree against the base of auto-pipeline.sh, read only`.
+- Files read end to end: `skills/bootstrap-project/templates/core/dot-claude/scripts/auto-pipeline.sh` (CONFIG block, `report_mode()`, `mode_label()`, `write_run_settings()`, `worktree_problem()`, the `--chat-rules`, `--status`, `--cleanup` and `--resume` subcommands, the launch loop), `plan-lanes.mjs` (`noteHeader()`, the "did a run actually ship?" block, `runState()`), `server.mjs` `planBase()`, `localTarget()`, `pipelineBase()`; `skill-auto-pipeline/SKILL.md` (items 3, 5.2, 5.3), `skill-4-verify/SKILL.md` (changed files, Codex line, test-review line), `skill-3-test/SKILL.md` (scope line), `decision-sheet/SKILL.md` and `test-review/SKILL.md` (their `--base <ref>`); `test/bootstrap-project.test.mjs` `pipelineBash()`, `bootstrapRepo()` and the test `auto-pipeline.sh: --trust-worktree skips the trust question, and --status without plan-lanes reads landed runs from origin/<base>`; `apps/dashboard/test/dashboard-worktrees.test.mjs` test `Files of a run with no PR yet: the worktree against the base of auto-pipeline.sh, read only`.
 - Mirror: `planBase()` of `server.mjs` → Bash `plan_base_line()`; `report_mode()` → `report_base()`; `test-review` `--base <ref>` (default `@@BASE_BRANCH@@`) → `skill-4-verify` `--base <ref>`.
 - Deviations: `plan_base_line()` prints the raw value of a `Base:` line (also a bad one), and `base_problem()` judges it — reason: D2 must refuse a bad value, while `planBase()` gives null for it and the caller cannot tell "no line" from "bad line". `plan-lanes.mjs` resolves a base other than `BASE` to `origin/<base>` — reason: the main checkout never checks out a sprint branch, and `origin/<base>` is what the launcher fetched.
 
@@ -62,7 +62,7 @@ Example: the owner makes `sprint/conductor-next` from `main` by hand and pushes 
 - `skills/bootstrap-project/templates/modules/changelog/dot-claude/skills/changelog-entry/SKILL.md` — modified: its four `origin/@@BASE_BRANCH@@` uses become `<base ref>` (`origin/<base>` of a pipeline run, else `origin/@@BASE_BRANCH@@`).
 - `apps/dashboard/server.mjs` — modified: `localTarget()` gives the run's base for a run with no PR.
 - `test/bootstrap-project.test.mjs` — modified: new tests (below), and the assertions that read the changed skill lines.
-- `apps/dashboard/test/dashboard.test.mjs` — modified: one new no-PR case with a sprint base.
+- `apps/dashboard/test/dashboard-worktrees.test.mjs` — modified: one new no-PR case with a sprint base.
 - `docs/plans-dashboard.md` — modified: one line in `## How a plan gets launched`; the line "Sprints run on the base branch only." in `## Sprints`.
 - `skills/bootstrap-project/references/contracts.md` — modified: the `- **Base**:` row names its new consumers; one new row for the report's `- **Base**:` line.
 - `changelog.d/20261207-plan-base-drives-run.yaml` — new: the release note.
@@ -125,7 +125,7 @@ A full launch of the rendered `auto-pipeline.sh` (new test). Setup: `bootstrapRe
 
 Plan-lanes (in `test/bootstrap-project.test.mjs`; plan-lanes has no self-test file; run the rendered `plan-lanes.mjs --json` in a `bootstrapRepo()`): a plan with `- **Base**: sprint/demo`, no local `sprint/demo`, `origin/sprint/demo` holding `.plans/done/<slug>.md` → the plan's state is `shipped`. The same with the plan header changed to `develop` and a report that says `` - **Base**: `sprint/demo` `` → still `shipped`. Without step 6 both are not `shipped`. Cross-base cases: a sprint run (report `sprint/demo`) whose done file is only on `origin/develop` → not `shipped`; a `develop` run whose done file is only on `origin/sprint/demo` → not `shipped`. An old report with no Base line and a plan header that now says `sprint/demo` → the run's base is `develop` (`base` in the JSON).
 
-In `apps/dashboard/test/dashboard.test.mjs`, next to `Files of a run with no PR yet…`: a worktree made from `origin/sprint/demo` (which has one commit more than `develop`), a report with `` - **Base**: `sprint/demo` `` → `/api/local` gives `base: 'sprint/demo'` and a `vsBase` diff with only the run's own files, not the file of the extra `sprint/demo` commit. Without step 10 the base is `develop` and the diff holds that file.
+In `apps/dashboard/test/dashboard-worktrees.test.mjs`, next to `Files of a run with no PR yet…`: a worktree made from `origin/sprint/demo` (which has one commit more than `develop`), a report with `` - **Base**: `sprint/demo` `` → `/api/local` gives `base: 'sprint/demo'` and a `vsBase` diff with only the run's own files, not the file of the extra `sprint/demo` commit. Without step 10 the base is `develop` and the diff holds that file.
 
 ### Harness constraints
 
@@ -145,6 +145,6 @@ None — no screen changes. The dashboard change (`localTarget()`) changes only 
 
 ```bash
 node --test test/bootstrap-project.test.mjs
-node --test apps/dashboard/test/dashboard.test.mjs
+node --test apps/dashboard/test/dashboard-worktrees.test.mjs
 node .claude/scripts/check-slot.mjs full
 ```
