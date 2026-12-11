@@ -450,7 +450,7 @@ export const moduleOn = (p, m) => (DEFAULT_OFF.includes(m) ? p.modules?.[m] === 
 
 // What each module does for the owner, in plain words (the "not used" list of the hand-off)
 const MODULE_INFO = {
-  codex: 'Codex checks the plan a second time with another AI, and the finished code in each verify round (unless pipeline.codexInVerify is false) (.codex/skills/validate-plan, validate-implementation)',
+  codex: 'Codex checks the plan a second time with another AI, and the finished code in each verify round (unless pipeline.codexInVerify is false), and can run the implement and test steps of a pipeline run (.codex/skills/validate-plan, validate-implementation, pipeline-implement, pipeline-test)',
   changelog: 'a changelog entry for each PR, the changelog-entry skill and a GitHub check that blocks a PR without an entry (changelog.d/)',
   'decision-sheet': 'a PR decision sheet: the items only a person can decide (at most 5), the items the decision policy decided, and what the machines already checked, and the finish step after the PR opened (skill-6-finish)',
   'test-review': 'an independent review of the tests of a change, with revert checks (test-review skill, test-reviewer agent)',
@@ -656,7 +656,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage, suite-mark, run-report, check-slot and lane-check scripts: fixed rows, not project commands
+  // the core run-usage, suite-mark, run-report, ship, check-slot, lane-check and codex-step scripts: fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
@@ -676,7 +676,9 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |',
     '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
-    '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |'];
+    '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
+    '| Codex step: mark, check, stays and finish (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish>` |',
+    '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |'];
   // the two suite rows run their command in a machine-wide check slot; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
   const cell = (k, v) => {
@@ -714,6 +716,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(node --test .claude/scripts/big-file-guard.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     LANE_CHECK_RULE, 'Bash(node --test .claude/scripts/lane-check.selftest.mjs)',
+    'Bash(node --test .claude/scripts/codex-step.selftest.mjs)',
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),

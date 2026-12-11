@@ -105,7 +105,7 @@ export const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 export const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
   'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'cut_lines', 'new_cut_line', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
-  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
+  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'codex_phase_for', 'codex_step', 'suite_cut_unfollowed', 'start_session'];
 export const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
@@ -209,12 +209,79 @@ if (args[0] === 'start') process.exit(Number(process.env.FAKE_START_EXIT || 0));
 if (args[0] === 'record') { console.log('recorded 3 files'); process.exit(Number(process.env.FAKE_RECORD_EXIT || 0)); }
 `;
 
+// a test identity for the commits of the tests (made-up)
+export const GIT_ID = ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test'];
+
+// The main checkout and worktree of chainSetup({ git: true }): <dir>/main is a git repo with one commit
+// (a made-up file, the plan, and the two Codex pipeline skills), origin/develop points at it, and <dir>/wt is
+// its worktree on auto/<slug>. The run folder is <dir>/main/.plans/auto-runs: run-report.mjs accepts a
+// report only in the .plans/auto-runs folder of the repo of its cwd (the worktree, or its main checkout).
+function gitChain(dir) {
+  const main = path.join(dir, 'main'), wt = path.join(dir, 'wt');
+  const git = (args, cwd = main) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  mkdirSync(main);
+  git(['init', '-q', '-b', 'main']);
+  writeFileSync(path.join(main, 'notes.txt'), 'order notes for Ana Example\n');
+  mkdirSync(path.join(main, '.plans'));
+  writeFileSync(path.join(main, '.plans', `${CHAIN_SLUG}.md`), '# Plan: order notes\n\n## Steps\n\n1. Change `notes.txt`.\n\n## Browser test\n\nNone — no page.\n');
+  for (const p of ['implement', 'test']) {
+    mkdirSync(path.join(main, '.codex/skills', `pipeline-${p}`), { recursive: true });
+    writeFileSync(path.join(main, '.codex/skills', `pipeline-${p}`, 'SKILL.md'), `---\nname: pipeline-${p}\n---\n`);
+  }
+  git(['add', '.']);
+  git([...GIT_ID, 'commit', '-q', '-m', 'init']);
+  // the base of the example answers is develop (BASE_BRANCH of the rendered launcher)
+  git(['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  git(['worktree', 'add', '-q', wt, '-b', `auto/${CHAIN_SLUG}`]);
+  const runs = path.join(main, '.plans/auto-runs');
+  mkdirSync(runs);
+  return { main, wt, runs };
+}
+
+// A fake codex on a temp PATH. "login status" exits FAKE_CODEX_LOGIN (default 0). "exec" records its argv
+// (one ARG line per argument) and the command line of its parent process (PARENT), then, in its cwd (the
+// worktree): FAKE_CODEX_EDIT=<file> writes that file, FAKE_CODEX_PROTECTED=1 writes .codex/x,
+// FAKE_CODEX_COMMIT=1 makes a commit, FAKE_CODEX_RM_MARK=<file> deletes that file, FAKE_CODEX_HANG=1 starts
+// a child "sleep 30", records "PIDS <own pid> <child pid>" and waits for it. It writes the -o file from
+// FAKE_CODEX_IMPLEMENT or FAKE_CODEX_TEST (by the skill name in the prompt), prints FAKE_CODEX_SAY and exits FAKE_CODEX_EXIT.
+export const fakeCodex = (rec) => `#!/usr/bin/env bash
+if [ "$1" = login ]; then exit "\${FAKE_CODEX_LOGIN:-0}"; fi
+echo "CODEX" >> "${rec}"
+for a in "$@"; do printf 'ARG %s\\n' "$a" >> "${rec}"; done
+echo "PARENT $(ps -o command= -p "$PPID")" >> "${rec}"
+out=""; prev=""; prompt=""
+for a in "$@"; do [ "$prev" != -o ] || out="$a"; prev="$a"; prompt="$a"; done
+[ -z "\${FAKE_CODEX_EDIT:-}" ] || echo "changed by codex" > "$FAKE_CODEX_EDIT"
+if [ -n "\${FAKE_CODEX_PROTECTED:-}" ]; then mkdir -p .codex; echo x > .codex/x; fi
+if [ -n "\${FAKE_CODEX_COMMIT:-}" ]; then git -c user.name='Ana Example' -c user.email=ana@example.test commit -q --allow-empty -m 'codex commit'; fi
+[ -z "\${FAKE_CODEX_RM_MARK:-}" ] || rm -f "$FAKE_CODEX_RM_MARK"
+if [ -n "\${FAKE_CODEX_HANG:-}" ]; then
+  sleep 30 &
+  echo "PIDS $$ $!" >> "${rec}"
+  wait
+fi
+case "$prompt" in
+  *pipeline-test*) res="\${FAKE_CODEX_TEST:-}" ;;
+  *) res="\${FAKE_CODEX_IMPLEMENT:-}" ;;
+esac
+[ -z "$out" ] || [ -z "$res" ] || printf '%s\\n' "$res" > "$out"
+[ -z "\${FAKE_CODEX_SAY:-}" ] || printf '%s\\n' "$FAKE_CODEX_SAY"
+exit "\${FAKE_CODEX_EXIT:-0}"
+`;
+
 // a rendered repo, a worktree, a run folder and the fake claude; run() calls start_session and
-// waits for the background block (its compaction line)
-export function chainSetup() {
+// waits for the background block (its compaction line). With { git: true }, the worktree is a real
+// git worktree (gitChain) with a fake codex on PATH (fakeCodex); run({ codexFirst: 'implement' }) passes
+// the seventh argument of start_session.
+export function chainSetup({ git = false } = {}) {
   const c = bootstrapRepo();
-  const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin'), wt = path.join(c.dir, 'wt'), runs = path.join(c.dir, 'runs');
-  for (const d of [home, bin, wt, runs]) mkdirSync(d);
+  const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin');
+  let wt = path.join(c.dir, 'wt'), runs = path.join(c.dir, 'runs'), main = null;
+  for (const d of [home, bin]) mkdirSync(d);
+  if (git) ({ main, wt, runs } = gitChain(c.dir));
+  else for (const d of [wt, runs]) mkdirSync(d);
+  const codexRec = path.join(c.dir, 'codex-rec');
+  if (git) writeFileSync(path.join(bin, 'codex'), fakeCodex(codexRec), { mode: 0o755 });
   const report = path.join(runs, `${CHAIN_SLUG}.md`), log = path.join(runs, `${CHAIN_SLUG}.log`);
   const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec'), suiteRec = path.join(c.dir, 'suite-rec');
   const result = path.join(runs, `${CHAIN_SLUG}-suite-result.txt`), suiteOut = path.join(runs, `${CHAIN_SLUG}-suite-full.out`);
@@ -225,16 +292,19 @@ export function chainSetup() {
   writeFileSync(path.join(wt, '.claude/scripts/suite-mark.mjs'), fakeSuiteMark(suiteRec));
   const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
   // pre: bash text that runs before start_session (for example a stub of next_fresh_phase)
-  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '' } = {}) => {
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '', codexFirst = '' } = {}) => {
     writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
     writeFileSync(log, '');
-    for (const f of [rec, handoff, suiteRec, result, suiteOut]) rmSync(f, { force: true });
+    for (const f of [rec, handoff, suiteRec, result, suiteOut, codexRec]) rmSync(f, { force: true });
     // the prompts and the report path go in through the environment, not the bash -c text: no
     // ancestor command line of the suite may hold "skill-auto-pipeline <slug>.md"
-    const chainArg = chain === null ? '' : ' "$CHAIN_CHAIN"';
+    const chainArg = chain === null ? (codexFirst ? ' ""' : '') : ' "$CHAIN_CHAIN"';
+    const codexArg = codexFirst ? ` "${codexFirst}"` : '';
     const r = pipelineBash(c.repo, CHAIN_FNS,
-      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); ${pre}\nstart_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}`,
-      { HOME: home, PATH: `${bin}:${process.env.PATH}`, CHAIN_PROMPT: prompt, CHAIN_CHAIN: chain ?? '', CHAIN_REPORT: report, CHAIN_LOG: log, ...env });
+      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); ${pre}\nstart_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}${codexArg}`,
+      // the engine switches of the shell that runs npm test never reach a chain test
+      { HOME: home, PATH: `${bin}:${process.env.PATH}`, CHAIN_PROMPT: prompt, CHAIN_CHAIN: chain ?? '', CHAIN_REPORT: report, CHAIN_LOG: log,
+        AUTO_PIPELINE_ENGINE_IMPLEMENT: '', AUTO_PIPELINE_ENGINE_TEST: '', ...env });
     assert.equal(r.status, 0, r.stderr);
     for (let i = 0; i < 150 && !COMPACTION_LINE.test(readFileSync(report, 'utf8')); i++) sleepMs(100);
     const out = readFileSync(report, 'utf8');
@@ -258,9 +328,11 @@ export function chainSetup() {
       // the parent command lines of the suite-mark calls (start, record)
       markParents: suite.filter((l) => l.startsWith('MARKPARENT ')).map((l) => l.slice(11)),
       result: existsSync(result) ? readFileSync(result, 'utf8') : null,
+      // the fake codex: one "CODEX" line per exec call, its ARG lines, PARENT and PIDS lines
+      codex: existsSync(codexRec) ? readFileSync(codexRec, 'utf8').split('\n') : [],
     };
   };
-  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs };
+  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs, main, bin, home, codexRec };
 }
 
 // the three fixtures of the split: every module on, no decision sheet, no browser test (the example)

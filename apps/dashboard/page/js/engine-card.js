@@ -1,4 +1,4 @@
-// The settings card "Engine per pipeline step": one select per review step of verify (docs/plans-dashboard.md, "Engine per pipeline step").
+// The settings card "Engine per pipeline step": one select per pipeline step (docs/plans-dashboard.md, "Engine per pipeline step").
 import { esc } from './text.js';
 
 // the page names of the Codex usage windows; another name shows as it is
@@ -21,8 +21,8 @@ export function codexUsageText(codex) {
 /**
  * Gives only the steps whose value on the form differs from the saved value, for POST /api/engines.
  * The server merges, so a step that another window saved keeps its value.
- * Example: saved `{ 'code-review': 'claude', 'test-review': 'claude' }`, form `{ 'code-review': 'claude', 'test-review': 'codex' }`
- * → `{ 'test-review': 'codex' }`.
+ * Example: saved `{ implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }`,
+ * form `{ implement: 'codex', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }` → `{ implement: 'codex' }`.
  */
 export function changedEngines(saved, form) {
   const was = saved || {};
@@ -47,6 +47,7 @@ export function engineCardHtml({ steps = [], labels = {}, values = [], valueLabe
   }
   h += '</div><div class="pcard-foot">Codex falls back to Claude when it is missing, not logged in, or a window is at ' +
     esc(String(nearPct)) + ' % or more. A repo without the Codex review in verify (no codex module, or ' +
-    '<code>pipeline.codexInVerify: false</code>) keeps its review as it is. ' + codexUsageText(codex) + '</div></div>';
+    '<code>pipeline.codexInVerify: false</code>) keeps its review as it is. ' +
+    'A test step with a browser test or an AI output check, and every step of a fast run, stay on Claude. ' + codexUsageText(codex) + '</div></div>';
   return h;
 }

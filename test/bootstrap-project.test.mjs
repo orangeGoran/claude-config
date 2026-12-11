@@ -551,7 +551,7 @@ test('lane-check.mjs ships as a core script: its self-test passes, three Command
 
 // ---- engine per step (plan 20261209-132913-codex-review-steps) ----
 // pipelineBash passes process.env through, and a pipeline run of this plan can have them set
-const NO_ENGINE = { AUTO_PIPELINE_ENGINE_CODE_REVIEW: '', AUTO_PIPELINE_ENGINE_TEST_REVIEW: '', AUTO_PIPELINE_ENGINE_NOTE: '' };
+const NO_ENGINE = { AUTO_PIPELINE_ENGINE_IMPLEMENT: '', AUTO_PIPELINE_ENGINE_TEST: '', AUTO_PIPELINE_ENGINE_CODE_REVIEW: '', AUTO_PIPELINE_ENGINE_TEST_REVIEW: '', AUTO_PIPELINE_ENGINE_NOTE: '' };
 
 test('engine_args: codex only for the exact value codex, in the order code-review, test-review', () => {
   const { dir, repo } = bootstrapRepo();
@@ -583,18 +583,20 @@ test('engine_line: the engines requested, a bad value named and cleaned, and the
       assert.match(lines[0], /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} — engines requested: /);
       return lines[0].slice(lines[0].indexOf('engines requested'));
     };
-    assert.equal(line({}), 'engines requested: code-review claude, test-review claude');
+    const all = 'engines requested: implement claude, test claude, code-review claude, test-review claude';
+    assert.equal(line({}), all);
     assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%' }),
-      'engines requested: code-review codex, test-review claude (codex near its limit: seven_day 93%)');
+      'engines requested: implement claude, test claude, code-review codex, test-review claude (codex near its limit: seven_day 93%)');
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex' }),
+      'engines requested: implement codex, test codex, code-review claude, test-review claude');
     assert.ok(line({ AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'gpt;rm' })
       .endsWith('; AUTO_PIPELINE_ENGINE_TEST_REVIEW=gptrm is not claude or codex'));
-    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'first\nsecond' }),
-      'engines requested: code-review claude, test-review claude (first second)');
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_TEST: 'gpt!' }), `${all}; AUTO_PIPELINE_ENGINE_TEST=gpt is not claude or codex`);
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'first\nsecond' }), `${all} (first second)`);
     // the length limits: a bad value keeps 40 characters, the note 160
     assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'a'.repeat(60) }),
-      `engines requested: code-review claude, test-review claude; AUTO_PIPELINE_ENGINE_CODE_REVIEW=${'a'.repeat(40)} is not claude or codex`);
-    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'n'.repeat(200) }),
-      `engines requested: code-review claude, test-review claude (${'n'.repeat(160)})`);
+      `${all}; AUTO_PIPELINE_ENGINE_CODE_REVIEW=${'a'.repeat(40)} is not claude or codex`);
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'n'.repeat(200) }), `${all} (${'n'.repeat(160)})`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

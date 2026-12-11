@@ -1,0 +1,393 @@
+#!/usr/bin/env node
+// codex-step.mjs — the tree mark, the hook checks and the bookkeeping of a Codex implement or test step.
+// auto-pipeline.sh calls it when a step of the session chain runs as one `codex exec` session.
+//
+//   node .claude/scripts/codex-step.mjs mark --worktree <dir> --out <file>
+//   node .claude/scripts/codex-step.mjs check --worktree <dir> --mark <file> --report <r> --phase implement|test
+//   node .claude/scripts/codex-step.mjs stays --plan <plan file> [--handoff <file>]
+//   node .claude/scripts/codex-step.mjs finish --phase implement|test --report <r> --out <codex last message>
+//       --handoff <file> --plan <plan file> --base <ref> --worktree <dir> [--lint <file>]
+//
+// mark   — writes JSON to --out: HEAD, and each changed path of git status (also the ignored files under
+//          .claude/, .vscode/ and .codex/) with its status code and the hash of its content.
+// check  — takes a new mark and compares it with --mark. Prints each changed path (new, gone, other hash),
+//          one per line. HEAD moved, or a changed path under .claude/, .vscode/ or .codex/ → sets
+//          FAILED: <phase>, adds ## Diagnosis and the Timeline line, and exits 1.
+// stays  — exit 0 and one reason line when a test step stays on Claude (a browser test or an AI output
+//          check in the plan, or an open owner question in the handoff file). Else exit 1, no output.
+// finish — reads the result block of the Codex skill (pipeline-implement or pipeline-test). A fallback case
+//          → exit 1 and one reason line, nothing written. Else writes the report section, the Timeline
+//          lines, the status, the handoff file and the cut line, and exits 0.
+//
+// Exit 0 = done, 1 = refused or fallback, 2 = a bad call or an error.
+// The same in every repo that has this script (template: claude-config skills/bootstrap-project).
+import { execFileSync } from 'node:child_process';
+import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+// explicit imports: a repo whose ESLint config has no Node globals still lints this file
+import process from 'node:process';
+import console from 'node:console';
+import { statusEntries, gitIn } from './ship.mjs';
+import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
+
+const OPTIONS = {
+  mark: { need: ['worktree', 'out'], may: [] },
+  check: { need: ['worktree', 'mark', 'report', 'phase'], may: [] },
+  stays: { need: ['plan'], may: ['handoff'] },
+  finish: { need: ['phase', 'report', 'out', 'handoff', 'plan', 'base', 'worktree'], may: ['lint'] },
+};
+const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish> [options] (see the head of the file)';
+
+/** The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks. */
+export const PROTECTED = ['.claude', '.vscode', '.codex'];
+
+/** Parses the command and its options. Throws an Error on an unknown command, option or value. */
+export function parseArgs(argv) {
+  const [cmd, ...args] = argv;
+  const spec = OPTIONS[cmd];
+  if (!spec) throw new Error('unknown command');
+  const opts = {};
+  for (let i = 0; i < args.length; i++) {
+    const name = args[i].startsWith('--') ? args[i].slice(2) : '';
+    if (![...spec.need, ...spec.may].includes(name) || opts[name] !== undefined) throw new Error(`unknown or repeated option: ${args[i]}`);
+    const value = args[++i];
+    if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`bad value for --${name}`);
+    opts[name] = value;
+  }
+  for (const name of spec.need) if (opts[name] === undefined) throw new Error(`--${name} is missing`);
+  if (opts.phase !== undefined && !['implement', 'test'].includes(opts.phase)) throw new Error('--phase must be implement or test');
+  if (opts.base?.startsWith('-')) throw new Error('--base is a ref');
+  return { cmd, opts };
+}
+
+const git = (args, cwd) => execFileSync('git', args, { cwd, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+const out = (cwd, args) => git(args, cwd).toString('utf8').trim();
+
+/** Returns the status entries of the protected folders, also the ignored files there (`!!`). */
+export function protectedEntries(root) {
+  return git(['status', '--porcelain=v1', '-z', '--no-renames', '--ignored', '--untracked-files=all', '--', ...PROTECTED], root)
+    .toString().split('\0').filter(Boolean).map((entry) => ({ xy: entry.slice(0, 2), path: entry.slice(3) }));
+}
+
+/** Tells if a path is in a protected folder (or is that folder). */
+export function isProtected(p) {
+  return PROTECTED.some((d) => p === d || p.startsWith(`${d}/`));
+}
+
+/**
+ * Returns the content hash of each path: `git hash-object` and the exec bit for a file, the link text hash for
+ * a symlink, `dir` for a folder (`commit:<sha>` for a nested repo), `gone` for a path that does not exist.
+ */
+export function workHashes(root, paths) {
+  const hashes = new Map(), files = [];
+  for (const p of paths) {
+    let st;
+    try { st = lstatSync(path.join(root, p)); } catch { hashes.set(p, 'gone'); continue; }
+    if (st.isSymbolicLink()) hashes.set(p, `link:${gitIn(['hash-object', '--stdin'], readlinkSync(path.join(root, p)), root).toString().trim()}`);
+    else if (st.isDirectory()) {
+      let h = 'dir';
+      if (existsSync(path.join(root, p, '.git'))) {
+        try { h = `commit:${out(path.join(root, p), ['rev-parse', 'HEAD'])}`; } catch { /* a nested repo with no commit */ }
+      }
+      hashes.set(p, h);
+    } else files.push({ p, x: st.mode & 0o111 ? 'x' : '-' });
+  }
+  // one git call per 200 files: one call per file is slow in a big change
+  for (let i = 0; i < files.length; i += 200) {
+    const part = files.slice(i, i + 200);
+    const got = out(root, ['hash-object', '--', ...part.map((f) => f.p)]).split('\n');
+    part.forEach((f, j) => hashes.set(f.p, `${got[j]}:${f.x}`));
+  }
+  return hashes;
+}
+
+/** Takes a tree mark of the worktree: `{ head, paths: { <path>: '<xy> <hash>' } }`. */
+export function takeMark(root) {
+  const entries = [...statusEntries(root), ...protectedEntries(root)];
+  const hashes = workHashes(root, [...new Set(entries.map((e) => e.path))]);
+  const paths = {};
+  for (const e of entries) paths[e.path] = `${e.xy} ${hashes.get(e.path)}`;
+  return { head: out(root, ['rev-parse', 'HEAD']), paths };
+}
+
+/** Returns the paths that are new, gone or changed between two marks, sorted. */
+export function changedPaths(before, after) {
+  const all = new Set([...Object.keys(before.paths || {}), ...Object.keys(after.paths || {})]);
+  return [...all].filter((p) => (before.paths || {})[p] !== (after.paths || {})[p]).sort();
+}
+
+/**
+ * Returns the text of each `## <name>` section of a markdown text: lines up to the next `## ` heading.
+ * A `## Question <n>` heading (the owner's question format) does not end a section: it is a line of it.
+ */
+function sections(text) {
+  const map = new Map();
+  let name = null;
+  for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
+    const m = /^## (?!Question \d)(.+?)\s*$/.exec(line);
+    if (m) { name = m[1]; if (!map.has(name)) map.set(name, []); continue; }
+    if (name !== null) map.get(name).push(line);
+  }
+  return map;
+}
+
+/** Returns the first text of a block of lines, with a leading `- ` removed, or ''. */
+const firstText = (lines) => (lines.find((l) => l.trim()) || '').trim().replace(/^- /, '');
+
+/** Returns the lines of the `### <name>` subsection of the plan, up to the next `##` or `###` heading, or null. */
+function subsection(text, name) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const at = lines.findIndex((l) => l.replace(/\s+$/, '') === `### ${name}`);
+  if (at < 0) return null;
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => /^#{2,3} /.test(l));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** Tells if a handoff file has an open owner question: an `## Open (owner) questions` section with text that does not start with "none". */
+export function handoffQuestion(handoffText) {
+  for (const [name, lines] of sections(handoffText)) {
+    if (!/^Open (owner )?questions$/i.test(name)) continue;
+    const t = firstText(lines);
+    if (t && !/^none\b/i.test(t)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns the reason why a test step stays on Claude, or null.
+ * Reasons: the plan's `## Browser test` section does not start with "None", its `### AI output` subsection does
+ * not start with "None", or the handoff file has an open owner question.
+ */
+export function staysReason(planText, handoffText = '') {
+  const s = sections(planText);
+  if (s.has('Browser test') && !/^None\b/.test(firstText(s.get('Browser test')))) return 'browser test in the plan';
+  const ai = subsection(planText, 'AI output');
+  if (ai && !/^None\b/.test(firstText(ai))) return 'AI output check in the plan';
+  if (handoffQuestion(handoffText)) return 'open owner question in the handoff file';
+  return null;
+}
+
+const STEP_LINE = /^- Step \d+: (done|skipped) — \S/;
+
+/**
+ * Parses the result block of a Codex step (the last message of pipeline-implement or pipeline-test).
+ * Returns `{ ok: true, summary, steps, questions, runs, lint }` for a complete `## Result: done` block,
+ * else `{ ok: false, reason }`: the reason of `## Result: failed — <reason>`, `incomplete result: <part>`,
+ * `sandbox: <files>` or `tests failed: <files>` (test only).
+ */
+export function parseResult(text, phase) {
+  const body = String(text ?? '').replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim())).join('\n');
+  if (!body.trim()) return { ok: false, reason: 'no result block' };
+  const lines = body.split('\n');
+  const result = lines.find((l) => /^## Result\b/.test(l));
+  const failed = result && /^## Result: failed — (.+)$/.exec(result.replace(/\s+$/, ''));
+  if (failed) return { ok: false, reason: failed[1].trim() };
+  if (!result || result.replace(/\s+$/, '') !== '## Result: done') return { ok: false, reason: 'incomplete result: ## Result: done' };
+  const s = sections(body);
+  const filled = (name) => (s.get(name) || []).map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim());
+  const summary = filled('Summary');
+  if (!summary.length) return { ok: false, reason: 'incomplete result: ## Summary' };
+  const res = { ok: true, summary, steps: [], questions: [], runs: [], lint: [] };
+  if (phase === 'implement') {
+    res.steps = filled('Steps').filter((l) => STEP_LINE.test(l));
+    if (!res.steps.length) return { ok: false, reason: 'incomplete result: ## Steps' };
+    // the questions stay word for word, with their blank lines
+    res.questions = sectionLines(body, 'Open questions').map((l) => l.replace(/\s+$/, ''));
+    if (!res.questions.length) return { ok: false, reason: 'incomplete result: ## Open questions' };
+  } else {
+    res.runs = filled('Test runs');
+    if (!res.runs.length) return { ok: false, reason: 'incomplete result: ## Test runs' };
+  }
+  res.lint = filled('Lint');
+  if (!res.lint.length) return { ok: false, reason: 'incomplete result: ## Lint' };
+  if (phase === 'test') {
+    const fileOf = (l) => l.replace(/^- (sandbox|failed): /, '').split(' — ')[0].trim();
+    const sandbox = res.runs.filter((l) => /^- sandbox: /.test(l)).map(fileOf);
+    if (sandbox.length) return { ok: false, reason: `sandbox: ${sandbox.join(', ')}` };
+    const fails = res.runs.filter((l) => /^- failed: /.test(l)).map(fileOf);
+    if (fails.length) return { ok: false, reason: `tests failed: ${fails.join(', ')}` };
+    // a done test step names at least one scoped run; other text is no evidence that a test ran
+    if (!res.runs.some((l) => /^- scoped: \S/.test(l))) return { ok: false, reason: 'incomplete result: - scoped: line' };
+  }
+  return res;
+}
+
+/** Tells if the open questions of a result say "none" (the same rule as handoffQuestion, so "None — reason" is no question). */
+const noQuestion = (questions) => !questions.length || /^none\b/i.test(firstText(questions));
+
+/** Returns the report text with the status line `## Status: <status>`. */
+export function setStatus(text, status) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => /^## Status:/.test(l));
+  if (at >= 0) lines[at] = `## Status: ${status}`;
+  return lines.join('\n');
+}
+
+/**
+ * Returns the report text with the section `## <name>` set to the lines: an existing section is replaced,
+ * else the section goes before `## Timeline` (at the end when the report has no Timeline).
+ */
+export function setSection(text, name, body) {
+  const lines = text.split('\n');
+  const block = [`## ${name}`, '', ...body, ''];
+  const at = lines.findIndex((l) => l.replace(/\s+$/, '') === `## ${name}`);
+  if (at >= 0) {
+    let end = lines.findIndex((l, i) => i > at && /^## /.test(l));
+    if (end < 0) end = lines.length;
+    lines.splice(at, end - at, ...block);
+    return lines.join('\n');
+  }
+  const tl = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Timeline');
+  if (tl < 0) return `${text.replace(/\n*$/, '\n\n')}${block.join('\n')}`;
+  lines.splice(tl, 0, ...block);
+  return lines.join('\n');
+}
+
+/** Returns the report text with the lines added to `## Diagnosis` (the section is made at the end when it is missing). */
+export function addDiagnosis(text, add) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Diagnosis');
+  if (at < 0) return `${text.replace(/\n*$/, '\n\n')}## Diagnosis\n\n${add.join('\n')}\n`;
+  let end = lines.findIndex((l, i) => i > at && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  let last = at;
+  for (let i = at + 1; i < end; i++) if (lines[i].trim()) last = i;
+  lines.splice(last + 1, 0, ...(last === at ? [''] : []), ...add);
+  return lines.join('\n');
+}
+
+/** Returns the lines of the `## <name>` section of a text, without the blank lines at its start and end. */
+function sectionLines(text, name) {
+  const lines = sections(text).get(name) || [];
+  let a = 0, b = lines.length;
+  while (a < b && !lines[a].trim()) a++;
+  while (b > a && !lines[b - 1].trim()) b--;
+  return lines.slice(a, b);
+}
+
+/** Builds the handoff file text after a Codex step. */
+export function handoffText({ slug, plan, branch, worktree, base, mergeBase, diffStat, phase, res, oldHandoff, lintText }) {
+  const next = phase === 'implement' ? 'Test' : 'Verify';
+  const oldQ = sectionLines(oldHandoff, 'Open owner questions');
+  const keptQ = oldQ.length && !/^none\b/i.test(firstText(oldQ)) ? oldQ : [];
+  const newQ = phase === 'implement' && !noQuestion(res.questions) ? res.questions : [];
+  const questions = [...keptQ, ...(keptQ.length && newQ.length ? [''] : []), ...newQ];
+  const decisions = sectionLines(oldHandoff, 'Decisions');
+  const tests = phase === 'test' ? res.runs : ['None yet: the Test phase writes them.'];
+  const out = [
+    `# Handoff — ${slug}`, '',
+    `- **Plan**: ${plan}`,
+    `- **Branch**: ${branch}`,
+    `- **Worktree**: ${worktree}`,
+    `- **Base commit**: ${mergeBase} (\`git merge-base HEAD ${base}\`)`,
+    `- **Phase done**: ${phase === 'implement' ? 'Implement' : 'Implement, Test'} (the ${phase} step ran on Codex). Next: ${next}.`, '',
+    `## git diff --stat ${base}`, '', '```', ...(diffStat ? diffStat.split('\n') : ['(no change)']), '```', '',
+    '## Test commands and results', '', ...tests, ...res.lint.map((l) => `- lint: ${l.replace(/^- /, '')}`), '',
+    '## Review findings', '', 'None yet.', '',
+    '## Decisions', '', ...(decisions.length ? decisions : ['None.']), '',
+    '## Open owner questions', '', ...(questions.length ? questions : ['None.']), '',
+    '## Browser-retest scope', '', 'None yet.', '',
+  ];
+  if (lintText !== null && lintText !== undefined) out.push('## Lint after Codex', '', ...String(lintText).replace(/\n+$/, '').split('\n'), '');
+  return out.join('\n');
+}
+
+/** Reads a file, or returns '' when it does not exist. */
+const readOr = (file, fallback = '') => { try { return readFileSync(file, 'utf8'); } catch { return fallback; } };
+
+/** Refuses a path that is a symlink (a write never goes through a link to another file). */
+function noLink(file, what) {
+  let st;
+  try { st = lstatSync(file); } catch { return; }
+  if (st.isSymbolicLink()) throw new Error(`${what} is a symlink`);
+}
+
+/** Runs the check command. Returns its exit code. */
+function checkCommand(opts, now) {
+  const root = path.resolve(opts.worktree);
+  const file = checkReport(root, opts.report);
+  const before = JSON.parse(readFileSync(opts.mark, 'utf8'));
+  if (!before || typeof before.head !== 'string' || typeof before.paths !== 'object') throw new Error('the mark file is not a mark');
+  const after = takeMark(root);
+  const changed = changedPaths(before, after);
+  const bad = changed.filter(isProtected);
+  const reasons = [];
+  if (after.head !== before.head) reasons.push(`codex made a commit (HEAD ${before.head.slice(0, 7)} → ${after.head.slice(0, 7)})`);
+  if (bad.length) reasons.push(`codex changed ${bad.join(', ')}`);
+  if (!reasons.length) { changed.forEach((p) => console.log(p)); return 0; }
+  let text = setStatus(readFileSync(file, 'utf8'), `FAILED: ${opts.phase}`);
+  text = addDiagnosis(text, [...reasons.map((r) => `- ${r}.`),
+    '- Codex runs no Claude hooks; check the change by hand, then Resume.']);
+  text = addTimeline(text, [`codex hook checks: failed (${reasons.join('; ')})`], now);
+  writeAtomic(file, text);
+  console.log(`refused: ${reasons.join('; ')}`);
+  return 1;
+}
+
+/** Runs the finish command. Returns its exit code. */
+function finishCommand(opts, now) {
+  const root = path.resolve(opts.worktree);
+  const file = checkReport(root, opts.report);
+  const res = parseResult(readOr(opts.out), opts.phase);
+  if (!res.ok) { console.log(res.reason); return 1; }
+  const slug = path.basename(file, '.md');
+  noLink(opts.handoff, '--handoff');
+  const oldHandoff = readOr(opts.handoff);
+  const lintText = opts.lint ? readOr(opts.lint, null) : null;
+  const facts = {
+    slug, plan: path.relative(root, path.resolve(root, opts.plan)) || opts.plan, worktree: root, base: opts.base, phase: opts.phase, res, oldHandoff, lintText,
+    branch: out(root, ['branch', '--show-current']),
+    mergeBase: out(root, ['merge-base', 'HEAD', opts.base]).slice(0, 7),
+    diffStat: out(root, ['diff', '--stat', opts.base]),
+  };
+  const name = opts.phase === 'implement' ? 'Implementation' : 'Tests';
+  const body = [`Engine: Codex (pipeline-${opts.phase}).`, '', ...res.summary, ''];
+  // a `## Question <n>` heading would end the report section: it becomes `#### Question <n>` there
+  if (opts.phase === 'implement') body.push('### Steps', '', ...res.steps, '', '### Open questions', '', ...res.questions.map((l) => l.replace(/^## (?=Question \d)/, '#### ')), '');
+  else body.push('### Test runs', '', ...res.runs, '');
+  body.push('### Lint', '', ...res.lint);
+  const lines = opts.phase === 'implement'
+    ? res.steps.map((l) => l.replace(/^- /, ''))
+    : res.runs.filter((l) => /^- scoped: /.test(l)).map((l) => `codex ${l.replace(/^- /, '')}`);
+  const cut = opts.phase === 'implement' ? 'handoff: written; Test starts in a new session' : 'handoff: written; Verify starts in a new session';
+  let text = setSection(readFileSync(file, 'utf8'), name, body);
+  text = addTimeline(text, [...lines, `${opts.phase} engine: codex`, cut], now);
+  text = setStatus(text, opts.phase === 'implement' ? 'IMPLEMENTED' : 'TESTED');
+  // the handoff file first, then one report write: a failed write leaves the report as it was,
+  // so the fallback to Claude never meets a report that already says the phase is done
+  writeAtomic(opts.handoff, handoffText(facts));
+  writeAtomic(file, text);
+  console.log(`${opts.phase} engine: codex`);
+  return 0;
+}
+
+/** Runs one command and returns its exit code. */
+export function main(argv, now = new Date()) {
+  let cmd, opts;
+  try { ({ cmd, opts } = parseArgs(argv)); } catch (e) { console.error(`codex-step: ${e.message}\n${USAGE}`); return 2; }
+  try {
+    if (cmd === 'mark') {
+      const mark = takeMark(path.resolve(opts.worktree));
+      noLink(opts.out, '--out');
+      writeAtomic(opts.out, `${JSON.stringify(mark)}\n`);
+      return 0;
+    }
+    if (cmd === 'check') return checkCommand(opts, now);
+    if (cmd === 'stays') {
+      let plan;
+      try { plan = readFileSync(opts.plan, 'utf8'); } catch { console.error(`codex-step stays: the plan cannot be read: ${opts.plan}`); return 2; }
+      const reason = staysReason(plan, opts.handoff ? readOr(opts.handoff) : '');
+      if (!reason) return 1;
+      console.log(reason);
+      return 0;
+    }
+    return finishCommand(opts, now);
+  } catch (e) {
+    console.error(`codex-step ${cmd}: ${String(e.stderr || e.message || e).trim().split('\n')[0]}`);
+    return 2;
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

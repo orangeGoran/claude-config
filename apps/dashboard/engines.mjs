@@ -2,19 +2,26 @@
 // No imports: routes/engines.mjs reads engines.json and the Codex usage, and gives the values here.
 
 /** The pipeline steps that have an engine switch, in the order of the settings card. */
-export const ENGINE_STEPS = ['code-review', 'test-review'];
+export const ENGINE_STEPS = ['implement', 'test', 'code-review', 'test-review'];
 
 /** The stored values of a switch (the contract of engines.json and of the AUTO_PIPELINE_ENGINE_* env values). */
 export const ENGINE_VALUES = ['claude', 'codex'];
 
 /** The launcher env name of each step. */
-export const ENGINE_ENV = { 'code-review': 'AUTO_PIPELINE_ENGINE_CODE_REVIEW', 'test-review': 'AUTO_PIPELINE_ENGINE_TEST_REVIEW' };
+export const ENGINE_ENV = {
+  implement: 'AUTO_PIPELINE_ENGINE_IMPLEMENT',
+  test: 'AUTO_PIPELINE_ENGINE_TEST',
+  'code-review': 'AUTO_PIPELINE_ENGINE_CODE_REVIEW',
+  'test-review': 'AUTO_PIPELINE_ENGINE_TEST_REVIEW',
+};
 
 /** The label of each step on the settings card. */
-export const ENGINE_LABELS = { 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' };
+export const ENGINE_LABELS = { implement: 'implement', test: 'test', 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' };
 
 /** The option text of each value per step: the text says what runs, the stored value stays `claude` or `codex`. */
 export const ENGINE_VALUE_LABELS = {
+  implement: { claude: 'Claude (today)', codex: 'Codex' },
+  test: { claude: 'Claude (today)', codex: 'Codex' },
   'code-review': { claude: 'Both (today)', codex: 'Codex only' },
   'test-review': { claude: 'Claude (today)', codex: 'Codex' },
 };
@@ -28,7 +35,7 @@ export const CODEX_NO_RESET_MS = 6 * 60 * 60 * 1000;
 /**
  * Gives an object with each step of ENGINE_STEPS: the value of `obj[step]` when it is in ENGINE_VALUES, else `'claude'`.
  * A value that is not an object gives `'claude'` for each step. Keys that are not steps are dropped.
- * Example: `{ 'test-review': 'codex', 'code-review': 'gpt', x: 'codex' }` → `{ 'code-review': 'claude', 'test-review': 'codex' }`.
+ * Example: `{ 'test-review': 'codex', 'code-review': 'gpt', x: 'codex' }` → `{ implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'codex' }`.
  */
 export function cleanEngines(obj) {
   const src = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
@@ -54,10 +61,11 @@ export function codexNear(usage, now = Date.now()) {
 }
 
 /**
- * Gives the launcher env values of the engines: `{ AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW, AUTO_PIPELINE_ENGINE_NOTE }`.
+ * Gives the launcher env values of the engines: `{ AUTO_PIPELINE_ENGINE_IMPLEMENT, AUTO_PIPELINE_ENGINE_TEST,
+ * AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW, AUTO_PIPELINE_ENGINE_NOTE }`.
  * Each step comes from `cleanEngines(engines)`. When `codexNear(usage, now)` is not null, each `codex` step becomes `claude`,
  * and the note is `codex near its limit: <window>` when a step changed; else the note is `''`.
- * Example: `{ 'test-review': 'codex' }` with `seven_day` at 93 % → both `claude`, note `'codex near its limit: seven_day 93%'`.
+ * Example: `{ 'test-review': 'codex' }` with `seven_day` at 93 % → all four `claude`, note `'codex near its limit: seven_day 93%'`.
  */
 export function engineEnv(engines, usage, now = Date.now()) {
   const e = cleanEngines(engines);

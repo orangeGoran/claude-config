@@ -1,0 +1,51 @@
+---
+name: pipeline-test
+description: The Test step of a pipeline run, run on Codex. Follows the repo's Claude skill-3-test with a few replacements for Codex (no report writes, no subagents, no Claude hooks, a sandbox). It writes the missing unit tests of the plan, runs the scoped fix loop and the scoped gate, and ends with one result block that the launcher reads (codex-step.mjs finish). The launcher runs it when the test engine is codex and the plan has no browser test and no AI output check.
+---
+
+# Pipeline test (Codex)
+
+Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipeline/unit-suite.md` and follow the test skill, with these replacements. The plan is the `Plan:` file of the call, and the base is its `Base:` branch.
+
+## Replacements
+
+- **Step 0.** Take the scope from the plan: its **Tests** section and the files of the branch (`git diff --name-only origin/<base>`).
+- **The scoped gate.** Run `node .claude/scripts/suite-mark.mjs scope full --base origin/<base>` (it reads only git), then the "Test (one file)" row with its files. Do not run `suite-mark.mjs check`, `start` or `record`: they write the report.
+- **No scoped run.** `scope full` exits 1 or 2, or the "Test (one file)" row is "not available yet" → write only `## Result: failed — no scoped run (<reason>)`. The Claude test session takes the full-run path.
+- **The step gate** (`workflow-complete-step.sh`). Do not run it.
+- **End-to-end tests and "Test (end to end)".** Do not run them. List each end-to-end test file under `## Test runs` as `- sandbox: <file> — end-to-end`.
+- **Step 2.5 (Browser test and AI output).** Never: the launcher keeps such plans on Claude.
+- **A sandbox failure.** The output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. It is not a failure of the code: do not fix it. Write `- sandbox: <file> — <marker>` under `## Test runs`.
+- **Tests still failing after the fix loop.** Write `- failed: <file> — <one line>` under `## Test runs`, and `## Result: failed — tests failing`.
+- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree.
+- **`run_in_background`.** Run the command and wait for it.
+- **AskUserQuestion or "tell the owner".** Write only `## Result: failed — owner question (<one line>)`. The Claude test session asks it, so the question reaches **Needs decision**.
+- **The `Skill` tool and subagents.** Not available. Do the work yourself.
+
+## Limits
+
+These limits add to the limits of the skill.
+
+- Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
+- Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit the plan file.
+- Change production code only in the fix loop, as `skill-3-test` allows.
+- Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
+- On macOS, the sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'`. These lines are harmless noise: when the normal output follows them, the command worked.
+- Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
+
+## Last message
+
+Only the result block, with no text before or after it:
+
+```
+## Result: done
+## Summary
+<the test files written or changed, one line each; the fixes of the fix loop>
+## Test runs
+- scoped: <k> test files, <counts>
+## Lint
+<the check-only lint result, or not available yet>
+```
+
+A `- sandbox:` or `- failed:` line under `## Test runs` sends the step back to Claude; write it whenever it is true. A `## Result: done` block with no `- scoped:` line also sends the step back to Claude.

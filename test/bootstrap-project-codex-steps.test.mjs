@@ -1,0 +1,338 @@
+// Tests for skills/bootstrap-project: the Codex implement and test steps of the launcher (plan 8b):
+// codex_phase_for, codex_step and the chain of start_session with a fake codex and the fake claude.
+// The shared helpers are in bootstrap-project-helpers.mjs. Made-up data only (Ana Example, acme-api).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { readF, bootstrapRepo, pipelineBash, NO_JQ, between, chainSetup, sleepMs, CHAIN_SLUG } from './bootstrap-project-helpers.mjs';
+
+const IMPL_DONE = ['## Result: done', '## Summary', '- notes.txt changed', '## Steps', '- Step 1: done — change the notes',
+  '- Step 2: done — add the notes test', '## Open questions', 'none', '## Lint', 'not available yet'].join('\n');
+const TEST_DONE = ['## Result: done', '## Summary', '- 2 test files written', '## Test runs', '- scoped: 2 test files, 14 passed',
+  '## Lint', 'not available yet'].join('\n');
+// both steps on Codex, every step fresh; the Claude verify session ends the chain
+const CODEX_ENV = { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '',
+  FAKE_VERIFY: 'VERIFIED — AWAITING REVIEW;;' };
+const PLAN = `${CHAIN_SLUG}.md`;
+const TAG = `auto-pipeline codex: /skill-auto-pipeline ${PLAN}`;
+const LAUNCH_RESUME = '--resume — RESUME MODE: Codex started the Implement phase';
+
+const cleanup = (t, s) => t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+const bashN = (file) => spawnSync('bash', ['-n', file], { encoding: 'utf8' }).status;
+const args = (r) => r.codex.filter((l) => l.startsWith('ARG ')).map((l) => l.slice(4));
+const execs = (r) => r.codex.filter((l) => l === 'CODEX').length;
+const codexFile = (s, name) => path.join(s.runs, `${CHAIN_SLUG}-codex-${name}`);
+// a fake post-edit-lint.sh in the worktree: it records each input; it exits 2 with a message on stderr
+// for the file FAKE_LINT_FAIL, and with FAKE_LINT_PROTECTED it writes .codex/x
+const fakeLint = (s) => {
+  const rec = path.join(s.dir, 'lint-rec');
+  writeFileSync(path.join(s.wt, '.claude/scripts/post-edit-lint.sh'), `in="$(cat)"
+echo "LINT $in" >> "${rec}"
+[ -z "\${FAKE_LINT_PROTECTED:-}" ] || { mkdir -p .codex; echo y > .codex/x; }
+case "$in" in *"\${FAKE_LINT_FAIL:-@none@}"*) echo "lint error: unused value in $FAKE_LINT_FAIL" >&2; exit 2 ;; esac
+exit 0
+`);
+  return rec;
+};
+
+// ---- codex_phase_for ----
+
+test('codex_phase_for: codex only for the exact value with fresh sessions all and the skill file; else the reason line', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const report = path.join(s.dir, 'phase-report.md');
+  const call = (phase, env, wt = s.wt, fast = '') => {
+    writeFileSync(report, '');
+    const r = pipelineBash(s.repo, ['now', 'fresh_flag', 'codex_phase_for'],
+      `REPO="${s.repo}"\ncodex_phase_for ${phase} "${report}" "${wt}" "${PLAN}" "${s.handoff}" "${fast}"`,
+      { AUTO_PIPELINE_ENGINE_IMPLEMENT: '', AUTO_PIPELINE_ENGINE_TEST: '', AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
+    assert.equal(r.status, 0, r.stderr);
+    return { out: r.stdout, line: readFileSync(report, 'utf8').trim() };
+  };
+  assert.deepEqual(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex' }), { out: 'codex', line: '' });
+  assert.deepEqual(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }), { out: 'codex', line: '' });
+  // env claude, or a value that is not exactly codex → nothing and no line
+  assert.deepEqual(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude' }), { out: '', line: '' });
+  assert.deepEqual(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'Codex' }), { out: '', line: '' });
+  const reason = (r) => { assert.equal(r.out, ''); return r.line.replace(/^- .* — /, ''); };
+  assert.equal(reason(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '0' })), 'implement engine: claude (fresh sessions off)');
+  assert.equal(reason(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '3' })), 'implement engine: claude (fresh sessions 3)');
+  assert.equal(reason(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex' }, s.wt, 'fast')), 'implement engine: claude (fast run)');
+  // the fast run wins over fresh sessions off (the first reason that matches)
+  assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '0' }, s.wt, 'fast')), 'test engine: claude (fast run)');
+  const bare = mkdtempSync(path.join(os.tmpdir(), 'codex-phase-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  assert.equal(reason(call('implement', { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex' }, bare)), 'implement engine: claude (no .codex/skills/pipeline-implement)');
+  // test: the plan cannot be read → plan not read; a real Browser test section → the stays reason
+  mkdirSync(path.join(bare, '.codex/skills/pipeline-test'), { recursive: true });
+  writeFileSync(path.join(bare, '.codex/skills/pipeline-test/SKILL.md'), 'x\n');
+  assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare)), 'test engine: claude (plan not read)');
+  mkdirSync(path.join(bare, '.plans'));
+  writeFileSync(path.join(bare, '.plans', PLAN), '# Plan: order notes\n\n## Browser test\n\n- Routes: `/orders`.\n');
+  assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare)), 'test engine: claude (browser test in the plan)');
+});
+
+// ---- the chain with a fake codex ----
+
+test('codex chain: implement and test on Codex, both done → one Claude session (verify), the lines in order', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_TEST: TEST_DONE } });
+  assert.equal(execs(r), 2, r.codex.join('\n'));
+  const a = args(r);
+  assert.equal(a[0], 'exec');
+  assert.equal(a[a.indexOf('--sandbox') + 1], 'workspace-write');
+  assert.ok(a.includes('sandbox_workspace_write.network_access=false'));
+  assert.equal(a[a.indexOf('-o') + 1], codexFile(s, 'implement.txt'));
+  assert.match(a.find((x) => x.startsWith('Use the pipeline-implement')), /\.codex\/skills\/pipeline-implement\/SKILL\.md.*Plan: \.plans\/20261210-090000-order-notes\.md\. Base: develop\./);
+  assert.ok(a.some((x) => x.includes('.codex/skills/pipeline-test/SKILL.md')));
+  const parents = r.codex.filter((l) => l.startsWith('PARENT '));
+  assert.ok(parents[0].includes(`${TAG} implement`), parents[0]);
+  assert.ok(parents[1].includes(`${TAG} test`), parents[1]);
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=verify --handoff=${s.handoff}`]);
+  const at = (re) => { const m = r.out.match(re); assert.ok(m, `missing ${re}\n${r.out}`); return m.index; };
+  const order = [/codex implement: started/, /^- [\d:]+ — Step 1: done — change the notes$/m, /implement engine: codex$/m, /handoff: written; Test starts in a new session/,
+    /codex test: started/, /codex scoped: 2 test files, 14 passed/, /test engine: codex$/m, /handoff: written; Verify starts in a new session/,
+    /fresh session for verify started/].map(at);
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), r.out);
+  assert.match(r.out, /^## Implementation$/m);
+  assert.match(r.out, /^## Tests$/m);
+  assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
+  // no Claude session wrote the test cut: the Test session did not start on Claude
+  assert.doesNotMatch(r.out, /fresh session for test started/);
+  // the runs folder: no new .log and no new .md except the report and the handoff file
+  const files = readdirSync(s.runs);
+  assert.deepEqual(files.filter((f) => f.endsWith('.md')).sort(), [`${CHAIN_SLUG}-handoff.md`, `${CHAIN_SLUG}.md`]);
+  assert.deepEqual(files.filter((f) => f.endsWith('.log')), [`${CHAIN_SLUG}.log`]);
+});
+
+test('codex chain: an incomplete result → fallback with its reason and the launch prompt for Claude', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const noSteps = IMPL_DONE.replace(/## Steps\n- Step 1[^\n]*\n- Step 2[^\n]*\n/, '');
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: noSteps } });
+  assert.match(r.out, /implement engine: codex → claude \(incomplete result: ## Steps\)/);
+  assert.deepEqual(r.prompts, [s.base]);
+});
+
+test('codex chain: a failed result with no tree change → the launch prompt; with a changed file → the resume prompt', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  let r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: '## Result: failed — no plan' } });
+  assert.match(r.out, /implement engine: codex → claude \(no plan\)/);
+  assert.deepEqual(r.prompts, [s.base]);
+  r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: '## Result: failed — no plan', FAKE_CODEX_EDIT: 'notes.txt' } });
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.ok(r.prompts[0].startsWith(`${s.base} ${LAUNCH_RESUME}`), r.prompts[0]);
+});
+
+test('codex chain: a test result with a sandbox line → the Claude test session with --start-at=test', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const sandbox = TEST_DONE.replace('- scoped: 2 test files, 14 passed', '- scoped: 1 test files, 3 passed\n- sandbox: test/orders.test.mjs — listen EPERM');
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_TEST: sandbox } });
+  assert.match(r.out, /test engine: codex → claude \(sandbox: test\/orders\.test\.mjs\)/);
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
+});
+
+test('codex chain: Codex changes a file and exits 1 → the check and the lint run first, then the resume fallback', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const lintRec = fakeLint(s);
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_EXIT: '1' } });
+  assert.match(readFileSync(lintRec, 'utf8'), new RegExp(`"file_path":\\s*"${path.join(s.wt, 'notes.txt').replace(/[.]/g, '\\.')}"`));
+  assert.match(r.out, /implement engine: codex → claude \(codex exit 1\)/);
+  assert.doesNotMatch(r.out, /implement engine: codex$/m);
+  assert.equal(r.prompts.length, 1);
+  assert.ok(r.prompts[0].startsWith(`${s.base} ${LAUNCH_RESUME}`), r.prompts[0]);
+});
+
+test('codex chain: a usage-limit message with a non-zero exit → fallback quota or rate limit; with exit 0 → no fallback', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_SAY: 'error: usage limit reached', FAKE_CODEX_EXIT: '1' } });
+  assert.match(r.out, /implement engine: codex → claude \(quota or rate limit\)/);
+  assert.deepEqual(r.prompts, [s.base]);
+  const s2 = chainSetup({ git: true });
+  cleanup(t, s2);
+  const r2 = s2.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, AUTO_PIPELINE_ENGINE_TEST: '', FAKE_CODEX_IMPLEMENT: IMPL_DONE,
+    FAKE_CODEX_SAY: 'note: the rate limit is fine', FAKE_TEST: 'TESTED;;' } });
+  assert.match(r2.out, /^- [^\n]*implement engine: codex$/m);
+  assert.doesNotMatch(r2.out, /quota or rate limit/);
+});
+
+test('codex chain: the lint exits 2 for one file → the lint file, the Timeline line and the handoff section', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  fakeLint(s);
+  const r = s.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, AUTO_PIPELINE_ENGINE_TEST: '', FAKE_CODEX_IMPLEMENT: IMPL_DONE,
+    FAKE_CODEX_EDIT: 'notes.txt', FAKE_LINT_FAIL: 'notes.txt', FAKE_TEST: 'TESTED;;' } });
+  const lint = codexFile(s, 'implement-lint.txt');
+  assert.match(readFileSync(lint, 'utf8'), /lint error: unused value in notes\.txt/);
+  assert.ok(r.out.includes(`codex hook checks: lint errors in 1 files (${lint})`), r.out);
+  assert.match(readFileSync(s.handoff, 'utf8'), /^## Lint after Codex$/m);
+  // the test step stays on Claude (env empty): the Claude test session starts at the cut
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
+});
+
+test('codex chain: the lint writes .codex/x → the second check refuses → FAILED: implement', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  fakeLint(s);
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_LINT_PROTECTED: '1' } });
+  assert.match(r.out, /^## Status: FAILED: implement$/m);
+  assert.match(r.out, /codex changed \.codex\/x/);
+  assert.deepEqual(r.prompts, []);
+});
+
+test('codex chain: a commit or a .codex change by Codex → FAILED: implement with the Diagnosis, and no Claude session', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  let r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_COMMIT: '1' } });
+  assert.match(r.out, /^## Status: FAILED: implement$/m);
+  assert.match(between(r.out, '## Diagnosis', 'Resume.'), /codex made a commit \(HEAD [0-9a-f]{7} → [0-9a-f]{7}\)/);
+  assert.match(r.out, /codex hook checks: failed \(codex made a commit/);
+  assert.deepEqual(r.prompts, []);
+  const s2 = chainSetup({ git: true });
+  cleanup(t, s2);
+  r = s2.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_PROTECTED: '1' } });
+  assert.match(r.out, /^## Status: FAILED: implement$/m);
+  assert.match(r.out, /^- codex changed \.codex\/x\.$/m);
+  assert.deepEqual(r.prompts, []);
+});
+
+test('codex chain: a check that cannot run (the mark file deleted) → FAILED: implement, fail closed', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_RM_MARK: codexFile(s, 'mark.json') } });
+  assert.match(r.out, /^## Status: FAILED: implement$/m);
+  assert.match(r.out, /the hook check after Codex could not run \(exit 2\); check the tree by hand, then Resume/);
+  assert.match(r.out, /codex hook checks: not run \(exit 2\)/);
+  assert.deepEqual(r.prompts, []);
+});
+
+test('codex chain: a failed mark (the mark path is a folder) → fallback mark failed, and codex never ran', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  mkdirSync(codexFile(s, 'mark.json'));
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE } });
+  assert.match(r.out, /implement engine: codex → claude \(mark failed\)/);
+  assert.equal(execs(r), 0);
+  assert.deepEqual(r.prompts, [s.base]);
+});
+
+// a PATH with no codex: each PATH folder that holds a codex is replaced by a folder of links to its other files
+const pathWithoutCodex = (dir, bin) => {
+  const parts = [bin];
+  for (const d of (process.env.PATH || '').split(':').filter(Boolean)) {
+    if (!existsSync(path.join(d, 'codex'))) { parts.push(d); continue; }
+    const copy = path.join(dir, `path-${parts.length}`);
+    mkdirSync(copy);
+    for (const f of readdirSync(d)) if (f !== 'codex') { try { symlinkSync(path.join(d, f), path.join(copy, f)); } catch { /* skip */ } }
+    parts.push(copy);
+  }
+  return parts.join(':');
+};
+
+test('codex chain: no codex on PATH and none in ~/.local/bin → fallback codex not available, one Claude session', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  rmSync(path.join(s.bin, 'codex'));
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, PATH: pathWithoutCodex(s.dir, s.bin) } });
+  assert.match(r.out, /implement engine: codex → claude \(codex not available\)/);
+  assert.doesNotMatch(r.out, /codex implement: started/);
+  assert.deepEqual(r.prompts, [s.base]);
+  // not logged in counts the same
+  const s2 = chainSetup({ git: true });
+  cleanup(t, s2);
+  const r2 = s2.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_LOGIN: '1' } });
+  assert.match(r2.out, /implement engine: codex → claude \(codex not available\)/);
+});
+
+test('codex chain: a Codex pass that hangs → the watchdog stops its process group, fallback timeout', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const t0 = Date.now();
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_HANG: '1', CODEX_STEP_TIMEOUT: '1' } });
+  // the group stop ends the wait long before the fake sleep 30 ends by itself
+  assert.ok(Date.now() - t0 < 25000, `the run took ${Date.now() - t0} ms`);
+  assert.match(r.out, /implement engine: codex → claude \(timeout\)/);
+  assert.deepEqual(r.prompts, [s.base]);
+  const pids = r.codex.find((l) => l.startsWith('PIDS ')).split(' ').slice(1).map(Number);
+  assert.equal(pids.length, 2);
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (let i = 0; i < 20 && pids.some(alive); i++) sleepMs(100);
+  assert.deepEqual(pids.filter(alive), [], 'the fake codex and its child are gone');
+});
+
+// ---- the rendered launcher, the skills and the phase files ----
+
+test('the rendered launcher: the launch passes implement, the resume guard, the cleanup and no stop by name', (t) => {
+  const c = bootstrapRepo();
+  cleanup(t, c);
+  const sh = readF(c.repo, '.claude/scripts/auto-pipeline.sh');
+  assert.equal(bashN(path.join(c.repo, '.claude/scripts/auto-pipeline.sh')), 0);
+  const launch = sh.slice(sh.lastIndexOf('engine_line "$report"'));
+  assert.match(launch, /\[ -z "\$fast_arg" \] \|\| codex_fast=fast/);
+  assert.match(launch, /codex_first="\$\(codex_phase_for implement "\$report" "\$wt" "\$plan_base" "\$RUNS_DIR\/\$slug-handoff\.md" "\$codex_fast"\)"/);
+  // fresh sessions 3 also never reach a test cut: only a chain with --fresh-sessions=all skips the launch line
+  assert.match(launch, /\{ \[ -n "\$chain" \] && \[ "\$\(fresh_flag\)" = " --fresh-sessions=all" \]; \} \\\n\s+\|\| codex_phase_for test /);
+  assert.match(launch, /"\$report" "\$log" "\$run_settings" "\$chain" "\$codex_first"/);
+  // the resume block passes no seventh argument and refuses a live Codex step
+  const resume = between(sh, 'pgrep -f "claude -p /skill-auto-pipeline $plan_base"', 'engine_line "$report"\n  # the first step');
+  assert.ok(resume.includes('pgrep -f "auto-pipeline codex: /skill-auto-pipeline $plan_base"'));
+  assert.ok(resume.includes('A Codex step of $slug is still running.'));
+  const resumeCall = sh.slice(sh.indexOf('start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg --resume'));
+  assert.match(resumeCall.split('\n')[1], /"\$report" "\$log" "\$run_settings" "\$chain"$/);
+  // the cleanup and the launch remove the seven Codex files
+  for (const f of ['codex-implement.txt', 'codex-test.txt', 'codex-implement.out', 'codex-test.out', 'codex-mark.json', 'codex-implement-lint.txt',
+    'codex-test-lint.txt']) {
+    assert.equal(sh.split(`"$RUNS_DIR/$slug-${f}"`).length - 1, 2, f);
+  }
+  assert.doesNotMatch(sh, /\bpkill\b|\bkillall\b/);
+  assert.doesNotMatch(readF(c.repo, '.claude/scripts/codex-step.mjs'), /\bpkill\b|\bkillall\b/);
+});
+
+test('rendering: the codex module adds the two pipeline skills; without it neither exists and no codex exec', (t) => {
+  const on = bootstrapRepo();
+  cleanup(t, on);
+  for (const [p, skill] of [['implement', 'skill-2-implement'], ['test', 'skill-3-test']]) {
+    const text = readF(on.repo, `.codex/skills/pipeline-${p}/SKILL.md`);
+    assert.match(text, new RegExp(`^name: pipeline-${p}$`, 'm'));
+    assert.ok(text.includes(`.claude/skills/${skill}/SKILL.md`));
+    for (const h of ['## Result: done', '## Summary', '## Lint', p === 'implement' ? '## Steps' : '## Test runs']) assert.ok(text.includes(h), `${p}: ${h}`);
+    if (p === 'implement') assert.ok(text.includes('## Open questions'));
+    assert.ok(text.includes('Never edit a file under `.claude/`, `.vscode/` or `.codex/`.'));
+    assert.ok(text.includes('Never edit the plan file.'));
+    assert.doesNotMatch(text, /@@/);
+  }
+  assert.match(readF(on.repo, '.claude/scripts/auto-pipeline.sh'), /"\$cli" exec/);
+  const off = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  cleanup(t, off);
+  assert.ok(!existsSync(path.join(off.repo, '.codex/skills/pipeline-implement/SKILL.md')));
+  assert.ok(!existsSync(path.join(off.repo, '.codex/skills/pipeline-test/SKILL.md')));
+  const sh = readF(off.repo, '.claude/scripts/auto-pipeline.sh');
+  // the header comment names the switch; the code that runs codex is gone
+  assert.doesNotMatch(sh, /"\$cli" exec|codex_step\(\)|codex-step\.mjs/);
+  assert.match(sh, /^codex_phase_for\(\) \{ return 0; \}$/m);
+  assert.equal(bashN(path.join(off.repo, '.claude/scripts/auto-pipeline.sh')), 0);
+});
+
+test('the phase files hold the Codex rules; the core does not', (t) => {
+  const c = bootstrapRepo();
+  cleanup(t, c);
+  const impl = readF(c.repo, '.claude/skills/skill-auto-pipeline/phase-implement-test.md');
+  assert.ok(impl.includes('**After a Codex step.**'));
+  assert.ok(impl.includes('codex lint fixed'));
+  assert.ok(impl.includes('Apply `needs-decision.md` item 1 (the policy) before the Test phase'));
+  const verify = readF(c.repo, '.claude/skills/skill-auto-pipeline/phase-verify.md');
+  assert.ok(verify.includes('**After a Codex test step**'));
+  assert.ok(verify.includes('with the gate `codex test re-run`'));
+  const core = readF(c.repo, '.claude/skills/skill-auto-pipeline/SKILL.md');
+  assert.ok(!core.includes('codex test re-run'));
+  assert.ok(!core.includes('pipeline-implement'));
+  assert.ok(statSync(path.join(c.repo, '.claude/skills/skill-auto-pipeline/SKILL.md')).size <= 16000);
+});
