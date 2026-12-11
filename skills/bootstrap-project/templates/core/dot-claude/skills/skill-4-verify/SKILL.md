@@ -1,12 +1,12 @@
 ---
 name: skill-4-verify
 @@IF CODEX_IN_VERIFY@@
-description: Verify step of the workflow (step 4). Runs a bug-hunt loop of max 2 rounds; round 2 only after a behaviour fix; each round is one Claude /code-review and then one Codex review (the repo's validate-implementation skill; skipped when Codex is missing or out of quota), and it fixes and re-tests their valid findings (it stops when it converges or only deferrals are left), then audits the result against the hard rules in AGENTS.md (@@HARD_RULE_TITLES@@), contracts, doc comments, tests, secrets, security and plan scope, and reports an evidence table. Use after /skill-3-test; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | files] [--unattended] [--no-codex]"
+description: Verify step of the workflow (step 4). Runs a bug-hunt loop of max 2 rounds; round 2 only after a behaviour fix; each round is one Claude /code-review and then one Codex review (the repo's validate-implementation skill; skipped when Codex is missing or out of quota; with --code-review-engine=codex each round is one Codex review only, with the Claude review as its fallback), and it fixes and re-tests their valid findings (it stops when it converges or only deferrals are left), then audits the result against the hard rules in AGENTS.md (@@HARD_RULE_TITLES@@), contracts, doc comments, tests, secrets, security and plan scope, and reports an evidence table. Use after /skill-3-test; /skill-auto-pipeline calls it unattended.
+argument-hint: "[plan file | files] [--unattended] [--no-codex]@@VERIFY_ENGINE_HINT@@"
 @@END@@
 @@IFNOT CODEX_IN_VERIFY@@
 description: Verify step of the workflow (step 4). Runs a /code-review bug-hunt loop (max 2 rounds; round 2 only after a behaviour fix) that fixes defects and re-tests them (it stops when it converges or only deferrals are left), then audits the result against the hard rules in AGENTS.md (@@HARD_RULE_TITLES@@), contracts, doc comments, tests, secrets, security and plan scope, and reports an evidence table. Use after /skill-3-test; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | files] [--unattended]"
+argument-hint: "[plan file | files] [--unattended]@@VERIFY_ENGINE_HINT@@"
 @@END@@
 ---
 
@@ -16,6 +16,8 @@ You run the **Verify** step: `/skill-1-plan` → `/skill-2-implement` → `/skil
 
 @@IF CODEX_IN_VERIFY@@
 `--no-codex` skips the Codex part of each round (Step 1, item 4).
+
+`--code-review-engine=codex` makes each round of Step 1 one Codex review (item 4) with no Claude part (items 1–3). `--no-codex` wins over it: with both, every round is the Claude part only, and row 1 says `engine: claude (--no-codex)`.
 
 **Order matters.** The bug hunt runs first (each round: Claude, then Codex), the rule audit second. The reviewers' fixes are code too, so the audit must see them.
 @@END@@
@@ -54,6 +56,8 @@ The rule audit (Step 2) checks compliance, not logic. Run the bug hunt yourself;
 
 ### One round
 
+With `--code-review-engine=codex` (and no `--no-codex`): skip items 1–3 and run item 4. When Codex is OFF in this round for any reason (item 4.1 or 4.2 set it OFF now, or an earlier round set it OFF for the rest of the run, so item 4 is skipped), run items 1–3 as the fallback, and write `Claude: fallback (Codex OFF: <reason>)` in the round log. A round never runs with no reviewer.
+
 1. **Claude.** Invoke the code-review skill: `Skill(skill: "code-review", args: "high --fix")`. You wrote this code, so do not review it inline yourself.
 2. **Re-test Claude's fixes.** They are not checked yet. List the files it touched (`git diff --name-only`). For each one, run the scoped tests (AGENTS.md, **Commands**, "Test (one file)") again. When it touched an entry point that an end-to-end test covers (a route, a handler, a public interface), also run the matching end-to-end test ("Test (end to end)"). A command that is "not available yet" is skipped with that reason. Fix a failure before the Codex part, or undo the fix as item 3 says.
 3. **Record Claude's part:** findings fixed, findings deferred, files touched, re-test result. A finding with one clear small fix in a file that this branch changes is fixed now, also when the defect is older than this branch, and re-tested as item 2 says. A fix that makes another test fail is undone, and the finding is deferred with the reason "no clear fix". Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix. Each deferred finding names one reason: "needs a PO decision", "too large for this PR" or "no clear fix". A defect of another repo is never deferred: it follows the rule in ## Rules. Number each finding `F1`, `F2`, … in the order found.
@@ -73,7 +77,7 @@ The rule audit (Step 2) checks compliance, not logic. Run the bug hunt yourself;
 
 Stop the loop after a round as soon as any of these is true. An early stop is the normal result:
 
-- **Converged:** in this round, neither Claude nor Codex fixed anything or found anything new. A finding that repeats an earlier deferred finding is not new.
+- **Converged:** in this round, no reviewer that ran (Claude, Codex, or only one of them with `--code-review-engine=codex`) fixed anything or found anything new. A finding that repeats an earlier deferred finding is not new.
 - **Only deferrals left:** the round found problems but could fix none of them. They need a person; more rounds do not help.
 - **No behaviour fix:** round 1 applied no finding that changed production behaviour: each applied fix changed only tests, comments or doc comments. Judge each fix from its diff hunk, not from its file name. A hunk that mixes a comment and code is a behaviour fix. When unsure, it is a behaviour fix.
 
@@ -162,12 +166,36 @@ Do not fix its findings automatically. A `confirmed` finding fails the Security 
 @@IF MOD_TEST_REVIEW@@
 
 ## Step 2.5 — Test review
+@@IF MOD_CODEX@@
+
+**First, with any engine** (also `claude`, and before a fallback or a crash recovery): the check "An earlier Codex run" below (item 2 of "Test review on Codex"). An earlier verify session can have started a Codex test review that still writes; a resume never starts a new test review next to it. Then, with `--test-review-engine=codex`, go to "Test review on Codex" below and do not invoke the `Skill` call that follows here: that subsection runs it only as its fallback.
+@@END@@
 
 Invoke `Skill(skill: "test-review", args: "--fix --max-checks 3 --base @@BASE_BRANCH@@ --plan <plan file>")` (leave out `--plan` when there is no plan file). It writes `.plans/.test-review/<branch-with-slashes-as-dashes>.md`. Carry its `## Summary for the PR` section into your report; `/skill-5-ship` and `/decision-sheet` read the file.
 
 The **Tests** row fails when the summary lists a `POSSIBLE PRODUCTION BUG`, or a SURVIVED or MISSING item that `--fix` did not fix. Each such item also goes under **Open items**. A `Test review: OFF (<reason>)` summary fails the row with that reason.
 
 After its `--fix`, run the scoped tests and the check-only lint again for the test files it changed.
+@@IF MOD_CODEX@@
+
+### Test review on Codex (`--test-review-engine=codex`)
+
+With `--test-review-engine=codex`, run the test review on Codex (items 1–6) in place of the `Skill` call above; any fallback runs the Claude test review as written above, and the Tests row names the engine. `<report>` = `.plans/.test-review/<branch-with-slashes-as-dashes>.md`. The check "An earlier Codex run" of item 2 runs first, before item 1 (see the start of this step).
+
+1. **Find the CLI.** Use the `<codex>` of Step 1 item 4.1 when it ran; else run it now (`command -v codex`, else `test -x ~/.local/bin/codex`, then `<codex> login status`). Missing or not logged in → fallback `codex not available`. `ls .codex/skills/test-review/SKILL.md` fails → fallback `no Codex test-review skill`.
+2. **Before.**
+   - **An earlier Codex run.** `<marker>` = `.plans/.test-review/<branch-with-slashes-as-dashes>-codex-started.txt`. When `<marker>` exists and holds no line `ended` (Grep it): an earlier verify session started Codex and stopped before the Codex call returned, so that Codex can still write. Stop the step before any crash recovery or edit, with `test-review: an earlier Codex run did not end (<marker>)` (in a pipeline run, `BLOCKED: test-review (an earlier Codex run did not end)`, and under `## Diagnosis`: check that no `codex exec` of this worktree still runs, stop it by its PID when one does, delete `<marker>`, then Resume). Else go on. Right before item 3, write `<marker>` with the Write tool (one line: `started`; when `<marker>` exists, Read it first, because the Write tool refuses to overwrite a file that this session did not read). When the Bash of item 3 returns (any exit, also a timeout), write `<marker>` again with the line `ended`, before items 4 and 5.
+   - **An old report.** When `<report>` exists and has a `## Revert check in progress` section, do the crash recovery of `test-review` Step 0 first (Edit tool; a hash that differs stops the step as that rule says). Then, when `<report>` exists, copy it aside (`cp <report> .plans/.test-review/<branch-with-slashes-as-dashes>-before-codex.md`) and write `<report>` empty with the Write tool (Read it first), so only this Codex run can fill it.
+   - **The tree mark.** `git rev-parse HEAD` (record it); `git status --porcelain --untracked-files=all` (record the list); `git hash-object -- <path> …` for every listed path that exists (for a rename line, the new path), and for each production file of the diff (`git diff --name-only @@BASE_BRANCH@@...HEAD` that is not a test path of test-review Step 2). Record the hashes. This covers a file that was already changed before Codex starts, a delete and a rename. For the protected folders also run `git status --porcelain --ignored --untracked-files=all -- .claude .vscode .codex` (it lists gitignored files there too, for example `.claude/settings.local.json`) and `git hash-object` of each listed file: the hash shows a change without printing the content.
+3. **Run** as a background Bash with `timeout: 3600000`: `mkdir -p .plans/.test-review`, then:
+   ```bash
+   <codex> exec --sandbox workspace-write -c sandbox_workspace_write.network_access=false -o ".plans/.test-review/<branch-with-slashes-as-dashes>-codex.txt" "Use the test-review skill from this repository (.codex/skills/test-review/SKILL.md) and follow it exactly. Arguments: --fix --max-checks 3 --base @@BASE_BRANCH@@ --plan <plan file>. Read the skill file first." </dev/null
+   ```
+   Leave out `--plan <plan file>` when there is no plan file, as the `Skill` call above does. Keep `</dev/null`. Do not edit a file while it runs.
+4. **Fallback cases.** A non-zero exit, a timeout, output that mentions a quota, a usage limit, a rate limit or billing, a `<report>` that is still empty or has no `## Summary for the PR`, a `Test review: OFF (…)` summary, or any revert check marked `INVALID (sandbox: …)` → first item 5, then run the Claude test review (the `Skill` call above; it writes `<report>` again; the tests that Codex added stay in the tree, and the Claude review reviews them as tests of the branch, like any other test of the diff). After it returns, write `test-review engine: codex → claude (<reason in a few words>)` in the Tests row evidence of this step's report (not in `<report>`, which the Claude test review owns); `skill-auto-pipeline` copies that line under `## Test review` of the run report.
+5. **Hook checks** (Codex runs no Claude hooks). A `## Revert check in progress` section in `<report>` (a timeout in the middle of a revert check) → do the crash recovery of `test-review` Step 0 with the Edit tool; a hash that differs → stop as that rule says. Then: `git rev-parse HEAD` must equal the recorded value (no commit). Run both `git status` commands of item 2 and `git hash-object` again for the recorded paths and the new ones: a path that is new, gone, or has another hash is allowed only when it is a test path of test-review Step 2 or a file under `.plans/.test-review/`; a path under `.claude/`, `.vscode/` or `.codex/` is never allowed. A failed check → the Tests row fails with the paths, and the step reports `test-review: codex changed <paths>` (in a pipeline run, `skill-auto-pipeline` sets `FAILED: test-review` with the paths under `## Diagnosis`). Never undo the change, and do not run the fallback after a failed check.
+6. **Record** `test-review engine: codex` in the Tests row evidence; then continue with the rules after the `Skill` call (the Tests row rules, the scoped tests and the check-only lint of the changed test files).
+@@END@@
 @@END@@
 
 ## Step 3 — Report
@@ -196,7 +224,7 @@ Then the table:
 | # | Check | Result | Evidence |
 | --- | --- | --- | --- |
 @@IF CODEX_IN_VERIFY@@
-| 1 | Code review | Pass/Fail | rounds, fixed, deferred, re-test result; per round `Codex ON: <n> VALID, <n> fixed, <n> deferred` or `Codex OFF: <reason>`; the Codex report path (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`) when a round ran Codex |
+| 1 | Code review | Pass/Fail | `engine: claude \| codex \| codex → claude in round <n> (<reason>)`; rounds, fixed, deferred, re-test result; per round `Codex ON: <n> VALID, <n> fixed, <n> deferred` or `Codex OFF: <reason>`; the Codex report path (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`) when a round ran Codex |
 @@END@@
 @@IFNOT CODEX_IN_VERIFY@@
 | 1 | Code review | Pass/Fail | rounds, fixed, deferred, re-test result |

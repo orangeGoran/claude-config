@@ -32,6 +32,8 @@
 # 0 = one session for the whole run.
 # AUTO_PIPELINE_COMPACT_WINDOW: unset = 200000: each session compacts itself at about this context (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
+# AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW (set by the plans dashboard): claude (default) or codex: the engine of the review steps of verify;
+# AUTO_PIPELINE_ENGINE_NOTE: why the dashboard set a step back to claude.
 # AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
 # and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
@@ -115,7 +117,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -747,6 +749,41 @@ fresh_args() { # $1 = handoff file, $2 = "resume" on a resume
   return 0
 }
 
+# Prints the engine options of the skill from the plans dashboard setting: " --code-review-engine=codex"
+# when AUTO_PIPELINE_ENGINE_CODE_REVIEW is exactly codex, then " --test-review-engine=codex" when
+# AUTO_PIPELINE_ENGINE_TEST_REVIEW is exactly codex. Any other value prints nothing (the default claude).
+# Returns 0.
+engine_args() {
+  [ "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" != codex ] || printf ' --code-review-engine=codex'
+  [ "${AUTO_PIPELINE_ENGINE_TEST_REVIEW:-}" != codex ] || printf ' --test-review-engine=codex'
+  return 0
+}
+
+# Adds the Timeline line "engines requested: code-review <c>, test-review <t>" to the report.
+# A value is codex only when the env value is exactly codex, else claude. A set value that is not
+# claude or codex adds "; <NAME>=<value> is not claude or codex" (only [A-Za-z0-9._-] kept, max 40
+# characters). A note of the dashboard (AUTO_PIPELINE_ENGINE_NOTE) adds " (<note>)" (one line, max 160
+# characters). Returns 0.
+engine_line() { # $1 = report
+  local line name val c t note nl=$'\n' cr=$'\r'
+  c=claude; t=claude
+  [ "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" != codex ] || c=codex
+  [ "${AUTO_PIPELINE_ENGINE_TEST_REVIEW:-}" != codex ] || t=codex
+  line="engines requested: code-review $c, test-review $t"
+  for name in AUTO_PIPELINE_ENGINE_CODE_REVIEW AUTO_PIPELINE_ENGINE_TEST_REVIEW; do
+    val="${!name:-}"
+    case "$val" in
+      ''|claude|codex) ;;
+      *) val="${val//[^A-Za-z0-9._-]/}"; line="$line; $name=${val:0:40} is not claude or codex" ;;
+    esac
+  done
+  note="${AUTO_PIPELINE_ENGINE_NOTE:-}"
+  note="${note//$cr/ }"; note="${note//$nl/ }"
+  [ -z "$note" ] || line="$line (${note:0:160})"
+  echo "- $(now) — $line" >> "$1"
+  return 0
+}
+
 # Prints the compaction window of a session for AUTO_PIPELINE_COMPACT_WINDOW: a whole number from
 # 100000 to 9999999 (unset or empty = 200000), or "off: <reason>". The reasons, the first that
 # matches wins: AUTO_PIPELINE_FRESH_SESSIONS=0, AUTO_PIPELINE_COMPACT_WINDOW=0, not a whole number,
@@ -1190,10 +1227,12 @@ if [ "${1:-}" = "--resume" ]; then
     exit 1
   fi
   echo "- $(now) — resume requested (mode: $STOP_AFTER)" >> "$report"
+  engine_line "$report"
   set_report_line "$report" Mode "$STOP_AFTER ($(mode_label "$STOP_AFTER"))"
   set_report_line "$report" Outcome running
   # fresh sessions: the resume reads the handoff file when there is one; the chain adds its own --handoff
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"
+  engine_arg="$(engine_args)"
   # the fast lane: the report line owns it after the launch; a run that fell back reads "full (guard: …)"
   fast_arg=""
   if [ "$(report_lane "$report")" = fast ]; then
@@ -1201,8 +1240,8 @@ if [ "${1:-}" = "--resume" ]; then
     fresh_arg=""
   fi
   chain=""
-  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$(fresh_flag)"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$(fresh_flag)$engine_arg"
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
     "$report" "$log" "$run_settings" "$chain"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
@@ -1302,6 +1341,8 @@ for plan in "${PLANS[@]}"; do
   rm -f "$RUNS_DIR/$slug-handoff.md"
   rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
+  # the engine per review step of verify, from the plans dashboard setting
+  engine_arg="$(engine_args)"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
   # the fast lane (phase-fast.md): read from the worktree copy of the plan (the pushed plan);
@@ -1408,8 +1449,9 @@ EOF
 
   echo "-> launching headless pipeline (log: .plans/auto-runs/$slug.log)"
   chain=""
-  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg" \
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg"
+  engine_line "$report"
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg" \
     "$report" "$log" "$run_settings" "$chain"
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"

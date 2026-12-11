@@ -49,6 +49,7 @@ import { fastLaneRoutes, FAST_LANE_NEEDS } from './routes/fast-lane.mjs';
 import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
 import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
 import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
+import { enginesRoutes, ENGINES_NEEDS } from './routes/engines.mjs';
 import { historyRoutes, HISTORY_NEEDS } from './routes/history.mjs';
 import { chatRoutes, CHAT_NEEDS } from './routes/chat.mjs';
 import { chatSessionRoutes, CHAT_SESSION_NEEDS } from './routes/chat-session.mjs';
@@ -529,7 +530,7 @@ const CTX = Object.freeze({ get chat() { return chat; }, get shipyard() { return
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
-  upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+  upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, usageCodex: () => usage.usageCodex(), enginesEnv: () => engines.env(), chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
 const worktrees = worktreesRoutes(CTX);
 const ghLists = ghListsRoutes(CTX);
 const planActions = planActionsRoutes(CTX);
@@ -548,7 +549,7 @@ const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
 const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PLAN_ACTIONS_NEEDS, 'plan-actions'), ...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
-  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(CTX, PAGE_NEEDS, 'page')];
+  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, ENGINES_NEEDS, 'engines'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(CTX, PAGE_NEEDS, 'page')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
 const scout = scoutRoutes(CTX);
@@ -560,6 +561,7 @@ const fastLane = fastLaneRoutes(CTX);
 const conductor = conductorRoutes(CTX);
 const dashPush = dashPushRoutes(CTX);
 const usage = usageRoutes(CTX);
+const engines = enginesRoutes(CTX);
 const history = historyRoutes(CTX);
 const page = pageRoutes(CTX);
 const { PAGE_MODULES, sendJs, pageRoute, APP_JS } = page;
@@ -580,7 +582,7 @@ const ROUTES = [
   { method: '*', path: '/dashboard', handler: pageRoute },
   { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
   ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
-  ...usage.routes,
+  ...usage.routes, ...engines.routes,
   ...history.routes,
   ...chat.routes,
   ...chatSession.routes,

@@ -80,6 +80,33 @@ test('route table: one path with a GET row and a POST row', async () => {
     { status: 400, body: { error: 'maxRuns must be 1 to 50' } });
 });
 
+test('GET and POST /api/engines: defaults, a saved value, and 400 for a bad step or value', async () => {
+  const f = path.join(home, '.claude', 'pipeline-dashboard', 'engines.json');
+  const engines = async () => (await (await get('/api/engines')).json()).engines;
+  try {
+    rmSync(f, { force: true });
+    const first = await (await get('/api/engines')).json();
+    assert.deepEqual(first.engines, { 'code-review': 'claude', 'test-review': 'claude' });
+    assert.deepEqual(first.steps, ['code-review', 'test-review']);
+    assert.deepEqual(first.values, ['claude', 'codex']);
+    assert.deepEqual(first.valueLabels['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
+    assert.equal(first.nearPct, 90);
+    assert.equal(typeof first.codex, 'object');
+    assert.ok(first.codex && Array.isArray(first.codex.windows));
+    assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'test-review': 'codex' } }))),
+      { status: 200, body: { ok: true, engines: { 'code-review': 'claude', 'test-review': 'codex' } } });
+    assert.equal((await engines())['test-review'], 'codex');
+    // a merge: the step that the POST does not name keeps its saved value
+    assert.equal((await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'code-review': 'codex' } }))).status, 200);
+    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' });
+    for (const body of [{ engines: [] }, { engines: { 'test-review': 'gpt' } }, { engines: { implement: 'codex' } }, {}])
+      assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify(body))),
+        { status: 400, body: { error: 'bad engines' } }, JSON.stringify(body));
+    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' }, 'the 400s saved nothing');
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { 'code-review': 'codex', 'test-review': 'codex' });
+  } finally { rmSync(f, { force: true }); }
+});
+
 test('start order: POST /api/start-order saves the order and /api/state gives each plan its place', async () => {
   const f = path.join(home, '.claude', 'pipeline-dashboard', 'start-order.json');
   try {

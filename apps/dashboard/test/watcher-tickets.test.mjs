@@ -39,6 +39,39 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
   } finally { unregister(['ct-web', 'ct-api', 'ct-nogit', 'ct-other', 'ct-lone']); }
 });
 
+test('engine per step: a launch and a resume get the engine env; a Codex window at 93 % turns codex into claude with a note', async () => {
+  const slug = '20261210-090000-order-notes';
+  const ENGINE_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$AUTO_PIPELINE_ENGINE_CODE_REVIEW|$AUTO_PIPELINE_ENGINE_TEST_REVIEW|$AUTO_PIPELINE_ENGINE_NOTE" >> "$(dirname "$0")/engine.log"\n`;
+  const root = makeRepo('eng-web', { plans: { [slug]: planText([]) }, script: ENGINE_SCRIPT });
+  const engineLog = () => { const f = path.join(root, '.claude', 'scripts', 'engine.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
+  const enginesFile = path.join(home, '.claude', 'pipeline-dashboard', 'engines.json');
+  const codexDir = path.join(home, '.codex');
+  try {
+    mkdirSync(path.dirname(enginesFile), { recursive: true });
+    writeFileSync(enginesFile, JSON.stringify({ 'test-review': 'codex' }));
+    register([{ name: 'eng-web', root }]);
+    await post('/api/launch', { project: 'eng-web', items: [{ slug, mode: 'pr' }] });
+    await until(() => engineLog().length === 1, 'the launch line');
+    assert.equal(engineLog()[0], 'claude|codex|');
+    await post('/api/resume', { project: 'eng-web', slug });
+    await until(() => engineLog().length === 2, 'the resume line');
+    assert.equal(engineLog()[1], 'claude|codex|');
+    // a Codex session file with the weekly window at 93 %: the next resume falls back to claude, with the reason
+    const day = path.join(codexDir, 'sessions', '2026', '12', '09');
+    mkdirSync(day, { recursive: true });
+    const resetsAt = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+    writeFileSync(path.join(day, 's.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: {
+      limit_id: 'codex', primary: { used_percent: 93, window_minutes: 10080, resets_at: resetsAt } } } }) + '\n');
+    await post('/api/resume', { project: 'eng-web', slug });
+    await until(() => engineLog().length === 3, 'the resume line at 93 %');
+    assert.equal(engineLog()[2], 'claude|claude|codex near its limit: seven_day 93%');
+  } finally {
+    unregister(['eng-web']);
+    rmSync(enginesFile, { force: true });
+    rmSync(codexDir, { recursive: true, force: true });
+  }
+});
+
 test('cross-repo tickets: the watcher reads needs-triage issues, notifies each new one once, and keeps its baseline', async () => {
   const root = makeRepo('ct-tri', { pipeline: false });
   gitRemote(root, 'ct-tri');

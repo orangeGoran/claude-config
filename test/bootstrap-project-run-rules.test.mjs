@@ -402,7 +402,13 @@ test('codex on by default: Codex checks the plan and runs in each verify round',
     // an explicit false keeps Codex out of verify; it still checks the plan and runs in the decision sheet
     const v = read(no.repo, '.claude/skills/skill-4-verify/SKILL.md');
     assert.match(v, /^## Step 1 — Bug hunt \(code-review loop, max 2 rounds\)$/m);
-    assert.doesNotMatch(v, /Codex/);
+    // only the Codex test review of Step 2.5 stays (--test-review-engine, plan 20261209-132913-codex-review-steps):
+    // its subsection and the first line of Step 2.5 (the earlier-Codex-run check for any engine)
+    const from = v.indexOf('### Test review on Codex'), to = v.indexOf('\n## ', from);
+    assert.ok(from > 0 && to > from, 'the Codex test-review subsection');
+    const f0 = v.indexOf('**First, with any engine**'), f1 = v.indexOf('\n\n', f0);
+    assert.ok(f0 > 0 && f1 > f0 && f1 < from, 'the first line of Step 2.5');
+    assert.doesNotMatch(v.slice(0, f0) + v.slice(f1, from) + v.slice(to), /Codex/);
     const sheet = read(no.repo, '.claude/skills/decision-sheet/SKILL.md');
     assert.match(sheet, /^## Step 2 — Codex review/m);
     assert.doesNotMatch(sheet, /--codex-report/);
