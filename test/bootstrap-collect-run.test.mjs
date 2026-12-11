@@ -2,9 +2,10 @@
 // template updates of a wave into the templates. Each full-run test clones this repo (HEAD) into
 // a temp folder with a bare origin, puts a wave file of made-up projects in a temp HOME, and puts
 // a fake claude and a fake gh first in PATH, so no test talks to Claude or GitHub. The refusal
-// cases call checkCollect() directly against this repo's templates (read only). The clone gets a
-// stub test/bootstrap-project.test.mjs (VERIFY_STUB), so the verify step of a run takes
-// milliseconds: the real file runs once in npm test, not once more in each run test.
+// cases call checkCollect() directly against this repo's templates (read only). Of the
+// test/bootstrap-project*.test.mjs files, the clone keeps only a stub test/bootstrap-project.test.mjs
+// (VERIFY_STUB), so the verify step of a run takes milliseconds: the real files run once in
+// npm test, not once more in each run test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -92,8 +93,9 @@ const twoProjects = (home, hash = WAVE) => {
   writeWave(home, hash, runLines(hash, { repo: WEB, run: 'web1', at: '2026-11-27T11:00:00.000Z', features: [{ feature: 'A  Run lock' }] }));
 };
 
-// the stub of test/bootstrap-project.test.mjs in the clone: it fails when a template has the
-// placeholder that FAKE_MODE=break writes, as the real file fails on an unknown placeholder
+// the stub of test/bootstrap-project.test.mjs in the clone, the only one of the
+// test/bootstrap-project*.test.mjs files that the clone keeps: it fails when a template has the
+// placeholder that FAKE_MODE=break writes, as the real files fail on an unknown placeholder
 const VERIFY_STUB = `import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -108,7 +110,7 @@ test('stub: no template has the break placeholder', () => {
 `;
 
 /** Makes a throwaway claude-config clone with a bare origin, a temp HOME with a wave of two projects, and the fakes. */
-function setup({ wave = true } = {}) {
+function setup({ wave = true, extra = {} } = {}) {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-collect-test-')));
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
   mkdirSync(home); mkdirSync(bin);
@@ -123,6 +125,15 @@ function setup({ wave = true } = {}) {
   g(dir, 'clone', '-q', '--no-hardlinks', ROOT, repo);
   g(repo, 'checkout', '-q', '-B', 'main');
   writeFileSync(path.join(repo, 'test/bootstrap-project.test.mjs'), VERIFY_STUB);
+  // the clone keeps only the stub: the other bootstrap-project test files go (HEAD may have none yet)
+  const others = readdirSync(path.join(repo, 'test')).filter((n) => /^bootstrap-project-[a-z0-9-]+\.test\.mjs$/.test(n)).map((n) => `test/${n}`);
+  if (others.length) g(repo, 'rm', '-q', '--', ...others);
+  // extra files (path in the clone -> text) go into the same commit, before the bare origin is made
+  for (const [rel, text] of Object.entries(extra)) {
+    mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    writeFileSync(path.join(repo, rel), text);
+  }
+  if (Object.keys(extra).length) g(repo, 'add', '--', ...Object.keys(extra));
   g(repo, 'commit', '-q', '-am', 'test: stub the bootstrap-project tests');
   g(dir, 'clone', '-q', '--bare', '--single-branch', '-b', 'main', repo, origin);
   writeFileSync(path.join(origin, 'hooks', 'pre-receive'), `#!/bin/sh\ncat >> "${path.join(dir, 'pushes.log')}"\n`, { mode: 0o755 });
@@ -181,6 +192,7 @@ test('the happy path with --no-push commits the template and the changelog entry
     assert.match(body, /- \[ \] Keep the lock timeout at 2 hours\?/);
     assert.match(body, /## TLDR\n\nEvery project gets this template feature at its next upgrade:\n\n- A run lock\n\n\*\*You decide:\*\* 1 question for you below\./, 'the TLDR names the feature');
     assert.match(body, new RegExp(`auto-pipeline\\.sh --cleanup ${slug}`));
+    assert.match(body, /## Verify\n\n`node --test` on every `test\/bootstrap-project\*\.test\.mjs` file passes in the worktree/, 'the Verify line names the file set');
     assert.doesNotMatch(body, NIMBUS);
     const entry = t.g(t.repo, 'show', `${branch}:changelog.d/${day}-${slug}.yaml`);
     assert.match(entry, /^kind: changed\naudience: internal\nscope: bootstrap-project\n/);
@@ -250,6 +262,66 @@ test('a failing test/bootstrap-project.test.mjs fails the run at step verify wit
     assert.equal(s.state, 'failed');
     assert.equal(s.step, 'verify');
     assert.match(s.error, /node --test test\/bootstrap-project\.test\.mjs failed: 1 failed test: stub: no template has the break placeholder/);
+    assert.ok(!hasBranch(t, branch));
+    assert.ok(!existsSync(path.join(t.wtDir, slugOf(WAVE))));
+    assert.equal(collectedLines(t).length, 0, 'the ids stay pending');
+  } finally { done(t); }
+});
+
+test('bootstrapTestFiles finds every bootstrap-project test file and nothing else', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-files-'));
+  try {
+    mkdirSync(path.join(dir, 'test'));
+    for (const n of ['bootstrap-project.test.mjs', 'bootstrap-project-b.test.mjs', 'bootstrap-project-a.test.mjs', 'bootstrap-project-helpers.mjs',
+      'bootstrap-collect-run.test.mjs', 'bootstrap-projects.test.mjs']) writeFileSync(path.join(dir, 'test', n), '');
+    assert.deepEqual(C.bootstrapTestFiles(dir), ['test/bootstrap-project-a.test.mjs', 'test/bootstrap-project-b.test.mjs', 'test/bootstrap-project.test.mjs']);
+  } finally { rmSync(dir, RM); }
+});
+
+test('bootstrapTestFiles throws when there is no bootstrap-project test file', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-files-'));
+  try {
+    assert.throws(() => C.bootstrapTestFiles(dir), /no test\/bootstrap-project\*\.test\.mjs file/);
+    mkdirSync(path.join(dir, 'test'));
+    assert.throws(() => C.bootstrapTestFiles(dir), /no test\/bootstrap-project\*\.test\.mjs file/);
+  } finally { rmSync(dir, RM); }
+});
+
+test('a failing second bootstrap-project test file fails the run at step verify', () => {
+  const zz = `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+test('stub zz: always fails', () => { assert.fail('stub zz'); });
+`;
+  const t = setup({ extra: { 'test/bootstrap-project-zz.test.mjs': zz } });
+  try {
+    const branch = `auto/${slugOf(WAVE)}`;
+    const r = go(t, ['--no-push']);
+    assert.equal(r.status, 1);
+    const s = status(t);
+    assert.equal(s.state, 'failed');
+    assert.equal(s.step, 'verify');
+    assert.match(s.error, /node --test test\/bootstrap-project-zz\.test\.mjs test\/bootstrap-project\.test\.mjs failed: 1 failed test: stub zz: always fails/);
+    assert.ok(!hasBranch(t, branch));
+    assert.ok(!existsSync(path.join(t.wtDir, slugOf(WAVE))));
+    assert.equal(collectedLines(t).length, 0, 'the ids stay pending');
+  } finally { done(t); }
+});
+
+test('a base with no bootstrap-project test file fails the run at step verify', () => {
+  const t = setup();
+  try {
+    const branch = `auto/${slugOf(WAVE)}`;
+    // origin/main loses the stub: the worktree of the run has no test/bootstrap-project*.test.mjs file
+    t.g(t.repo, 'rm', '-q', '--', 'test/bootstrap-project.test.mjs');
+    t.g(t.repo, 'commit', '-q', '-m', 'test: no bootstrap-project test file');
+    t.g(t.repo, 'push', '-q', 'origin', 'main');
+    t.g(t.repo, 'fetch', '-q', 'origin');
+    const r = go(t, ['--no-push']);
+    assert.equal(r.status, 1);
+    const s = status(t);
+    assert.equal(s.state, 'failed');
+    assert.equal(s.step, 'verify');
+    assert.match(s.error, /no test\/bootstrap-project\*\.test\.mjs file in the worktree/);
     assert.ok(!hasBranch(t, branch));
     assert.ok(!existsSync(path.join(t.wtDir, slugOf(WAVE))));
     assert.equal(collectedLines(t).length, 0, 'the ids stay pending');

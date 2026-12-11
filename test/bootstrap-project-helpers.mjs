@@ -1,0 +1,270 @@
+// The shared helpers of the test/bootstrap-project*.test.mjs files: render a throwaway repo, run parts of its
+// auto-pipeline.sh, run its plan-lanes.mjs, and the fake claude of the fresh-session chain tests.
+// Each test/bootstrap-project*.test.mjs file imports what it uses. Not a test file: the npm test glob skips it.
+// Made-up data only (acme-api, Ana Example). Nothing touches ~/.claude.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills/bootstrap-project');
+export const EXAMPLE = path.join(SKILL, 'references/bootstrap.example.json');
+export const node = (script, args, cwd) => spawnSync(process.execPath, [path.join(SKILL, 'scripts', script), ...args], { cwd, encoding: 'utf8' });
+// file readers of a rendered repo; defined before the first test, so a --test-name-pattern run never reads them too early
+export const readF = (r, f) => readFileSync(path.join(r, f), 'utf8');
+export const skillOf = (r, s) => readF(r, `.claude/skills/${s}/SKILL.md`);
+// the files of the pipeline skill: the core SKILL.md and the files it loads on demand,
+// in the order their sections had in the old single SKILL.md
+export const PIPELINE_FILES = ['SKILL.md', 'unit-suite.md', 'phase-implement-test.md', 'phase-verify.md', 'needs-decision.md', 'defects.md', 'phase-document-commit.md', 'phase-ship-finish.md', 'phase-fast.md'];
+// the whole pipeline skill text: the core and its phase files, joined in the old order
+export const pipelineOf = (r) => PIPELINE_FILES.map((f) => readF(r, `.claude/skills/skill-auto-pipeline/${f}`)).join('\n');
+
+// a new repo with a package.json and the example answers, rendered with --apply new
+export function bootstrapRepo(edit = (p) => p) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-test-'));
+  const repo = path.join(dir, 'acme-api');
+  mkdirSync(path.join(repo, '.claude'), { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'acme-api', private: true, scripts: { test: 'node --test', lint: 'node --check package.json' } }));
+  writeFileSync(path.join(repo, '.claude/bootstrap.json'), JSON.stringify(edit(JSON.parse(readFileSync(EXAMPLE, 'utf8'))), null, 2));
+  const r = node('render.mjs', ['.', '--stage', path.join(dir, 'stage'), '--apply', 'new'], repo);
+  assert.equal(r.status, 0, r.stderr);
+  return { dir, repo, stage: path.join(dir, 'stage') };
+}
+
+// a web UI with the browser test on and one preflight command
+export const webUi = (p) => {
+  p.registry = { ...p.registry, browserTest: true, role: 'frontend', appUrl: 'http://localhost:3000' };
+  p.pipeline.preflight = ['pnpm theme:generate'];
+  return p;
+};
+// an empty HOME for the bash tests: write_run_settings reads ~/.claude/skills/ (lean start)
+export const EMPTY_HOME = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-home-'));
+process.on('exit', () => rmSync(EMPTY_HOME, { recursive: true, force: true }));
+// runs bash with the CONFIG block and the named functions of the rendered auto-pipeline.sh;
+// with write_run_settings, HOME is an empty temp folder unless env sets it
+export function pipelineBash(repo, fns, body, env = {}) {
+  const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+  const config = src.slice(src.indexOf('# ============================ CONFIG'), src.indexOf('usage() {'));
+  const defs = fns.map((f) => src.match(new RegExp(`^${f}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
+  const home = fns.includes('write_run_settings') ? { HOME: EMPTY_HOME } : {};
+  return spawnSync('bash', ['-c', `set -euo pipefail\n${config}\n${defs}\n${body}`], { encoding: 'utf8', env: { ...process.env, ...home, ...env } });
+}
+
+export const HAS_JQ = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' }).status === 0;
+export const NO_JQ = HAS_JQ ? false : 'jq is not on PATH (auto-pipeline.sh needs it)';
+
+export const render = await import(path.join(SKILL, 'scripts/render.mjs'));
+
+// write plans and validation reports into a rendered repo, then run its plan-lanes.mjs
+export function lanesWith({ dir, repo }, plans, reports, json = true) {
+  const vdir = path.join(repo, '.plans/.validations');
+  mkdirSync(vdir, { recursive: true });
+  for (const [slug, title] of Object.entries(plans)) writeFileSync(path.join(repo, '.plans', slug + '.md'), `# Plan: ${title}\n\n## Steps\n\n1. Change \`src/${slug}.ts\`.\n`);
+  for (const f of reports) writeFileSync(path.join(vdir, f), '# report\n');
+  const r = spawnSync(process.execPath, ['.claude/scripts/plan-lanes.mjs', ...(json ? ['--json'] : [])],
+    { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir } });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+// write full plan texts (slug -> text) into a rendered repo's .plans/
+export function writePlans(repo, plans) {
+  mkdirSync(path.join(repo, '.plans'), { recursive: true });
+  for (const [slug, text] of Object.entries(plans)) writeFileSync(path.join(repo, '.plans', slug + '.md'), text);
+}
+
+// run the rendered plan-lanes.mjs with HOME = c.dir; the parsed JSON, or the text
+export function runLanes(c, json = true) {
+  const r = spawnSync(process.execPath, ['.claude/scripts/plan-lanes.mjs', ...(json ? ['--json'] : [])],
+    { cwd: c.repo, encoding: 'utf8', env: { ...process.env, HOME: c.dir } });
+  assert.equal(r.status, 0, r.stderr);
+  return json ? JSON.parse(r.stdout) : r.stdout;
+}
+
+export const civOn = (p) => { p.pipeline.codexInVerify = true; return p; };
+export const between = (text, from, to) => {
+  const a = text.indexOf(from);
+  assert.ok(a >= 0, `missing ${from}`);
+  const b = text.indexOf(to, a + from.length);
+  assert.ok(b > a, `missing ${to} after ${from}`);
+  return text.slice(a, b);
+};
+
+// every rendered file of a repo (relative paths), without .git
+export const renderedFiles = (repo, rel = '') => readdirSync(path.join(repo, rel), { withFileTypes: true })
+  .filter((d) => d.name !== '.git')
+  .flatMap((d) => (d.isDirectory() ? renderedFiles(repo, path.join(rel, d.name)) : [path.join(rel, d.name)]));
+
+export const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export const CHAIN_SLUG = '20261210-090000-order-notes';
+export const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto-pipeline run: ${CHAIN_SLUG}`, '',
+  `- **Plan**: .plans/${CHAIN_SLUG}.md`, `- **Mode**: ${mode} (made-up label)`, '- **Outcome**: running', '',
+  `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
+export const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
+  'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'cut_lines', 'new_cut_line', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
+  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'suite_cut_unfollowed', 'start_session'];
+export const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
+
+// A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
+// and for each kind of prompt does what FAKE_FIRST, FAKE_TEST, FAKE_VERIFY, FAKE_DOCUMENT or
+// FAKE_FINISH say (a prompt with --suite-result= uses FAKE_AFTER_SUITE):
+// "<status>;<1 = write the handoff file>;<Test|Verify|Document|Finish = add the cut line>;<test|verify|document|finish = add the suite cut line>",
+// with no wait. With FAKE_INSERT_ABOVE=<heading line>, the suite cut line goes before that heading line
+// (as run-report.mjs timeline puts it inside ## Timeline), else at the end of the file. A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
+// Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_TRANSCRIPT_DIR it
+// writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
+// compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
+// to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config.
+export const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
+strict=no
+for a in "$@"; do [ "$a" != --strict-mcp-config ] || strict=yes; done
+if [ "\${2#/compact}" != "$2" ]; then
+  echo "STRICT compact $strict" >> "${rec}"
+  echo "ENDED \${AUTO_PIPELINE_RUN_ENDED:-unset}" >> "${rec}"
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --resume ]; then
+      echo "COMPACT $2" >> "${rec}"
+      [ -z "\${FAKE_TRANSCRIPT_DIR:-}" ] || echo '{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":1000}}' >> "$FAKE_TRANSCRIPT_DIR/$2.jsonl"
+    fi
+    shift
+  done
+  exit 0
+fi
+printf 'PROMPT %s\\n' "$2" >> "${rec}"
+printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
+echo "STRICT prompt $strict" >> "${rec}"
+n="$(grep -c '^PROMPT ' "${rec}")"
+id="sess-$n"
+boundary='{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":200000,"postTokens":30000}}'
+echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+if [ "\${FAKE_AUTO_COMPACT:-}" = "$n" ]; then
+  echo "$boundary"
+  echo "{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"session_id\\":\\"$id\\"}"
+fi
+if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
+  mkdir -p "$FAKE_TRANSCRIPT_DIR"
+  printf '%s\\n' "{\\"type\\":\\"user\\",\\"entrypoint\\":\\"sdk-cli\\",\\"message\\":{\\"content\\":\\"$2\\"}}" \\
+    '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5000,"cache_creation_input_tokens":0}}}' > "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
+  [ "\${FAKE_AUTO_COMPACT:-}" != "$n" ] || echo "$boundary" >> "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
+fi
+case "$2" in
+  *--suite-result=*) act="\${FAKE_AFTER_SUITE:-}" ;;
+  *--start-at=test*) act="\${FAKE_TEST:-}" ;;
+  *--start-at=verify*) act="\${FAKE_VERIFY:-}" ;;
+  *--start-at=document*) act="\${FAKE_DOCUMENT:-}" ;;
+  *--start-at=finish*) act="\${FAKE_FINISH:-}" ;;
+  *) act="\${FAKE_FIRST:-}" ;;
+esac
+[ -n "$act" ] || exit 0
+IFS=';' read -r st file cut suite <<< "$act"
+if [ -n "$st" ]; then sed -i.bak "s|^## Status: .*|## Status: $st|" "${report}"; rm -f "${report}.bak"; fi
+if [ "$file" = 1 ]; then echo "# Handoff of session $n" > "${handoff}"; fi
+if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut starts in a new session" >> "${report}"; fi
+if [ -n "$suite" ]; then
+  line="- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: final unit-suite run)"
+  if [ -n "\${FAKE_INSERT_ABOVE:-}" ]; then
+    FAKE_LINE="$line" awk -v h="$FAKE_INSERT_ABOVE" '$0 == h { print ENVIRON["FAKE_LINE"]; print ""; } { print }' "${report}" > "${report}.ins"
+    mv "${report}.ins" "${report}"
+  else
+    echo "$line" >> "${report}"
+  fi
+fi
+exit 0
+`;
+
+// The fake core scripts of the worktree: check-slot.mjs records its argv and the command line of
+// its parent process, waits FAKE_SUITE_MS and exits FAKE_SUITE_EXIT; suite-mark.mjs records each
+// call, "start" exits FAKE_START_EXIT, "record" prints "recorded 3 files" and exits FAKE_RECORD_EXIT.
+// With FAKE_SUITE_COMMIT, check-slot.mjs makes an empty commit in the worktree while it runs.
+// With FAKE_PIDFILE, check-slot.mjs records "PIDFILE <pid> alive|dead" of that file.
+export const fakeCheckSlot = (rec) => `import { appendFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+let parent = '';
+try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
+appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\nPARENT ' + parent + '\\n');
+if (process.env.FAKE_PIDFILE) {
+  let pid = 'none', alive = false;
+  try { pid = readFileSync(process.env.FAKE_PIDFILE, 'utf8').trim(); process.kill(Number(pid), 0); alive = true; } catch {}
+  appendFileSync(${JSON.stringify(rec)}, 'PIDFILE ' + pid + ' ' + (alive ? 'alive' : 'dead') + '\\n');
+}
+console.log('fake suite');
+if (process.env.FAKE_SUITE_COMMIT) execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'during the suite']);
+const ms = Number(process.env.FAKE_SUITE_MS || 0);
+if (ms) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+process.exit(Number(process.env.FAKE_SUITE_EXIT || 0));
+`;
+export const fakeSuiteMark = (rec) => `import { appendFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const args = process.argv.slice(2);
+let parent = '';
+try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
+appendFileSync(${JSON.stringify(rec)}, 'MARK ' + args.join(' ') + '\\nMARKPARENT ' + parent + '\\n');
+if (args[0] === 'start') process.exit(Number(process.env.FAKE_START_EXIT || 0));
+if (args[0] === 'record') { console.log('recorded 3 files'); process.exit(Number(process.env.FAKE_RECORD_EXIT || 0)); }
+`;
+
+// a rendered repo, a worktree, a run folder and the fake claude; run() calls start_session and
+// waits for the background block (its compaction line)
+export function chainSetup() {
+  const c = bootstrapRepo();
+  const home = path.join(c.dir, 'home'), bin = path.join(c.dir, 'bin'), wt = path.join(c.dir, 'wt'), runs = path.join(c.dir, 'runs');
+  for (const d of [home, bin, wt, runs]) mkdirSync(d);
+  const report = path.join(runs, `${CHAIN_SLUG}.md`), log = path.join(runs, `${CHAIN_SLUG}.log`);
+  const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec'), suiteRec = path.join(c.dir, 'suite-rec');
+  const result = path.join(runs, `${CHAIN_SLUG}-suite-result.txt`), suiteOut = path.join(runs, `${CHAIN_SLUG}-suite-full.out`);
+  const tdir = path.join(home, '.claude/projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
+  writeFileSync(path.join(bin, 'claude'), fakeClaude(rec, report, handoff), { mode: 0o755 });
+  mkdirSync(path.join(wt, '.claude/scripts'), { recursive: true });
+  writeFileSync(path.join(wt, '.claude/scripts/check-slot.mjs'), fakeCheckSlot(suiteRec));
+  writeFileSync(path.join(wt, '.claude/scripts/suite-mark.mjs'), fakeSuiteMark(suiteRec));
+  const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
+  // pre: bash text that runs before start_session (for example a stub of next_fresh_phase)
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '' } = {}) => {
+    writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
+    writeFileSync(log, '');
+    for (const f of [rec, handoff, suiteRec, result, suiteOut]) rmSync(f, { force: true });
+    // the prompts and the report path go in through the environment, not the bash -c text: no
+    // ancestor command line of the suite may hold "skill-auto-pipeline <slug>.md"
+    const chainArg = chain === null ? '' : ' "$CHAIN_CHAIN"';
+    const r = pipelineBash(c.repo, CHAIN_FNS,
+      `REPO="${c.repo}"; COMPACT_MIN_TOKENS=${compact}; ALLOW_RULES=(); DENY_RULES=(); ${pre}\nstart_session "${wt}" "$CHAIN_PROMPT" "$CHAIN_REPORT" "$CHAIN_LOG" /dev/null${chainArg}`,
+      { HOME: home, PATH: `${bin}:${process.env.PATH}`, CHAIN_PROMPT: prompt, CHAIN_CHAIN: chain ?? '', CHAIN_REPORT: report, CHAIN_LOG: log, ...env });
+    assert.equal(r.status, 0, r.stderr);
+    for (let i = 0; i < 150 && !COMPACTION_LINE.test(readFileSync(report, 'utf8')); i++) sleepMs(100);
+    const out = readFileSync(report, 'utf8');
+    assert.match(out, COMPACTION_LINE, `the background block ended\n${readFileSync(log, 'utf8')}`);
+    const lines = existsSync(rec) ? readFileSync(rec, 'utf8').split('\n') : [];
+    const suite = existsSync(suiteRec) ? readFileSync(suiteRec, 'utf8').split('\n') : [];
+    return {
+      out,
+      prompts: lines.filter((l) => l.startsWith('PROMPT ')).map((l) => l.slice(7)),
+      compacts: lines.filter((l) => l.startsWith('COMPACT ')).map((l) => l.slice(8)),
+      // CLAUDE_CODE_AUTO_COMPACT_WINDOW of each prompt, AUTO_PIPELINE_RUN_ENDED of each /compact call
+      windows: lines.filter((l) => l.startsWith('WINDOW ')).map((l) => l.slice(7)),
+      ended: lines.filter((l) => l.startsWith('ENDED ')).map((l) => l.slice(6)),
+      // "<prompt|compact> <yes|no>" of each claude call: yes when it got --strict-mcp-config
+      strict: lines.filter((l) => l.startsWith('STRICT ')).map((l) => l.slice(7)),
+      log: readFileSync(log, 'utf8'),
+      // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
+      suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
+      pidfile: suite.filter((l) => l.startsWith('PIDFILE ')).map((l) => l.slice(8)),
+      parents: suite.filter((l) => l.startsWith('PARENT ')).map((l) => l.slice(7)),
+      // the parent command lines of the suite-mark calls (start, record)
+      markParents: suite.filter((l) => l.startsWith('MARKPARENT ')).map((l) => l.slice(11)),
+      result: existsSync(result) ? readFileSync(result, 'utf8') : null,
+    };
+  };
+  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs };
+}
+
+// the three fixtures of the split: every module on, no decision sheet, no browser test (the example)
+export const SPLIT_FIXTURES = {
+  all: (p) => civOn(webUi(p)),
+  noSheet: (p) => { p = webUi(p); p.modules['decision-sheet'] = false; return p; },
+  noBrowser: (p) => p,
+};
+
+export const LANE_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
