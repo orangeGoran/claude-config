@@ -10,6 +10,7 @@ import path from 'node:path';
 import { enginesRoutes, ENGINES_NEEDS } from '../routes/engines.mjs';
 import { contextProblems, routeProblems } from '../core/router.mjs';
 
+const ALL_CLAUDE = { implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' };
 const SRC = readFileSync(new URL('../routes/engines.mjs', import.meta.url), 'utf8');
 
 /** A fake context in a new temporary HOME; `json` records the answer, `usageCodex` gives `usage`. */
@@ -65,11 +66,15 @@ test('GET: no file gives claude for each step, the lists, the labels, the limit 
   const ctx = fakeCtx(usage);
   const r = await call(enginesRoutes(ctx).routes, 'GET', '/api/engines');
   assert.equal(r.code, 200);
-  assert.deepEqual(r.body.engines, { 'code-review': 'claude', 'test-review': 'claude' });
-  assert.deepEqual(r.body.steps, ['code-review', 'test-review']);
+  assert.deepEqual(r.body.engines, ALL_CLAUDE);
+  assert.deepEqual(r.body.steps, ['implement', 'test', 'code-review', 'test-review']);
   assert.deepEqual(r.body.values, ['claude', 'codex']);
   assert.equal(r.body.labels['test-review'], 'verify › test-review');
+  assert.equal(r.body.labels.implement, 'implement');
+  assert.equal(r.body.labels.test, 'test');
   assert.deepEqual(r.body.valueLabels['test-review'], { claude: 'Claude (today)', codex: 'Codex' });
+  assert.deepEqual(r.body.valueLabels.implement, { claude: 'Claude (today)', codex: 'Codex' });
+  assert.deepEqual(r.body.valueLabels.test, { claude: 'Claude (today)', codex: 'Codex' });
   assert.equal(r.body.nearPct, 90);
   assert.deepEqual(r.body.codex, usage);
   rmSync(ctx.HOME, { recursive: true, force: true });
@@ -81,16 +86,41 @@ test('POST merges, refuses a bad body with 400, and env() gives the saved engine
   assert.equal(eng.env().AUTO_PIPELINE_ENGINE_TEST_REVIEW, 'claude');
   const ok = await call(eng.routes, 'POST', '/api/engines', { engines: { 'test-review': 'codex' } });
   assert.equal(ok.code, 200);
-  assert.deepEqual(ok.body, { ok: true, engines: { 'code-review': 'claude', 'test-review': 'codex' } });
-  assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.CENTRAL, 'engines.json'), 'utf8')), { 'code-review': 'claude', 'test-review': 'codex' });
+  assert.deepEqual(ok.body, { ok: true, engines: { ...ALL_CLAUDE, 'test-review': 'codex' } });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.CENTRAL, 'engines.json'), 'utf8')), { ...ALL_CLAUDE, 'test-review': 'codex' });
   assert.equal(eng.env().AUTO_PIPELINE_ENGINE_TEST_REVIEW, 'codex');
   assert.equal(eng.env().AUTO_PIPELINE_ENGINE_CODE_REVIEW, 'claude');
-  for (const b of [{}, undefined, { engines: [] }, { engines: null }, { engines: { 'test-review': 'gpt' } }, { engines: { implement: 'codex' } }]) {
+  for (const b of [{}, undefined, { engines: [] }, { engines: null }, { engines: { 'test-review': 'gpt' } }, { engines: { implement: 'x' } }, { engines: { build: 'codex' } }]) {
     const bad = await call(eng.routes, 'POST', '/api/engines', b);
     assert.equal(bad.code, 400, JSON.stringify(b));
     assert.deepEqual(bad.body, { error: 'bad engines' });
   }
-  assert.deepEqual(eng.load(), { 'code-review': 'claude', 'test-review': 'codex' });
+  assert.deepEqual(eng.load(), { ...ALL_CLAUDE, 'test-review': 'codex' });
+  rmSync(ctx.HOME, { recursive: true, force: true });
+});
+
+test('POST accepts implement and test; the saved file keeps the other three steps, and env() gives them', async () => {
+  const ctx = fakeCtx();
+  const eng = enginesRoutes(ctx);
+  assert.equal((await call(eng.routes, 'POST', '/api/engines', { engines: { 'code-review': 'codex' } })).code, 200);
+  const ok = await call(eng.routes, 'POST', '/api/engines', { engines: { test: 'codex' } });
+  assert.equal(ok.code, 200);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.CENTRAL, 'engines.json'), 'utf8')), { ...ALL_CLAUDE, test: 'codex', 'code-review': 'codex' });
+  assert.equal((await call(eng.routes, 'POST', '/api/engines', { engines: { implement: 'codex' } })).code, 200);
+  assert.deepEqual(eng.env(), {
+    AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex',
+    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_NOTE: '',
+  });
+  rmSync(ctx.HOME, { recursive: true, force: true });
+});
+
+test('GET: an old two-key file (8a) gives claude for implement and test', async () => {
+  const ctx = fakeCtx();
+  mkdirSync(ctx.CENTRAL, { recursive: true });
+  writeFileSync(path.join(ctx.CENTRAL, 'engines.json'), JSON.stringify({ 'code-review': 'codex', 'test-review': 'claude' }));
+  const r = await call(enginesRoutes(ctx).routes, 'GET', '/api/engines');
+  assert.equal(r.code, 200);
+  assert.deepEqual(r.body.engines, { ...ALL_CLAUDE, 'code-review': 'codex' });
   rmSync(ctx.HOME, { recursive: true, force: true });
 });
 
@@ -99,7 +129,10 @@ test('a Codex usage read that throws: env() gives the saved engines with no note
   ctx.usageCodex = () => { throw new Error("ENOENT: no such file, stat '/tmp/x.jsonl'"); };
   const eng = enginesRoutes(ctx);
   assert.equal((await call(eng.routes, 'POST', '/api/engines', { engines: { 'test-review': 'codex' } })).code, 200);
-  assert.deepEqual(eng.env(), { AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '' });
+  assert.deepEqual(eng.env(), {
+    AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude', AUTO_PIPELINE_ENGINE_TEST: 'claude',
+    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '',
+  });
   const r = await call(eng.routes, 'GET', '/api/engines');
   assert.equal(r.code, 200);
   assert.deepEqual(r.body.codex, { windows: [] });

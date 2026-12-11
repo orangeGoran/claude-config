@@ -17,22 +17,40 @@ test('engines.mjs has no imports: pure helpers', () => {
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });
 
-test('the constants: two steps, two values, the env names and the labels', () => {
-  assert.deepEqual(ENGINE_STEPS, ['code-review', 'test-review']);
+const ALL_CLAUDE = { implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' };
+const ENV_CLAUDE = {
+  AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude', AUTO_PIPELINE_ENGINE_TEST: 'claude',
+  AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude',
+};
+
+test('the constants: four steps in pipeline order, two values, the env names and the labels', () => {
+  assert.deepEqual(ENGINE_STEPS, ['implement', 'test', 'code-review', 'test-review']);
   assert.deepEqual(ENGINE_VALUES, ['claude', 'codex']);
-  assert.deepEqual(ENGINE_ENV, { 'code-review': 'AUTO_PIPELINE_ENGINE_CODE_REVIEW', 'test-review': 'AUTO_PIPELINE_ENGINE_TEST_REVIEW' });
+  assert.deepEqual(ENGINE_ENV, {
+    implement: 'AUTO_PIPELINE_ENGINE_IMPLEMENT', test: 'AUTO_PIPELINE_ENGINE_TEST',
+    'code-review': 'AUTO_PIPELINE_ENGINE_CODE_REVIEW', 'test-review': 'AUTO_PIPELINE_ENGINE_TEST_REVIEW',
+  });
+  assert.deepEqual(ENGINE_VALUE_LABELS.implement, { claude: 'Claude (today)', codex: 'Codex' });
+  assert.deepEqual(ENGINE_VALUE_LABELS.test, { claude: 'Claude (today)', codex: 'Codex' });
   assert.deepEqual(ENGINE_VALUE_LABELS['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
   assert.deepEqual(ENGINE_VALUE_LABELS['test-review'], { claude: 'Claude (today)', codex: 'Codex' });
   assert.equal(CODEX_NEAR_PCT, 90);
 });
 
 test('cleanEngines: a value that is not an object gives claude for each step', () => {
-  for (const v of [undefined, null, 'codex', []])
-    assert.deepEqual(cleanEngines(v), { 'code-review': 'claude', 'test-review': 'claude' }, String(v));
+  for (const v of [undefined, null, 'codex', [], {}]) {
+    assert.deepEqual(cleanEngines(v), ALL_CLAUDE, String(v));
+    assert.deepEqual(Object.keys(cleanEngines(v)), ['implement', 'test', 'code-review', 'test-review']);
+  }
 });
 
 test('cleanEngines: keeps a known value, drops an unknown value and an unknown key', () => {
-  assert.deepEqual(cleanEngines({ 'test-review': 'codex', 'code-review': 'gpt', x: 'codex' }), { 'code-review': 'claude', 'test-review': 'codex' });
+  assert.deepEqual(cleanEngines({ 'test-review': 'codex', 'code-review': 'gpt', x: 'codex' }), { ...ALL_CLAUDE, 'test-review': 'codex' });
+  assert.deepEqual(cleanEngines({ implement: 'codex', test: 'gpt' }), { ...ALL_CLAUDE, implement: 'codex' });
+});
+
+test('cleanEngines: an old two-key file gives claude for implement and test', () => {
+  assert.deepEqual(cleanEngines({ 'code-review': 'codex', 'test-review': 'claude' }), { ...ALL_CLAUDE, 'code-review': 'codex' });
 });
 
 test('codexNear: the first window at 90 % or more gives its name and percent', () => {
@@ -57,24 +75,29 @@ test('codexNear: a window with no reset time counts only when its reading is les
 
 test('engineEnv: a codex step stays codex when Codex is not near its limit', () => {
   assert.deepEqual(engineEnv({ 'test-review': 'codex' }, { windows: [win('five_hour', 12), win('seven_day', 12)] }, NOW), {
-    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '',
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '',
+  });
+});
+
+test('engineEnv: implement and test on codex give their env values when Codex is not near its limit', () => {
+  assert.deepEqual(engineEnv({ implement: 'codex', test: 'codex' }, { windows: [win('five_hour', 12)] }, NOW), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '',
   });
 });
 
 test('engineEnv: a Codex window at 93 % turns codex into claude, with a note', () => {
   assert.deepEqual(engineEnv({ 'test-review': 'codex' }, { windows: [win('five_hour', 12), win('seven_day', 93)] }, NOW), {
-    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%',
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%',
+  });
+  assert.deepEqual(engineEnv({ implement: 'codex', test: 'codex' }, { windows: [win('seven_day', 93)] }, NOW), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%',
   });
 });
 
 test('engineEnv: all claude at 93 % gives no note (no step changed)', () => {
-  assert.deepEqual(engineEnv({}, { windows: [win('seven_day', 93)] }, NOW), {
-    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_NOTE: '',
-  });
+  assert.deepEqual(engineEnv({}, { windows: [win('seven_day', 93)] }, NOW), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
 });
 
 test('engineEnv: no saved engines and no usage give claude for each step', () => {
-  assert.deepEqual(engineEnv(null, undefined, NOW), {
-    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_NOTE: '',
-  });
+  assert.deepEqual(engineEnv(null, undefined, NOW), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
 });
