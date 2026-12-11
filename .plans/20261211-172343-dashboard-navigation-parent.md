@@ -35,6 +35,9 @@ The clickable demo (made-up data): `http://localhost:4898/plans-dashboard/artifa
 - **Shipyard search:** the checklist gets a search box (key `/`) that filters the plans of every sprint.
 - **Q1 A — this parent plan replaces the Chats screen parent plan** (`20261203-225459-chats-screen-parent.md` and its plan 1, never built). Their files are deleted; git history keeps them. The decisions that still apply are below.
 - **Q2 A — open chats keep a tab in the top bar**, as open files do in VS Code. This replaces the 2026-12-03 decision "chats leave the tab strip".
+- **Plan 2, Q1 A (2026-12-11) — the peek opens only from sprint rows** of the checklist. A plan picked in the 🗂 side view keeps opening the full plan page.
+- **Plan 4, Q1 A (2026-12-11) — next ask:** Control+Shift+A in the page, ⇧⌘A in Shipyard, and the ⌘K action "Next ask" as the fallback where the browser keeps the key.
+- **Plan 4, Q2 A (2026-12-11) — Shipyard's View → Chats** gets ⇧⌘C.
 
 ## Decisions carried over from the Chats screen parent plan (2026-12-03)
 
@@ -55,8 +58,3 @@ These apply to plan 3 and plan 4. Plan 3 checks each one against the code again 
 3. **The Chats side view and the chat in the middle** — `.plans/20261211-175211-dashboard-chats-side-view.md`. The 💬 side view (search, **＋ New**, the groups of the carried-over decisions, the folded Archived section); a project chat fills the middle area (2A) with a back bar; the chat tab stays in the top bar (Q2 A); a conductor, lead or sprint row opens the checklist with that chat in the right panel; `chatsInfo` in `/api/state`. Waits for plan 1 (the 💬 icon).
 4. **The keys** — `.plans/20261211-181222-dashboard-keys.md`. Control+Shift+A (next ask), the `?` sheet, the key names in the tooltips, Shipyard's View → Chats and Next Ask, the doc table "Tabs and keyboard shortcuts", and a key test in a real browser at 1440 px. Project chats are already in the Control+Tab switcher (they are tabs). Waits for plans 3 and 2 (the sheet lists plan 2's keys).
 5. **The Conductor beside a chat in the middle** — not written yet. While a project chat fills the middle area, the right panel shows the conductor of its group (the rest of 2A). The chat panel code (`page/js/chat/panel.js`, `stream.js`, `composer.js`) holds one open chat and fixed element ids, so this plan makes it run as two panels. Plan 3 decision D1 moved this part here. Waits for plan 3.
-
-## Open decisions
-
-- Plan 2: does the peek also open for a plan picked in the 🗂 side view, or only from the checklist? Ask when plan 2 is written.
-- Plan 4: the keys for "next ask" and the Shipyard menu item "Chats". Asked in plan 4, "Questions for the owner" (Q1, Q2; recommended: Control+Shift+A with ⇧⌘A in Shipyard, and ⇧⌘C for Chats). Plan 4 is launched only after the answers.
