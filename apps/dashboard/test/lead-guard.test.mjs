@@ -6,7 +6,8 @@ import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { leadDecision, readStdin, DENY_TEXT, WRITE_TOOLS } from '../lead-guard.mjs';
+import { PassThrough } from 'node:stream';
+import { leadDecision, readStream, DENY_TEXT, WRITE_TOOLS } from '../lead-guard.mjs';
 
 const GUARD = fileURLToPath(new URL('../lead-guard.mjs', import.meta.url));
 const repo = () => {
@@ -65,38 +66,33 @@ test('lead-guard.mjs as a hook: end-to-end output for stdin written late in two 
   assert.deepEqual(JSON.parse(denied.out), { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: DENY_TEXT } });
 });
 
-const childScript = (statement) => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'lead-stdin-'));
-  const file = path.join(dir, 'child.mjs');
-  writeFileSync(file, `void process.stdin.fd; const { readStdin } = await import(${JSON.stringify(pathToFileURL(GUARD).href)}); ${statement}`);
-  return file;
-};
-
-test('readStdin: a non-blocking fd 0 with a late writer gives the full text', async () => {
-  const child = spawn(process.execPath, [childScript('process.stdout.write(String(readStdin()));')], { stdio: ['pipe', 'pipe', 'pipe'] });
-  let out = '', err = '';
-  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { out += chunk; }); child.stderr.on('data', (chunk) => { err += chunk; });
-  const done = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
-  setTimeout(() => { if (!child.stdin.destroyed) child.stdin.end('{"a":1}'); }, 800);
-  const code = await done;
-  assert.equal(out, '{"a":1}', `exit ${code}: ${err}`);
+test('readStream: a late writer in two parts gives the full text', async () => {
+  const stream = new PassThrough();
+  const read = readStream(stream, 2000);
+  setTimeout(() => stream.write('{"a":'), 50);
+  setTimeout(() => stream.end('1}'), 150);
+  assert.equal(await read, '{"a":1}');
 });
 
-test('readStdin: a writer that stalls after a valid JSON object gives null', { timeout: 5000 }, async () => {
-  const child = spawn(process.execPath, [childScript('process.stdout.write(JSON.stringify(readStdin(0, 200)));')], { stdio: ['pipe', 'pipe', 'pipe'] });
-  let out = '', err = '';
-  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { out += chunk; }); child.stderr.on('data', (chunk) => { err += chunk; });
-  const done = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', (code) => { child.stdin.end(); resolve(code); }); });
-  child.stdin.write('{"tool_name":"Read"}');
-  const code = await done;
-  assert.equal(out, 'null', `exit ${code}: ${err}`);
+test('readStream: a writer that stalls after a valid JSON object gives null after maxWait of real time', async () => {
+  const stream = new PassThrough();
+  const started = Date.now();
+  const read = readStream(stream, 200);
+  stream.write('{"tool_name":"Read"}');
+  assert.equal(await read, null);
+  const took = Date.now() - started;
+  assert.ok(took >= 190 && took < 1500, `took ${took} ms`);
+  assert.ok(stream.destroyed, 'the stream is closed after the timeout');
 });
 
-
-test('readStdin: an invalid fd gives null', () => {
-  assert.equal(readStdin(9999, 50), null);
+test('readStream: a read error, a terminal or no stream gives null', async () => {
+  const broken = new PassThrough();
+  const read = readStream(broken, 2000);
+  broken.destroy(new Error('read failed'));
+  assert.equal(await read, null);
+  const tty = new PassThrough(); tty.isTTY = true;
+  assert.equal(await readStream(tty, 50), null);
+  assert.equal(await readStream(null, 50), null);
 });
 
 test('hook: a blocking pipe left open after valid JSON times out and denies', { timeout: 8000 }, async () => {

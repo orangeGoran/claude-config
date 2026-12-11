@@ -3,9 +3,8 @@
 // A lead chat plans: it writes only below <repo root>/.plans/. The repo's own allow rules (for example
 // Edit(./**)) still load, so this hook refuses every file edit outside that folder, also one that a rule allows.
 // Usage: node lead-guard.mjs <repo root>   (the hook input JSON comes on stdin)
-import { realpathSync, existsSync, readSync } from 'node:fs';
+import { realpathSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { isatty } from 'node:tty';
 import { Buffer } from 'node:buffer';
 
 /** The tools that write a file, and the input key of their path. */
@@ -41,34 +40,26 @@ export function leadDecision(input, root) {
 }
 
 /**
- * Reads input from a non-blocking fd. The hook makes fd 0 non-blocking before calling this.
- * On EAGAIN, waits 10 ms and reads again, up to maxWait ms.
- * Gives the text only at the end of input. Gives null on timeout, read error or terminal, so the hook refuses the edit.
+ * Reads a readable stream to its end, through the event loop, so a blocking pipe and a non-blocking pipe act the same.
+ * Gives the text only at the end of input. Gives null on timeout (maxWait ms), read error or terminal, so the hook refuses the edit.
  */
-export function readStdin(fd = 0, maxWait = 5000) {
-  const parts = [];
-  try {
-    if (isatty(fd)) return null;
-    const buf = Buffer.alloc(65536);
-    const sleeper = new Int32Array(new SharedArrayBuffer(4));
-    for (let waited = 0; ;) {
-      let n;
-      try { n = readSync(fd, buf, 0, buf.length, null); } catch (e) {
-        if (e && e.code === 'EAGAIN' && waited < maxWait) { Atomics.wait(sleeper, 0, 0, 10); waited += 10; continue; }
-        if (e && e.code === 'EOF') break;
-        return null;
-      }
-      if (n === 0) break;
-      parts.push(Buffer.from(buf.subarray(0, n)));
-    }
-  } catch { return null; }
-  return Buffer.concat(parts).toString('utf8');
+export function readStream(stream, maxWait = 5000) {
+  if (!stream || stream.isTTY) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const parts = [];
+    const finish = (value) => { clearTimeout(timer); stream.removeAllListeners('data'); stream.pause(); resolve(value); };
+    const timer = setTimeout(() => { finish(null); stream.destroy(); }, maxWait);
+    stream.on('data', (chunk) => parts.push(Buffer.from(chunk)));
+    stream.once('end', () => finish(Buffer.concat(parts).toString('utf8')));
+    stream.once('error', () => finish(null));
+  });
 }
 
 if (import.meta.url === 'file://' + realpathSync(process.argv[1] || '')) {
-  void process.stdin.fd;
   let input = null;
-  const text = readStdin(); try { input = text === null ? null : JSON.parse(text); } catch {}
+  const text = await readStream(process.stdin); try { input = text === null ? null : JSON.parse(text); } catch {}
   const why = leadDecision(input, process.argv[2] || process.cwd());
-  if (why) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+  const out = why ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }) : '';
+  // stdin can stay open after a timeout, so the hook exits when its answer is written
+  process.stdout.write(out, () => process.exit(0));
 }

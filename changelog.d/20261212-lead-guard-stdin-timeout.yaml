@@ -1,0 +1,10 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  The lead-chat hook that keeps lead chats to plan files now answers within 5 seconds, also when its
+  input stays open.
+internal: |
+  `lead-guard.mjs` reads stdin as a stream with a real 5 s timer (`readStream`) instead of a
+  `readSync` loop that counted 10 ms steps and needed a non-blocking fd 0. A stalled writer still gives
+  a refusal. `lead-guard.test.mjs` tests `readStream` with in-process streams.
