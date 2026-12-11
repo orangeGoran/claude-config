@@ -44,9 +44,11 @@ const jumpBlockers = (proj, subPath, sub) => {
   return out;
 };
 
+const q = (x) => "'" + String(x).replace(/'/g, "'\\''") + "'";
+
 /** Gives the three commands that push a jump plan file of `proj` to origin/<base>, one per line. */
 const jumpPushText = (proj, base, file, subPath) => [
-  'git add -- ' + path.relative(proj.root, file),
+  'git add -- ' + q(path.relative(proj.root, file)),
   'git commit -m "docs(plans): add contracts jump plan for ' + subPath + '"',
   'git push origin ' + base,
 ].join('\n');
@@ -85,7 +87,8 @@ const jumpCards = async (stateProjects) => {
         delete b.file;
         if (!file) continue;
         const rel = path.relative(proj.root, file);
-        if (rel.startsWith('..') || path.isAbsolute(rel)) { b.pushed = null; b.push = ''; continue; }
+        // a folder named "..x" inside the root is inside; only ".." itself or "../…" is outside
+        if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) { b.pushed = null; b.push = ''; continue; }
         b.pushed = card.base ? (await gitIn(proj.root, ['cat-file', '-e', 'origin/' + card.base + ':' + rel])).ok : false;
         b.push = card.base ? jumpPushText(proj, card.base, file, subPath) : '';
       }
