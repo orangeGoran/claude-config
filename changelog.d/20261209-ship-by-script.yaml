@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Pipeline runs use a script for the fixed git work before they open a pull request.
+  This reduces repeated work while the model still checks the changes and writes the pull request.
+  Projects get this change with their bootstrap upgrade.
+internal: |
+  The core ship.mjs script provides preflight, case, commit and merge commands for pipeline runs.
+  The model checks the paths, resolves conflicts, pushes the branch and creates the pull request.
+  This repo's own .claude/ copies and command rows come with its bootstrap upgrade after the merge.

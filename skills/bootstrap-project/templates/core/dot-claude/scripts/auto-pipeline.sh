@@ -325,6 +325,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" --arg s "${4:-}" '[
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
+    "Bash(node .claude/scripts/ship.mjs merge --report * --base " + $b + ")",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
     "Bash(gh issue comment*)", "Bash(gh issue edit*)", "Bash(gh project item-add*)",
     "Bash(gh issue create*)", "Bash(gh label create*)",
@@ -391,6 +392,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     permissions: { deny: $prdeny, allow: ([
       "Bash(git add*)",
       "Bash(git commit*)",
+      "Bash(node .claude/scripts/ship.mjs commit --report *)",
       "Bash(git restore*)",
       "Bash(git mv*)",
       "Bash(git rev-parse*)",
@@ -478,6 +480,8 @@ run_commands() {
   echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
   # the check slot of the full test rows (test, verify, ship)
   echo "node .claude/scripts/check-slot.mjs full"
+  # the ship script of the document and ship steps
+  echo "node .claude/scripts/ship.mjs case --report x.md --base x"
   # the guard of a fast run (phase-fast.md)
   echo "node .claude/scripts/lane-check.mjs diff --base origin/x"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
