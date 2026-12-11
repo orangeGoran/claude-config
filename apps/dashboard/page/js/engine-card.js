@@ -48,6 +48,6 @@ export function engineCardHtml({ steps = [], labels = {}, values = [], valueLabe
   h += '</div><div class="pcard-foot">Codex falls back to Claude when it is missing, not logged in, or a window is at ' +
     esc(String(nearPct)) + ' % or more. A repo without the Codex review in verify (no codex module, or ' +
     '<code>pipeline.codexInVerify: false</code>) keeps its review as it is. ' +
-    'A test step with a browser test or an AI output check, and every step of a fast run, stay on Claude. ' + codexUsageText(codex) + '</div></div>';
+    'Codex runs with full access, limited to the worktree by its skill. A test step with a browser test, and every step of a fast run, stay on Claude. ' + codexUsageText(codex) + '</div></div>';
   return h;
 }

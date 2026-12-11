@@ -25,7 +25,7 @@ test('engineCardHtml: the foot text shows the nearPct of the server', () => {
 
 test('engineCardHtml: the foot text names the steps that stay on Claude', () => {
   const h = engineCardHtml(base);
-  assert.ok(h.includes('A test step with a browser test or an AI output check, and every step of a fast run, stay on Claude.'), h);
+  assert.ok(h.includes('Codex runs with full access, limited to the worktree by its skill. A test step with a browser test, and every step of a fast run, stay on Claude.'), h);
 });
 
 test('engineCardHtml: one select per step, the saved value selected, the option labels per step', () => {

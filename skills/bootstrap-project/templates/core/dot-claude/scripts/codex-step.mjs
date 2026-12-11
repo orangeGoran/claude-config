@@ -13,8 +13,8 @@
 // check  — takes a new mark and compares it with --mark. Prints each changed path (new, gone, other hash),
 //          one per line. HEAD moved, or a changed path under .claude/, .vscode/ or .codex/ → sets
 //          FAILED: <phase>, adds ## Diagnosis and the Timeline line, and exits 1.
-// stays  — exit 0 and one reason line when a test step stays on Claude (a browser test or an AI output
-//          check in the plan, or an open owner question in the handoff file). Else exit 1 and the line
+// stays  — exit 0 and one reason line when a test step stays on Claude (a browser test in the plan, or an
+//          open owner question in the handoff file). Else exit 1 and the line
 //          `codex` (a crash of node also exits 1, with no line, so the launcher keeps the step on Claude).
 // finish — reads the result block of the Codex skill (pipeline-implement or pipeline-test). A fallback case
 //          → exit 1 and one reason line, nothing written. Else writes the report section, the Timeline
@@ -136,16 +136,6 @@ function sections(text) {
 /** Returns the first text of a block of lines, with a leading `- ` removed, or ''. */
 const firstText = (lines) => (lines.find((l) => l.trim()) || '').trim().replace(/^- /, '');
 
-/** Returns the lines of the `### <name>` subsection of the plan, up to the next `##` or `###` heading, or null. */
-function subsection(text, name) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  const at = lines.findIndex((l) => l.replace(/\s+$/, '') === `### ${name}`);
-  if (at < 0) return null;
-  const rest = lines.slice(at + 1);
-  const end = rest.findIndex((l) => /^#{2,3} /.test(l));
-  return end < 0 ? rest : rest.slice(0, end);
-}
-
 /** Tells if a handoff file has an open owner question: an `## Open (owner) questions` section with text that does not start with "none". */
 export function handoffQuestion(handoffText) {
   for (const [name, lines] of sections(handoffText)) {
@@ -158,14 +148,12 @@ export function handoffQuestion(handoffText) {
 
 /**
  * Returns the reason why a test step stays on Claude, or null.
- * Reasons: the plan's `## Browser test` section does not start with "None", its `### AI output` subsection does
- * not start with "None", or the handoff file has an open owner question.
+ * Reasons: the plan's `## Browser test` section does not start with "None" (the browser test is a Claude skill),
+ * or the handoff file has an open owner question. An AI output check runs on Codex: Codex has full access.
  */
 export function staysReason(planText, handoffText = '') {
   const s = sections(planText);
   if (s.has('Browser test') && !/^None\b/.test(firstText(s.get('Browser test')))) return 'browser test in the plan';
-  const ai = subsection(planText, 'AI output');
-  if (ai && !/^None\b/.test(firstText(ai))) return 'AI output check in the plan';
   if (handoffQuestion(handoffText)) return 'open owner question in the handoff file';
   return null;
 }

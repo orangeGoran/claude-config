@@ -4,9 +4,8 @@ scope: pipeline
 summary: |
   The plans dashboard can now run the implement step and the test step of a pipeline run on
   Codex instead of Claude. The engine card in Settings has four rows now: implement, test, and
-  the two review steps. Claude stays the default. A test step with a browser test or an AI
-  output check, every step of a fast run, and a resume stay on Claude. When Codex is missing,
-  out of quota, times out, fails, changes no file or cannot run a test in its sandbox, the same step runs on
+  the two review steps. Claude stays the default. A test step with a browser test, every step of a fast run, and a resume stay on Claude. When Codex is missing,
+  out of quota, times out, fails, changes no file or cannot run a test, the same step runs on
   Claude, and the run report says which engine ran. Projects get this with their bootstrap
   upgrade.
 internal: |
@@ -14,7 +13,7 @@ internal: |
   `AUTO_PIPELINE_ENGINE_IMPLEMENT` and `AUTO_PIPELINE_ENGINE_TEST`; the engine card shows four
   selects. New core script `.claude/scripts/codex-step.mjs` (mark, check, stays, finish) with
   its selftest. The `auto-pipeline.sh` template gets `codex_phase_for()` and `codex_step()`
-  (codex module only): one `codex exec` pass per step in the fresh-sessions chain, with a
+  (codex module only): one `codex exec --sandbox danger-full-access` pass per step in the fresh-sessions chain, with a
   watchdog, the hook checks, the post-edit lint and the fallback to the Claude session. New
   Codex skills `.codex/skills/pipeline-implement` and `pipeline-test`. `phase-implement-test.md`
   and `phase-verify.md` get the rules after a Codex step (the `codex test re-run` gate).

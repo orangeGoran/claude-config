@@ -34,7 +34,7 @@
 # with the compact-hooks.mjs hooks; 0 = off (the session keeps the window of the user settings). Off also with AUTO_PIPELINE_FRESH_SESSIONS=0.
 # AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW (set by the plans dashboard): claude (default) or codex: the engine of the review steps of verify;
 # AUTO_PIPELINE_ENGINE_IMPLEMENT, AUTO_PIPELINE_ENGINE_TEST (set by the plans dashboard): claude (default) or codex: the launcher runs the implement or test step
-# as one codex exec session; a test step with a browser test or an AI output check stays on Claude.
+# as one codex exec session with full access (no sandbox); a test step with a browser test stays on Claude.
 # AUTO_PIPELINE_ENGINE_NOTE: why the dashboard set a step back to claude.
 # AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
 # and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
@@ -1019,9 +1019,11 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
   (
     # its own process group, so the watchdog stops Codex and every command that it started
     set -m
-    # append mode (the file was removed above): a later Codex write never overwrites the timeout line of the watchdog
-    ( cd "$2" && exec sh -c '"$@"; exit $?' "$tag" "$cli" exec --sandbox workspace-write \
-        -c sandbox_workspace_write.network_access=false -o "$last" "$prompt" ) < /dev/null >> "$out" 2>&1 &
+    # append mode (the file was removed above): a later Codex write never overwrites the timeout line of the watchdog.
+    # full access (owner decision on #112): in the workspace-write sandbox the tests cannot open a port, and with
+    # its network on the suite still fails; the skill limits Codex to the worktree, and the hook checks run after it
+    ( cd "$2" && exec sh -c '"$@"; exit $?' "$tag" "$cli" exec --sandbox danger-full-access \
+        -o "$last" "$prompt" ) < /dev/null >> "$out" 2>&1 &
     cpid=$!
     set +m
     (

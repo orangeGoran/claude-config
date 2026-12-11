@@ -104,11 +104,11 @@ repoTest('check with a missing mark file is a bad call', ({ check, read }) => {
   assert.equal(read(REPORT), REPORT_TEXT);
 });
 
-test('stays: Browser test None stays off, a real one, AI output and a handoff question stay on', () => {
+test('stays: Browser test None stays off, a real one and a handoff question stay on; an AI output check goes to Codex', () => {
   assert.equal(staysReason('## Browser test\n\nNone — no page.\n'), null);
   assert.equal(staysReason('## Browser test\n\n- None: the plan changes a script.\n'), null);
   assert.equal(staysReason('## Browser test\n\n- Routes: `/orders`.\n'), 'browser test in the plan');
-  assert.equal(staysReason('## Tests\n\n### AI output\n\nThe summary names the order.\n\n## Browser test\n\nNone.\n'), 'AI output check in the plan');
+  assert.equal(staysReason('## Tests\n\n### AI output\n\nThe summary names the order.\n\n## Browser test\n\nNone.\n'), null);
   assert.equal(staysReason('## Tests\n\n### AI output\n\nNone: no AI text.\n'), null);
   assert.equal(staysReason('# Plan\n', '## Open owner questions\n\nNone.\n'), null);
   assert.equal(staysReason('# Plan\n', '## Open owner questions\n\n## Question 1: the note length\n'), 'open owner question in the handoff file');

@@ -1,6 +1,6 @@
 ---
 name: pipeline-test
-description: The Test step of a pipeline run, run on Codex. Follows the repo's Claude skill-3-test with a few replacements for Codex (no report writes, no subagents, no Claude hooks, a sandbox). It writes the missing unit tests of the plan, runs the scoped fix loop and the scoped gate, and ends with one result block that the launcher reads (codex-step.mjs finish). The launcher runs it when the test engine is codex and the plan has no browser test and no AI output check.
+description: The Test step of a pipeline run, run on Codex. Follows the repo's Claude skill-3-test with a few replacements for Codex (no report writes, no subagents, no Claude hooks, full access limited to the worktree). It writes the missing unit tests of the plan, runs the scoped fix loop and the scoped gate, and ends with one result block that the launcher reads (codex-step.mjs finish). The launcher runs it when the test engine is codex and the plan has no browser test.
 ---
 
 # Pipeline test (Codex)
@@ -14,8 +14,9 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **No scoped run.** `scope full` exits 1 or 2, or the "Test (one file)" row is "not available yet" → write only `## Result: failed — no scoped run (<reason>)`. The Claude test session takes the full-run path.
 - **The step gate** (`workflow-complete-step.sh`). Do not run it.
 - **End-to-end tests and "Test (end to end)".** Do not run them. List each end-to-end test file under `## Test runs` as `- sandbox: <file> — end-to-end`.
-- **Step 2.5 (Browser test and AI output).** Never: the launcher keeps such plans on Claude.
-- **A sandbox failure.** The output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. It is not a failure of the code: do not fix it. Write `- sandbox: <file> — <marker>` under `## Test runs`.
+- **Step 2.5 (Browser test).** Never: the launcher keeps such plans on Claude.
+- **Step 2b.1 (AI output).** Run it as the skill says, with the real AI. Put its table under `## Summary`. When the real AI cannot run (no key, the service is down), write only `## Result: failed — AI output (<reason>)`: the Claude test session reports it.
+- **A port or permission failure.** The output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. It is not a failure of the code: do not fix it. Write `- sandbox: <file> — <marker>` under `## Test runs`.
 - **Tests still failing after the fix loop.** Write `- failed: <file> — <one line>` under `## Test runs`, and `## Result: failed — tests failing`.
 - **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree.
 - **`run_in_background`.** Run the command and wait for it.
@@ -39,7 +40,9 @@ These limits add to the limits of the skill.
 - Never edit the plan file.
 - Change production code only in the fix loop, as `skill-3-test` allows.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
-- On macOS, the sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'`. These lines are harmless noise: when the normal output follows them, the command worked.
+- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it.
+- Stop a process only by its PID, and only a process that you started. Never use `pkill` or `killall`.
+- Never write to the network: no `git push`, no `gh` command that writes, no upload. Read-only calls (a package registry, the AI call of the plan's AI output check) are allowed.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
 
 ## Last message

@@ -109,8 +109,8 @@ test('codex chain: implement and test on Codex, both done → one Claude session
   assert.equal(execs(r), 2, r.codex.join('\n'));
   const a = args(r);
   assert.equal(a[0], 'exec');
-  assert.equal(a[a.indexOf('--sandbox') + 1], 'workspace-write');
-  assert.ok(a.includes('sandbox_workspace_write.network_access=false'));
+  assert.equal(a[a.indexOf('--sandbox') + 1], 'danger-full-access');
+  assert.ok(!a.some((x) => x.includes('network_access')), a.join(' '));
   assert.equal(a[a.indexOf('-o') + 1], codexFile(s, 'implement.txt'));
   assert.match(a.find((x) => x.startsWith('Use the pipeline-implement')), /\.codex\/skills\/pipeline-implement\/SKILL\.md.*Plan: \.plans\/20261210-090000-order-notes\.md\. Base: develop\./);
   assert.ok(a.some((x) => x.includes('.codex/skills/pipeline-test/SKILL.md')));

@@ -53,6 +53,7 @@ Example, end to end:
 - A test step also stays on Claude when the handoff file has an open owner question of the Implement phase: `needs-decision.md` (with the decision-sheet module, its item 1, the policy) runs only in a Claude session.
 - The launcher runs the post-edit lint once per changed file after the step, as the hook runs once per edit. A repo with a type check in `post-edit-lint.sh` pays one type check per changed file; the formatter rewrites the files, as the hook does.
 - Ticket against plan (#112 lessons): option B (a Codex implement step that changed no file falls back to Claude with the reason `no change`, and the Codex skill texts get "You MUST change files", one unit at a time and the other #112 lessons), from the owner's answer in the plan chat. Decided by the owner.
+- Codex access: option A (the launcher runs `codex exec --sandbox danger-full-access` in place of the workspace-write sandbox with no network, because in the sandbox the tests cannot open a port and with its network on the suite still fails (#112); the Codex skills limit it to the worktree, to stops by PID and to no network writes; an AI output check now runs on Codex, a browser test stays on Claude), from the owner's answer in the plan chat. Decided by the owner.
 
 ## Hard rules
 
