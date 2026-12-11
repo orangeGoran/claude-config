@@ -276,6 +276,19 @@ test('the script measures each file: a table with pass, fail and crash rows, a t
   assert.deepEqual([row.ok, row.pass, row.fail, row.why], [false, 0, 1, '1 failed']);
 });
 
+test('a file under a ..cache folder is shown relative to the repo root from another cwd', (t) => {
+  const root = path.dirname(path.dirname(SCRIPT));
+  const dir = mkdtempSync(path.join(root, '..cache-'));
+  const cwd = folder(t, {});
+  try {
+    const file = path.join(dir, 'pass.test.mjs');
+    writeFileSync(file, PASS);
+    const r = run(['--json', file], { cwd });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout).rows[0].file, path.relative(root, file));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('--json gives busy, coresAvailable and the rows with all keys', (t) => {
   const dir = folder(t, { 'pass.test.mjs': PASS });
   const r = run(['--json', path.join(dir, 'pass.test.mjs')]);
@@ -415,6 +428,16 @@ test('a relative file name resolves against the current folder', (t) => {
   const r = run(['--json', 'pass.test.mjs'], { cwd: dir });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(JSON.parse(r.stdout).rows[0].file, 'pass.test.mjs');
+});
+
+test('a test file below a folder named ..cache keeps its folder in the name', (t) => {
+  const dir = folder(t, { '..cache/pass.test.mjs': PASS });
+  const r = run(['--json', path.join('..cache', 'pass.test.mjs')], { cwd: dir });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(JSON.parse(r.stdout).rows[0].file, path.join('..cache', 'pass.test.mjs'));
+  const outside = run(['--json', path.join(dir, '..cache', 'pass.test.mjs')]);
+  assert.equal(outside.status, 0, outside.stdout + outside.stderr);
+  assert.equal(JSON.parse(outside.stdout).rows[0].file, 'pass.test.mjs');
 });
 
 test('bad arguments print the usage and exit 2', (t) => {

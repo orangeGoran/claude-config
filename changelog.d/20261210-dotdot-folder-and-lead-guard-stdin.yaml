@@ -1,0 +1,9 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  Contracts jump cards show the push state for plan files in folders whose names start with two dots.
+  The lead guard reads late hook input and refuses edits when the input does not end.
+internal: |
+  The contracts jump path check distinguishes a parent folder from a folder inside the project.
+  The lead guard retries non-blocking stdin reads and fails closed on a timeout or read error.
