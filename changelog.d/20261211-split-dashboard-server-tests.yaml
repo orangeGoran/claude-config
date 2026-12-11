@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The three large dashboard test files are now split into smaller files by feature, each under 800
+  lines, so a change can run only the tests of its feature. The tests themselves did not change. The
+  full test suite runs about 30% faster, because more files run at the same time.
+internal: |
+  `apps/dashboard/test/conductor.test.mjs` (129 tests), `watcher.test.mjs` (201 tests) and
+  `dashboard.test.mjs` (222 tests) moved, unchanged and with the same test names, into
+  `conductor-<feature>.test.mjs`, `watcher-<feature>.test.mjs` and `dashboard-<feature>.test.mjs`.
+  The shared code of each old file is in `conductor-helpers.mjs`, `watcher-helpers.mjs` and
+  `dashboard-helpers.mjs` (no `.test.mjs` end, so the npm test glob skips them). The source guard
+  of `conductor-tick-guard.test.mjs` and the watcher guard read all split files of their group.

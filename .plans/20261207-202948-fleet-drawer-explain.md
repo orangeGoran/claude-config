@@ -41,7 +41,7 @@ This serves the fleet parent plan (`.plans/20261124-123512-bootstrap-fleet-upgra
 - Public repo: no private data: texts and tests use made-up project names (`api`, `web`, `docs-site`) and made-up hashes. No member project name of the owner's machine goes into a file.
 - Global rules affect every project: not touched (no change to the root `CLAUDE.md` or `skills/`).
 - Never stop processes by name: the browser test starts a test dashboard on a free port and stops it by its PID.
-- Tests for logic changes: the new module gets `apps/dashboard/test/fleet-text.test.mjs`; the drawer test in `apps/dashboard/test/dashboard.test.mjs` is extended.
+- Tests for logic changes: the new module gets `apps/dashboard/test/fleet-text.test.mjs`; the drawer test in `apps/dashboard/test/dashboard-fleet.test.mjs` is extended.
 - Docs: current state only: `docs/plans-dashboard.md` "Fleet waves" → "The drawer" paragraph is updated in ASD-STE100, one line per paragraph.
 
 ## Contracts
@@ -51,7 +51,7 @@ None. `GET /api/fleet` keeps its shape; the page reads the fields it reads today
 ## Reference implementation
 
 - Closest existing pattern: the Scout drawer intro (`renderScout()` in `apps/dashboard/page/app.js`, block "0. what the scout is": `.sc-about` card, `.sc-sub` lines, `<details class="sc-howto" id="scoutAbout">` with `scoutAboutOpen`), and the pure page modules `apps/dashboard/page/js/start-order.js` + `apps/dashboard/test/start-order.test.mjs`.
-- Files read end to end: the Fleet drawer block of `apps/dashboard/page/app.js` (`FLEET_TITLE` to the `fleetBtn` listener), the Scout intro block, `apps/dashboard/routes/fleet.mjs` (`fleetTick()`, `fleetAction()`, `fleetView()`), `fleetRows()` in `apps/dashboard/fleet.mjs`, the Fleet drawer test in `apps/dashboard/test/dashboard.test.mjs`, the fleet CSS block of `apps/dashboard/page/app.css`, `docs/plans-dashboard.md` "Fleet waves".
+- Files read end to end: the Fleet drawer block of `apps/dashboard/page/app.js` (`FLEET_TITLE` to the `fleetBtn` listener), the Scout intro block, `apps/dashboard/routes/fleet.mjs` (`fleetTick()`, `fleetAction()`, `fleetView()`), `fleetRows()` in `apps/dashboard/fleet.mjs`, the Fleet drawer test in `apps/dashboard/test/dashboard-fleet.test.mjs`, the fleet CSS block of `apps/dashboard/page/app.css`, `docs/plans-dashboard.md` "Fleet waves".
 - Mirror:
   - Scout intro card (`.sc-about`, `.sc-sub`, `.sc-howto`, `scoutAboutOpen`) → Fleet intro card (`.fl-about` with the same rules, `.fl-howto`, `fleetAboutOpen`).
   - `page/js/start-order.js` (`export function moveNext`) imported in `app.js` → `page/js/fleet-text.js` (`export function fleetWaveText`, `export const FLEET_BTN_HELP`, `export const FLEET_HELP`) imported in `app.js`.
@@ -67,7 +67,7 @@ None. `GET /api/fleet` keeps its shape; the page reads the fields it reads today
 - `apps/dashboard/page/app.js` — modified: import the module; `renderFleet()` draws the intro card with the "How it works" fold, the new wave lines, the button and cell tooltips, and the new hidden-projects line; new `let fleetAboutOpen = null`.
 - `apps/dashboard/page/app.css` — modified: `.fl-about`, `.fl-next`, `.fl-howto` rules in the fleet block.
 - `apps/dashboard/test/fleet-text.test.mjs` — new: unit tests of the module.
-- `apps/dashboard/test/dashboard.test.mjs` — modified: the Fleet drawer test passes the module's exports into the cut-out `renderFleet()` and checks the new texts.
+- `apps/dashboard/test/dashboard-fleet.test.mjs` — modified: the Fleet drawer test passes the module's exports into the cut-out `renderFleet()` and checks the new texts.
 - `docs/plans-dashboard.md` — modified: "Fleet waves" → "The drawer" paragraph.
 - `changelog.d/20261207-fleet-drawer-explain.yaml` — new: changelog entry.
 
@@ -82,7 +82,7 @@ No new route or endpoint.
 
 ## Breaking changes
 
-None. `renderFleet()` has one caller set (`openFleet()`, its own timer, the button handler); the drawer test in `apps/dashboard/test/dashboard.test.mjs` cuts it out and is updated in this plan (Step 7).
+None. `renderFleet()` has one caller set (`openFleet()`, its own timer, the button handler); the drawer test in `apps/dashboard/test/dashboard-fleet.test.mjs` cuts it out and is updated in this plan (Step 7).
 
 ## Steps
 
@@ -130,7 +130,7 @@ None. `renderFleet()` has one caller set (`openFleet()`, its own timer, the butt
    - The hidden line: `<n> project(s) hidden by the project picker. To show them, pick All projects in the picker at the top.`
    - Keep every existing escape (`esc`, `escA`) and the one-timer rule.
 6. In `apps/dashboard/page/app.css`, fleet block: add `.fl-about` (padding `10px 12px 0`), `.fl-sub` (the font size of `.sc-sub` plus the values of `.sc-about .sc-sub`), `.fl-howto` and its `summary`, `ul`, `li` (same values as `.sc-howto`), and `.fl-next` (`line-height:1.45`). The table stays as it is.
-7. In `apps/dashboard/test/dashboard.test.mjs`, test "the Fleet drawer: buttons by state, …": import the five exports (`FLEET_INTRO`, `FLEET_BTN_HELP`, `FLEET_HELP`, `fleetShort`, `fleetWaveText`) from `../page/js/fleet-text.js` and pass them into the `new Function(...)` harness as parameters (the harness rule of `apps/dashboard/AGENTS.md`); add a stub `byId('fleetAbout')` element with `addEventListener() {}`. Add a third project `cc` with role `null` and state `self` to the fixture `projects` (the picker `''` shows every row; add it to the harness `state` list too, so the fixture matches a real registry). Add asserts: the intro text is drawn; each drawn button has its `FLEET_BTN_HELP` `title`; the wave of `blocked` (hash ≠ templates hash, ready) says "for older templates" and "Held:", and still shows the escaped block reason (the old `<b>boom` assert stays); the `running` answer (same hash, paused) says "for the current templates" and "Paused" once; a new answer with stage `canary`, canary `api` with state `pr` and PR 12 and `web` `waiting` says "Waits for you:" and "Merge PR #12 in api. Then 1 other project starts."; the `self` pill of `cc` has the escaped `FLEET_HELP.self` title; an answer with `templatesHash: null` draws with no throw and shows `?`; a no-wave answer draws with no throw both with `paused: true` (the "Paused" line shows) and `paused: false`; the hidden line says "pick All projects". Keep all old asserts except the changed hidden-line text and the row counts that the `cc` row changes. Run `node --test --test-name-pattern "Fleet drawer" apps/dashboard/test/dashboard.test.mjs`.
+7. In `apps/dashboard/test/dashboard-fleet.test.mjs`, test "the Fleet drawer: buttons by state, …": import the five exports (`FLEET_INTRO`, `FLEET_BTN_HELP`, `FLEET_HELP`, `fleetShort`, `fleetWaveText`) from `../page/js/fleet-text.js` and pass them into the `new Function(...)` harness as parameters (the harness rule of `apps/dashboard/AGENTS.md`); add a stub `byId('fleetAbout')` element with `addEventListener() {}`. Add a third project `cc` with role `null` and state `self` to the fixture `projects` (the picker `''` shows every row; add it to the harness `state` list too, so the fixture matches a real registry). Add asserts: the intro text is drawn; each drawn button has its `FLEET_BTN_HELP` `title`; the wave of `blocked` (hash ≠ templates hash, ready) says "for older templates" and "Held:", and still shows the escaped block reason (the old `<b>boom` assert stays); the `running` answer (same hash, paused) says "for the current templates" and "Paused" once; a new answer with stage `canary`, canary `api` with state `pr` and PR 12 and `web` `waiting` says "Waits for you:" and "Merge PR #12 in api. Then 1 other project starts."; the `self` pill of `cc` has the escaped `FLEET_HELP.self` title; an answer with `templatesHash: null` draws with no throw and shows `?`; a no-wave answer draws with no throw both with `paused: true` (the "Paused" line shows) and `paused: false`; the hidden line says "pick All projects". Keep all old asserts except the changed hidden-line text and the row counts that the `cc` row changes. Run `node --test --test-name-pattern "Fleet drawer" apps/dashboard/test/dashboard-fleet.test.mjs`.
 8. In `docs/plans-dashboard.md`, "Fleet waves" → "**The drawer.**" paragraph: rewrite in ASD-STE100, one line: the intro and the "How it works" fold, the current templates hash, the wave line (current or older templates, the stage, and the next step with who acts: "Waits for you" or "Next"), the buttons with their tooltips, the table with tooltips on role and state, the picker line and how to show the hidden projects, the 5 s reload.
 9. Add `changelog.d/20261207-fleet-drawer-explain.yaml` with `/changelog-entry` (`kind: changed`, `audience: internal`, `scope: dashboard`); the internal note names `page/js/fleet-text.js` and the restart after the merge. Check: `node .claude/scripts/changelog-validate.mjs --base origin/main` prints `PASS`.
 
@@ -144,11 +144,11 @@ None. `renderFleet()` has one caller set (`openFleet()`, its own timer, the butt
   - `current` and `label` for the same and a different hash and a null hash; the label holds the first 8 characters only; no case throws.
   - `FLEET_BTN_HELP` has exactly the keys of `FLEET_ACTIONS` (imported, not retyped).
   - `FLEET_HELP` has a non-empty text for each role (`canary`, `follower`), each non-member state of `fleetRows()` (checked by calling `fleetRows()` with made-up projects that hit each branch), each member state, and each stage key.
-- `apps/dashboard/test/dashboard.test.mjs`, Fleet drawer test: the asserts of Step 7. Without the feature the intro, the titles, "Held:", "Waits for you:" and "pick All projects" are missing, so each assert fails.
+- `apps/dashboard/test/dashboard-fleet.test.mjs`, Fleet drawer test: the asserts of Step 7. Without the feature the intro, the titles, "Held:", "Waits for you:" and "pick All projects" are missing, so each assert fails.
 
 ### End-to-end tests
 
-None: no endpoint is added or changed. `GET /api/fleet` keeps its tests in `apps/dashboard/test/dashboard.test.mjs`.
+None: no endpoint is added or changed. `GET /api/fleet` keeps its tests in `apps/dashboard/test/dashboard-fleet.test.mjs`.
 
 ### Harness constraints
 
@@ -173,7 +173,7 @@ None.
 node --test apps/dashboard/test/fleet-text.test.mjs
 node --test apps/dashboard/test/fleet.test.mjs
 node --test apps/dashboard/test/routes-fleet.test.mjs
-node --test apps/dashboard/test/dashboard.test.mjs
+node --test apps/dashboard/test/dashboard-fleet.test.mjs
 node .claude/scripts/changelog-validate.mjs --base origin/main
 grep -n "fleet-text.js" apps/dashboard/page/app.js
 ```

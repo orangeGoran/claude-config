@@ -35,7 +35,7 @@ Both fixes reuse the fixes of `big-file-guard.mjs` (PR #122): `relFile()` (only 
 - Public repo: no private data: test data is made up (temp folders, plan slug `20261210-090000-contracts-jump-contracts`, project prefix `cj11`).
 - Global rules affect every project: not touched (no root `CLAUDE.md`, no `skills/` file).
 - Never stop processes by name: the tests start their own child processes and servers and end them through the existing harness; no `pkill` or `killall`.
-- Tests for logic changes: one new watcher test (#124) in `apps/dashboard/test/watcher.test.mjs`, three new tests (#125) in `apps/dashboard/test/lead-guard.test.mjs`.
+- Tests for logic changes: one new watcher test (#124) in `apps/dashboard/test/watcher-contracts-jump.test.mjs`, three new tests (#125) in `apps/dashboard/test/lead-guard.test.mjs`.
 - Docs: current state only: no doc text describes the stdin read or the inside check (`grep -n "lead-guard" docs/plans-dashboard.md` names only the hook's job). No doc change.
 
 ## Contracts
@@ -44,8 +44,8 @@ None. The `contracts` field of `GET /api/ledger` keeps its shape; a blocker belo
 
 ## Reference implementation
 
-- Closest existing pattern: `big-file-guard.mjs` of PR #122 (`git show origin/auto/20261210-102246-big-file-read-rule:skills/bootstrap-project/templates/core/dot-claude/scripts/big-file-guard.mjs`): `relFile()` and `readStdin()`; its self-test "stdin written 300 ms late (and in two parts) is still read" in `big-file-guard.selftest.mjs`. For the server test: the test "contracts jump: Confirm refuses a project whose plans folder is not <root>/.plans" (`cj8`) in `apps/dashboard/test/watcher.test.mjs`, with `subWorld()`, `jumpEntries()`, `cardIn()`, `setPrs()`, `register()` and `unregister()`.
-- Files read end to end: `apps/dashboard/lead-guard.mjs`, `apps/dashboard/test/lead-guard.test.mjs`, `big-file-guard.mjs` and `big-file-guard.selftest.mjs` of PR #122; the `jumpBlockers()`, `jumpPushText()`, `jumpCard()` and `jumpCards()` functions of `apps/dashboard/server.mjs`; the contracts jump block of `apps/dashboard/test/watcher.test.mjs` (`subWorld()` to the `cj8` test).
+- Closest existing pattern: `big-file-guard.mjs` of PR #122 (`git show origin/auto/20261210-102246-big-file-read-rule:skills/bootstrap-project/templates/core/dot-claude/scripts/big-file-guard.mjs`): `relFile()` and `readStdin()`; its self-test "stdin written 300 ms late (and in two parts) is still read" in `big-file-guard.selftest.mjs`. For the server test: the test "contracts jump: Confirm refuses a project whose plans folder is not <root>/.plans" (`cj8`) in `apps/dashboard/test/watcher-contracts-jump.test.mjs`, with `subWorld()`, `jumpEntries()`, `cardIn()`, `setPrs()`, `register()` and `unregister()`.
+- Files read end to end: `apps/dashboard/lead-guard.mjs`, `apps/dashboard/test/lead-guard.test.mjs`, `big-file-guard.mjs` and `big-file-guard.selftest.mjs` of PR #122; the `jumpBlockers()`, `jumpPushText()`, `jumpCard()` and `jumpCards()` functions of `apps/dashboard/server.mjs`; the contracts jump block of `apps/dashboard/test/watcher-contracts-jump.test.mjs` (`subWorld()` to the `cj8` test).
 - Mirror:
   - `relFile()` condition `rel && rel !== '..' && !rel.startsWith(\`..${path.sep}\`) && !path.isAbsolute(rel)` → the outside test in `jumpCards()`: `rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)`.
   - `readStdin(fd = 0)` of `big-file-guard.mjs` → `export function readStdin(fd = 0, maxWait = 5000)` in `lead-guard.mjs`, the same loop with a fail-closed end (next list).
@@ -59,7 +59,7 @@ None. The `contracts` field of `GET /api/ledger` keeps its shape; a blocker belo
 
 - `apps/dashboard/server.mjs` — modified: the outside condition in `jumpCards()` (one line).
 - `apps/dashboard/lead-guard.mjs` — modified: new exported `readStdin(fd = 0, maxWait = 5000)`; the main block reads stdin with it and refuses on `null`; imports `readSync` (`node:fs`), `isatty` (`node:tty`), `Buffer` (`node:buffer`).
-- `apps/dashboard/test/watcher.test.mjs` — modified: one new test in the contracts jump block (`cj11`).
+- `apps/dashboard/test/watcher-contracts-jump.test.mjs` — modified: one new test in the contracts jump block (`cj11`).
 - `apps/dashboard/test/lead-guard.test.mjs` — modified: three new tests (late writer through the hook; `readStdin()` on a non-blocking fd 0; a stalled writer gives `null`).
 - `changelog.d/20261210-dotdot-folder-and-lead-guard-stdin.yaml` — new: the release note.
 
@@ -75,7 +75,7 @@ No new wiring — no model, module, route, queue or cross-module provider. `read
 ## Steps
 
 1. `apps/dashboard/server.mjs`, `jumpCards()`: replace `if (rel.startsWith('..') || path.isAbsolute(rel))` with `if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))`, and add the comment `// a folder named "..x" inside the root is inside; only ".." itself or "../…" is outside` above it (the comment of `relFile()`). Find the line with `grep -n "rel.startsWith('..')" apps/dashboard/server.mjs` (it is the only one). If PR #123 or plan 3d moved `jumpCards()` to a `routes/` module before this run starts, make the same change there.
-2. `apps/dashboard/test/watcher.test.mjs`: add the test "contracts jump: a plan below a folder named ..cache is inside the root and gets its push state" after the `cj8` test (step "Tests" below).
+2. `apps/dashboard/test/watcher-contracts-jump.test.mjs`: add the test "contracts jump: a plan below a folder named ..cache is inside the root and gets its push state" after the `cj8` test (step "Tests" below).
 3. `apps/dashboard/lead-guard.mjs`: add `readSync` to the `node:fs` import, `import { isatty } from 'node:tty';` and `import { Buffer } from 'node:buffer';`. Add `export function readStdin(fd = 0, maxWait = 5000)`: the loop of `readStdin()` of `big-file-guard.mjs` (PR #122), with a fail-closed end. Its doc comment in ASD-STE100 says: it reads fd 0 with blocking reads and does not touch `process.stdin`; it waits 10 ms and reads again on EAGAIN, for max `maxWait` ms; it gives the text only at the end of input, else `null` (a timeout, a read error or a terminal), so the hook refuses the edit; the loop is the same as `readStdin()` of `big-file-guard.mjs`. The body (here, so the run does not need the PR #122 branch):
 
    ```js
@@ -100,7 +100,7 @@ No new wiring — no model, module, route, queue or cross-module provider. `read
 
    In the main block, replace `try { input = JSON.parse(readFileSync(0, 'utf8')); } catch {}` with `const text = readStdin(); try { input = text === null ? null : JSON.parse(text); } catch {}`. `input` stays `null` for a timeout, a read error or bad JSON, and `leadDecision(null, root)` gives `DENY_TEXT` (fail closed, as for `not json` today). Keep `readFileSync` in the import only when the file still uses it (after the change it does not: remove it).
 4. `apps/dashboard/test/lead-guard.test.mjs`: add the three new tests of "Tests" below.
-5. Run `node --test apps/dashboard/test/lead-guard.test.mjs`, then `node --test apps/dashboard/test/watcher.test.mjs` (one at a time: `apps/dashboard/AGENTS.md`). Run the revert check of the `readStdin` test: for one run, keep the export `readStdin(fd = 0, maxWait = 5000)`, replace only its body with `return readFileSync(fd, 'utf8');` and add `readFileSync` back to the `node:fs` import (else the test fails with a ReferenceError, for the wrong reason); the test must fail, and the run report quotes the EAGAIN line of the child's stderr. Then restore the new body and import byte for byte.
+5. Run `node --test apps/dashboard/test/lead-guard.test.mjs`, then `node --test apps/dashboard/test/watcher-contracts-jump.test.mjs` (one at a time: `apps/dashboard/AGENTS.md`). Run the revert check of the `readStdin` test: for one run, keep the export `readStdin(fd = 0, maxWait = 5000)`, replace only its body with `return readFileSync(fd, 'utf8');` and add `readFileSync` back to the `node:fs` import (else the test fails with a ReferenceError, for the wrong reason); the test must fail, and the run report quotes the EAGAIN line of the child's stderr. Then restore the new body and import byte for byte.
 6. Add the release note `changelog.d/20261210-dotdot-folder-and-lead-guard-stdin.yaml` with `/changelog-entry` (`kind: fixed`, `audience: internal`, `scope: dashboard`; `summary` and `internal`, no `customer`).
 
 ## Tests
@@ -114,7 +114,7 @@ No new wiring — no model, module, route, queue or cross-module provider. `read
 
 ### End-to-end tests
 
-- `watcher.test.mjs`, "contracts jump: a plan below a folder named ..cache is inside the root and gets its push state" (mirror of `cj8`): `const w = subWorld('cj11')`; `setPrs('cj11-api', [])`; `w.push()`; `const dotdot = path.join(w.web, '..cache')`; `mkdirSync(dotdot, { recursive: true })`; write `path.join(dotdot, '20261210-090000-contracts-jump-contracts.md')` with `'# Plan: jump\n\n- **Base**: main\n- **Contracts jump**: contracts\n\n## Goal\n\nx\n'`; `register([{ name: 'cj11-api', root: w.api }, { name: 'cj11-web', root: w.web, group: 'cj11-group', watchSubmodules: ['contracts'], plansDir: dotdot }])`. Then `const c = await cardIn('cj11-group', 'blocked')`; expect `c.blockers[0].slug === '20261210-090000-contracts-jump-contracts'`, `c.blockers[0].pushed === false` (a boolean, not null) and `c.blockers[0].push` to match `/^git add -- \.\.cache\/20261210-090000-contracts-jump-contracts\.md\n/`. `finally { unregister(['cj11-api', 'cj11-web']); }`. Fails without step 1: `pushed` is `null` and `push` is `''`.
+- `watcher-contracts-jump.test.mjs`, "contracts jump: a plan below a folder named ..cache is inside the root and gets its push state" (mirror of `cj8`): `const w = subWorld('cj11')`; `setPrs('cj11-api', [])`; `w.push()`; `const dotdot = path.join(w.web, '..cache')`; `mkdirSync(dotdot, { recursive: true })`; write `path.join(dotdot, '20261210-090000-contracts-jump-contracts.md')` with `'# Plan: jump\n\n- **Base**: main\n- **Contracts jump**: contracts\n\n## Goal\n\nx\n'`; `register([{ name: 'cj11-api', root: w.api }, { name: 'cj11-web', root: w.web, group: 'cj11-group', watchSubmodules: ['contracts'], plansDir: dotdot }])`. Then `const c = await cardIn('cj11-group', 'blocked')`; expect `c.blockers[0].slug === '20261210-090000-contracts-jump-contracts'`, `c.blockers[0].pushed === false` (a boolean, not null) and `c.blockers[0].push` to match `/^git add -- \.\.cache\/20261210-090000-contracts-jump-contracts\.md\n/`. `finally { unregister(['cj11-api', 'cj11-web']); }`. Fails without step 1: `pushed` is `null` and `push` is `''`.
 - No endpoint is added or changed: no access or 401/403 cases.
 
 ### Harness constraints
@@ -134,7 +134,7 @@ None — no screen changes: the card HTML (`jumpCardHtml()`) already shows `push
 
 ```bash
 node --test apps/dashboard/test/lead-guard.test.mjs
-node --test apps/dashboard/test/watcher.test.mjs
+node --test apps/dashboard/test/watcher-contracts-jump.test.mjs
 node --test apps/dashboard/test/contracts-jump.test.mjs
 node .claude/scripts/changelog-validate.mjs --base origin/main
 node .claude/scripts/check-slot.mjs full
