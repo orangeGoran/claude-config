@@ -1,0 +1,127 @@
+import { esc } from '../text.js';
+import { chatItemHtml } from './stream.js';
+
+let md, logKind = 'log';
+export let drawerBack = null;
+export const setBack = (fn) => {
+  drawerBack = fn || null;
+  byId('backBtn').style.display = drawerBack ? '' : 'none';
+};
+
+let ctx, byId, find, selectionIn, copyText;
+export function resetLog() { lg = null; }
+// --- the log: a run's steps as chat rows; finished tool calls in a row fold into one line ---
+let lg = null;   // { key, p, items, first, total, open, loading, wantOld, painted }
+const logFolds = (it) => it.k === 'think' || (it.k === 'tool' && it.done && !it.err) || (it.k === 'note' && it.sub);
+const logItemHtml = (it, c) => it.k === 'raw' ? '<pre class="lograw">' + esc(it.text) + '</pre>' : chatItemHtml(it, c);
+function logListHtml(c) {
+  let h = '', run = [];
+  const flush = () => {
+    const tools = run.filter((it) => it.k === 'tool');
+    if (tools.length < 2) h += run.map((it) => logItemHtml(it, c)).join('');
+    else {
+      const names = {};
+      tools.forEach((it) => { names[it.name] = (names[it.name] || 0) + 1; });
+      const g = 'g' + run[0].i;
+      h += '<details class="ctool cgroup" data-g="' + g + '"' + (c.open.has(g) ? ' open' : '') + '><summary><b>' + tools.length + ' tool calls</b> <span>' +
+        esc(Object.entries(names).map(([n, k]) => n + (k > 1 ? ' ×' + k : '')).join(', ')) + '</span></summary>' +
+        run.map((it) => logItemHtml(it, c)).join('') + '</details>';
+    }
+    run = [];
+  };
+  for (let i = c.first; i < c.total; i++) {
+    const it = c.items[i];
+    if (!it) continue;
+    if (logFolds(it)) run.push(it);
+    else { flush(); h += logItemHtml(it, c); }
+  }
+  flush();
+  return h;
+}
+function paintLog(c, older) {
+  const el = byId('logbody');
+  const stick = !c.painted || el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+  const top = el.scrollTop, height = el.scrollHeight;
+  el.innerHTML = c.total ? '<div class="logitems">' +
+    (c.first > 0 ? '<button class="logmore" data-older="1">Load earlier (' + c.first + ' earlier steps)</button>' : '') +
+    logListHtml(c) + '</div>' : 'No output yet.';
+  el.scrollTop = older ? top + el.scrollHeight - height : stick ? el.scrollHeight : top;
+  c.painted = true;
+}
+export async function loadLogItems(p, older) {
+  const el = byId('logbody');
+  if (!lg) lg = { key: ctx.logKey, p: {}, items: {}, first: 0, total: null, open: new Set() };
+  const c = lg;
+  if (c.loading) { if (older) c.wantOld = true; return; }
+  if (!older && selectionIn(el)) return;
+  let q = '';
+  if (older) q = '&before=' + c.first;
+  else if (c.total) {
+    // from the first tool call still waiting for its result, else the last row: plain output grows
+    let from = c.total - 1;
+    for (let i = Math.max(c.first, c.total - 300); i < c.total; i++)
+      if (c.items[i] && c.items[i].k === 'tool' && !c.items[i].done) { from = i; break; }
+    q = '&from=' + from;
+  }
+  c.loading = true;
+  const r = await fetch('/api/log?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug) + q)
+    .then((x) => x.json()).catch(() => null);
+  c.loading = false;
+  if (lg !== c || !r || !r.items) return;
+  if (c.total != null && r.total < c.total) { lg = null; return loadLogItems(p); }   // the file was replaced
+  const changed = !c.painted || older || r.total !== c.total || r.items.some((it) => JSON.stringify(c.items[it.i]) !== JSON.stringify(it));
+  if (older || c.total == null) c.first = r.first;
+  r.items.forEach((it) => { c.items[it.i] = it; });
+  c.total = r.total;
+  if (changed) paintLog(c, older);
+  if (c.wantOld) { c.wantOld = false; if (c.first > 0) loadLogItems(p, true); }
+}
+export function openLog(key, kind) {
+  setBack(null);
+  ctx.logKey = key; logKind = kind; resetLog(); byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
+}
+export function closeLog() { setBack(null); ctx.logKey = null; resetLog(); byId('logpane').classList.remove('open'); }
+/** Empties the log pane after a saved form, so its fields do not count as unsent work in appStatus(). */
+export function dropLogForm() { const el = byId('logbody'); el.innerHTML = ''; el._raw = null; }
+export async function loadLog() {
+  const p = find(ctx.logKey);
+  if (!p) return;
+  byId('logtitle').textContent = logKind + ': [' + p.project + '] ' + p.slug;
+  if (logKind === 'log') return loadLogItems(p);
+  const t = await (await fetch('/api/' + logKind + '?project=' + p.project + '&slug=' + p.slug)).text();
+  const el = byId('logbody');
+  if (el._raw === t || selectionIn(el)) return;
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+  el._raw = t;
+  // a run report is a Markdown file: show it formatted, like the plan
+  if (logKind === 'report' && !/^(no report yet)$/.test(t.trim())) {
+    const top = el.scrollTop;
+    el.innerHTML = '<div class="mdc logmd">' + md(t) + '</div>';
+    el.scrollTop = top;   // reports are read from the top; a 5 s reload keeps the place
+  } else {
+    el.textContent = t;
+    if (stick) el.scrollTop = el.scrollHeight;
+  }
+}
+export function initLog(operations) {
+  ctx = operations;
+  ({ byId, find, selectionIn, copyText, md } = operations);
+  byId('backBtn').addEventListener('click', () => { const f = drawerBack; if (f) f(); });
+  byId('logClose').addEventListener('click', () => closeLog());
+byId('logbody').addEventListener('click', async (e) => {
+  if (!lg || !e.target.closest) return;
+  if (e.target.closest('[data-older]')) { const p = find(ctx.logKey); if (p) loadLogItems(p, true); return; }
+  const b = e.target.closest('.ccopy');
+  if (!b || b.dataset.copymsg == null) return;
+  const ok = await copyText(lg.items[+b.dataset.copymsg].text);
+  b.textContent = ok ? 'Copied' : 'Copy failed';
+  setTimeout(() => { b.textContent = 'Copy'; }, 1400);
+});
+// rows and groups keep their open state when the list repaints
+byId('logbody').addEventListener('toggle', (e) => {
+  const d = e.target.dataset;
+  const k = d && (d.g || (d.i != null ? +d.i : null));
+  if (!lg || k == null) return;
+  e.target.open ? lg.open.add(k) : lg.open.delete(k);
+}, true);
+}

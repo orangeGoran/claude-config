@@ -117,7 +117,7 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   assert.match(e.body.innerHTML, /did not answer/);
   // the ways in: the ⋯ menu button, the palette entry, and the ?fleet=1 start link
   assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="fleetBtn"[^>]*>🚢 Fleet</);
-  assert.match(page, /\{ id: 'fleet', label: 'Fleet', run: \(\) => byId\('fleetBtn'\)\.click\(\) \}/);
+  assert.match(readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8'), /\{ id: 'fleet', label: 'Fleet', run: \(\) => byId\('fleetBtn'\)\.click\(\) \}/);
   assert.match(page, /get\('fleet'\)\) \{\n\s*const fleetWhenPainted = \(\) => \(firstPaint \? openFleet\(\) : setTimeout\(fleetWhenPainted, 200\)\);/);
 });
 

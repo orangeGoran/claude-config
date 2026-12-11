@@ -34,7 +34,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the page has the tab strip, the palette and the window.dashboard hooks', async () => {
-  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
   assert.match(page, /id="palette"[^>]* hidden/);
   assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
@@ -74,7 +74,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
 });
 
 test('the page: an event message of a conductor chat gets its own colour (isEventMsg)', async () => {
-  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = page.match(re); assert.ok(m, 'found ' + re); return m[0]; };
   const t = new Function(pick(/^const EVENTS_HEAD = .*$/m) + '\n' + pick(/^const isEventMsg = .*$/m) + '\nreturn { isEventMsg };')();
   const ev = batchText([{ at: Date.UTC(2026, 11, 7, 14), type: 'pr-merged', project: 'acme-api', pr: 7, title: 'Title 7' }]).text;
@@ -91,7 +91,7 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
 });
 
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
-  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
     '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
   // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
@@ -134,7 +134,7 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
 });
 
 test('the page: the new-session sheet wiring (keys, hook, palette, project chat items and start)', async () => {
-  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page)[1].replace(/\s+/g, ' ');
   assert.ok(hooks.includes('newSession: newHook'), 'window.dashboard.newSession');
   assert.match(page, /const newHook = \(\) => \{ if \(!keysOwned\(\)\) openNewSession\(\); \};/);
@@ -144,7 +144,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const PALETTE_ACTIONS = \[\s*\{ id: 'new', /);
   assert.match(page, /const find = [^;]*pcs\.find\(/);
   assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
-  assert.match(page, /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
+  assert.match(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the 💬 Chats header button opens the palette with only the chats
@@ -188,7 +188,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
   assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
-  assert.match(page, /\(s\.chats \|\| \[\]\)\.some\(\(c\) => s\.name \+ '\/' \+ c\.slug === selected\)/, 'the pick follows an open project chat');
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /\(s\.chats \|\| \[\]\)\.some\(\(c\) => s\.name \+ '\/' \+ c\.slug === selected\)/, 'the pick follows an open project chat');
   // a switch of the choice keeps the typed text and the picked project; a new open starts empty
   const open = page.slice(page.indexOf('function openNewSession('), page.indexOf('async function sheetStart('));
   assert.match(open, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '', imgs: \[\] \}; sheetGen\+\+; if \(text\) sheetDraft\.text = text; \}/);
@@ -209,7 +209,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.ok(esc.indexOf("if (document.querySelector('dialog[open]')) return;") >= 0 &&
     esc.indexOf("if (document.querySelector('dialog[open]')) return;") < esc.indexOf("classList.contains('review')"), 'the dialog check comes first');
   // the browser tab title of a project chat is its title, not its slug
-  assert.match(page, /p\.kind === 'chat' \? p\.title \|\| p\.slug/);
+  assert.match(readFileSync(new URL('../page/js/shell/favicon-ring.js', import.meta.url), 'utf8'), /p\.kind === 'chat' \? p\.title \|\| p\.slug/);
   assert.match(page, /<button id="newBtn" class="hdbtn"/);
   assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
@@ -221,7 +221,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
 });
 
 test('the page: a sent slash command with args on new lines leaves the live area when the log has it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function sentLanded\(s, it\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has sentLanded');
   const sentLanded = new Function(m[0] + '\nreturn sentLanded;')();
@@ -234,7 +234,7 @@ test('the page: a sent slash command with args on new lines leaves the live area
 });
 
 test("the page: the chat's session tabs", () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const ea = src.match(/^const escA = .*$/m);
   assert.ok(m && ea, 'app.js has chatTabsHtml and escA');
@@ -287,7 +287,7 @@ test("the page: the chat's session tabs", () => {
 });
 
 test('the page: a PR link in a chat opens the local plan of that PR; another link stays a link', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = rows.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
   assert.ok(m, 'app.js has keyOfPrLink');

@@ -34,7 +34,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
-  const page = await pageText();
+  const page = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8') + '\n' + await pageText();
   const s = scopeModule;
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co' }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
@@ -94,7 +94,7 @@ test('project scope: the pick holds projects and groups, follows the URL and swi
 });
 
 test('mute: the picker bell, the alert guard and the server callers', async () => {
-  const page = await pageText();
+  const page = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8') + '\n' + await pageText();
   const m = scopeModule;
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co', mute: true }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
@@ -134,7 +134,7 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   m.applyMuteLocal(st, local, 16001);
   assert.equal(st[0].mute, true, 'after 15 s the server value stays');
   assert.deepEqual(local, {}, 'an old save and a gone project are dropped');
-  const ro = pageBlock(page, 'async function refreshOnce(', '\n}\n');
+  const ro = pageBlock(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function refreshOnce(', '\n}\n');
   assert.match(ro, /state = next;\n\s*(\/\/[^\n]*\n\s*)*applyMuteLocal\(state, muteLocal, Date\.now\(\)\);/);
 
   // the 🔕 of a muted project's sidebar header unmutes it, and its click does not fold the card
@@ -153,9 +153,9 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
       calls.posts.push(JSON.parse(o.body));
       return fetchImpl(calls.posts.length);
     };
-    const f = new Function('document', 'fetch', 'answer', 'state', 'selectionLive', 'renderList', 'byId', 'drawScopeMenu', 'alert', 'refresh', 'setTimeout',
-      pageBlock(page, 'const MUTE_MAX = ', '// drag a project header') + 'return { muteSave, local: () => muteLocal };')(
-      doc, fetchStub, async (r) => r, st, () => false, () => { calls.renders++; }, () => ({ matches: () => false }), () => {},
+    const f = new Function('document', 'fetch', 'answer', 'state', 'ctx', 'selectionLive', 'renderList', 'byId', 'drawScopeMenu', 'alert', 'refresh', 'setTimeout',
+      pageBlock(page, 'const MUTE_MAX = ', '\nexport {') + 'return { muteSave, local: () => muteLocal };')(
+      doc, fetchStub, async (r) => r, st, { state: st }, () => false, () => { calls.renders++; }, () => ({ matches: () => false }), () => {},
       (t) => calls.alerts.push(t), () => {}, () => { calls.timers++; });
     return { f, calls, btns, st };
   };

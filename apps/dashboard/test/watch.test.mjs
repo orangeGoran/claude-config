@@ -322,7 +322,7 @@ test('the page: a fast plan of a project with a --fast launcher shows the ⚡ fa
 
 // the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers
 const drawer = (() => {
-  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', '');
   const pick = (re) => { const m = (src + '\n' + rows).match(re); assert.ok(m, 'page has ' + re); return m[0]; };
   const body = [
@@ -358,7 +358,7 @@ test('the drawer: the card counts the waiting plans and lists them with the cond
 });
 
 test('the drawer: a project with only waiting plans is not idle in the all-projects view', () => {
-  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8');
   const m = src.match(/^function renderLanes\(scope\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has renderLanes');
   const box = { innerHTML: '' };

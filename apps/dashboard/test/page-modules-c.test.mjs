@@ -1,0 +1,157 @@
+// Unit tests for extracted page modules, with made-up data.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { esc } from '../page/js/text.js';
+import * as diff from '../page/js/files/diff.js';
+import { initDividers } from '../page/js/files/dividers.js';
+import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
+import * as ring from '../page/js/shell/favicon-ring.js';
+import * as router from '../page/js/shell/router.js';
+import * as launch from '../page/js/ship/launch-bar.js';
+import * as log from '../page/js/chat/log.js';
+import { noteClamp } from '../page/js/shell/sticky-note.js';
+import { groupOffer } from '../page/js/ship/left-menu.js';
+import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';
+
+async function globals(values, fn) {
+  const saved = Object.fromEntries(Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  try {
+    for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    return await fn();
+  } finally {
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+    }
+  }
+}
+function nodes() {
+  const map = new Map();
+  const byId = (id) => {
+    if (!map.has(id)) map.set(id, { listeners: [], style: {}, innerHTML: '', scrollTop: 0, scrollHeight: 100, clientHeight: 50,
+      classList: { contains: () => false, add() {}, remove() {} }, addEventListener(type, fn) { this.listeners.push(type); }, querySelectorAll: () => [] });
+    return map.get(id);
+  };
+  return { byId, map };
+}
+
+test('diff parsing counts changes, renames and stable hashes; rendering escapes text', () => {
+  const input = 'diff --git a/new.txt b/new.txt\nnew file mode 100644\n@@ -0,0 +1,2 @@\n+<hello>\n+world\ndiff --git a/old.txt b/old.txt\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-old\ndiff --git a/a.txt b/b.txt\nrename to b.txt';
+  const files = diff.parseDiff(input);
+  assert.deepEqual(files.map((f) => [f.path, f.st, f.add, f.del]), [['new.txt', 'A', 2, 0], ['old.txt', 'D', 0, 1], ['b.txt', 'R', 0, 0]]);
+  assert.equal(diff.parseDiff(input)[0].hash, files[0].hash);
+  assert.deepEqual(diff.parseDiff(''), []);
+  diff.initDiff({ esc, diffSplit: false });
+  assert.match(diff.diffHtml(files[0]), /&lt;hello&gt;/);
+  assert.doesNotMatch(diff.diffHtml(files[0]), /<hello>/);
+  diff.initDiff({ esc, diffSplit: true });
+  assert.match(diff.diffHtml(files[0]), /class="dsplit"/);
+  const changed = diff.parseDiff('diff --git a/a b/a\n@@ -2 +2 @@\n-old\n+new')[0];
+  assert.deepEqual(diff.fullHunks(changed, 'first\nnew\nlast\n')[0].lines.map((l) => l[3]), ['first', 'old', 'new', 'last']);
+});
+
+test('dividers clamp ratios, restore width and save changes', async () => {
+  const writes = [], listeners = [];
+  const store = { getItem: (key) => key === 'dash-diff-ratio' ? 'bad' : '320', setItem: (k, v) => writes.push([k, v]) };
+  class Observer { observe() {} }
+  const document = { body: {}, querySelectorAll: () => [], addEventListener: (type) => listeners.push(type) };
+  await globals({ localStorage: store, document, ResizeObserver: Observer, MutationObserver: Observer }, () => {
+    const dividers = initDividers(() => null);
+    assert.equal(dividers.diffRatio, 0.5);
+    assert.equal(dividers.treeWidth, 320);
+    dividers.setDiffRatio(-2, true); assert.equal(dividers.diffRatio, 0.1);
+    dividers.setDiffRatio(2, true); assert.equal(dividers.diffRatio, 0.9);
+    assert.deepEqual(writes, [['dash-diff-ratio', 0.1], ['dash-diff-ratio', 0.9]]);
+    assert.deepEqual(listeners, ['pointerdown', 'dblclick', 'keydown']);
+    assert.doesNotThrow(() => dividers.layoutSplit({ querySelector: () => null }));
+  });
+});
+
+test('list helpers pick boxes at the view boundary and handle empty lists', () => {
+  const boxes = [{ bottom: 10 }, { bottom: 20 }, { bottom: 30 }];
+  assert.equal(firstInView(boxes, 20, (b) => b), 2);
+  assert.equal(pinnedAsk(boxes, 20), 1);
+  assert.equal(firstInView([], 20, (b) => b), -1);
+  assert.equal(pinnedAsk(boxes, 0), -1);
+});
+
+test('favicon title combines mood, selected chat or PR and unseen alerts', async () => {
+  const icon = { href: '/icon' }, listeners = {};
+  const document = { title: '', addEventListener() {} };
+  await globals({ document, window: { addEventListener: (type, fn) => { listeners[type] = fn; } } }, () => {
+    ring.unseen.length = 0;
+    ring.initFaviconRing(() => icon);
+    ring.setMood({ live: 2 });
+    ring.setSelTitle({ kind: 'chat', title: 'Ana Example' });
+    assert.equal(document.title, '(2) Ana Example');
+    ring.setSelTitle({ pr: { number: 12 }, file: '20261211-123456-demo.md' });
+    assert.equal(document.title, '(2) #12 demo');
+    ring.unseen.push('First', 'Second'); ring.paintTitle();
+    assert.equal(document.title, '🔔 +1 Second — (2) #12 demo');
+    listeners.focus(); assert.equal(document.title, '(2) #12 demo');
+    ring.setMood({}); ring.setSelTitle(null);
+    assert.equal(document.title, 'Shipyard'); assert.equal(icon.href, '/icon');
+  });
+});
+
+test('router writes and reads the selected file and clears absent selection', async () => {
+  const location = { pathname: '/dashboard', search: '' }, calls = [];
+  const history = Object.fromEntries(['pushState', 'replaceState'].map((method) => [method, (_s, _t, url) => {
+    calls.push(method); const parsed = new URL(url, 'https://example.test'); location.pathname = parsed.pathname; location.search = parsed.search;
+  }]));
+  const ctx = { selected: 'demo-app/plan', prTab: { 'demo-app/plan': 'files' }, prFile: { 'demo-app/plan': 'src/a.js' }, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: 'old' };
+  await globals({ location, history, localStorage: { getItem: () => null } }, () => {
+    router.routerState.pageNow = 'dashboard'; router.initRouter(ctx); router.syncUrl();
+    assert.deepEqual(calls, ['pushState']);
+    ctx.selected = null; ctx.prTab = {}; ctx.prFile = {}; router.readUrl(false);
+    assert.equal(ctx.selected, 'demo-app/plan'); assert.equal(ctx.prTab[ctx.selected], 'files'); assert.equal(ctx.prFile[ctx.selected], 'src/a.js');
+    location.search = ''; router.readUrl(false); assert.equal(ctx.selected, null); assert.equal(ctx.lastPrDraw, null);
+  });
+});
+
+test('queue label counts plans outside the selected project', () => {
+  const { byId } = nodes();
+  const plans = [{ key: 'a', project: 'demo-app' }, { key: 'b', project: 'demo-web' }], picked = new Set(['a', 'b']);
+  launch.initLaunchBar({ byId, picked, find: (key) => plans.find((p) => p.key === key), projScope: 'demo-app', state: [] });
+  assert.equal(launch.queuedLabel(), '2 queued (1 in other projects)');
+  picked.clear(); assert.equal(launch.queuedLabel(), '0 queued');
+});
+
+test('log loads escaped rows, requests updates, and reset starts a fresh load', async () => {
+  const { byId } = nodes(), urls = [];
+  const response = { first: 0, total: 1, items: [{ i: 0, k: 'raw', text: '<Ana>' }] };
+  await globals({ fetch: async (url) => { urls.push(url); return { json: async () => response }; } }, async () => {
+    log.initLog({ byId, logKey: 'demo-app/plan', selectionIn: () => false }); log.resetLog();
+    const plan = { project: 'demo-app', slug: 'plan' };
+    await log.loadLogItems(plan); assert.match(byId('logbody').innerHTML, /&lt;Ana&gt;/);
+    await log.loadLogItems(plan); assert.match(urls[1], /&from=0$/);
+    log.resetLog(); await log.loadLogItems(plan); assert.doesNotMatch(urls[2], /&from=/);
+    response.total = 0; response.items = []; log.resetLog(); await log.loadLogItems(plan);
+    assert.equal(byId('logbody').innerHTML, 'No output yet.');
+  });
+});
+
+test('sticky note stays inside the viewport including an oversized note', () => {
+  assert.deepEqual(noteClamp(-5, 400, 100, 80, 500, 300), { x: 0, y: 220 });
+  assert.deepEqual(noteClamp(10, 10, 600, 400, 500, 300), { x: 0, y: 0 });
+});
+
+test('group offer requires two ungrouped projects of the same client', () => {
+  const projects = [{ client: 'Ana Example' }, { client: 'Ana Example', group: 'team' }, { client: 'Other' }];
+  assert.equal(groupOffer('Ana Example', projects), false);
+  projects.push({ client: 'Ana Example', group: '' });
+  assert.equal(groupOffer('Ana Example', projects), true);
+  assert.equal(groupOffer('Ana Example', []), false);
+});
+
+test('keys register listeners and install the Shipyard hooks', async () => {
+  const { byId } = nodes(), listeners = [];
+  const document = { addEventListener: (type) => listeners.push(type), querySelector: () => null, querySelectorAll: () => [], documentElement: { classList: { add() {} } } };
+  const window = {};
+  await globals({ document, window }, () => {
+    initEscapeKeys({ byId });
+    initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [] });
+    assert.deepEqual(listeners, ['keydown', 'keydown']);
+    for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
+    assert.deepEqual(window.dashboard.appStatus(), { needs: 0, working: 0, typing: false, boot: 'demo' });
+  });
+});
