@@ -12,7 +12,7 @@ The feature code that was still in `apps/dashboard/page/app.js` moves to browser
 Example, end to end:
 
 1. Today a fix to the ⌘K command palette (for example how it ranks a plan) means a search in `app.js` (3,896 lines) for `paletteMatch` and `paletteDraw`.
-2. After this plan, the palette and the Ctrl+Tab switcher are in `apps/dashboard/page/js/shell/palette.js` (343 lines); `app.js` is 829 lines and holds the page state, the `init*` calls that connect the modules, the first load and the tick.
+2. After this plan, the palette and the Ctrl+Tab switcher are in `apps/dashboard/page/js/shell/palette.js` (343 lines); `app.js` is 772 lines and holds the page state, the `init*` calls that connect the modules, the first load and the tick.
 
 ## Decisions taken for the owner
 
@@ -58,16 +58,17 @@ Example, end to end:
 17. List helpers → `shell/list-helpers.js`; selection and copy helpers → `shell/copy.js`. Done.
 18. Sidebar project groups → `ship/left-menu.js`. Done.
 19. Unit tests `page-modules-c.test.mjs`. Done.
+20. Review round 1: remove the 26 unused imports of `app.js`; move `linkActions` to `shell/router.js`, the Insights week tooltip to `stats/page.js` and the tab-strip wheel to `shell/session-tabs.js`; a guard test checks that `app.js` has at most 800 lines and uses every import (it fails on the first commit of this lane). Done.
 
 ## How to verify
 
 - `node --test` on every test file that reads the page code (55 files): 486 tests, 486 pass after each step.
-- `node --test apps/dashboard/test/page-modules-c.test.mjs`: 10 tests, 10 pass.
+- `node --test apps/dashboard/test/page-modules-c.test.mjs`: 11 tests, 11 pass.
 - `node --check` on `app.js` and every new module.
 - The full suite runs once at the end of the lane.
 - After the merge and `npm run restart`: the page loads, ⌘K opens the palette, Ctrl+Tab switches tabs, the Board, the sticky note and Files changed work as before.
 
 ## Open items
 
-- `app.js` is 829 lines, 29 over the 800-line target: the page state, the 45 `init*` calls with their contexts, the shared helpers, the first load and the tick. Plan 12 (#140) renames it to `page/js/main.js`; plan 17 (#163) moves the modules into feature folders.
+- `app.js` (772 lines) holds the page state, the `init*` calls with their contexts, the shared helpers, the first load and the tick. Plan 12 (#140) renames it to `page/js/main.js`; plan 17 (#163) moves the modules into feature folders.
 - `shell/home.js` (8 lines) and `files/image-view.js` (17 lines) are small; plan 17 can fold them into their feature folders.

@@ -1,6 +1,7 @@
 // Unit tests for extracted page modules, with made-up data.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
 import * as diff from '../page/js/files/diff.js';
 import { initDividers } from '../page/js/files/dividers.js';
@@ -154,4 +155,15 @@ test('keys register listeners and install the Shipyard hooks', async () => {
     for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
     assert.deepEqual(window.dashboard.appStatus(), { needs: 0, working: 0, typing: false, boot: 'demo' });
   });
+});
+
+test('app entry stays small and uses every named import', () => {
+  const source = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const imports = [...source.matchAll(/^import \{([^}]+)\} from [^\n]+$/gm)];
+  const body = source.replace(/^import \{[^}]+\} from [^\n]+\n?/gm, '');
+  const unused = imports.flatMap((match) => match[1].split(',').map((name) => name.trim().split(/\s+as\s+/).pop()))
+    .filter((name) => !new RegExp('\\b' + name + '\\b').test(body));
+  const lines = source.split('\n').length - (source.endsWith('\n') ? 1 : 0);
+  assert.deepEqual({ linesWithinLimit: lines <= 800, unused }, { linesWithinLimit: true, unused: [] },
+    `app.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
 });

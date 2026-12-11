@@ -251,6 +251,13 @@ export function nextSession(d) {
 
 export function initSessionTabs(value) {
   ctx = value;
+// the tab strip has no scrollbar (it covered the tabs): an up/down mouse wheel scrolls it sideways
+ctx.byId('stabs').addEventListener('wheel', (e) => {
+  const S = ctx.byId('stabs');
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
+  e.preventDefault(); S.scrollLeft += e.deltaY;
+}, { passive: false });
+
 ctx.sessionTabs = [];
 try { ctx.sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')); } catch {}
 // the preview tab: the next plan opened from the list takes its place; a click on it or a chat message keeps it

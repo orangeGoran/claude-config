@@ -10,10 +10,10 @@ import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './js/drawe
 import { initLaunchBar, saveMetaFor, queuedLabel, renderBar, laneSaves, laneSaved, fastUntil, afterLaunch, showLaunchError, cleanupRun, clearRun, archive } from './js/ship/launch-bar.js';
 import { initWorktreeView, renderWtDetail } from './js/pr/worktree-view.js';
 import { initStickyNote, noteClamp } from './js/shell/sticky-note.js';
-import { initNewSession, newKeyOf, openNewSession } from './js/chat/new-session.js';
-import { initBoard, boardF, boardCol, applyView, showBoard, openBoard, leaveBoard, openFromBoard, renderBoard } from './js/ship/board.js';
-import { initPalette, tabSw, tabSwStep, tabSwEnd, byLastActive, paletteOpen, paletteDraw, openSearch, closeSearch } from './js/shell/palette.js';
-import { initSessionTabs, tabsOpen, tabsPreview, tabsPrune, tabsShown, tabsByUse, switchStart, saveTabViews, saveTabs, sideDoubleClick, keepTab, tabStatus, tabTitle, tabLabelHtml, shownTabs, sessionDot, drawSessionTabs, openSession, closeSession, moveSession, reopenSession, switchSession, nextSession, touchTab, IS_MAC } from './js/shell/session-tabs.js';
+import { initNewSession, openNewSession } from './js/chat/new-session.js';
+import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './js/ship/board.js';
+import { initPalette, byLastActive, paletteOpen, paletteDraw, openSearch, closeSearch } from './js/shell/palette.js';
+import { initSessionTabs, tabsOpen, tabsPreview, tabsPrune, tabsShown, saveTabViews, saveTabs, sideDoubleClick, keepTab, tabTitle, shownTabs, drawSessionTabs, openSession, closeSession, touchTab, IS_MAC } from './js/shell/session-tabs.js';
 import { initLog, drawerBack, setBack, openLog, closeLog, dropLogForm, loadLog } from './js/chat/log.js';
 import { initImageView } from './js/files/image-view.js';
 import { initHome, goHome } from './js/shell/home.js';
@@ -40,18 +40,18 @@ import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startR
 import { initInsightsPage, renderInsights } from './js/stats/page.js';
 import { insState, initInsightsFilters, loadInsights, insPrKey } from './js/stats/filters.js';
 import { initAlerts, alertBody, alertUser, checkAlerts } from './js/alerts/alerts.js';
-import { initGuide, guideState, onbOpenCards, markDetailProject, renderEmptyDetail, openGuide, closeGuide, paintDemo } from './js/setup/guide.js';
-import { initTour, tourState, startTour, endTour, tourGo } from './js/setup/tour.js';
+import { initGuide, onbOpenCards, markDetailProject, renderEmptyDetail, openGuide, closeGuide, paintDemo } from './js/setup/guide.js';
+import { initTour, startTour } from './js/setup/tour.js';
 import { initLauncher, openLauncherSetup } from './js/settings/launcher.js';
-import { initSettings, openSettings, settingsDirty, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './js/settings/panel.js';
+import { initSettings, openSettings, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './js/settings/panel.js';
 import { initScout, scoutPeek, openScout } from './js/drawers/scout.js';
 import { initFleet, openFleet } from './js/drawers/fleet.js';
-import { scopeHas, scopeFor, scopeRecentShown, scopeValid, scopeFromUrl, scopeToUrl, scopeOpenSwitch, alertMuted, applyMuteLocal } from './js/shell/scope.js';
-import { initScopeMenu, scopeRecent, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './js/shell/scope-menu.js';
+import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './js/shell/scope.js';
+import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './js/shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './js/shell/top-menu.js';
-import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, openUrl } from './js/shell/router.js';
+import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './js/shell/router.js';
 // The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
-import { pageFromUrl, insUsd, insMin, insPlanUsage, insTok } from './js/insights-math.js';
+import { insUsd, insMin, insPlanUsage, insTok } from './js/insights-math.js';
 import { BT, esc } from './js/text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './js/markdown.js';
 import { moveNext } from './js/start-order.js';
@@ -350,7 +350,8 @@ initAlerts({
   set lastPrDraw(value) { lastPrDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
 initRouter({ byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
-  renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, linkActions,
+  renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, ckGroups, scopeSet, showChecklist, startTour, openGuide,
+  get firstPaint() { return firstPaint; }, get state() { return state; },
   get prTab() { return prTab; }, get prFile() { return prFile; }, get sessionTabs() { return sessionTabs; },
   get projScope() { return projScope; }, set projScope(v) { projScope = v; },
   get scopePush() { return scopePush; }, set scopePush(v) { scopePush = v; }, get urlReplaceNext() { return urlReplaceNext; }, set urlReplaceNext(v) { urlReplaceNext = v; },
@@ -417,12 +418,6 @@ initStickyNote(byId);
 byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBoard());
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
-// the tab strip has no scrollbar (it covered the tabs): an up/down mouse wheel scrolls it sideways
-byId('stabs').addEventListener('wheel', (e) => {
-  const S = byId('stabs');
-  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
-  e.preventDefault(); S.scrollLeft += e.deltaY;
-}, { passive: false });
 initPlans({
   get ROW0() { return ROW0; },
   get STATUSES() { return STATUSES; },
@@ -526,18 +521,6 @@ initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, rende
   get lanesAllBusy() { return lanesAllBusy; }, get muteBusy() { return muteBusy; } });
 initInsightsFilters({ byId, escA, ckGroups, projLook, renderInsights, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; } });
 initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey; }, get plans() { return plans; } });
-// the week tooltip: the week, its runs and the spend per project
-byId('insights').addEventListener('pointermove', (e) => {
-  const tip = byId('insights').querySelector('.instip');
-  if (!tip) return;
-  const g = e.target.closest && e.target.closest('[data-tip]');
-  if (!g) { tip.hidden = true; return; }
-  tip.textContent = g.dataset.tip;
-  tip.hidden = false;
-  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
-  tip.style.top = (e.clientY + 14) + 'px';
-});
-byId('insights').addEventListener('pointerleave', () => { const tip = byId('insights').querySelector('.instip'); if (tip) tip.hidden = true; });
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, openNewSession, openSearch, escA, ago, get pcs() { return pcs; } });
@@ -785,45 +768,5 @@ setInterval(() => {
   if (!fast && Date.now() - lastTick < 5000) return;
   lastTick = Date.now(); refresh();
 }, 1000);
-/**
- * Runs the one-time actions of a link query `search` (a notification click, a shared link): ?settings, ?scout,
- * ?fleet, ?checklist (with q), ?tour and ?guide. The start of the page runs it for its own URL; openUrl() for a
- * link that opens in the page that is open. The drawers wait for the first paint, so they know the plans.
- */
-function linkActions(search) {
-  const q = new URLSearchParams(search);
-  if (q.get('settings')) openSettings();
-  // a click on a scout notification; after the first paint, so the drawer knows the plans
-  if (q.get('scout')) {
-    const scoutWhenPainted = () => (firstPaint ? openScout() : setTimeout(scoutWhenPainted, 200));
-    scoutWhenPainted();
-  }
-  // a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
-  if (q.get('fleet')) {
-    const fleetWhenPainted = () => (firstPaint ? openFleet() : setTimeout(fleetWhenPainted, 200));
-    fleetWhenPainted();
-  }
-  // a click on a "submodule behind" or "needs triage" notification: the checklist of that group (the first group when it is gone).
-  // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
-  const ckq = q.get('checklist');
-  if (ckq) {
-    const checkWhenPainted = () => {
-      if (!firstPaint) return setTimeout(checkWhenPainted, 200);
-      // the link acts once: a reload must not pick the group again over a pick made after it
-      const u = new URLSearchParams(location.search);
-      u.delete('checklist');
-      history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
-      urlReplaceNext = true;
-      if (ckGroups(state).includes(ckq)) scopeSet('group:' + ckq);
-      showChecklist(ckq);
-    };
-    checkWhenPainted();
-  }
-  if (q.get('tour')) {
-    const tourWhenPainted = () => (firstPaint ? startTour() : setTimeout(tourWhenPainted, 200));
-    tourWhenPainted();
-  }
-  if (q.get('guide')) openGuide(+q.get('guide') - 1 || 0);
-}
 linkActions(location.search);
 jumpToBottom(byId('logbody'));

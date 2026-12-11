@@ -95,7 +95,7 @@ if (typeof window !== 'undefined') window.addEventListener('popstate', () => {
 /**
  * Opens a link of this origin in the page that is open, with no reload: the open chats, tabs and drafts stay.
  * Shipyard calls it (window.dashboard.openUrl) for a notification click. It adds a history entry, draws the page of
- * the link as Back does (a link with no proj keeps the pick), then runs the one-time actions of its query (ctx.linkActions).
+ * the link as Back does (a link with no proj keeps the pick), then runs the one-time actions of its query (linkActions).
  * Gives true when it opened the link; false for a link of another origin or a bad link (the caller then loads it).
  */
 export function openUrl(href) {
@@ -105,6 +105,47 @@ export function openUrl(href) {
   history.pushState(null, '', u.pathname + u.search + u.hash);
   readUrl(true); if (ctx.selected) ctx.revealInSide(ctx.selected);
   ctx.saveScope(); ctx.drawScopeBtn(); ctx.applyView(); applyPage(); ctx.renderList(); ctx.renderDetail(true); ctx.renderBoard(); ctx.drawSessionTabs(); ctx.scrollToSelected();
-  ctx.linkActions(u.search);
+  linkActions(u.search);
   return true;
+}
+
+/**
+ * Runs the one-time actions of a link query `search` (a notification click, a shared link): ?settings, ?scout,
+ * ?fleet, ?checklist (with q), ?tour and ?guide. The start of the page runs it for its own URL; openUrl() for a
+ * link that opens in the page that is open. The drawers wait for the first paint, so they know the plans.
+ */
+export function linkActions(search) {
+  const q = new URLSearchParams(search);
+  if (q.get('settings')) ctx.openSettings();
+  // a click on a scout notification; after the first paint, so the drawer knows the plans
+  if (q.get('scout')) {
+    const scoutWhenPainted = () => (ctx.firstPaint ? ctx.openScout() : setTimeout(scoutWhenPainted, 200));
+    scoutWhenPainted();
+  }
+  // a click on a fleet notification (?fleet=1&n=<notice key>): the fleet drawer, after the first paint
+  if (q.get('fleet')) {
+    const fleetWhenPainted = () => (ctx.firstPaint ? ctx.openFleet() : setTimeout(fleetWhenPainted, 200));
+    fleetWhenPainted();
+  }
+  // a click on a "submodule behind" or "needs triage" notification: the checklist of that group (the first group when it is gone).
+  // The link is about that group, so it always picks it, also from "All projects"; the start adds no history entry
+  const ckq = q.get('checklist');
+  if (ckq) {
+    const checkWhenPainted = () => {
+      if (!ctx.firstPaint) return setTimeout(checkWhenPainted, 200);
+      // the link acts once: a reload must not pick the group again over a pick made after it
+      const u = new URLSearchParams(location.search);
+      u.delete('checklist');
+      history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
+      ctx.urlReplaceNext = true;
+      if (ctx.ckGroups(ctx.state).includes(ckq)) ctx.scopeSet('group:' + ckq);
+      ctx.showChecklist(ckq);
+    };
+    checkWhenPainted();
+  }
+  if (q.get('tour')) {
+    const tourWhenPainted = () => (ctx.firstPaint ? ctx.startTour() : setTimeout(tourWhenPainted, 200));
+    tourWhenPainted();
+  }
+  if (q.get('guide')) ctx.openGuide(+q.get('guide') - 1 || 0);
 }
