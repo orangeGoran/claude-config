@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { planStamp } from '../contracts-jump.mjs';
+import { planStamp } from '../features/contracts-jump/contracts-jump.mjs';
 
 /** The server context keys used by project chats. */
 export const PROJECT_CHAT_NEEDS = ['chatNow', 'chatMessage', 'transcriptDirFor', 'tilde', 'redact', 'json', 'pngBytes', 'copyDir', 'clipboardImageJxa'];

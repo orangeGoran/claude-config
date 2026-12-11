@@ -30,7 +30,7 @@ export function pageModuleRoutes(modules, sendJs) {
 export const OLD_PAGE_PATH = /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/;
 
 export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL('../features/', import.meta.url))) {
-  return features.flatMap(({ name, page, oldPage = {} }) => {
+  return features.flatMap(({ name, page = [], oldPage = {} }) => {
     if (!/^[a-z0-9-]+$/.test(name)) return [];
     return page.filter((file) => typeof file === 'string' && /^[a-z0-9-]+\.js$/.test(file))
       .flatMap((file) => {
@@ -40,7 +40,7 @@ export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL(
         const old = oldPage[file];
         if (typeof old === 'string' && OLD_PAGE_PATH.test(old)) {
           const shim = `export * from '${url}';\n`;
-          routes.push({ method: 'GET', path: `/js/${old}`, handler: ({ res }) => sendJs(res, shim) });
+          for (const prefix of ['/js/', '/page/js/']) routes.push({ method: 'GET', path: prefix + old, handler: ({ res }) => sendJs(res, shim) });
         }
         return routes;
       });

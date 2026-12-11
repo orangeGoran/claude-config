@@ -4,8 +4,8 @@ import { execFile, execFileSync } from 'node:child_process';
 import { prUpdateView } from '../pr-update.mjs';
 import { parseTickets } from '../core/groups.mjs';
 import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
-import { parseSprintLine } from '../sprints.mjs';
-import { planLane } from '../fast-lane.mjs';
+import { parseSprintLine } from '../features/sprints/sprints.mjs';
+import { planLane } from '../features/fast-lane/fast-lane.mjs';
 import { gateText } from '../launch-gate.mjs';
 import { rankOf, firstBlocker } from '../start-order.mjs';
 import { planUsage, liveRunUsage } from '../insights.mjs';
@@ -201,7 +201,7 @@ const listPlans = async (proj) => {
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
-        // the plan's lane line and the owner's "full" pick of the fast-lane switch (fast-lane.mjs)
+        // the plan's lane line and the owner's "full" pick of the fast-lane switch (features/fast-lane/fast-lane.mjs)
         planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
         master: hasMasterMarker(content),
         slug, file: f, key,

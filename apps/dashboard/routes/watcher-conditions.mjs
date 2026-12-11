@@ -2,7 +2,7 @@ import path from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { redact, runningCount, upgradeStale } from '../core/watch.mjs';
-import { launcherBase, submoduleBranch, repoKey, jumpPathPart } from '../contracts-jump.mjs';
+import { launcherBase, submoduleBranch, repoKey, jumpPathPart } from '../features/contracts-jump/contracts-jump.mjs';
 
 /** The server context keys used by the watcher conditions. */
 export const WATCHER_CONDITIONS_NEEDS = ['DASH_REPO', 'PR_JQ', 'STALE_RUN_MS', 'LOST_LOCK', 'gh', 'ghProblem', 'gitIn', 'gitRaw', 'planBase', 'planBranch', 'pipelineModes', 'prLists', 'bootstrapRunOf', 'bootstrapStatus', 'bootstrapCache'];

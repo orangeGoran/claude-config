@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/contracts-jump.mjs, the pure helpers of the contracts jump.
+// Unit tests of apps/dashboard/features/contracts-jump/contracts-jump.mjs, the pure helpers of the contracts jump.
 //
 //   node --test apps/dashboard/test/contracts-jump.test.mjs
 import { test } from 'node:test';
@@ -7,11 +7,11 @@ import { readFileSync } from 'node:fs';
 import {
   safeSubPath, parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine,
   jumpSlug, planStamp, recommendJump, jumpPlanText,
-} from '../contracts-jump.mjs';
-import { parseWaitsFor } from '../core/watch.mjs';
+} from './contracts-jump.mjs';
+import { parseWaitsFor } from '../../core/watch.mjs';
 
 test('contracts-jump.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../contracts-jump.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./contracts-jump.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

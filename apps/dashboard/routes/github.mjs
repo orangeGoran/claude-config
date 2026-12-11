@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { repoOf } from '../core/groups.mjs';
 import { checkLogins } from '../questions.mjs';
-import { parseRef, sprintOverlaps } from '../sprints.mjs';
+import { parseRef, sprintOverlaps } from '../features/sprints/sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../board.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from '../pr-images.mjs';
 

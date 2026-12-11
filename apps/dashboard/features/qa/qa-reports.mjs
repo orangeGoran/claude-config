@@ -3,9 +3,9 @@ import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSy
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
-import { olderVersions } from '../../scripts/page-versions.mjs';
-import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { OTHER, inlineHtml, findIssues, readMeta } from '../../../../scripts/artifact-copies.mjs';
+import { olderVersions } from '../../../../scripts/page-versions.mjs';
+import { QA_ICON, QA_ICON_URI } from '../../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
 // Copy file: the download is written to a temp folder and that file is put on the macOS clipboard
 // the way Finder's Copy does (a file URL), so pasting attaches it. Teams reads it on paste, so it stays

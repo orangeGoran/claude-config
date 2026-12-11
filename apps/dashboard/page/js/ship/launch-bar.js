@@ -1,4 +1,4 @@
-import { fastLaneSaves } from '../fast-lane.js';
+import { fastLaneSaves } from '../../../features/fast-lane/page.js';
 import { moveNext } from '../start-order.js';
 import { scopeHas } from '../shell/scope.js';
 

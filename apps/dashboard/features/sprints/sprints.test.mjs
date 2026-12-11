@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/sprints.mjs, the pure helpers of the sprints.
+// Unit tests of apps/dashboard/features/sprints/sprints.mjs, the pure helpers of the sprints.
 //
 //   node --test apps/dashboard/test/sprints.test.mjs
 import { test } from 'node:test';
@@ -7,10 +7,10 @@ import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
-} from '../sprints.mjs';
+} from './sprints.mjs';
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../sprints.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./sprints.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

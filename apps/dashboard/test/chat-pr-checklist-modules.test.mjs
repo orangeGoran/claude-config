@@ -10,9 +10,9 @@ import * as local from '../page/js/files/not-pushed.js';
 import * as tabs from '../page/js/pr/tabs.js';
 import * as body from '../page/js/pr/body-sections.js';
 import * as merged from '../page/js/pr/merged-card.js';
-import * as sprints from '../page/js/checklist/sprints.js';
-import * as share from '../page/js/checklist/sprint-share.js';
-import * as jump from '../page/js/checklist/jump-card.js';
+import * as sprints from '../features/sprints/sprints.js';
+import * as share from '../features/sprints/sprint-share.js';
+import * as jump from '../features/contracts-jump/jump-card.js';
 import * as view from '../page/js/checklist/view.js';
 import * as panel from '../page/js/checklist/panel.js';
 
@@ -185,13 +185,13 @@ test('every operations object gives each name its modules read', async () => {
     'files/monaco.js': 'monacoOperations', 'files/not-pushed.js': 'notPushedOperations',
     'files/selected-lines.js': 'selectedLinesOperations',
     'chat/composer.js': 'chatOperations', 'chat/panel.js': 'chatOperations', 'chat/stream.js': 'chatOperations',
-    'checklist/jump-card.js': 'checklistOperations', 'checklist/view.js': 'checklistOperations',
-    'checklist/panel.js': 'checklistOperations', 'checklist/sprints.js': 'checklistOperations',
-    'checklist/sprint-share.js': 'checklistOperations',
+    '../features/contracts-jump/jump-card.js': 'checklistOperations', 'checklist/view.js': 'checklistOperations',
+    'checklist/panel.js': 'checklistOperations', '../../features/sprints/sprints.js': 'checklistOperations',
+    '../../features/sprints/sprint-share.js': 'checklistOperations',
   };
   for (const [file, ops] of Object.entries(modules)) {
     assert.match(app, new RegExp('\\(' + ops + '\\);'), ops + ' is passed to an init function');
-    const src = readFileSync(new URL('js/' + file, page), 'utf8');
+    const src = readFileSync(new URL(file.startsWith('../features/') ? file : 'js/' + file, page), 'utf8');
     const keys = keysOf(ops);
     const read = new Set([...src.matchAll(/\bctx\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
     const list = src.match(/^ {2}\(\{([^}]*)\} = operations\);/m);

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from '../contracts-jump.mjs';
+import { parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from '../features/contracts-jump/contracts-jump.mjs';
 
 export const PLAN_ACTIONS_NEEDS = ['prLists', 'planBranch', 'loadWatch', 'projByName', 'gitIn', 'loadJson', 'tilde', 'redact', 'pipelineLive', 'genericRunInfo', 'worktreeOf'];
 
@@ -10,7 +10,7 @@ export function planActionsRoutes(ctx) {
 // ---------- actions ----------
 
 // ---------- contracts jump: one jump plan for a watched submodule that is behind ----------
-// Guide: docs/plans-dashboard.md, "Contracts jump". Pure helpers: contracts-jump.mjs. The watcher (step 5b) writes
+// Guide: docs/plans-dashboard.md, "Contracts jump". Pure helpers: features/contracts-jump/contracts-jump.mjs. The watcher (step 5b) writes
 // watch.json `subs`; the checklist shows one card per watched path; Confirm writes one jump plan, never commits it.
 
 /**

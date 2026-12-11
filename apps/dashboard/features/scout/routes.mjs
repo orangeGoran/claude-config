@@ -5,8 +5,8 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync, closeSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { plistScript } from '../core/launchd.mjs';
-import { NOTIFIERS } from '../../scout/scout.mjs';
+import { plistScript } from '../../core/launchd.mjs';
+import { NOTIFIERS } from '../../../scout/scout.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const SCOUT_NEEDS = ['json', 'planPost', 'safeName', 'projByName', 'loadJson', 'tilde', 'HOME', 'CENTRAL', 'DASH_REPO', 'ENV', 'loadMeta', 'saveMeta', 'loadChat', 'saveChat', 'chatMessage', 'archivePlan'];
