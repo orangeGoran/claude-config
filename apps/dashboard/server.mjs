@@ -35,12 +35,11 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, running
 import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from './core/run-rules.mjs';
 import { cleanOrder, byOrder, firstBlocker, pruneOrder } from './core/start-order.mjs';
 import { safeGroup, repoOf, triageEvents, ticketKey } from './core/groups.mjs';
-import { ticketsToRead, planQuestions, answerEvents, pickStale, tickPicks } from './questions.mjs';
+import { ticketsToRead, planQuestions, answerEvents, pickStale, tickPicks } from './features/checklist/questions.mjs';
 import { slotOrder, plansSprintTicket } from './features/sprints/sprints.mjs';
 import { hasMasterMarker } from './core/plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './core/router.mjs';
 import { FEATURES, featureRoutes, featureNeeds } from './features/index.mjs';
-import { ledgerRoutes, LEDGER_NEEDS } from './routes/ledger.mjs';
 import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
 import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
 import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
@@ -50,7 +49,6 @@ import { chatRoutes, CHAT_NEEDS } from './routes/chat.mjs';
 import { chatSessionRoutes, CHAT_SESSION_NEEDS } from './routes/chat-session.mjs';
 import { chatActionsRoutes, CHAT_ACTIONS_NEEDS } from './routes/chat-actions.mjs';
 import { projectChatRoutes, PROJECT_CHAT_NEEDS } from './routes/project-chat.mjs';
-import { onboardingRoutes, ONBOARDING_NEEDS } from './routes/onboarding.mjs';
 import { registryRoutes, REGISTRY_NEEDS } from './routes/registry.mjs';
 import { shipyardRoutes, SHIPYARD_NEEDS } from './routes/shipyard.mjs';
 import { pageRoutes, PAGE_NEEDS } from './routes/page.mjs';
@@ -511,16 +509,17 @@ const planPost = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ get chat() { return chat; }, get shipyard() { return shipyard; }, QA_PORT, dashPushNow: () => dashPush, projectPlansNow: () => features.plans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, get triageLists() { return ghLists.triageLists; }, triageEvents, ticketsToRead, get questionLists() { return ghLists.questionLists; }, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => features.fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => features.launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, get PR_JQ() { return ghLists.PR_JQ; }, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), get prLists() { return ghLists.prLists; }, addEvents, notifyMac: (proj, ...args) => watcherNotify.notifyMac(proj, ...args),
-  WATCH_MS, psCommand, pidGone: (...args) => onboarding.pidGone(...args), openInVsCode: (...args) => onboarding.openInVsCode(...args),
-  groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode: (...args) => onboarding.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
-  gh, ghProblem, get PR_TTL() { return ghLists.PR_TTL; }, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => features.sprints.load(group),
-  saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, get chats() { return chat.chats; }, get parkedWorking() { return chat.parkedWorking; }, pipelineLive, prUpdateHeld,
-  text, chatEnd: (...args) => chatActions.chatEnd(...args), relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
+let featuresReady = false;
+const CTX = Object.freeze({ get chat() { return chat; }, get shipyard() { return shipyard; }, QA_PORT, dashPushNow: () => dashPush, projectPlansNow: () => features.plans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => features.settings, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, get triageLists() { return ghLists.triageLists; }, triageEvents, ticketsToRead, get questionLists() { return ghLists.questionLists; }, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => features.fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => features.launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, get PR_JQ() { return ghLists.PR_JQ; }, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => features.settings.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return featuresReady ? features.settings.WAVE_TEMPLATES : null; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => features.settings.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => features.settings.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => features.settings.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => features.settings.bootstrapUpgrade(...args), get bootstrapCache() { return featuresReady ? features.settings.bootstrapCache : null; }, startBootstrapCollect: (...args) => features.settings.startBootstrapCollect(...args), get prLists() { return ghLists.prLists; }, addEvents, notifyMac: (proj, ...args) => watcherNotify.notifyMac(proj, ...args),
+  WATCH_MS, psCommand, pidGone: (...args) => features.settings.pidGone(...args), openInVsCode: (...args) => features.settings.openInVsCode(...args),
+  insightsBody, redact, groupChatProj: (...args) => features.checklist.groupChatProj(...args), groupProjects: (...args) => features.checklist.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => features.checklist.fileState(...args), openFolderInVsCode: (...args) => features.settings.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
+  gh, ghProblem, get PR_TTL() { return ghLists.PR_TTL; }, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => features.checklist.loadConductor(...args), sprintsLoad: (group) => features.sprints.load(group),
+  saveQuestionSettings: (...args) => features.checklist.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, get chats() { return chat.chats; }, get parkedWorking() { return chat.parkedWorking; }, pipelineLive, prUpdateHeld,
+  text, chatEnd: (...args) => chatActions.chatEnd(...args), relatedEnv: (...args) => features.checklist.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
-  LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
+  LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => features.checklist.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => features.sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
-  upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => features.sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, usageCodex: () => usage.usageCodex(), enginesEnv: () => engines.env(), chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+  upgradeSession: (...args) => features.settings.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => features.checklist, sprintsNow: () => features.sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, usageCodex: () => usage.usageCodex(), enginesEnv: () => engines.env(), chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
 const worktrees = worktreesRoutes(CTX);
 const ghLists = ghListsRoutes(CTX);
 const projectRuns = projectRunsRoutes(CTX);
@@ -531,16 +530,15 @@ const watcherNotify = watcherNotifyRoutes(CTX);
 const watcherConditions = watcherConditionsRoutes(CTX);
 const shipyard = shipyardRoutes(CTX);
 const registry = registryRoutes(CTX);
-const onboarding = onboardingRoutes(CTX);
 const projectChat = projectChatRoutes(CTX);
 const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
-const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'),
-  ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, ENGINES_NEEDS, 'engines'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(CTX, PAGE_NEEDS, 'page')];
+const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'),
+  ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, ENGINES_NEEDS, 'engines'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(CTX, PAGE_NEEDS, 'page')];
 ctxErrs.push(...featureNeeds(FEATURES, CTX)); if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
-const ledger = ledgerRoutes(CTX);
 const features = featureRoutes(FEATURES, CTX);
+featuresReady = true;
 const conductor = conductorRoutes(CTX);
 const dashPush = dashPushRoutes(CTX);
 const usage = usageRoutes(CTX);
@@ -556,7 +554,6 @@ const ROUTES = [
   ...watcherConditions.routes,
   ...watcherNotify.routes,
   ...projectRuns.routes,
-  ...ledger.routes,
   ...conductor.routes,
   ...dashPush.routes,
   { method: '*', path: '/', handler: pageRoute },
@@ -573,18 +570,7 @@ const ROUTES = [
     res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
     return res.end(body);
   } },
-  { method: 'GET', path: '/api/insights', handler: async ({ res }) => {
-    // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
-    let body;
-    try { body = insightsBody(); } catch (e) {
-      console.log('insights: ' + redact(String(e.message || e)));
-      return json(res, 500, { error: 'Cannot read the run log or the plan files. See the server log.' });
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(body);
-  } },
   ...registry.routes.slice(0, 1),
-  ...onboarding.routes.slice(0, 2),
   ...registry.routes.slice(1, 2),
   { method: '*', path: '/api/plan', handler: async ({ res, slug, getProj }) => {
     const proj = getProj();
@@ -598,7 +584,7 @@ const ROUTES = [
   { method: '*', path: '/api/events', handler: async ({ res, url, getProj }) => {
     const group = url.searchParams.get('group');
     if (group != null && url.searchParams.get('project') != null) return json(res, 400, { error: 'bad request' });
-    const proj = group != null ? ledger.groupChatProj(String(group).toLowerCase()) : getProj();
+    const proj = group != null ? features.checklist.groupChatProj(String(group).toLowerCase()) : getProj();
     if (!proj) return json(res, 400, { error: group != null ? 'bad group' : 'bad project' });
     let limit = parseInt(url.searchParams.get('limit') || '', 10);
     if (!(limit >= 1)) limit = 200;
@@ -639,14 +625,13 @@ const ROUTES = [
   } },
   { method: 'POST', path: '/api/bootstrap-upgrade', handler: async ({ res, proj }) => {
     if (!proj) return json(res, 400, { error: 'unknown project' });
-    return json(res, 200, onboarding.bootstrapUpgrade(proj));
+    return json(res, 200, features.settings.bootstrapUpgrade(proj));
   } },
   { method: 'POST', path: '/api/bootstrap-collect', handler: async ({ res, b }) => {
     if (b.hash != null && !/^[0-9a-f]{16}$/.test(String(b.hash))) return json(res, 400, { error: 'bad hash' });
-    return json(res, 200, onboarding.startBootstrapCollect(b.hash || null));
+    return json(res, 200, features.settings.startBootstrapCollect(b.hash || null));
   } },
   ...registry.routes.slice(2, 3),
-  ...onboarding.routes.slice(2),
   ...shipyard.routes.slice(1, 3),
   ...registry.routes.slice(3),
   ...shipyard.routes.slice(3, 4),

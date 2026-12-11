@@ -99,7 +99,7 @@ test('router writes and reads the selected file and clears absent selection', as
   const history = Object.fromEntries(['pushState', 'replaceState'].map((method) => [method, (_s, _t, url) => {
     calls.push(method); const parsed = new URL(url, 'https://example.test'); location.pathname = parsed.pathname; location.search = parsed.search;
   }]));
-  const ctx = { selected: 'demo-app/plan', prTab: { 'demo-app/plan': 'files' }, prFile: { 'demo-app/plan': 'src/a.js' }, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: 'old' };
+  const ctx = { pageFromUrl: () => 'dashboard', selected: 'demo-app/plan', prTab: { 'demo-app/plan': 'files' }, prFile: { 'demo-app/plan': 'src/a.js' }, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: 'old' };
   await globals({ location, history, localStorage: { getItem: () => null } }, () => {
     router.routerState.pageNow = 'dashboard'; router.initRouter(ctx); router.syncUrl();
     assert.deepEqual(calls, ['pushState']);
@@ -168,7 +168,7 @@ test('keys register listeners and install the Shipyard hooks', async () => {
   const window = {};
   await globals({ document, window }, () => {
     initEscapeKeys({ byId });
-    initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [] });
+    initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [], tabs: {}, palette: {} });
     assert.deepEqual(listeners, ['keydown', 'keydown']);
     for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
     assert.deepEqual(window.dashboard.appStatus(), { needs: 0, working: 0, typing: false, boot: 'demo' });

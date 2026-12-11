@@ -23,7 +23,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
-  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
@@ -59,7 +59,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
-  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
@@ -110,7 +110,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(ck, /const g = groups\.includes\(group\) \? group : groups\.includes\(own\) \? own : ckPick\(groups\);/);
   assert.match(ck, /if \(g && projScope && projScope !== 'group:' \+ g\) scopeSet\('group:' \+ g\);/);
   // empty area: a single-project pick shows no checklist, a group pick shows its own
-  const guide = readFileSync(new URL('../page/js/setup/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const guide = readFileSync(new URL('../features/settings/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
   assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
   assert.match(empty, /\n\s*if \(checklist\) \{/);
@@ -126,7 +126,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
 });
 
 test('the Board filters load drops the old project filter', async () => {
-  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = /^function boardFLoad\(text\) \{[\s\S]*?\n\}$/m.exec(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'));
   assert.ok(m, 'the page has boardFLoad');
   const boardFLoad = new Function(m[0] + '\nreturn boardFLoad;')();

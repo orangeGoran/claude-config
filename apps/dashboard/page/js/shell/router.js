@@ -1,4 +1,3 @@
-import { pageFromUrl } from '../insights-math.js';
 import { scopeFromUrl, scopeToUrl } from './scope.js';
 
 // --- page switch: the Dashboard (/dashboard) or Insights (/insights). The path names the page; `/` opens the page
@@ -66,7 +65,7 @@ export function syncUrl() {
 export function readUrl(atStart) {
   let stored = null;
   try { stored = localStorage.getItem('dash-page'); } catch {}
-  routerState.pageNow = pageFromUrl(location.pathname, location.search, stored);
+  routerState.pageNow = ctx.pageFromUrl(location.pathname, location.search, stored);
   if (routerState.pageNow === 'insights') {
     // the path wins over a query: the plan of /insights?sel=… waits in routerState.dashSearch for the Dashboard item
     ctx.selected = null; ctx.boardOn = false;

@@ -2,13 +2,13 @@
 // changes of a plan's worktree with Push and Discard, the read of a group's GitHub Projects board and the trusted PO
 // logins. The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the PR list cache, `gh`
 // and `gitRaw` stay in the server.
-// Pure helpers: ../../core/board.mjs, ./pr-images.mjs, ../../questions.mjs. Guide: docs/plans-dashboard.md
+// Pure helpers: ../../core/board.mjs, ./pr-images.mjs, ../checklist/questions.mjs. Guide: docs/plans-dashboard.md
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { repoOf } from '../../core/groups.mjs';
-import { checkLogins } from '../../questions.mjs';
+import { checkLogins } from '../checklist/questions.mjs';
 import { parseRef, sprintOverlaps } from '../sprints/sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../../core/board.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';

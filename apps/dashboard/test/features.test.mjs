@@ -58,6 +58,16 @@ test('fast-lane old page URLs re-export the feature module', () => {
   }
 });
 
+test('tabs old page URLs re-export the feature module', () => {
+  const routes = featurePageRoutes(FEATURES, (res, body) => { res.body = body; });
+  for (const prefix of ['/js/', '/page/js/']) {
+    const route = findRoute(routes, 'GET', prefix + 'shell/session-tabs.js');
+    assert.ok(route);
+    const res = {}; route.handler({ res });
+    assert.equal(res.body, "export * from '/features/tabs/session-tabs.js';\n");
+  }
+});
+
 test('sprint old page URLs re-export the feature modules', () => {
   const routes = featurePageRoutes(FEATURES, (res, body) => { res.body = body; });
   for (const prefix of ['/js/', '/page/js/']) {
@@ -121,13 +131,33 @@ test('feature import scan finds multiline, dynamic, export and side-effect impor
 });
 
 const KNOWN_USES = {
+  // The keyboard and palette use live settings and guide bindings.
+  'page/js/shell/keys.js': ['settings'],
+  // Palette actions use the settings and guide.
+  // Palette commands and labels use the tab module at load time.
+  'features/palette/palette.js': ['settings', 'tabs'],
+  // The shared page module tests cover settings and guide.
+  'test/page-modules-b.test.mjs': ['settings'],
+  // The legacy CLI forwards to Insights.
+  'insights.mjs': ['insights'],
+  // Shared page test helpers load the Insights math.
+  'test/dashboard-page-helpers.mjs': ['insights'],
+  // Question helpers serve GitHub and watcher lists.
+  // GitHub checks sprint ticket overlaps.
+  // PR board checks sprint overlaps.
+  'features/pr/routes.mjs': ['sprints', 'checklist'],
+  'routes/gh-lists.mjs': ['checklist'],
+  'test/routes-conductor.test.mjs': ['checklist'],
+  // The checklist module tests import jump and sprint cards.
+  // Shared page tests cover PR helpers.
+  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'checklist', 'pr'],
   // The conductor parses sprint tickets.
   'routes/conductor.mjs': ['sprints'],
-  // GitHub checks sprint ticket overlaps.
-  'features/pr/routes.mjs': ['sprints'], // PR board checks sprint overlaps.
   // GitHub route tests parse sprint references.
-  'features/pr/routes-github.test.mjs': ['sprints'], // PR board tests use sprint references.
-  'test/markdown.test.mjs': ['pr'], // The page and server share image URL cases.
+  // PR board tests use sprint references.
+  'features/pr/routes-github.test.mjs': ['sprints'],
+  // The page and server share image URL cases.
+  'test/markdown.test.mjs': ['pr'],
   // The watcher checks upstream contracts.
   'routes/watcher-conditions.mjs': ['contracts-jump'],
   // Project chats stamp plan names.
@@ -136,13 +166,16 @@ const KNOWN_USES = {
   'routes/registry.mjs': ['contracts-jump'],
   // Watcher tests create and inspect jump plans.
   'test/watcher-helpers.mjs': ['contracts-jump'],
-  // The checklist module tests import jump and sprint cards.
-  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'pr'], // Shared page tests cover PR helpers.
-  'test/dashboard-plans.test.mjs': ['plans'], // Dashboard tests import the plan tree.
-  'test/page-modules-c.test.mjs': ['pr', 'launch', 'plans'], // Shared page tests cover plan menu helpers.
-  'test/routes-project-runs.test.mjs': ['plans'], // Project run tests build plan state.
-  'features/plans/project-plans.mjs': ['fast-lane'], // Plan reports read the lane.
-  'features/plans/routes-plan-actions.test.mjs': ['contracts-jump'], // Shared action test covers jump and archive.
+  // Dashboard tests import the plan tree.
+  'test/dashboard-plans.test.mjs': ['plans'],
+  // Shared page tests cover plan menu helpers.
+  'test/page-modules-c.test.mjs': ['pr', 'launch', 'plans'],
+  // Project run tests build plan state.
+  'test/routes-project-runs.test.mjs': ['plans'],
+  // Plan reports read the lane.
+  'features/plans/project-plans.mjs': ['fast-lane'],
+  // Shared action test covers jump and archive.
+  'features/plans/routes-plan-actions.test.mjs': ['contracts-jump'],
   // The launch queue reads the lane when a plan starts.
   'features/launch/routes.mjs': ['fast-lane'],
   // Project run rows read the plan lane and sprint tickets.
@@ -152,7 +185,7 @@ const KNOWN_USES = {
   // The watcher test checks the lane chip.
   'test/watch.test.mjs': ['fast-lane'],
   // The dashboard starts QA and reads sprint helpers.
-  'server.mjs': ['qa', 'sprints'],
+  'server.mjs': ['qa', 'sprints', 'checklist'],
 };
 
 test('feature imports outside their folders are listed', () => {
@@ -232,6 +265,14 @@ test('main imports the generated feature module and no feature files', () => {
   const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   assert.match(source, /import \{ FEATURE_PAGES \} from '\.\/features\.js'/);
   assert.doesNotMatch(source, /(?:from\s*|import\s*\()(['"])[^'"]*features\//);
+});
+
+test('main defaults to the dashboard when insights is absent', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const binding = source.split('\n').find((line) => line.includes('pageFromUrl =') && line.includes('FEATURE_PAGES.insights'));
+  assert.ok(binding);
+  const pageFromUrl = new Function('FEATURE_PAGES', 'emptyFeature', `${binding}\nreturn pageFromUrl;`)({}, () => '');
+  assert.equal(pageFromUrl(), 'dashboard');
 });
 
 

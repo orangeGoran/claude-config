@@ -23,7 +23,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
-  const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const page = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   const m = /^export function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
   assert.ok(m, 'the page has upgradeStripOf');
   const of = new Function(m[0].replace(/^export /, '') + '\nreturn upgradeStripOf;')();
