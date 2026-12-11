@@ -1,6 +1,6 @@
 # Dashboard
 
-Rules for `apps/dashboard/` (the server and the page). The root `AGENTS.md` applies too.
+Rules for `apps/dashboard/` (the server, `qa-reports.mjs` and the page). The root `AGENTS.md` applies too.
 
 - **A new endpoint is one row of `ROUTES`** or of the `routes` of a route module (next rule). Add `{ method, path, handler }` to `ROUTES` in `server.mjs`; `findRoute()` in `router.mjs` matches the exact path, and the server does not start when `routeProblems()` finds a duplicate. Use `planPost()` for a POST that needs a project and a plan slug. Examples: the `/api/app` row (GET); the `/api/archive` row (`planPost()`).
 - **An area's endpoints live in a route module of `routes/`.** `routes/<area>.mjs` exports `<AREA>_NEEDS` (the keys of `CTX` it reads) and `<area>Routes(ctx)`, which gives `{ routes, … }`; `server.mjs` gives it `CTX` and spreads its `routes` into `ROUTES`. A server function that a module needs goes into `CTX` and into `<AREA>_NEEDS`; the server does not start when a key is missing. Example: `routes/scout.mjs`.
