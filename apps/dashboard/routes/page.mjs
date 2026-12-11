@@ -7,14 +7,54 @@ import { LEAD_SLUG, EVENTS_HEAD } from '../conductor.mjs';
 /** The server context keys used by the page module. */
 export const PAGE_NEEDS = ['chat', 'shipyard', 'QA_PORT'];
 
+/** Reads valid JavaScript modules below a directory at any depth. */
+export function readPageModules(dir) {
+  const modules = new Map();
+  function visit(folder, prefix = '') {
+    for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isDirectory() && /^[a-z0-9-]+$/.test(entry.name)) visit(path.join(folder, entry.name), prefix + entry.name + '/');
+      else if (entry.isFile() && /^[a-z0-9-]+\.js$/.test(entry.name)) modules.set(prefix + entry.name, readFileSync(path.join(folder, entry.name), 'utf8'));
+    }
+  }
+  visit(dir);
+  return modules;
+}
+
+/** Makes the current and compatibility routes for page modules. */
+export function pageModuleRoutes(modules, sendJs) {
+  return [...modules].flatMap(([file, src]) => ['/page/js/', '/js/'].map((prefix) => ({ method: 'GET', path: prefix + file, handler: ({ res }) => sendJs(res, src) })));
+}
+
+/** Makes routes for the JavaScript files listed by features. */
+// The form of an old page module path below page/js/ that a feature entry names in oldPage (e.g. drawers/fleet.js).
+export const OLD_PAGE_PATH = /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/;
+
+export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL('../features/', import.meta.url))) {
+  return features.flatMap(({ name, page, oldPage = {} }) => {
+    if (!/^[a-z0-9-]+$/.test(name)) return [];
+    return page.filter((file) => typeof file === 'string' && /^[a-z0-9-]+\.js$/.test(file))
+      .flatMap((file) => {
+        const src = readFileSync(path.join(dir, name, file), 'utf8');
+        const url = `/features/${name}/${file}`;
+        const routes = [{ method: 'GET', path: url, handler: ({ res }) => sendJs(res, src) }];
+        const old = oldPage[file];
+        if (typeof old === 'string' && OLD_PAGE_PATH.test(old)) {
+          const shim = `export * from '${url}';\n`;
+          routes.push({ method: 'GET', path: `/js/${old}`, handler: ({ res }) => sendJs(res, shim) });
+        }
+        return routes;
+      });
+  });
+}
+
 /** Makes the page assets and handler from the server context. */
-export function pageRoutes(ctx) {
+export function pageRoutes(ctx, features = []) {
 const { chat, shipyard, QA_PORT } = ctx;
 // ---------- page ----------
 
 // The browser page lives in page/: page.html is the shell, and the CSS files of styles.mjs are inlined into it at startup. page/js/main.js (the
-// entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /js/main.js
-// and /js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
+// entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /page/js/main.js
+// and /page/js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
 // boot id, the rings, the chat modes and the lead slug in main.js.
 const UI_DIR = fileURLToPath(new URL('../page/', import.meta.url));
 const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
@@ -34,15 +74,9 @@ const APP_JS = fill(fill(fill(fill(fill(uiFile('js/main.js'),
   "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG)),
   // the start of an event message (conductor.mjs EVENTS_HEAD): the page colours those messages in a conductor chat
   "/*@EVENTS_HEAD*/'Events since '", JSON.stringify(EVENTS_HEAD));
-// Read plain module names at the root and one folder level below page/js/.
-const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js'), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
-  .flatMap((entry) => {
-    if (entry.isFile() && entry.name !== 'main.js' && /^[a-z0-9-]+\.js$/.test(entry.name)) return [[entry.name, uiFile(path.join('js', entry.name))]];
-    if (!entry.isDirectory() || !/^[a-z0-9-]+$/.test(entry.name)) return [];
-    return readdirSync(path.join(UI_DIR, 'js', entry.name), { withFileTypes: true })
-      .filter((file) => file.isFile() && /^[a-z0-9-]+\.js$/.test(file.name)).sort((a, b) => a.name.localeCompare(b.name))
-      .map((file) => [entry.name + '/' + file.name, uiFile(path.join('js', entry.name, file.name))]);
-  }));
+// Read the page modules once at startup. The filled entry has its own route.
+const PAGE_MODULES = readPageModules(path.join(UI_DIR, 'js'));
+PAGE_MODULES.delete('main.js');
 /**
  * Sends the text of a page module with status 200. A browser runs a module script only with a JavaScript MIME type;
  * `no-cache` makes the browser ask again after each restart, so an old main.js never runs against a new server.
@@ -58,5 +92,12 @@ const pageRoute = async ({ res }) => {
   return res.end(PAGE);
 };
 
-return { PAGE, APP_JS, PAGE_MODULES, sendJs, pageRoute };
+const shim = "import '/page/js/main.js';\n";
+const routes = [
+  ...['/app.js', '/js/main.js'].map((url) => ({ method: 'GET', path: url, handler: ({ res }) => sendJs(res, shim) })),
+  { method: 'GET', path: '/page/js/main.js', handler: ({ res }) => sendJs(res, APP_JS) },
+  ...pageModuleRoutes(PAGE_MODULES, sendJs),
+  ...featurePageRoutes(features, sendJs),
+];
+return { PAGE, APP_JS, PAGE_MODULES, sendJs, pageRoute, routes };
 }

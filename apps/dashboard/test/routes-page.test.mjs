@@ -1,11 +1,13 @@
 // Unit tests of the page route and its generated assets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PAGE_NEEDS, pageRoutes } from '../routes/page.mjs';
+import { PAGE_NEEDS, pageRoutes, readPageModules, pageModuleRoutes, featurePageRoutes } from '../routes/page.mjs';
 import { contextProblems } from '../router.mjs';
+import { FEATURES } from '../features/index.mjs';
 
 const SRC = readFileSync(new URL('../routes/page.mjs', import.meta.url), 'utf8');
 const JS_DIR = fileURLToPath(new URL('../page/js/', import.meta.url));
@@ -31,13 +33,11 @@ test('page assets contain the context values and all plain modules', () => {
   for (const value of [ctx.chat.CHAT_MODES, ctx.shipyard.BOOT, ctx.shipyard.RINGS])
     assert.ok(APP_JS.includes(JSON.stringify(value)));
   assert.ok(!APP_JS.includes('/*@BOOT*/'));
-  const files = readdirSync(JS_DIR, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isFile() && entry.name !== 'main.js' && /^[a-z0-9-]+\.js$/.test(entry.name)) return [entry.name];
-    if (!entry.isDirectory() || !/^[a-z0-9-]+$/.test(entry.name)) return [];
-    return readdirSync(path.join(JS_DIR, entry.name), { withFileTypes: true })
-      .filter((file) => file.isFile() && /^[a-z0-9-]+\.js$/.test(file.name))
-      .map((file) => `${entry.name}/${file.name}`);
+  const filesBelow = (dir, prefix = '') => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory() && /^[a-z0-9-]+$/.test(entry.name)) return filesBelow(path.join(dir, entry.name), prefix + entry.name + '/');
+    return entry.isFile() && /^[a-z0-9-]+\.js$/.test(entry.name) && prefix + entry.name !== 'main.js' ? [prefix + entry.name] : [];
   });
+  const files = filesBelow(JS_DIR);
   assert.deepEqual([...PAGE_MODULES.keys()].sort(), files.sort());
   for (const name of files)
     assert.equal(PAGE_MODULES.get(name), readFileSync(path.join(JS_DIR, name), 'utf8'), name);
@@ -53,4 +53,39 @@ test('sendJs and pageRoute send their content with the correct types', async () 
   assert.equal(html.status, 200);
   assert.match(html.headers['Content-Type'], /^text\/html\b/);
   assert.equal(html.body, page.PAGE);
+});
+
+test('old fleet URL re-exports the feature module', () => {
+  const route = pageRoutes(fakeCtx(), FEATURES).routes.find((item) => item.method === 'GET' && item.path === '/js/drawers/fleet.js');
+  assert.ok(route);
+  const res = fakeRes();
+  route.handler({ res });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['Content-Type'], 'text/javascript; charset=utf-8');
+  assert.equal(res.headers['Cache-Control'], 'no-cache');
+  assert.equal(res.body, "export * from '/features/fleet/drawer.js';\n");
+});
+
+
+test('deep page modules and listed feature files have safe exact routes', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'page-routes-'));
+  try {
+    mkdirSync(path.join(dir, 'one', 'two'), { recursive: true });
+    writeFileSync(path.join(dir, 'one', 'two', 'deep.js'), 'export const deep = 1;');
+    const modules = readPageModules(dir);
+    assert.equal(modules.get('one/two/deep.js'), 'export const deep = 1;');
+    const deepRoute = pageModuleRoutes(modules, (res, text) => res.end(text)).find((route) => route.path === '/page/js/one/two/deep.js');
+    assert.ok(deepRoute);
+    const deepRes = fakeRes();
+    deepRoute.handler({ res: deepRes });
+    assert.equal(deepRes.body, 'export const deep = 1;');
+    mkdirSync(path.join(dir, 'example'));
+    writeFileSync(path.join(dir, 'example', 'view.js'), 'export const view = 1;');
+    const routes = featurePageRoutes([{ name: 'example', page: ['view.js', '../x.js'] }, { name: '../bad', page: ['view.js'] }], (res, text) => res.end(text), dir);
+    assert.deepEqual(routes.map((route) => route.path), ['/features/example/view.js']);
+    const res = fakeRes();
+    routes[0].handler({ res });
+    assert.equal(res.body, 'export const view = 1;');
+    assert.equal(routes.find((route) => route.path === '/features/example/../x.js'), undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

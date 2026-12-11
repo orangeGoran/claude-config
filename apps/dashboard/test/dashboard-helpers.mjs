@@ -16,7 +16,7 @@ import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scr
 import { planStamp } from '../contracts-jump.mjs';
 import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
 import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
+import { FLEET_NEEDS } from '../features/fleet/routes.mjs';
 import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
 import { LAUNCH_NEEDS } from '../routes/launch.mjs';
@@ -25,6 +25,18 @@ import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
 import { slotWaiting } from '../page/js/slot-wait.js';
+export { planStamp } from '../contracts-jump.mjs';
+export { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
+export { SCOUT_NEEDS } from '../routes/scout.mjs';
+export { FLEET_NEEDS } from '../features/fleet/routes.mjs';
+export { SPRINTS_NEEDS } from '../routes/sprints.mjs';
+export { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
+export { LAUNCH_NEEDS } from '../routes/launch.mjs';
+export { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
+export * as insM from '../page/js/insights-math.js';
+export * as textM from '../page/js/text.js';
+export * as mdM from '../page/js/markdown.js';
+export { slotWaiting } from '../page/js/slot-wait.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -246,8 +258,8 @@ const stop = async (child) => {
 };
 
 const get = async (p) => fetch(`http://127.0.0.1:${port}${p}`);
-// what the browser gets: the page shell, then the page script served at /js/main.js (the order of the inlined page of before)
-const pageText = async () => (await (await get('/')).text()) + '\n' + (await (await get('/js/main.js')).text());
+// what the browser gets: the page shell, then the page script served at /page/js/main.js (the order of the inlined page of before)
+const pageText = async () => (await (await get('/')).text()) + '\n' + (await (await get('/page/js/main.js')).text());
 const post = (p, data) => fetch(`http://127.0.0.1:${port}${p}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
 }).then((r) => r.json());

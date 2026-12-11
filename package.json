@@ -6,6 +6,6 @@
   "scripts": {
     "restart": "node apps/dashboard/restart.mjs",
     "build-app": "node apps/plans-mac/build.mjs",
-    "test": "node --test --test-timeout=600000 apps/*/test/*.test.mjs test/*.test.mjs"
+    "test": "node --test --test-timeout=600000 apps/*/test/*.test.mjs test/*.test.mjs apps/dashboard/features/*/*.test.mjs"
   }
 }
