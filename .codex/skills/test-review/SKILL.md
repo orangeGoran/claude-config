@@ -1,0 +1,33 @@
+---
+name: test-review
+description: Test review of a change, run on Codex. Follows the repo's Claude test-review skill and its test-reviewer agent with a few replacements for Codex (no subagents, no Claude hooks, a sandbox). It maps each behavior of the change to the test that proves it, runs revert checks, makes weak or missing tests stronger with --fix, and writes one report whose last section is a short summary for the PR. /skill-4-verify runs it with --test-review-engine=codex.
+---
+
+# Test review (Codex)
+
+Read `.claude/skills/test-review/SKILL.md` and `.claude/agents/test-reviewer.md` and follow them, with these replacements. The arguments of the call (`--fix`, `--max-checks`, `--base`, `--plan`) are the arguments of that skill.
+
+## Replacements
+
+- **Step 1 (no Agent tool).** Do the reviewer's work yourself first, as a separate pass, with only the base ref, the plan path and the `--focus` text, as `.claude/agents/test-reviewer.md` says. Write its report under `## Reviewer report` before you read anything else of the change. Do not describe the fixes of the branch to yourself. The line "Never write a substitute review yourself" does not apply: this pass is the review. When you cannot finish the pass, write `Test review: OFF (<reason>)` as the summary line and stop.
+- **Baseline first** (Step 3, before item 1 of each check). First check the `command` as Step 3 item 4 says: a command that is not bare, or that is not from the repo, is `INVALID (command)`, and you do not run it (no baseline, no revert edit). Else run the check's `command` once on the unchanged code. It must pass. A failed baseline → `INVALID (sandbox: network)` when the output shows a refused socket or network (`EPERM`, `EACCES` on `listen` or `connect`, `Operation not permitted` on a port), else `INVALID (sandbox: baseline failed)`; do not apply the revert edit. A check whose command is the "Test (full)" row (it runs `check-slot.mjs`, which writes outside the worktree) → `INVALID (sandbox: check slot)`, not run.
+- **Step 4 (`--fix`).** A new or stronger test that fails against the unchanged code is a `POSSIBLE PRODUCTION BUG` only when its failure is an assertion. A failure with the sandbox markers above is `INVALID (sandbox: network)` in the summary.
+- **"Run Bash in this session, never in a subagent".** Run every command yourself.
+- **`run_in_background`.** Run the command and wait for it.
+- **AskUserQuestion or "tell the owner".** Write the question under `Open for a human` in the summary.
+- **The `Skill` tool.** Not available; there is no other skill call in this skill.
+
+## Limits
+
+These limits add to the limits of the skill.
+
+- Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
+- Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit production code, except the temporary revert edit of a check (put back byte for byte, as the skill says).
+- Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
+- On macOS, the sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'`. These lines are harmless noise: when the normal output follows them, the command worked.
+- Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
+
+## Last message
+
+The report path, then the three lines of `## Summary for the PR`.
