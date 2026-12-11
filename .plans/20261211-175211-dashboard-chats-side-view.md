@@ -3,6 +3,8 @@
 - **Base**: main
 - **Parent**: .plans/20261211-172343-dashboard-navigation-parent.md
 - **Waits for**: claude-config plan 20261211-172344-dashboard-icon-bar merged
+- **Tickets**: orangeGoran/claude-config#191
+- **Sprint**: dashboard-navigation
 - **Lane**: full (off: pipeline.fastLane is not set)
 
 ## Goal
