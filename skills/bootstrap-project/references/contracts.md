@@ -119,6 +119,24 @@ Rule: the templates follow these names. Do not rename a skill in a template. To 
 - Exit 0: done. Exit 1 (`pr-body` only): `fallback: <reason>` on stdout and nothing written (no sheet markers, an old `## Screens` section, a box key twice, a live owner decision with no match in the new sheet, or broken defects block markers). Exit 2: a bad call or an error; the report does not change.
 - Path rule: `--report` is an existing regular `.md` file (not a symlink) whose folder's real path ends in `/.plans/auto-runs`, is the `.plans/auto-runs` folder of the current checkout or of its main checkout, and that has a `## Timeline` heading; for `pr-body`, `--out` is `<report dir>/<report name without .md>-pr-body.md` and not a symlink (for `sheet`, see its line above). `--base` does not start with `-`. No argument holds `|`, `'`, a backtick or `$`. Each write is a temp file in the same folder, then a rename.
 
+## Ship script
+
+`node .claude/scripts/ship.mjs preflight --report <report> --base <base> --plan <plan-file>` prints the git facts.
+
+`node .claude/scripts/ship.mjs case --report <report> --base <base>` writes the tree file and prints the mark and case.
+
+`node .claude/scripts/ship.mjs commit --report <report> --plan <plan-file> --mark <mark> --message <subject>` stages and commits the checked paths.
+
+`node .claude/scripts/ship.mjs merge --report <report> --base <base>` fetches and merges the base.
+
+Exit 0 means done, 1 means refused, and 2 means a bad call or error.
+
+The tree file is `<report dir>/<slug>-tree.txt`; an existing symlink is refused.
+
+Commit and merge require branch `auto/<slug>`.
+
+Commit leaves out `.env*` at any depth (except the templates `.env.example`, `.env.sample`, `.env.template` and `.env.dist`), `.claude/settings.local.json`, and paths under `.plans/` except the current plan and its move to `.plans/done/`.
+
 ## Big-file read log
 
 `~/.claude/pipeline-dashboard/big-file-reads.jsonl` (machine-wide; the env value `BIG_FILE_LOG` replaces the path). The Read hook `big-file-guard.mjs` of a pipeline run writes it; parent item 14 of the pipeline diet reads it. One JSON object per line, appended with one `appendFileSync` call (flag `a`, `O_APPEND`), so two runs that append at the same time do not mix lines.
