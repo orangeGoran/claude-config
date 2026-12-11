@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The pull request views, the launch bar and the plan views of the dashboard now each live in their own feature folder. Nothing changes for the user.
+internal: |
+  `routes/github.mjs`, `routes/launch.mjs`, `routes/project-plans.mjs`, the archive part of `routes/plan-actions.mjs`, the PR, files, launch and plan page files and their tests moved to `apps/dashboard/features/{pr,launch,plans}/`; the jump endpoints moved to `features/contracts-jump/routes.mjs`. Shared server code (`pr-update.mjs`, `launch-gate.mjs`, `start-order.mjs`, `board.mjs`, `plan-tree.mjs`) is in `apps/dashboard/core/`. Old page URLs keep working.

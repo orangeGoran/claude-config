@@ -1,0 +1,4 @@
+  .launchbar { border-top:1px solid var(--line); background:var(--panel); padding:10px 12px;
+               display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; flex-shrink:0; }
+  .launchbar #selmodes { flex-basis:100%; order:3; font-size:calc(11px * var(--fs)); }
+  .launchbar #selmodes:empty { display:none; }

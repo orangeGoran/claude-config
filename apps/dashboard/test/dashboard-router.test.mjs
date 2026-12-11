@@ -160,7 +160,7 @@ test('route table: no handler reads the path (the if-chain is gone)', () => {
   assert.match(src, /const routeErrs = routeProblems\(ROUTES\);\nif \(routeErrs\.length\) \{ console\.error\('Bad route table:\\n' \+ routeErrs\.join\('\\n'\)\); process\.exit\(1\); \}/,
     'the server checks its own table at startup and exits 1 on a problem');
   // the old chain picked push or discard in one line; each row now calls its own function (a swap would push on Discard)
-  const github = readFileSync(path.join(path.dirname(SCRIPT), 'routes', 'github.mjs'), 'utf8');
+  const github = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'routes.mjs'), 'utf8');
   const row = (p) => pageBlock(github, "path: '" + p + "'", '}) },');
   assert.match(row('/api/local-push'), /await localPush\(proj, b\.slug, b\)/);
   assert.doesNotMatch(row('/api/local-push'), /localDiscard/);
@@ -168,23 +168,23 @@ test('route table: no handler reads the path (the if-chain is gone)', () => {
   assert.doesNotMatch(row('/api/local-discard'), /localPush/);
 });
 
-test('route table: the PR, board and local changes rows live in routes/github.mjs, not in server.mjs', () => {
+test('route table: the PR, board and local changes rows live in features/pr/routes.mjs, not in server.mjs', () => {
   const src = readFileSync(SCRIPT, 'utf8');
   for (const name of ['readBoard', 'prDetail', 'runPrAction', 'localFor']) assert.doesNotMatch(src, new RegExp('const ' + name + ' '), name);
   for (const p of ['/api/pr', '/api/pr-diff', '/api/pr-image', '/api/pr-file', '/api/local', '/api/local-file', '/api/board',
     '/api/pr-refresh', '/api/pr-action', '/api/local-push', '/api/local-discard', '/api/questions/trusted'])
     assert.ok(!src.includes("path: '" + p + "'"), p);
-  assert.ok(src.includes('...github.routes'));
-  assert.ok(src.includes('githubRoutes(CTX)'));
+  assert.ok(src.includes('...FEATURES.flatMap((entry) => features[entry.name]?.routes || [])'));
+  assert.ok(!src.includes('githubRoutes(CTX)'));
 });
 
-test('the launch queue and the run actions live in routes/launch.mjs: server.mjs only calls launch.*', () => {
+test('the launch queue and the run actions live in features/launch/routes.mjs: server.mjs calls features.launch', () => {
   const src = readFileSync(SCRIPT, 'utf8');
   for (const decl of ['const startFromLine', 'const runLauncher', 'const launchGeneric', 'const cleanup =', 'const runLanes'])
     assert.ok(!src.includes(decl), decl);
   for (const p of ['/api/launch', '/api/unqueue', '/api/resume', '/api/cleanup', '/api/lanes'])
     assert.ok(!src.includes("path: '" + p + "'"), p);
-  for (const call of ['...launch.routes', 'launch.queueTick', 'launch.busy()'])
+  for (const call of ['...FEATURES.flatMap', 'features.launch.queueTick', 'features.launch.busy()'])
     assert.ok(src.includes(call), call);
   assert.ok(readFileSync(new URL('../features/watcher/watcher.mjs', import.meta.url), 'utf8').includes('launch.withStartLock('));
   assert.match(src, /^const planWaits = /m, 'planWaits() stays in server.mjs');

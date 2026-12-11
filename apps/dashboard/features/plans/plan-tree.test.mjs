@@ -4,13 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from '../../core/plan-tree.mjs';
 
 const P = '20260101-000000-demo-parent';
 const head = (line) => '# Plan: Demo\n\n- **Base**: main\n' + line + '\n\n## Goal\n\nText.\n';
 
 test('plan-tree.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../plan-tree.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../core/plan-tree.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

@@ -1,17 +1,17 @@
-// Unit tests of apps/dashboard/routes/launch.mjs, the route module of the launch line and the run actions.
+// Unit tests of apps/dashboard/features/launch/routes.mjs, the route module of the launch line and the run actions.
 // A fake server context over a temporary folder: the real CTX lives in server.mjs, which listens when it is imported.
 // No case starts a run: `holdsLock` and `takeLock` give false unless a case says other, so a queue check starts nothing.
 //
-//   node --test apps/dashboard/test/routes-launch.test.mjs
+//   node --test apps/dashboard/features/launch/routes-launch.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchRoutes, LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { contextProblems, routeProblems } from '../core/router.mjs';
+import { launchRoutes, LAUNCH_NEEDS } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
 
-const SRC = readFileSync(new URL('../routes/launch.mjs', import.meta.url), 'utf8');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** writeJsonFile() of server.mjs. */
 const writeJsonFile = (f, o) => {

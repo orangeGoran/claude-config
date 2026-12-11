@@ -7,14 +7,14 @@
 // Exit codes: 0 done (pushed, or nothing to push), 2 conflicts left for the agent (the merge stays open),
 // 1 stop (the reason is printed; the merge stays as it is, never aborted).
 // The last line is `RESULT: <pushed|up-to-date|conflicts|stopped>`. The version rules are the ones of the
-// dashboard's PR update (apps/dashboard/pr-update.mjs); this script imports them through its real path.
+// dashboard's PR update (apps/dashboard/core/pr-update.mjs); this script imports them through its real path.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
   targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion,
-} from '../../apps/dashboard/pr-update.mjs';
+} from '../../apps/dashboard/core/pr-update.mjs';
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock'];
 const MARKER = /^(<{7}( |$)|={7}$|>{7}( |$))/m;

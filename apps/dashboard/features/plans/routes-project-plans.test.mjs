@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { projectPlansRoutes } from '../routes/project-plans.mjs';
+import { projectPlansRoutes } from './project-plans.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'plans-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));

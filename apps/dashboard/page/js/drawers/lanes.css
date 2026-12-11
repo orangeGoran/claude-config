@@ -43,10 +43,6 @@
   .lanes .lmore ul { margin:6px 0 0; padding-left:18px; font-size:calc(12px * var(--fs)); }
   .lanes .lmore li { margin:3px 0; }
   .lanes .lidle { text-align:center; margin:6px 0 0; }
-  .launchbar { border-top:1px solid var(--line); background:var(--panel); padding:10px 12px;
-               display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; flex-shrink:0; }
-  .launchbar #selmodes { flex-basis:100%; order:3; font-size:calc(11px * var(--fs)); }
-  .launchbar #selmodes:empty { display:none; }
   .dim { color:var(--dim); } .laststep { font-size:calc(12px * var(--fs)); color:var(--dim); margin-top:6px; }
   #logpane { position:fixed; top:0; right:0; bottom:0; width:36%; min-width:400px;
              background:var(--codebg); border-left:1px solid var(--line);

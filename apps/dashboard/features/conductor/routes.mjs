@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, rename
 import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket } from '../sprints/sprints.mjs';
-import { hasMasterMarker } from '../../plan-tree.mjs';
+import { hasMasterMarker } from '../../core/plan-tree.mjs';
 import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard } from './conductor.mjs';
 
 /** The server context keys used by these routes. */

@@ -144,17 +144,21 @@ const KNOWN_USES = {
   // Shared page test helpers load the Insights math.
   'test/dashboard-page-helpers.mjs': ['insights'],
   // Question helpers serve GitHub and watcher lists.
-  'routes/github.mjs': ['sprints', 'checklist'],
+  // GitHub checks sprint ticket overlaps.
+  // PR board checks sprint overlaps.
+  'features/pr/routes.mjs': ['sprints', 'checklist'],
   'routes/gh-lists.mjs': ['checklist'],
   'features/conductor/routes-conductor.test.mjs': ['checklist'],
   // The checklist module tests import jump and sprint cards.
-  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'checklist', 'chat'],
+  // Shared page tests cover PR helpers.
+  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'checklist', 'chat', 'pr'],
   // The dashboard and CLI use conductor constants and pure helpers.
   // The dashboard starts QA and reads sprint helpers.
   'server.mjs': ['sprints', 'qa', 'watcher', 'conductor', 'checklist'],
   'bin/dash.mjs': ['conductor'],
   // Server routes and feature builders use conductor helpers.
-  'routes/project-plans.mjs': ['fast-lane', 'conductor'],
+  // Plan reports read the lane.
+  'features/plans/project-plans.mjs': ['fast-lane', 'conductor'],
   'features/checklist/routes.mjs': ['conductor'],
   'routes/page.mjs': ['conductor'],
   'features/chat/chat-session.mjs': ['conductor'],
@@ -173,11 +177,11 @@ const KNOWN_USES = {
   'test/routes-watcher.test.mjs': ['watcher'],
   // The conductor parses sprint tickets.
   'features/conductor/routes.mjs': ['sprints'],
-  // GitHub checks sprint ticket overlaps.
   // GitHub route tests parse sprint references.
-  'test/routes-github.test.mjs': ['sprints'],
-  // Plan actions create jump plans.
-  'routes/plan-actions.mjs': ['contracts-jump'],
+  // PR board tests use sprint references.
+  'features/pr/routes-github.test.mjs': ['sprints'],
+  // The page and server share image URL cases.
+  'test/markdown.test.mjs': ['pr'],
   // The watcher checks upstream contracts.
   'features/watcher/watcher-conditions.mjs': ['contracts-jump'],
   // Project chats stamp plan names.
@@ -185,20 +189,23 @@ const KNOWN_USES = {
   // The registry parses contract subpaths.
   'routes/registry.mjs': ['contracts-jump'],
   // Watcher tests create and inspect jump plans.
+  // Project plan rows read the lane from run reports.
   'features/watcher/watcher-helpers.mjs': ['contracts-jump'],
   'page/js/ship/board.js': ['chat'],
-  'test/page-modules-c.test.mjs': ['chat'],
+  // Shared page tests cover plan menu helpers.
+  'test/page-modules-c.test.mjs': ['chat', 'pr', 'launch', 'plans'],
   // The launch queue reads the lane when a plan starts.
-  'routes/launch.mjs': ['fast-lane'],
-  // Project plan rows read the lane from run reports.
+  'features/launch/routes.mjs': ['fast-lane'],
+  // Dashboard tests import the plan tree.
+  'test/dashboard-plans.test.mjs': ['plans'],
+  // Project run tests build plan state.
+  'test/routes-project-runs.test.mjs': ['plans'],
+  // Shared action test covers jump and archive.
+  'features/plans/routes-plan-actions.test.mjs': ['contracts-jump'],
   // Project run rows read the plan lane and sprint tickets.
   'routes/project-runs.mjs': ['fast-lane', 'sprints'],
   // Project state checks whether the launcher supports the fast lane.
   'routes/project-state.mjs': ['fast-lane'],
-  // The launch bar waits for lane saves.
-  'page/js/ship/launch-bar.js': ['fast-lane'],
-  // Plan rows display the lane chip.
-  'page/js/ship/plan-rows.js': ['fast-lane'],
   // The watcher test checks the lane chip.
   'test/watch.test.mjs': ['fast-lane'],
 };

@@ -1,13 +1,13 @@
-// Unit tests of apps/dashboard/launch-gate.mjs, the pure helpers of the launch queue.
+// Unit tests of apps/dashboard/core/launch-gate.mjs, the pure helpers of the launch queue.
 //
 //   node --test apps/dashboard/test/launch-gate.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText } from '../launch-gate.mjs';
+import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText } from '../../core/launch-gate.mjs';
 
 test('launch-gate.mjs has no imports: pure helpers', () => {
-  const src = readFileSync(new URL('../launch-gate.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../core/launch-gate.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

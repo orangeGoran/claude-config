@@ -3,17 +3,17 @@
 // lanes, the run log and the run report rows.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
-// Pure helpers: ../launch-gate.mjs, ../core/watch.mjs, ../start-order.mjs, ../features/fast-lane/fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../fast-lane/fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { runningCount, redact } from '../core/watch.mjs';
-import { localRepos } from '../core/run-rules.mjs';
-import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../launch-gate.mjs';
-import { byOrder, firstBlocker } from '../start-order.mjs';
-import { fastLaunchArg, fastLaunchOf } from '../features/fast-lane/fast-lane.mjs';
+import { runningCount, redact } from '../../core/watch.mjs';
+import { localRepos } from '../../core/run-rules.mjs';
+import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../../core/launch-gate.mjs';
+import { byOrder, firstBlocker } from '../../core/start-order.mjs';
+import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv'];

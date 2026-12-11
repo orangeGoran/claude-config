@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { boardArgs, boardColumns, boardItems, boardLine, BOARD_ITEMS_MAX } from '../board.mjs';
+import { boardArgs, boardColumns, boardItems, boardLine, BOARD_ITEMS_MAX } from '../../core/board.mjs';
 
 const PROJECTS = [{ name: 'acme-api', repo: 'example/acme-api' }, { name: 'acme-web', repo: 'example/acme-web' }];
 const issue = (repo, number, title, extra = {}) => ({ id: 'I' + number, title, ...extra, content: { type: 'Issue', number, repository: repo, title, url: 'https://github.com/' + repo + '/issues/' + number, body: '' } });
@@ -12,7 +12,7 @@ const pr = (n) => ({ id: 'P' + n, title: 'PR ' + n, content: { type: 'PullReques
 const draft = (n) => ({ id: 'D' + n, title: 'Draft ' + n, content: { type: 'DraftIssue', title: 'Draft ' + n, body: '' } });
 
 test('board.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../board.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../core/board.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

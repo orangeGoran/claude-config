@@ -1,4 +1,4 @@
-import { esc } from '../text.js';
+import { esc } from '../../page/js/text.js';
 
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 
