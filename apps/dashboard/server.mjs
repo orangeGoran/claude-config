@@ -2908,9 +2908,15 @@ const APP_JS = fill(fill(fill(fill(fill(uiFile('app.js'),
   "/*@LEAD_SLUG*/'lead'", JSON.stringify(LEAD_SLUG)),
   // the start of an event message (conductor.mjs EVENTS_HEAD): the page colours those messages in a conductor chat
   "/*@EVENTS_HEAD*/'Events since '", JSON.stringify(EVENTS_HEAD));
-// the section modules of page/js/ by file name; only plain names, so a path never reaches outside the folder
-const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js')).filter((f) => /^[a-z0-9-]+\.js$/.test(f)).sort()
-  .map((f) => [f, uiFile(path.join('js', f))]));
+// Read plain module names at the root and one folder level below page/js/.
+const PAGE_MODULES = new Map(readdirSync(path.join(UI_DIR, 'js'), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+  .flatMap((entry) => {
+    if (entry.isFile() && /^[a-z0-9-]+\.js$/.test(entry.name)) return [[entry.name, uiFile(path.join('js', entry.name))]];
+    if (!entry.isDirectory() || !/^[a-z0-9-]+$/.test(entry.name)) return [];
+    return readdirSync(path.join(UI_DIR, 'js', entry.name), { withFileTypes: true })
+      .filter((file) => file.isFile() && /^[a-z0-9-]+\.js$/.test(file.name)).sort((a, b) => a.name.localeCompare(b.name))
+      .map((file) => [entry.name + '/' + file.name, uiFile(path.join('js', entry.name, file.name))]);
+  }));
 /**
  * Sends the text of a page module with status 200. A browser runs a module script only with a JavaScript MIME type;
  * `no-cache` makes the browser ask again after each restart, so an old app.js never runs against a new server.

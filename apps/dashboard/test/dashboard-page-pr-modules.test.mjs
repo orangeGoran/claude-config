@@ -36,12 +36,13 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 
 // the PR body functions of the page, cut out and run with a fake localStorage and the renderer module
 const prPage = (store = {}) => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
-  const body = [TEXT_SRC.BT, TEXT_SRC.esc,
+  const body = [TEXT_SRC.BT, TEXT_SRC.esc, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
-    pageBlock(src, '// --- pr body sections ---', '// --- end pr body sections ---')].join('\n');
+    src.slice(src.indexOf('const savePrSec'), src.indexOf('// --- end pr body sections ---'))].join('\n');
   const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
   return new Function('localStorage', 'inline', 'md', 'prImgSrc', 'mdState', body + '\nreturn { inline, md, prImgSrc, splitPrBody, prSections, checksTone, prTaskRender, prBodyHtml, prLabelNotes,' +
     ' prSecIsOpen, savePrSec, secs: () => prSecOpen, setPr: (v) => { mdState.prImg = v; }, setIssues: (v) => { mdState.issues = v; } };')(
@@ -237,6 +238,16 @@ test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'insights-math.js'), 'utf8'));
+});
+
+test('page modules: one folder level is served with the same headers', async () => {
+  const r = await get('/js/shell/router.js');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.equal(r.headers.get('cache-control'), 'no-cache');
+  assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'shell', 'router.js'), 'utf8'));
+  for (const url of ['/js/Shell/router.js', '/js/shell/deep/router.js', '/js/../shell/router.js'])
+    assert.equal(await raw('GET', url, { Host: `127.0.0.1:${port}` }), 404, url);
 });
 
 test('page modules: the markdown and text modules are served', async () => {

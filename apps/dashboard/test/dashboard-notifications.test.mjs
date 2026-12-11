@@ -67,7 +67,7 @@ test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flag
 
 
 test('the page: serverRings() skips the page notification only where the server rings', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^const serverRings = [\s\S]*?;$/m);
   assert.ok(m, 'app.js has serverRings');
   const rings = (r) => new Function('SERVER_RINGS', m[0] + '\nreturn serverRings;')(r);
@@ -82,7 +82,7 @@ test('the page: serverRings() skips the page notification only where the server 
   for (const t of ['The agent asks for permission', 'Run failed', 'Run needs you', 'Run finished', 'The agent answered'])
     assert.equal(off(t, { hasPipeline: true }), false, t);
   // alertUser stops before the system notification (the card and the chime stay), and checkAlerts passes the plan
-  const alert = src.match(/^async function alertUser\([\s\S]*?\n\}$/m)[0];
+  const alert = src.match(/^(?:export )?async function alertUser\([\s\S]*?\n\}$/m)[0];
   assert.ok(alert.indexOf('if (serverRings(title, p)) return;') > alert.indexOf('chime();'));
   assert.ok(alert.indexOf('if (serverRings(title, p)) return;') < alert.indexOf('new Notification('));
   assert.match(src, /o === 'failed' \? 'bad' : o === 'needs-you' \? 'warn' : 'ok', p\);/);

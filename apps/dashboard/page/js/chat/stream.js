@@ -1,0 +1,407 @@
+let ctx;
+let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, setChatSel;
+export function initChatStream(operations) {
+  ctx = operations;
+  ({ chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, setChatSel } = operations);
+  setInterval(() => document.querySelectorAll('#runstrip .rtime[data-since]').forEach((el) => {
+    const txt = runningFor(el.dataset.since);
+    if (txt && el.textContent !== txt) el.textContent = txt;
+  }), 20000);
+}
+async function chatLoad(how) {
+  const c = ctx.ch;
+  if (!c || (how === 'old' && (c.loadingOld || c.first <= 0))) return;
+  // one reload of the end at a time: an older answer landing last would undo a newer one
+  if (how !== 'old') {
+    if (c.loading) { c.again = c.again === 'init' || how === 'init' ? 'init' : 'new'; return; }
+    c.loading = true;
+    try { await chatLoadEnd(c, how); } finally { c.loading = false; }
+    if (ctx.ch === c && c.again) { const next = c.again; c.again = null; chatLoad(next); }
+    return;
+  }
+  return chatLoadEnd(c, how);
+}
+async function chatLoadEnd(c, how) {
+  let q = '';
+  const was = { first: c.first, session: c.session };
+  if (how === 'old') { c.loadingOld = true; q = '&before=' + c.first; }
+  if (how === 'new' && c.session) {
+    // from the first tool call still waiting for its result, else from the end
+    let from = c.total;
+    for (let i = Math.max(c.first, c.total - 300); i < c.total; i++)
+      if (c.items[i] && c.items[i].k === 'tool' && !c.items[i].done) { from = i; break; }
+    // a slash command's selection is written after the command, and the server puts it on the command's bubble
+    let y = c.total - 1;
+    while (y >= c.first && c.items[y] && c.items[y].k === 'note') y--;
+    if (y >= c.first && c.items[y] && c.items[y].k === 'you' && !(c.items[y].sel || []).length
+      && c.items[y].text.startsWith('/')) from = Math.min(from, y);
+    q = '&from=' + from;
+  }
+  const r = await fetch('/api/chat/history?' + chatQs(c.p) + q)
+    .then((x) => x.json()).catch(() => null);
+  if (how === 'old') c.loadingOld = false;
+  if (ctx.ch !== c || !r) return;
+  if (how !== 'init' && r.session !== c.session) { if (how === 'old') chatLoad('init'); else c.again = 'init'; return; }
+  if (how === 'old' && (c.first !== was.first || c.session !== was.session)) return;   // the list was redrawn meanwhile
+  c.landed = Math.max(c.landed || 0, r.landed || 0);
+  const L = byId('clog'), box = byId('citems');
+  const atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+  const html = (list) => list.map((it) => { c.items[it.i] = it; return chatItemHtml(it, c); }).join('');
+  if (how === 'init') {
+    c.session = r.session; c.items = {}; c.first = r.first; c.total = r.total;
+    box.innerHTML = html(r.items);
+    L.scrollTop = L.scrollHeight;
+  } else if (how === 'old') {
+    const h = L.scrollHeight;
+    c.first = r.first;
+    box.insertAdjacentHTML('afterbegin', html(r.items));
+    L.scrollTop += L.scrollHeight - h;
+  } else {
+    box.querySelector('.askempty')?.remove();
+    [...box.children].forEach((el) => { if (+el.dataset.i >= r.first) el.remove(); });
+    for (let i = r.first; i < c.total; i++) delete c.items[i];
+    box.insertAdjacentHTML('beforeend', html(r.items));
+    c.total = r.total;
+    if (atEnd) L.scrollTop = L.scrollHeight;
+  }
+  box.querySelectorAll('.amsg.agent pre:not([data-cp])').forEach((pre) => {
+    pre.dataset.cp = '1';
+    const w = document.createElement('div');
+    w.className = 'cpre';
+    pre.replaceWith(w);
+    w.append(pre);
+    w.insertAdjacentHTML('beforeend', '<button class="ccopy" data-copycode="1" title="Copy this block">Copy</button>');
+  });
+  byId('cmore').textContent = c.first > 0 ? 'Scroll up for earlier messages' : '';
+  if (!c.total) box.innerHTML = '<div class="dim askempty">No messages in this session yet.</div>';
+  // a sent message leaves the live area once the session log has it; when the agent is idle, it has read them all
+  const said = Object.values(c.items).filter((it) => it.k === 'you');
+  c.sent = c.sent.filter((s) => !(s.ok && !c.st.busy) && !said.some((it) => sentLanded(s, it)));
+  paintLive();
+}
+// True when the log message `it` is the sent message `s`. The spaces are compared loosely: the log
+// writes "/cmd\n\nargs" as "/cmd args", so an exact compare kept the bubble at the bottom for good.
+function sentLanded(s, it) {
+  const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  return it.i >= s.from && flat(it.text) === flat(s.text);
+}
+// Give the HTML of the chat's session tabs: one button per tab, the open one (`on`) pressed.
+// Gives '' when there is one tab and it is open, so the row stays hidden. `busy` disables every tab.
+// A tab whose claude works (`t.working`) gets a dot, one that asks for a permission (`t.asks`) a "?",
+// and with two or more working tabs the row ends with their count. A copy tab gets a × that closes it.
+function chatTabsHtml(tabs, on, busy, runWord = 'run') {
+  if (tabs.length < 2 && tabs.some((t) => t.id === on)) return '';
+  const working = tabs.filter((t) => t.working).length;
+  return tabs.map((t) => {
+    const id = String(t.id), open = id === on;
+    const state = t.asks ? '\nAsks for a permission: open this tab to answer.' : t.working ? '\nThe agent works in this tab.' : '';
+    const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '') + state;
+    const mark = t.asks ? '<span class="ctabask" aria-label="asks">?</span> ' : t.working ? '<span class="ctabdot" aria-label="working">●</span> ' : '';
+    return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
+      ' title="' + escA(title) + '">' + mark + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) +
+      (t.kind === 'copy' && !busy ? ' <span class="ctabx" data-close="' + escA(id) + '" role="button" aria-label="Close this copy" title="Close this copy">×</span>' : '') + '</button>';
+  }).join('') + (working > 1 ? '<span class="ctabsn">' + working + ' working</span>' : '');
+}
+// Tell if two paints of the tab row differ only in their tooltips (title), so the buttons can stay.
+function tabsTitlesOnly(was, now) {
+  const noTitles = (h) => String(h || '').replace(/ title="[^"]*"/g, '');
+  return !!was && was !== now && noTitles(was) === noTitles(now);
+}
+const chatTime = (at) => at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+// the hover time of an answer, a tool or a note: seconds, and the day only when it is not today
+const clock = (at) => {
+  const d = new Date(at), today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString([], { ...(today ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit', second: '2-digit' });
+};
+const took = (ms) => ms < 60000 ? Math.floor(ms / 1000) + 's' : ms < 3600000 ? Math.floor(ms / 60000) + 'm ' + Math.floor(ms % 60000 / 1000) + 's'
+  : Math.floor(ms / 3600000) + 'h ' + Math.floor(ms % 3600000 / 60000) + 'm';
+/** Gives the running time since `since` (an ISO time) as "2h 05m" or "46m", or '' when the start is not known. */
+function runningFor(since) {
+  const t = Date.parse(since);
+  if (!t) return '';
+  return minutesText((Date.now() - t) / 60000);
+}
+/** Gives `m` minutes as "2h 05m" or "46m" (whole minutes, rounded down). */
+function minutesText(m) {
+  m = Math.max(0, Math.floor(m));
+  return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+/** Gives the GitHub address of the ticket `t` ({ repo, number }) of a plan of the project with the issues address
+ *  `issuesUrl` (".../issues/"), or '' when it is not known. */
+function ticketUrl(t, issuesUrl) {
+  if (t.repo) return 'https://github.com/' + t.repo + '/issues/' + t.number;
+  return issuesUrl ? issuesUrl + t.number : '';
+}
+// the strip draws again only when the state changes, so the running times of its live rows count on here
+const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.at
+  ? 'Started ' + clock(it.at) + ', finished ' + clock(it.end) + ' (' + took(new Date(it.end) - new Date(it.at)) + ')' : clock(it.at)) + '"';
+// a click on the chip opens the text that went with the message
+const selChip = (label, text) => text
+  ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
+  : '<span class="cchip">⧉ ' + esc(label) + '</span>';
+/**
+ * Gives the mdState.issues value of the chat `p`: its own issues address, the issues address of a lead chat's project,
+ * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
+ * repos ("Web #1035 and #1027. Api #336"): the number goes to the repo whose project name or short tag comes last before
+ * it in the same text; with no name, to the one repo of the group, or to the one local PR with that number; else no link.
+ */
+/**
+ * Gives one `{ sp, re }` per name of each repo of `repos`: its project name, its short tag and the last part of its name
+ * ("web" of acme-solver-web; only when no other repo of `group` ends the same way). `re` finds the name as a whole word,
+ * followed by `after` (a regex source). Example: `repoNames([web], group, '')` finds "Web" in "Web #1035".
+ */
+function repoNames(repos, group, after) {
+  const tail = (nm) => nm.split('-').pop().toLowerCase();
+  return repos.flatMap((x) => [...new Set([x.name, projLook(x.name).short,
+    group.filter((o) => tail(o.name) === tail(x.name)).length === 1 ? tail(x.name) : ''].filter(Boolean).map((nm) => nm.toLowerCase()))]
+    .map((nm) => ({ sp: x, re: new RegExp('(^|[^\\w-])' + nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])' + after, after ? '' : 'g') })));
+}
+/**
+ * Gives the mdState.issues value of a plan of the project `project` with the issues address `own`. A plan can name a
+ * ticket of a sibling repo of its group ("web #516" in a plan of the api repo): a bare #123 goes to the sibling repo whose
+ * project name, short tag or last name part stands directly before it (only spaces or a colon between), else to `own`. A project with
+ * no sibling repo gives `own` as it is.
+ */
+function planIssues(project, own) {
+  const sp = ctx.state.find((x) => x.name === project);
+  const sibs = sp && sp.group ? ctx.state.filter((x) => x.group === sp.group && x.name !== project && x.issuesUrl) : [];
+  if (!sibs.length) return own || '';
+  const names = repoNames(sibs, ctx.state.filter((x) => x.group === sp.group), '[\\s:]*$');
+  return (n, before) => {
+    const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
+    const hit = names.find(({ re }) => re.test(text));
+    return hit ? hit.sp.issuesUrl + n : own ? own + n : '';
+  };
+}
+function chatIssues(p) {
+  if (!p) return '';
+  if (p.issuesUrl) return p.project ? planIssues(p.project, p.issuesUrl) : p.issuesUrl;
+  if (p.lead) return planIssues(p.lead, (ctx.state.find((sp) => sp.name === p.lead) || {}).issuesUrl || '');
+  if (!p.group) return '';
+  const repos = ctx.state.filter((sp) => sp.group === p.group && sp.issuesUrl);
+  if (!repos.length) return '';
+  const names = repoNames(repos, repos, '');
+  return (n, before) => {
+    const text = before.replace(/<[^>]*>/g, ' ').toLowerCase();
+    let best = null, at = -1;
+    for (const { sp, re } of names) for (const m of text.matchAll(re)) if (m.index > at) { at = m.index; best = sp; }
+    if (best) return best.issuesUrl + n;
+    if (repos.length === 1) return repos[0].issuesUrl + n;
+    const prs = new Set([...ctx.plans, ...ctx.wts].filter((x) => x.pr && +x.pr.number === n && repos.some((sp) => sp.name === x.project))
+      .map((x) => x.pr.url));
+    return prs.size === 1 ? [...prs][0] : '';
+  };
+}
+function chatItemHtml(it, c) {
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
+  try { return chatItemBody(it, c); } finally { mdState.issues = keep; }
+}
+function chatItemBody(it, c) {
+  const open = c.open.has(it.i) ? ' open' : '';
+  if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
+    (isEventMsg(c.p, it.text) ? '<div class="amsg you event" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
+    (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
+      : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
+        chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
+      : it.imgs ? '<span class="cchip">🖼 ' + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
+    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div></div>';
+  if (it.k === 'agent') return '<div class="amsg agent mdc" data-i="' + it.i + '">' + md(it.text) +
+    (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';
+  if (it.k === 'think') return '<details class="cnote" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
+  if (it.k === 'tool') return '<details class="ctool' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b> ' +
+    '<span>' + esc(it.sum) + '</span>' + (it.done ? '' : ' <i class="dim">running…</i>') +
+    // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
+    (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
+      ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
+    (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && (c.p.pr || localOnly(c.p))
+      ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
+    (it.input ? '<pre>' + esc(it.input) + '</pre>' : '') + (it.out ? '<pre class="out">' + esc(it.out) + '</pre>' : '') + '</details>' +
+    // a picture the tool gave back shows under its row, also when the row is closed
+    (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
+      chatQs(c.p) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +
+      '" alt="' + escA(it.sum || 'Tool image') + '"></span>').join('') + '</div>' : '');
+  if (it.report) return '<details class="cnote report" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + esc(it.text) + '</summary><div class="mdc">' + md(it.body) + '</div></details>';
+  const err = it.err ? ' err' : '';
+  return it.body ? '<details class="cnote' + err + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + esc(it.text) + '</summary><pre>' + esc(it.body) + '</pre></details>'
+    : '<div class="cnote' + err + '" data-i="' + it.i + '"' + atTitle(it) + '>' + esc(it.text) + '</div>';
+}
+function chatState(st) {
+  const c = ctx.ch, was = c.st;
+  c.st = st;
+  const short = (id) => String(id || '').slice(0, 8);
+  // the first 8 characters of the session id tell the chats apart; the full id is in the tooltip
+  byId('cwho').textContent = (st.live ? '● ' : '') + (st.session ? short(st.session) : '') +
+    (st.startedAt ? ' · started ' + chatTime(st.startedAt) : '') +
+    (st.fork ? ' · next message: a copy' : st.current && st.current.copy ? ' · copy of ' + short(st.current.base) : '');
+  byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
+    (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
+    (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
+  // a plan chat's tabs stay open while its agent works: the working claude goes on in its own tab.
+  // A conductor or a lead chat has one claude, so its tabs wait for the turn.
+  const tabs = st.tabs || [], tabsHtml = chatTabsHtml(tabs, st.current ? st.current.id : st.latest, !!st.busy && chatNoPlan(c.p),
+    // a conductor or a lead chat has no runs: its newest own session is its main tab
+    chatNoPlan(c.p) ? 'session' : 'run');
+  // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
+  // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
+  const T = byId('ctabs');
+  if (T.dataset.html !== tabsHtml) {
+    if (tabsTitlesOnly(T.dataset.html, tabsHtml)) {
+      const fresh = document.createElement('div');
+      fresh.innerHTML = tabsHtml;
+      fresh.querySelectorAll('.ctab').forEach((b, i) => { const old = T.children[i]; if (old && old.title !== b.title) old.title = b.title; });
+    } else T.innerHTML = tabsHtml;
+    T.dataset.html = tabsHtml;
+  }
+  T.hidden = !tabsHtml;
+  byId('cfork').disabled = !!st.fork;
+  paintSend();
+  if (st.mode && st.mode !== ctx.chatMode) { ctx.chatMode = st.mode; byId('cmode').value = st.mode; }
+  if (st.session !== c.session && c.session != null) chatLoad('init');
+  else if (was.busy && !st.busy) chatLoad('new');
+  paintLive();
+  paintContext();
+  paintIdle();
+  paintWaits(st.waits || []);
+  if (c.p) { const p = find(c.key); if (p) p.chatWaits = (st.waits || []).length; }
+}
+function paintLive() {
+  const c = ctx.ch, st = c.st, V = byId('clive');
+  if (!V) return;
+  const L = byId('clog'), atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+  const sentHtml = (list) => list.map((s) => chatItemHtml({ k: 'you', i: '', text: s.text, sel: s.sel, selText: s.selText, urls: s.urls }, c)
+    .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
+  // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
+  const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
+  const keep = mdState.issues; mdState.issues = chatIssues(c.p);
+  try {
+  V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
+    (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
+    (st.partial ? '<div class="amsg agent mdc live">' + mdLive(st.partial) + '</div>' : '') +
+    sentHtml(c.sent.slice(cut)) +
+    (st.busy && !(st.waits || []).length ? '<div class="aend cwork">working…</div>'
+      // the turn ended, but a background agent or shell still runs: its end starts the next turn by itself
+      : !st.busy && st.bg ? '<div class="aend cwork">waiting for ' + (st.bg === 1 ? 'a background task' : st.bg + ' background tasks') + '…</div>' : '') +
+    (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
+    (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
+      : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
+  } finally { mdState.issues = keep; }
+  if (atEnd) L.scrollTop = L.scrollHeight;
+}
+function paintWaits(waits) {
+  const W = byId('cwaits'), c = ctx.ch;
+  const sig = waits.map((w) => w.id).join();
+  if (W.dataset.sig === sig) return;
+  W.dataset.sig = sig;
+  const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
+  try {
+  W.innerHTML = waits.map((w) => w.ask ? askHtml(w) : '<div class="cwait" data-w="' + escA(w.id) + '">' +
+    (w.plan ? '<b>The agent has a plan and asks to start:</b><div class="mdc cplan">' + md(w.detail) + '</div>'
+      : '<b>Allow ' + esc(w.tool) + '?</b>' + (w.description ? '<div class="dim">' + esc(w.description) + '</div>' : '') +
+        (w.what && !(w.description && w.what.endsWith(w.description)) ? '<code>' + esc(w.what) + '</code>' : '') + (w.detail ? '<pre>' + esc(w.detail) + '</pre>' : '')) +
+    '<div class="crow"><button class="primary" data-a="1">' + (w.plan ? 'Approve the plan' : 'Allow') + '</button>' +
+      (w.always && !w.plan ? '<button data-a="2" title="Allow this command for the rest of this chat">Allow for this chat</button>' : '') +
+      (w.edits && !w.plan ? '<button data-a="3" title="The agent edits files in this folder without asking until the chat closes. The mode picker shows Edit automatically.">Allow all edits in this chat</button>' : '') +
+      '<button data-a="0">' + (w.plan ? 'Keep planning' : 'Deny') + '</button>' +
+      '<span class="dim">' + (w.plan ? '' : 'To say what to do instead, type it below and click Deny.') + '</span></div></div>').join('');
+  } finally { mdState.issues = keep; }
+  W.querySelectorAll('.cask').forEach((Q) => {
+    const multi = Q.dataset.multi === '1', other = Q.querySelector('.cother');
+    Q.querySelectorAll('.copt').forEach((o) => o.addEventListener('click', () => {
+      if (!multi) { Q.querySelectorAll('.copt').forEach((x) => x !== o && x.classList.remove('on')); other.value = ''; }
+      o.classList.toggle('on');
+      askReady(Q.closest('[data-w]'));
+    }));
+    other.addEventListener('input', () => {
+      if (!multi && other.value.trim()) Q.querySelectorAll('.copt').forEach((x) => x.classList.remove('on'));
+      askReady(Q.closest('[data-w]'));
+    });
+  });
+  W.querySelectorAll('[data-w]').forEach((card) => { if (card.querySelector('.cask')) askReady(card); });
+  W.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.closest('[data-w]').dataset.w, a = +b.dataset.a, inp = byId('cin');
+    if (a === 4) {
+      const card = b.closest('[data-w]');
+      if (stopIfNotReady(b, card.querySelector('.whyoff'), askOpen(card))) return;
+      W.querySelectorAll('button').forEach((x) => (x.disabled = true));
+      post('/api/chat/answer', { ...chatWho(c.p), id, allow: true, answers: askAnswers(b.closest('[data-w]')) })
+        .then((r) => { if (!r.ok) { W.dataset.sig = ''; paintWaits(waits); } });
+      return;
+    }
+    const message = a === 0 && inp.value.trim() ? inp.value.trim() : undefined;
+    if (message) { inp.value = ''; delete chatDraft[c.key]; }
+    W.querySelectorAll('button').forEach((x) => (x.disabled = true));
+    post('/api/chat/answer', { ...chatWho(c.p), id, allow: a > 0, always: a === 2, edits: a === 3, message });
+  }));
+  if (waits.length) byId('clog').scrollTop = byId('clog').scrollHeight;
+}
+// AskUserQuestion: each question with its options as buttons (one or several, as the agent
+// allows) and a box for an answer of your own. Send answers is ready when every question has one.
+function askHtml(w) {
+  return '<div class="cwait" data-w="' + escA(w.id) + '"><b>The agent asks you' + (w.ask.length > 1 ? ' ' + w.ask.length + ' questions' : '') + ':</b>' +
+    w.ask.map((q) => '<div class="cask" data-q="' + escA(q.question) + '" data-multi="' + (q.multi ? 1 : 0) + '">' +
+      '<div>' + (q.header ? '<span class="chip">' + esc(q.header) + '</span> ' : '') + esc(q.question) +
+        (q.multi ? ' <span class="dim">(pick one or more)</span>' : '') + '</div>' +
+      q.options.map((o) => '<button class="copt" data-o="' + escA(o.label) + '"><b>' + esc(o.label) + '</b>' +
+        (o.description ? '<span class="dim">' + esc(o.description) + '</span>' : '') + '</button>').join('') +
+      '<input class="cother" placeholder="Other: type your own answer">' +
+    '</div>').join('') +
+    '<div class="crow"><button class="primary" data-a="4">Send answers</button><button data-a="0">Deny</button>' +
+      '<span class="dim">To stop and say something else, type it below and click Deny.</span>' +
+      '<div class="whyoff" role="status" hidden></div></div></div>';
+}
+function askAnswers(card) {
+  const out = {};
+  card.querySelectorAll('.cask').forEach((Q) => {
+    const picked = [...Q.querySelectorAll('.copt.on')].map((o) => o.dataset.o), own = Q.querySelector('.cother').value.trim();
+    if (own) picked.push(own);
+    if (picked.length) out[Q.dataset.q] = picked.join(', ');
+  });
+  return out;
+}
+/** Gives the first question of the card that has no answer yet, or null. */
+function askOpen(card) {
+  const got = askAnswers(card);
+  return [...card.querySelectorAll('.cask')].find((Q) => !Object.hasOwn(got, Q.dataset.q)) || null;
+}
+function askReady(card) {
+  const b = card.querySelector('[data-a="4"]'), n = card.querySelectorAll('.cask').length;
+  setReady(b, askOpen(card) ? (n > 1 ? 'Answer every question first: pick an option or type your own answer.' : 'Pick an option or type your own answer first.') : '');
+  clearHint(b, card.querySelector('.whyoff'));
+}
+// a command from a button goes as it is: the draft and the selected lines stay for the next message
+async function chatSendMsg(command) {
+  const c = ctx.ch, inp = byId('cin'), text = command || inp.value.trim();
+  const imgs = command || !c ? [] : chatImgs[c.key] || [];
+  if (!c || (!text && !imgs.length)) return;
+  byId('cmenu').hidden = true;
+  // a conductor chat takes no selected lines: it has no plan file and no worktree (D10)
+  const s = command || chatNoPlan(c.p) ? null : ctx.chatSel;
+  // shown at once; the session log has it only when the agent reads it
+  const mine = { text, from: c.total, queued: !!c.st.busy,
+    sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
+      (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + (s.side === 'old' ? ' (before)' : '')] : [],
+    selText: s ? [s.text] : [], urls: imgs.map((x) => x.url) };
+  c.sent.push(mine);
+  paintLive();
+  byId('clog').scrollTop = byId('clog').scrollHeight;
+  const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: ctx.chatMode, model: ctx.chatModel || 'default',
+    selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
+    images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })) });
+  if (!r.ok) c.sent = c.sent.filter((x) => x !== mine);
+  else { mine.ok = true; keepTab(c.key); }   // a message in a preview tab keeps it
+  if (ctx.ch === c) paintLive();
+  if (!r.ok || ctx.ch !== c) return;
+  if (!command) {
+    if (text) chatHistPush(c.key, text);
+    inp.value = ''; delete chatDraft[c.key];
+    delete chatImgs[c.key];
+    if (ctx.ch === c) paintImgs();
+    setChatSel(null);
+  }
+  c.st.partial = ''; c.st.busy = true; c.st.error = '';
+  paintLive();
+  paintIdle();
+  paintSend();
+}
+
+export { chatLoad, chatTime, runningFor, minutesText, ticketUrl, planIssues, chatItemHtml, chatState, paintLive, chatSendMsg };

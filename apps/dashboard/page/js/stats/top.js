@@ -1,0 +1,16 @@
+import { esc } from '../text.js';
+const escA = (x) => esc(x).replace(/"/g, '&quot;');
+import { insUsd, insMin } from '../insights-math.js';
+import { insEmpty, insDay, insStepName, insChartName } from './panel-kit.js';
+
+// Most expensive runs: the runs with the highest cost; the row tooltip names the launch day, the most expensive phase and the PR
+export function insTopPanel(list, look) {
+  if (!list.length) return insEmpty;
+  return '<div class="instscroll"><table class="instable"><tr><th>Plan</th><th>Project</th><th>Cost</th><th>Time</th></tr>' +
+    list.map((r) => {
+      const tip = [r.launched ? 'Launched ' + insDay(r.launched) : '', r.big ? 'Most expensive phase: ' + r.big.name + ' (' + insUsd(r.big.cost) + ')' : '',
+        r.pr && r.pr.number != null ? 'Draft PR #' + r.pr.number : ''].filter(Boolean).join('\n');
+      return '<tr' + (tip ? ' data-tip="' + escA(tip) + '"' : '') + '><td>' + esc(r.slug) + '</td><td><span class="pcx insdot" style="' + escA(look(r.project)) + '"></span>' +
+        esc(r.project) + '</td><td>' + esc(insUsd(r.cost)) + '</td><td>' + esc(insMin(r.minutes)) + '</td></tr>';
+    }).join('') + '</table></div>';
+}

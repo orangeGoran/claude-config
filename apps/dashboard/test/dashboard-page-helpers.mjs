@@ -6,7 +6,10 @@ import * as mdM from '../page/js/markdown.js';
 import { SCRIPT, TEXT_SRC } from './dashboard-helpers.mjs';
 
 // the sprint view parts of app.js that sprintBoxHtml() and checklistHtml() call, for the page harnesses
-const ckSprintParts = (pick) => [
+const sprintSrc = readFileSync(new URL('../page/js/checklist/sprints.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+const ckSprintParts = (appPick) => {
+  const pick = (re) => { const m = sprintSrc.match(re); return m ? m[0] : appPick(re); };
+  return [
   pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m), pick(/^const ckLeadState = .*$/m),
   pick(/^const CK_ASK_SHORT = .*$/m), pick(/^function ckAskLines\(text\) \{[\s\S]*?\n\}$/m), pick(/^function ckAskHtml\(text, since\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckView = 'now';", "let ckSprintPick = '';",
@@ -28,6 +31,7 @@ const ckSprintParts = (pick) => [
   String(insM.insMin), String(insM.insTok), String(insM.insUsd),
   pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
 ].join('\n');
+};
 // a sprint of GET /api/ledger `sprints` (the Goal example of plan 3c)
 const sprintItem = (over = {}) => ({
   name: 'lang-demo', path: '~/x/lang-demo.md', status: 'active', priority: 1, deadline: +new Date(2026, 11, 1, 18, 0), deadlineText: '2026-12-01 18:00', everythingElse: 'waits',
@@ -46,7 +50,7 @@ const sprintItem = (over = {}) => ({
   ...over,
 });
 const sprintPage = () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/sprints.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
