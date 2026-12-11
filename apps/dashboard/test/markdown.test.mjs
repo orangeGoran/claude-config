@@ -83,7 +83,7 @@ const appFn = (app, head) => {
 };
 
 test('main.js writes only the two mdState fields, and each caller that changes a field puts the old value back', () => {
-  const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../page/js/checklist/view.js', import.meta.url)).replaceAll('ctx.', '');
+  const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../features/checklist/view.js', import.meta.url)).replaceAll('ctx.', '');
   const fields = [...new Set([...(app + '\n' + code(new URL('../page/js/pr/view.js', import.meta.url))).matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');
   // the open plan sets the issues address of its project

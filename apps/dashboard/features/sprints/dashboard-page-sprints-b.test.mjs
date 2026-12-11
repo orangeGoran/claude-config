@@ -134,7 +134,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
 });
 
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
     pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
@@ -169,7 +169,7 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
 });
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const leftMenu = readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
@@ -219,7 +219,7 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
 });
 
 test('the page: the board form shows the board, saves the trimmed text or null, and shows a refused save', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<dialog id="boarddlg" aria-labelledby="boarddlgt"><\/dialog>/);
   const m = src.match(/^function openBoardForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
@@ -266,7 +266,7 @@ test('the page: the board form shows the board, saves the trimmed text or null, 
 });
 
 test('the page: the PO logins form splits the logins, saves an empty list, and shows a refused save', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function openTrustedForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has openTrustedForm');
   const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
@@ -310,7 +310,7 @@ test('the page: the PO logins form splits the logins, saves an empty list, and s
 });
 
 test('the page: the group form, the group bar and the ⋯ Checklist all show the checklist in the right area', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<dialog id="grpdlg" aria-labelledby="grpdlgt"><\/dialog>/);
   assert.match(readFileSync(new URL('../../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-ckgroup\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(\) => showChecklist\(el\.dataset\.ckgroup\)\)\);/);
@@ -325,13 +325,13 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
   assert.match(readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
   assert.match(readFileSync(new URL('../../page/js/shell/keys.js', import.meta.url), 'utf8'), /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
   // ⚙ Settings suggests the existing groups
-  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   assert.match(settings, /list="grplist"/);
   assert.match(settings, /'<datalist id="grplist">'/);
 });
 
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const css = pageCss();
   const leftMenu = readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
@@ -369,7 +369,7 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
 });
 
 test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has trackButtonFetches');
   assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');

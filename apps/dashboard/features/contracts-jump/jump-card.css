@@ -1,0 +1,4 @@
+  .ck-jump { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+  .ck-box h3 + .ck-jump { border-top:0; padding-top:0; margin-top:0; }
+  .ck-jump label { display:block; margin:4px 0; }
+  .ck-jump .mini { margin-top:6px; }

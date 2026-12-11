@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The checklist, insights, settings, command palette and session tabs of the dashboard now each live in their own feature folder. Nothing changes for the user.
+internal: |
+  `routes/ledger.mjs`, `questions.mjs`, `insights.mjs`, `routes/onboarding.mjs` and their page files, CSS and tests moved to `apps/dashboard/features/{checklist,insights,settings,palette,tabs}/`, each wired through one `FEATURES` entry. `insights.mjs` is split under 800 lines and `apps/dashboard/insights.mjs` forwards to it, so its CLI keeps working. Old page URLs keep working.
