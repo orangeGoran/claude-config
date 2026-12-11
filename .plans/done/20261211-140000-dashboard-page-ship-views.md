@@ -52,7 +52,7 @@ Example, end to end:
 ## How to verify
 
 - `node --test --test-timeout=600000 apps/dashboard/test/dashboard-*.test.mjs apps/dashboard/test/scope.test.mjs apps/dashboard/test/insights-math.test.mjs apps/dashboard/test/markdown.test.mjs apps/dashboard/test/stats-panels.test.mjs apps/dashboard/test/watch.test.mjs apps/dashboard/test/ship-modules.test.mjs apps/dashboard/test/not-ready.test.mjs apps/dashboard/test/pr-update.test.mjs`: 347 tests, 347 pass.
-- `node --test apps/dashboard/test/chat-pr-checklist-modules.test.mjs apps/dashboard/test/dashboard-page-pr-modules.test.mjs`: 34 tests, 34 pass.
+- `node --test apps/dashboard/test/chat-pr-checklist-modules.test.mjs apps/dashboard/test/dashboard-page-pr-modules.test.mjs`: 35 tests, 35 pass.
 - The full suite runs once at the end of the lane.
 
 ## Open items

@@ -200,3 +200,25 @@ test('every operations object gives each name its modules read', async () => {
     assert.deepEqual(missing, [], file + ' reads names that ' + ops + ' does not give');
   }
 });
+
+test('the Pull request tab renders its tabs row through prTabs', async () => {
+  // a fake page: #detail takes the HTML, #ract is missing, so the bar action draws nothing
+  const els = {}, byId = (id) => (id === 'ract' ? null : (els[id] ||= { id, innerHTML: '', dataset: {}, addEventListener() {} }));
+  const before = globalThis.document;
+  globalThis.document = { addEventListener() {}, body: { classList: { toggle() {} } } };
+  try {
+    const p = { key: 'example-app/demo', project: 'example-app', client: 'Ana Example', file: 'demo.md', title: 'Demo', pr: { number: 900, head: 'abc' } };
+    const drawn = [], noop = () => {};
+    // the PR data is already loaded (same `from`), so no request goes out
+    const ops = new Proxy({
+      prTabs: (plan, tab) => '<div class="prtabs">tabs ' + plan.pr.number + ' ' + tab + '</div>',
+      byId, esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, bindPrTabs: noop,
+      prData: { [p.key]: { from: JSON.stringify(p.pr), state: 'OPEN' } },
+      drawPr: (plan) => drawn.push('pr ' + plan.pr.number), drawFiles: async () => drawn.push('files'),
+    }, { get: (t, k) => (k in t ? t[k] : noop), has: () => true });
+    selected.initSelectedLines(ops);
+    await selected.renderPrTab(p, 'pr', false);
+    assert.match(els.detail.innerHTML, /<div class="prtabsrow"><div class="prtabs">tabs 900 pr<\/div>/);
+    assert.deepEqual(drawn, ['pr 900']);
+  } finally { globalThis.document = before; }
+});
