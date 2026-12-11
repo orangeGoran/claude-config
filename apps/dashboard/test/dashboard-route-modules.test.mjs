@@ -49,7 +49,9 @@ test('the sprints code lives in routes/sprints.mjs: server.mjs spreads its rows 
   assert.doesNotMatch(server, /path: '\/api\/sprint/);
   // a call left at one of the six outside call sites would fail only at request or watcher time
   assert.doesNotMatch(server, /\b(loadSprints|activeSprints|sprintTick|sprintsState)\(/);
-  for (const s of ['...sprints.routes', 'sprints.tick(', 'sprints.state(', 'sprints.load(', 'sprints.active(']) assert.ok(server.includes(s), s);
+  const watcher = readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8');
+  for (const s of ['...sprints.routes', 'sprints.state(', 'sprints.load(']) assert.ok(server.includes(s), s);
+  for (const s of ['sprints.tick(', 'sprints.active(']) assert.ok(watcher.includes(s), s);
 });
 
 test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {

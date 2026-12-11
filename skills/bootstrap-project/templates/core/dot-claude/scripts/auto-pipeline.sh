@@ -637,7 +637,7 @@ run_session_id() { # $1 = log, $2 = log offset, $3 = session dir, $4 = start mar
 
 # --- fresh sessions -------------------------------------------------------------
 # A run is a chain of up to 12 headless sessions per launch or resume: implement, test, verify,
-# document + ship, finish, and one re-entry after the full unit suite ran between two sessions.
+# document + ship, finish, and one re-entry per phase (verify or document, and finish) after the full unit suite ran between two sessions.
 # The skill (with --fresh-sessions=all) ends its session at a cut: it writes the handoff file and
 # the Timeline line "handoff: written; <Phase> starts in a new session", or at the suite cut
 # "handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)".
@@ -679,7 +679,7 @@ phase_rank() { # $1 = phase
 # line, and the status must fit its kind.
 # The chain goes only forward (test < verify < document < finish): a step phase needs a rank
 # above every phase this chain started; a suite cut re-enters its own phase, needs a rank equal
-# to or above every started phase, and comes once per chain. Returns 0.
+# to or above every started phase, and comes once per phase. Returns 0.
 next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the file with the cut lines before the session (cut_lines), $4 = the phases this chain started (space-separated)
   local status line phase="" suite="" rank max=0 p
   status="$(report_status "$1")"
@@ -708,7 +708,7 @@ next_fresh_phase() { # $1 = report, $2 = handoff file, $3 = the file with the cu
   for p in ${4:-}; do
     rank="$(phase_rank "$p")"
     [ "$rank" -le "$max" ] || max="$rank"
-    if [ -n "$suite" ]; then case "$p" in suite:*) return 0 ;; esac; fi
+    if [ -n "$suite" ]; then case "$p" in "suite:$phase") return 0 ;; esac; fi
   done
   rank="$(phase_rank "$phase")"
   if [ -n "$suite" ]; then
@@ -892,7 +892,7 @@ run_suite_between() {
 
 # Returns 0 when the cut line that the last session added (new_cut_line, against the copy of the
 # cut lines before that session) is a suite cut: the session ended at a suite cut that the
-# launcher did not follow (no handoff file, a second suite cut in the chain, the forward rule or
+# launcher did not follow (no handoff file, a second suite cut of the same phase, the forward rule or
 # the session cap). A followed suite cut always starts one more session, which takes a new copy
 # first, so the line is no longer new then. Else returns 1.
 suite_cut_unfollowed() { # $1 = report, $2 = the file with the cut lines before the last session
@@ -991,7 +991,7 @@ start_session() {
           BLOCKED*|FAILED*|"NEEDS DECISION"*|ENDED*) ;;
           *)
             sed_i 's|^## Status: .*|## Status: ENDED — session ended at a suite cut that no suite run followed; Resume|' "$3"
-            echo "- $(now) — the session ended at a suite cut, but the launcher ran no suite (no handoff file, a second suite cut or the session cap); resume to continue" >> "$3"
+            echo "- $(now) — the session ended at a suite cut, but the launcher ran no suite (no handoff file, a second suite cut of the same phase, the forward rule or the session cap); resume to continue" >> "$3"
             sync_report_outcome "$3" ;;
         esac
       fi

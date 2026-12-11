@@ -108,6 +108,24 @@ test('suite cut: a failed record writes "not recorded", and the chain goes on', 
   assert.ok(r.prompts[5].includes('--start-at=finish'));
 });
 
+test('finish suite cut: a second suite runs between sessions and finish re-enters with --suite-result', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const b = ALL(s);
+  const env = { ...SUITE_FAKE, FAKE_FINISH: 'RUNNING;1;;finish', FAKE_AFTER_FINISH_SUITE: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' };
+  let r = s.run({ prompt: b, chain: b, env });
+  assert.equal(r.prompts.length, 7);
+  assert.equal(r.prompts[6], `${b} --start-at=finish --handoff=${s.handoff} --suite-result=${s.result}`);
+  assert.equal(r.suite.filter((l) => l === 'SLOT full').length, 2);
+  assert.ok(r.out.includes('fresh session for finish started (suite result)'));
+  assert.match(r.out, /^## Status: PR OPEN/m);
+  assert.doesNotMatch(r.out, /ENDED/);
+  r = s.run({ prompt: b, chain: b, env: { ...env, FAKE_AFTER_FINISH_SUITE: 'RUNNING;1;;finish' } });
+  assert.equal(r.prompts.length, 7);
+  assert.equal(r.suite.filter((l) => l === 'SLOT full').length, 2);
+  assert.match(r.out, /^## Status: ENDED/m);
+});
+
 test('the suite between sessions is live for the dashboard: its parent sh carries the pipelineLive() mark', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
   t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -136,7 +154,7 @@ test('the suite between sessions is live for the dashboard: its parent sh carrie
   assert.ok(!parents[0].includes(mark), parents[0]);
 });
 
-test('fresh sessions=all: one suite cut per chain, and the chain goes only forward', { skip: NO_JQ }, (t) => {
+test('fresh sessions=all: one suite cut per phase, and the chain goes only forward', { skip: NO_JQ }, (t) => {
   const s = chainSetup();
   t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   // the re-entry writes the suite line again: no second suite run, no further session
@@ -238,6 +256,7 @@ test('stop at verify: a suite cut that no suite run follows ends ENDED, not VERI
   let r = s.run({ mode: 'verify', env: { FAKE_FIRST: 'VERIFIED — AWAITING REVIEW;0;;verify' } });
   assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
   assert.deepEqual(r.suite, []);
+  assert.ok(r.out.includes("no handoff file, a second suite cut of the same phase, the forward rule or the session cap"));
   assert.match(r.out, /^## Status: ENDED — session ended at a suite cut that no suite run followed; Resume$/m);
   assert.match(r.out, /^- \*\*Outcome\*\*: failed$/m);
   // the web report shape: the suite cut inside ## Timeline, an older cut line after ## Implementation

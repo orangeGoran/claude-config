@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the event watcher (the watch file and lock, the notifications, the Waits-for
+  conditions, the PR update after a merge and the watcher loop) moved out of the big dashboard
+  server file into small route modules. No endpoint changes; nothing changes for the user.
+internal: |
+  New route modules: `routes/watcher-notify.mjs`, `routes/watcher-conditions.mjs`,
+  `routes/watcher-pr-update.mjs` and `routes/watcher.mjs`, each with `<AREA>_NEEDS` and no route
+  rows. `server.mjs` went from 3,486 to 2,302 lines. New unit test files: `routes-watcher-notify`,
+  `routes-watcher-conditions`, `routes-watcher-pr-update` and `routes-watcher` (`.test.mjs`).
