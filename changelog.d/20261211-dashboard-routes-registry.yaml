@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of onboarding, the project registry, the Settings actions (discover, launchers,
+  mute) and Shipyard (Build and install, open in VS Code) moved out of the big dashboard server
+  file into small route modules. No endpoint changes; nothing changes for the user.
+internal: |
+  New route modules: `routes/onboarding.mjs` (`/api/onboarding`, `/api/scan`, `/api/add-project`),
+  `routes/registry.mjs` (the registry, `discover`, launchers, mute; `/api/registry`, `/api/discover`,
+  `/api/launchers`, `/api/mute`) and `routes/shipyard.mjs` (the boot id, the source hash, Build and
+  install; `/api/app*`, `/api/vscode*`). `server.mjs` went from 4,387 to 3,480 lines. New unit test
+  files: `routes-onboarding.test.mjs`, `routes-registry.test.mjs`, `routes-shipyard.test.mjs`.

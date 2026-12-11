@@ -194,9 +194,10 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
 
   // every server notification passes the project, so the mute guard sees it
   const server = readFileSync(SCRIPT, 'utf8');
+  const registry = readFileSync(path.join(path.dirname(SCRIPT), 'routes/registry.mjs'), 'utf8');
   // a group larger than the server limit is saved in parts of the same size
-  assert.match(server, /names\.length <= MUTE_MAX/, 'the /api/mute handler uses MUTE_MAX');
-  const limit = /const MUTE_MAX = (\d+);/.exec(server);
+  assert.match(registry, /names\.length <= MUTE_MAX/, 'the /api/mute handler uses MUTE_MAX');
+  const limit = /const MUTE_MAX = (\d+);/.exec(registry);
   assert.ok(limit, 'the server names its /api/mute limit');
   assert.match(page, new RegExp('const MUTE_MAX = ' + limit[1] + ';'), 'the page batch size is the server limit');
   assert.match(pageBlock(page, 'async function muteSave(', '\n}\n'), /names\.slice\(i, i \+ MUTE_MAX\)/);
@@ -205,6 +206,6 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   const callers = [server, ...readdirSync(routesDir).filter((f) => f.endsWith('.mjs')).map((f) => readFileSync(path.join(routesDir, f), 'utf8'))].join('\n');
   assert.ok(callers.match(/notifyMac\(/g).length >= 3);
   assert.doesNotMatch(callers, /notifyMac\((?!proj, |voice, )/);
-  assert.ok(server.includes('const mutedNow = (name) =>'));
+  assert.ok(registry.includes('const mutedNow = (name) =>'));
 });
 
