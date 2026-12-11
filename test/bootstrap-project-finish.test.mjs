@@ -16,6 +16,7 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
   try {
     const text = skillOf(repo, 'skill-6-finish');
     for (const want of ['name: skill-6-finish', 'disable-model-invocation: true', 'bare', '## Reporting rules', 'When the evidence changes after the PR opened',
+      '--suite-result <path>', 'finish part 1: full run left to the finish final run', 'finish part 3: Test (full) left to the finish final run', 'then finish continues (gate: finish final run)', 'go straight to Part 4',
       '## Part 1: Deferred findings', '## Part 2: Policy actions', '## Part 3: Merge the base', '## Part 4: Rebuild and push',
       '<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->', '--add-assignee', 'MERGE_HEAD', 'finish part 1: started', '--no-codex', '--force',
       'Decided in the plan', 'finish part <n>: done', 'comment posting:', 'comment posted:', 'failed (recovery:', 'finish part 1: edit',
@@ -24,6 +25,16 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
       'copy the links line (the last line of `## Summary`) and `### Done when` from the live body', 'A live body with an old `## Screens` section: drop it', '<short merge hash>', '<n>A or <n>B', 'they ask you to commit and push']) {
       assert.ok(text.includes(want), want);
     }
+    const part1 = text.slice(text.indexOf("## Part 1"), text.indexOf("## Part 2"));
+    for (const want of ["Interactive (no `--report`): run `Test (full)` once", "also when only tests or docs changed, run the Scoped gate", '"Test (one file)" "not available yet"']) assert.ok(part1.includes(want), want);
+    const resume = between(text, '## Resume', '## Part 1');
+    for (const want of ['when Part 3 has its `done` line, go straight to Part 4', 'Part 2 does not run again']) assert.ok(resume.includes(want), want);
+    for (const want of ['do not run it: write the Timeline line', 'scope full exit <code>', 'no Test (one file) command']) assert.ok(part1.includes(want), want);
+    const part3 = between(text, '## Part 3', '## Part 4');
+    for (const want of ['Unattended with `--report`, do not do the Final run there', 'finish part 3: Test (full) left to the finish final run', 'Interactive: run "Test (full)" there as Step 3 says.']) assert.ok(part3.includes(want), want);
+    const part4 = text.slice(text.indexOf('## Part 4'));
+    for (const want of ['the Final run takes it as its `--suite-result=<file>`', "with `--fresh-sessions=all` in the session's `/skill-auto-pipeline` options (the outer pipeline arguments)", 'rewrites the handoff file as the core section **The handoff file** says (all its fields), and adds `- **Suite gate**: finish final run`', 'write no `finish part 4` line before it']) assert.ok(part4.includes(want), want);
+    assert.ok(between(text, 'argument-hint:', '## ').includes('`--suite-result <path>` is set by `/skill-auto-pipeline` item 7.6 after a suite cut of Part 4.'));
     assert.doesNotMatch(text, /—/);
     // the YAML front matter stays valid: no ": " inside the description value
     const descLine = text.split('\n').find((l) => l.startsWith('description: '));
@@ -236,4 +247,9 @@ test('a resume with a PR line does the board step of the ship again when the pro
     const resume = between(pipelineOf(repo), '**Resume:**', '## Report protocol');
     assert.ok(resume.includes('does `skill-5-ship` Step 6.5 again'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+ test('contracts name finish suite handoffs and deferred runs', () => {
+  const contracts = readFileSync('skills/bootstrap-project/references/contracts.md', 'utf8');
+  for (const want of ['then <verify|document|finish> continues', 'finish part 1: full run left to the finish final run (<reason>)', 'finish part 3: Test (full) left to the finish final run']) assert.ok(contracts.includes(want), want);
 });

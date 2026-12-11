@@ -1,0 +1,9 @@
+kind: changed
+audience: internal
+scope: pipeline
+summary: |
+  Finish reuses the ship suite when it can. With fresh sessions, it runs a needed full suite
+  between sessions. Projects get this change with a bootstrap upgrade.
+internal: |
+  A retry after a fix, a missing or unusable suite result, the test-review fallback, and runs with
+  AUTO_PIPELINE_FRESH_SESSIONS set to 3 or 0 can still run the suite in the session.

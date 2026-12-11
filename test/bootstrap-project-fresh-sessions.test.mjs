@@ -187,7 +187,7 @@ test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: N
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: [cut('Verify')] }), '|rc=0', 'no new cut line');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { file: false }), '|rc=0', 'no handoff file');
   // the cuts of every step and the suite cut
-  const suiteCut = (p) => `- 09:40:00 — handoff: written; suite full runs between sessions; then ${p} continues (gate: final unit-suite run)`;
+  const suiteCut = (p, gate = 'final unit-suite run') => `- 09:40:00 — handoff: written; suite full runs between sessions; then ${p} continues (gate: ${gate})`;
   assert.equal(phase('pr', 'IMPLEMENTED', [cut('Test')]), 'test\n|rc=0');
   assert.equal(phase('pr', 'TESTED', [cut('Test')]), '|rc=0', 'Test starts with status TESTED');
   assert.equal(phase('pr', 'PR OPEN — https://github.com/acme/acme-api/pull/812', [cut('Finish')], { started: 'test verify document' }), 'finish\n|rc=0');
@@ -196,7 +196,10 @@ test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: N
   assert.equal(phase('verify', 'VERIFIED', [cut('Document')]), '|rc=0', 'Document starts in mode verify');
   assert.equal(phase('verify', 'RUNNING', [suiteCut('verify')], { started: 'test verify' }), 'suite:verify\n|rc=0');
   assert.equal(phase('pr', 'VERIFIED', [suiteCut('document')], { started: 'test verify document' }), 'suite:document\n|rc=0');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'document suite:document' }), '|rc=0', 'one suite cut per chain');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'document suite:document' }), '|rc=0', 'one suite cut per phase');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('finish', 'finish final run')], { started: 'test verify document suite:document finish' }), 'suite:finish\n|rc=0');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('finish', 'finish final run')], { started: 'test verify document suite:document finish suite:finish' }), '|rc=0');
+  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'test verify document finish' }), '|rc=0');
   assert.equal(phase('pr', 'RUNNING', [suiteCut('test')], { started: 'document' }), '|rc=0', 'a suite cut never goes back');
   for (const st of ['FAILED: test', 'BLOCKED: x', 'NEEDS DECISION — 1 questions', 'ENDED — session exited before finishing; Resume']) {
     assert.equal(phase('pr', st, [suiteCut('document')]), '|rc=0', st);
@@ -407,25 +410,32 @@ test('the rendered skill-auto-pipeline has the cuts of every step, the suite cut
     for (const s of ['`handoff: written; Test starts in a new session`', '`handoff: written; Verify starts in a new session`']) assert.ok(part('phase-implement-test.md').includes(s), s);
     assert.ok(part('phase-verify.md').includes('`handoff: written; Document starts in a new session`'));
     assert.ok(part('phase-ship-finish.md').includes('`handoff: written; Finish starts in a new session`'));
+    for (const want of ['With `--start-at=finish` and `--suite-result=<file>`, add `--suite-result <file>`', 'A finish that ends at its suite cut (status `RUNNING`, the suite cut line) ends the session: item 8 does not run']) assert.ok(part('phase-ship-finish.md').includes(want), want);
+    assert.ok(fresh.includes('(with `--suite-result`: at item 7.6, see (e))'));
+
     const units = part('unit-suite.md');
+    assert.ok(between(units, '- **Scoped gate**', '- **Final run**').includes('For the gate `finish part 1`, do not do the full run; the caller writes its "full run left to the finish final run" Timeline line.'));
     assert.ok(units.includes('\n## Suite cut entry (fresh sessions)\n'));
     const entry = units.slice(units.indexOf('\n## Suite cut entry (fresh sessions)\n'));
     for (const s of ['to the section **If `--stop-after=verify`** of `phase-verify.md`', 'to item 6 (Commit) of `phase-document-commit.md`', 'to item 5.2 (Which case) of `phase-document-commit.md`']) assert.ok(entry.includes(s), s);
+    assert.ok(entry.includes('in `--stop-after=pr` with `--start-at=document`, to item 5.2'));
+    assert.ok(entry.includes('in `--stop-after=pr` with `--start-at=finish` (a suite cut of `/skill-6-finish` Part 4): to item 7.6'));
     const final = between(sap, '- **Final run**', '- **Flaky rule**');
     const suiteResult = final.indexOf('**Suite result**'), suiteCut = final.indexOf('**Suite cut**'), before = final.indexOf('Right before it, run:');
     assert.ok(suiteResult > 0 && suiteCut > suiteResult && before > suiteCut, 'both paragraphs come before "Right before it, run:"');
     for (const s of ['`suite result read: exit 1`', 'its `exit:` is exactly 1', 'its `head:` equals `git rev-parse HEAD`',
       '`git status --porcelain` lists no file that ships (a clean tree', 'a result already read',
       'the suite is green only when that `record` exits 0',
-      'the gate is `final unit-suite run`', 'the report has no line with `suite full runs between sessions` yet',
+      'the gate is `final unit-suite run`', 'the report has no line with `suite full runs between sessions; then <phase> continues` for this `<phase>` yet',
       'the command of the AGENTS.md "Test (full)" row is `node .claude/scripts/check-slot.mjs full`',
       'in `--stop-after=pr`, `git status --porcelain` lists no file that ships',
       'do not run `suite-mark.mjs start` or "Test (full)" yourself',
       '`handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)`']) assert.ok(final.includes(s), s);
+    assert.ok(final.includes('The gate `finish final run` (`/skill-6-finish` Part 4) gets the same Suite cut'));
     // without the decision-sheet module: no finish cut, and the pr entry point is the Ship item
     const sapOff = pipelineOf(off.repo);
     assert.doesNotMatch(sapOff, /Finish starts/);
-    assert.doesNotMatch(sapOff, /--start-at=finish` skips/);
+    for (const s of ['--start-at=finish', 'finish final run', 'skill-6-finish']) assert.ok(!sapOff.includes(s), s);
     assert.ok(sapOff.includes('in `--stop-after=pr`, to item 7 (Ship)'));
     for (const t of [sap, sapOff]) assert.doesNotMatch(t, /@@/);
   } finally { for (const d of [on.dir, off.dir]) rmSync(d, { recursive: true, force: true }); }
