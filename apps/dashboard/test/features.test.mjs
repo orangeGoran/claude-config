@@ -259,6 +259,14 @@ test('main imports the generated feature module and no feature files', () => {
   assert.doesNotMatch(source, /(?:from\s*|import\s*\()(['"])[^'"]*features\//);
 });
 
+test('main defaults to the dashboard when insights is absent', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const binding = source.split('\n').find((line) => line.includes('pageFromUrl =') && line.includes('FEATURE_PAGES.insights'));
+  assert.ok(binding);
+  const pageFromUrl = new Function('FEATURE_PAGES', 'emptyFeature', `${binding}\nreturn pageFromUrl;`)({}, () => '');
+  assert.equal(pageFromUrl(), 'dashboard');
+});
+
 
 test('feature page export scan finds every variable across nested values and lines', () => {
   const source = `export const first = call(1, 2), same = [1, 2];
