@@ -1,11 +1,11 @@
 // Unit tests for the Ship sidebar modules, with made-up data.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { esc } from '../page/js/text.js';
-import * as tree from '../page/js/ship/plan-tree.js';
-import * as rows from '../page/js/ship/plan-rows.js';
-import * as plans from '../page/js/ship/plans.js';
-import * as menu from '../page/js/ship/left-menu.js';
+import { esc } from '../../page/js/text.js';
+import * as tree from './plan-tree.js';
+import * as rows from '../../page/js/ship/plan-rows.js';
+import * as plans from '../../page/js/ship/plans.js';
+import * as menu from './left-menu.js';
 
 const parent = { key: 'example-app/parent', slug: 'parent', kids: { done: 1, total: 2 } };
 const first = { key: 'example-app/a', slug: 'a', parent: 'parent', live: true };

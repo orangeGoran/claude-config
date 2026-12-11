@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, linkSync, existsSync, realpathSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { redact } from '../../core/watch.mjs';
-import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint } from '../../pr-update.mjs';
+import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint } from '../../core/pr-update.mjs';
 
 export const WATCHER_PR_UPDATE_NEEDS = ['PR_UPDATE_DIR', 'SHA', 'DASH_REPO', 'gitRaw', 'safeName', 'pidAlive', 'psCommand', 'fence', 'ensureOwnCommand', 'chatNow', 'launchNow', 'pipelineLive', 'isRunning', 'localLocks', 'worktreeOf', 'gh', 'ghProblem', 'listOpenPrs', 'saveWatch', 'addEvents', 'notifyMac', 'notifyParts', 'selQuery', 'prLists', 'refreshPrList'];
 

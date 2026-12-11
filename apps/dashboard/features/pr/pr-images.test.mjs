@@ -1,17 +1,17 @@
-// Unit tests of apps/dashboard/pr-images.mjs, the pure helpers of the PR pictures (/api/pr-image).
+// Unit tests of apps/dashboard/features/pr/pr-images.mjs, the pure helpers of the PR pictures (/api/pr-image).
 //
-//   node --test apps/dashboard/test/pr-images.test.mjs
+//   node --test apps/dashboard/features/pr/pr-images.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { prImageTarget, attachmentUrl, imageType, imageCache, imageHostOk, readImage, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from '../pr-images.mjs';
-import { CASES } from './pr-image-cases.mjs';
+import { prImageTarget, attachmentUrl, imageType, imageCache, imageHostOk, readImage, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
+import { CASES } from '../../test/pr-image-cases.mjs';
 
 const ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
 
 test('pr-images.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../pr-images.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./pr-images.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

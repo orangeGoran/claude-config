@@ -1,15 +1,15 @@
 // Unit tests of apps/dashboard/page/js/slot-wait.js, the run-strip group "🚦 Ready, waiting for a run slot"
 // (a browser module that page/js/main.js imports), with made-up plan rows.
 //
-//   node --test apps/dashboard/test/slot-wait.test.mjs
+//   node --test apps/dashboard/features/launch/slot-wait.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as slotM from '../page/js/slot-wait.js';
+import * as slotM from '../../page/js/slot-wait.js';
 
 const { slotWaiting, slotReason, slotLabel } = slotM;
-const MOD_FILE = new URL('../page/js/slot-wait.js', import.meta.url);
-const APP_FILE = new URL('../page/js/main.js', import.meta.url);
+const MOD_FILE = new URL('../../page/js/slot-wait.js', import.meta.url);
+const APP_FILE = new URL('../../page/js/main.js', import.meta.url);
 const HOLD = '2026-12-07T12:00:00Z';
 const GATE = 'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)';
 

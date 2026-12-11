@@ -4,7 +4,13 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { planActionsRoutes } from '../routes/plan-actions.mjs';
+import { contractsJumpRoutes } from '../contracts-jump/routes.mjs';
+import { plansRoutes } from './routes.mjs';
+const planActionsRoutes = (ctx) => {
+  const context = { json: () => {}, planPost: (fn) => fn, ...ctx };
+  const jump = contractsJumpRoutes(context), plans = plansRoutes(context);
+  return { ...jump, ...plans, routes: [...jump.routes, ...plans.routes] };
+};
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'actions-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -15,7 +21,9 @@ const api = planActionsRoutes({ prLists: {}, planBranch: () => null, loadWatch: 
   tilde: (s) => s, redact: (s) => s, genericRunInfo: () => ({ live: false }) });
 
 test('jump trust records require unchanged text and a watched path', () => {
-  assert.deepEqual(api.routes, []);
+  assert.deepEqual(api.routes.map(({ method, path }) => [method, path]), [
+    ['POST', '/api/contracts/jump'], ['POST', '/api/archive'], ['POST', '/api/unarchive'],
+  ]);
   const text = '# Ana Example\n- **Contracts jump**: `contracts`\n';
   assert.equal(api.jumpPlanTrusted(proj, 'one', text), false);
   mkdirSync(proj.stateDir, { recursive: true });
