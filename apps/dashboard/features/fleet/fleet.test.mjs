@@ -1,13 +1,13 @@
-// Unit tests of apps/dashboard/fleet.mjs, the pure helpers of the fleet waves.
+// Unit tests of apps/dashboard/features/fleet/fleet.mjs, the pure helpers of the fleet waves.
 //
-//   node --test apps/dashboard/test/fleet.test.mjs
+//   node --test apps/dashboard/features/fleet/fleet.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { WAVE_PARALLEL, START_TIMEOUT_MS, WAVES_KEPT, memberState, pickCanary, newWave, stepWave, fleetRows } from '../fleet.mjs';
+import { WAVE_PARALLEL, START_TIMEOUT_MS, WAVES_KEPT, memberState, pickCanary, newWave, stepWave, fleetRows } from './fleet.mjs';
 
 test('fleet.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../fleet.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./fleet.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
   assert.equal(WAVE_PARALLEL, 2);

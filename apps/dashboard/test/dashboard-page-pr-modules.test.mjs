@@ -13,20 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -169,7 +158,7 @@ test('the page: an open "Why" fold of the PR text stays open after a repaint', a
   assert.deepEqual(mdM.foldKeys(['Why', 'Why', 'More']), ['Why\n1', 'Why\n2', 'More\n1']);
   assert.deepEqual(mdM.foldKeys([]), []);
   // drawPr opens the remembered folds again and records each toggle
-  const app = (await (await get('/js/pr/view.js')).text());
+  const app = (await (await get('/page/js/pr/view.js')).text());
   const draw = app.slice(app.indexOf('function drawPr('), app.indexOf('\n}\n', app.indexOf('function drawPr(')));
   assert.match(draw, /querySelectorAll\('details\.mdfold'\)/);
   assert.match(draw, /foldKeys\(/);
@@ -195,27 +184,27 @@ test('the page: main.js parses as a whole', () => {
   for (const file of files) assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }), file);
 });
 
-// ---- page modules: the page shell loads /js/main.js, and main.js imports the section modules of page/js/ ----
+// ---- page modules: the page shell loads /page/js/main.js, and main.js imports the section modules of page/js/ ----
 const PAGE_DIR = path.join(path.dirname(SCRIPT), 'page');
 
-test('page modules: the page shell loads /js/main.js as a module and holds no script of its own', async () => {
+test('page modules: the page shell loads /page/js/main.js as a module and holds no script of its own', async () => {
   for (const p of ['/', '/insights', '/dashboard']) {
     const r = await get(p);
     assert.equal(r.status, 200, p);
     const html = await r.text();
-    assert.ok(html.includes('<script type="module" src="/js/main.js"></script>'), p + ' loads /js/main.js');
+    assert.ok(html.includes('<script type="module" src="/page/js/main.js"></script>'), p + ' loads /page/js/main.js');
     assert.ok(!html.includes('<!--@JS-->') && !html.includes('<!--@CSS-->'), p + ': every mark is filled or gone');
     assert.ok(!html.includes('window.dashboard ='), p + ': the page script is not inline');
   }
 });
 
-test('page modules: /js/main.js is the filled page script, sent as JavaScript with no-cache', async () => {
-  const r = await get('/js/main.js');
+test('page modules: /page/js/main.js is the filled page script, sent as JavaScript with no-cache', async () => {
+  const r = await get('/page/js/main.js');
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   const js = await r.text();
-  assert.ok((await (await get('/js/shell/keys.js')).text()).includes('window.dashboard = {'));
+  assert.ok((await (await get('/page/js/shell/keys.js')).text()).includes('window.dashboard = {'));
   for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
   // the chat modes are the list of routes/chat.mjs, not an empty or other list
@@ -232,8 +221,8 @@ test('page modules: the ✕ close button of the side pane is bound with a listen
   assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'main.js binds it to closeLog()');
 });
 
-test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript with no-cache', async () => {
-  const r = await get('/js/insights-math.js');
+test('page modules: /page/js/insights-math.js is the file on disk, sent as JavaScript with no-cache', async () => {
+  const r = await get('/page/js/insights-math.js');
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
@@ -241,32 +230,32 @@ test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript
 });
 
 test('page modules: one folder level is served with the same headers', async () => {
-  const r = await get('/js/shell/router.js');
+  const r = await get('/page/js/shell/router.js');
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'shell', 'router.js'), 'utf8'));
-  for (const url of ['/js/Shell/router.js', '/js/shell/deep/router.js', '/js/../shell/router.js'])
+  for (const url of ['/page/js/Shell/router.js', '/page/js/shell/deep/router.js', '/page/js/../shell/router.js'])
     assert.equal(await raw('GET', url, { Host: `127.0.0.1:${port}` }), 404, url);
 });
 
 test('page modules: the markdown and text modules are served', async () => {
   for (const f of ['markdown.js', 'text.js']) {
-    const r = await get('/js/' + f);
+    const r = await get('/page/js/' + f);
     assert.equal(r.status, 200, f);
     assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8', f);
     assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', f), 'utf8'), f + ' is the file on disk');
   }
-  // main.js imports both, and the served markdown.js imports text.js relative to itself (/js/text.js)
-  const app = await (await get('/js/main.js')).text();
+  // main.js imports both, and the served markdown.js imports text.js relative to itself (/page/js/text.js)
+  const app = await (await get('/page/js/main.js')).text();
   assert.ok(app.includes("from './text.js';") && app.includes("from './markdown.js';"), 'main.js imports both modules');
-  const served = await (await get('/js/markdown.js')).text();
+  const served = await (await get('/page/js/markdown.js')).text();
   assert.ok(served.includes("from './text.js';"), 'markdown.js imports ./text.js');
 });
 
 test('page modules: every relative import of main.js and of page/js/ is served', async () => {
-  const mods = [['/js/main.js', path.join(PAGE_DIR, 'js/main.js')],
-    ...readdirSync(path.join(PAGE_DIR, 'js')).filter((f) => f.endsWith('.js')).map((f) => ['/js/' + f, path.join(PAGE_DIR, 'js', f)])];
+  const mods = [['/page/js/main.js', path.join(PAGE_DIR, 'js/main.js')],
+    ...readdirSync(path.join(PAGE_DIR, 'js')).filter((f) => f.endsWith('.js')).map((f) => ['/page/js/' + f, path.join(PAGE_DIR, 'js', f)])];
   let n = 0;
   for (const [url, file] of mods) {
     for (const [, spec] of readFileSync(file, 'utf8').matchAll(/\bfrom '(\.\.?\/[^']+)'/g)) {
@@ -279,12 +268,13 @@ test('page modules: every relative import of main.js and of page/js/ is served',
 });
 
 test('page modules: only the page files are served, only with GET, and never a path outside page/js/', async () => {
-  assert.equal((await get('/js/nope.js')).status, 404);
+  assert.equal((await get('/page/js/nope.js')).status, 404);
   assert.equal((await get('/page.html')).status, 404);
   assert.equal((await rtSend('POST', '/app.js', '{}')).status, 404, 'a GET row');
   // fetch cleans up the path before it sends it; raw() sends it as written, and the server's URL parse steps up
-  assert.equal(await raw('GET', '/js/../server.mjs', { Host: `127.0.0.1:${port}` }), 404);
-  assert.equal(await raw('GET', '/js/%2e%2e/server.mjs', { Host: `127.0.0.1:${port}` }), 404);
+  assert.equal(await raw('GET', '/features/example/../x.js', { Host: `127.0.0.1:${port}` }), 404);
+  assert.equal(await raw('GET', '/page/js/../server.mjs', { Host: `127.0.0.1:${port}` }), 404);
+  assert.equal(await raw('GET', '/page/js/%2e%2e/server.mjs', { Host: `127.0.0.1:${port}` }), 404);
   // the same-origin check of the page
   assert.equal(await raw('GET', '/app.js', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' }), 403);
 });
@@ -363,11 +353,19 @@ test('the page: the saved section choice loads only a plain object and counts on
 
 
 test('page entry and compatibility URL serve the expected modules', async () => {
-  const entry = await get('/js/main.js'), shim = await get('/app.js');
+  const entry = await get('/page/js/main.js'), shim = await get('/app.js');
   assert.equal(entry.status, 200);
   assert.doesNotMatch(await entry.text(), /\/\*@/);
   assert.equal(shim.status, 200);
   assert.equal(shim.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(shim.headers.get('cache-control'), 'no-cache');
-  assert.equal(await shim.text(), "import '/js/main.js';\n");
+  assert.equal(await shim.text(), "import '/page/js/main.js';\n");
+  const oldEntry = await get('/js/main.js');
+  assert.equal(oldEntry.status, 200);
+  assert.equal(oldEntry.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.equal(oldEntry.headers.get('cache-control'), 'no-cache');
+  assert.equal(await oldEntry.text(), "import '/page/js/main.js';\n");
+  const oldModule = await get('/js/text.js');
+  assert.equal(oldModule.status, 200);
+  assert.equal(await oldModule.text(), readFileSync(path.join(PAGE_DIR, 'js/text.js'), 'utf8'));
 });

@@ -1,12 +1,12 @@
 // The route module of the fleet waves: GET /api/fleet, POST /api/fleet and the fleet step of a watcher tick.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
-// Guide: docs/plans-dashboard.md, "Fleet waves". Pure helpers: ../fleet.mjs
+// Guide: docs/plans-dashboard.md, "Fleet waves". Pure helpers: ./fleet.mjs
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { redact } from '../watch.mjs';
-import { templatesHash, baseBranch } from '../../../skills/bootstrap-project/scripts/render.mjs';
-import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from '../fleet.mjs';
+import { redact } from '../../watch.mjs';
+import { templatesHash, baseBranch } from '../../../../skills/bootstrap-project/scripts/render.mjs';
+import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from './fleet.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const FLEET_NEEDS = ['json', 'allProjects', 'CENTRAL', 'WAVE_TEMPLATES', 'ownsWatcher', 'holdsLock', 'fence', 'bootstrapStatus', 'bootstrapStatusFresh', 'bootstrapRunOf', 'bootstrapUpgrade', 'bootstrapCache', 'startBootstrapCollect', 'prLists', 'addEvents', 'notifyMac'];

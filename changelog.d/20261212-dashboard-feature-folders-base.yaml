@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard has a feature list, apps/dashboard/features/index.mjs, and the fleet drawer is the
+  first feature in its own folder, features/fleet/. Nothing changes for the user.
+internal: |
+  A page file is served at its path below `apps/dashboard/`: `/page/js/<path>` and
+  `/features/<name>/<file>`; `page.html` loads `/page/js/main.js`, and `/app.js`, `/js/main.js`
+  and the old `/js/<file>` rows still answer. The server builds, checks and routes each listed
+  feature, and the page CSS adds each feature's CSS after the core CSS. `npm test` also runs
+  `apps/dashboard/features/*/*.test.mjs`. The `dashboard-*` tests import the shared route modules
+  from `test/dashboard-helpers.mjs`. The guard `test/features.test.mjs` checks the list against the
+  folders and that only the wiring imports a feature.

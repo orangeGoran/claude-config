@@ -6,7 +6,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 
 ## Hard rules
 
-- **Restart after dashboard changes.** After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run npm run restart. The live chats run under the chat relay, so a restart keeps them. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.
+- **Restart after dashboard changes.** After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/, apps/dashboard/features/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run npm run restart. The live chats run under the chat relay, so a restart keeps them. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.
 - **No npm dependencies.** The scripts use only Node built-ins; package.json has no dependencies, and the page loads browser libraries (Monaco, Mermaid) from a CDN.
 - **Public repo: no private data.** The repo is public: files hold no client names, private paths or secrets, and the templates in skills/bootstrap-project/templates/ stay generic (project values come from the interview).
 - **Global rules affect every project.** The root CLAUDE.md and the skills/ folders are symlinked into ~/.claude/, so a change there changes every project; keep them short and generic.
@@ -21,6 +21,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | Path | What |
 | --- | --- |
 | `apps/dashboard/` | The dashboard server (server.mjs), the QA report server (qa-reports.mjs), the chat relay and the restart command; rules in `apps/dashboard/AGENTS.md` |
+| `apps/dashboard/features/` | Feature modules and assets; listed page files use `/features/<name>/<file>`. |
 | `apps/dashboard/page/` | The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |

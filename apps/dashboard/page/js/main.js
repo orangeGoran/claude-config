@@ -45,7 +45,7 @@ import { initTour, startTour } from './setup/tour.js';
 import { initLauncher, openLauncherSetup } from './settings/launcher.js';
 import { initSettings, openSettings, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './settings/panel.js';
 import { initScout, scoutPeek, openScout } from './drawers/scout.js';
-import { initFleet, openFleet } from './drawers/fleet.js';
+import { initFleet, openFleet } from '../../features/fleet/drawer.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
