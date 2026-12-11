@@ -74,6 +74,8 @@ To install a skill that was added after your setup, run `scripts/setup-claude.sh
 
 This repo uses its own plan pipeline. The rules for each change are in [AGENTS.md](AGENTS.md), and the parent plan is [docs/roadmap.md](docs/roadmap.md) (with links to the parent plans of big work).
 
+The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs Node 20.11+ for `--test-timeout`), Bash, and a plain JS/CSS browser page. Package manager: npm.
+
 1. `/skill-1-plan <what>` writes the plan in `.plans/` and validates it.
 2. Push the plan to `main` and launch it in the plans dashboard.
 3. The run implements, tests and verifies the plan in its own worktree, then opens a draft PR.
@@ -81,7 +83,7 @@ This repo uses its own plan pipeline. The rules for each change are in [AGENTS.m
 
 | What | Command |
 | --- | --- |
-| Test (full) | `npm test` |
+| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `npm test` in a check slot) |
 | Test (one file) | `node --test <file>` |
 | Restart the dashboard service | `npm run restart` (the live chats keep running) |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
