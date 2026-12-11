@@ -16,7 +16,9 @@
 // the subagent transcripts of its sessions (<projects-dir>/*/<session id>/subagents/,
 // default ~/.claude/projects). Prints one table per session: one row per phase (preflight,
 // implement, test, verify › setup, verify › code-review, verify › test-review, ship), plus
-// "compaction" and "unattributed" when the run has them. Writes nothing.
+// "compaction" and "unattributed" when the run has them. A subagent counts in the row
+// of its Agent, Task or forked Skill call; nested subagents use the top parent row.
+// Unattributed holds transcripts without a resolved parent. Writes nothing.
 //
 // The total cost is exact (the result lines); the cost of each row is an estimate from token
 // weights. A value that the log does not give prints "n/a".
@@ -36,7 +38,7 @@ const GAP_CAP_MS = 10 * 60 * 1000;
 const SKILL_PHASES = { 'skill-2-implement': 'implement', 'skill-3-test': 'test', 'skill-4-verify': 'verify' };
 const VERIFY_SUBS = { 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' };
 const SHIP_READS = ['.claude/skills/skill-5-ship/SKILL.md', '.claude/skills/changelog-entry/SKILL.md', '.claude/skills/decision-sheet/SKILL.md'];
-const AGENT_TOOLS = new Set(['Agent', 'Task']);
+const ENTRY_READS = { 'skill-2-implement': 'implement', 'skill-3-test': 'test', 'skill-4-verify': 'verify › setup', 'skill-6-finish': 'ship' };
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const tsOf = (o) => {
@@ -93,10 +95,11 @@ export function userInputs(content) {
  * the result lines, the streams, the compaction segments and the count of unparsable lines.
  * A line that does not start with "{" is launcher text: it is not unparsable, and it gives no
  * session id. A "-> compacting session" text line starts a compaction segment that ends with
- * the next result line. A line with a parent_tool_use_id is a subagent line and is skipped.
+ * the next result line. A subagent line gives only its agent link and adds no event or tokens.
  */
 export function parseLog(text) {
   const events = [], sessionIds = [], results = [], streams = [], compactions = [];
+  const agentParents = new Map();
   let unparsable = 0, lastSid = null, comp = null;
   const addSid = (sid) => { if (!sessionIds.includes(sid)) sessionIds.push(sid); };
   for (const raw of String(text).split('\n')) {
@@ -115,6 +118,10 @@ export function parseLog(text) {
     let o;
     try { o = JSON.parse(trimmed); } catch { unparsable++; continue; }
     if (!o || typeof o !== 'object') { unparsable++; continue; }
+    if ([o.session_id, o.agent_id, o.parent_tool_use_id].every((v) => typeof v === 'string' && v)) {
+      const key = o.session_id + '\u0000' + o.agent_id;
+      if (!agentParents.has(key)) agentParents.set(key, o.parent_tool_use_id);
+    }
     // a compaction without a result line ends where the next session starts (an assistant line or a second init)
     if (comp && (o.type === 'assistant' || (o.type === 'system' && o.subtype === 'init' && comp.sawInit))) comp = null;
     if (comp && o.type === 'system' && o.subtype === 'init') comp.sawInit = true;
@@ -153,13 +160,13 @@ export function parseLog(text) {
     if (o.type === 'user' && o.message && typeof o.message === 'object') ev.inputs = userInputs(o.message.content);
     events.push(ev);
   }
-  return { events, sessionIds, results, streams, compactions, unparsable };
+  return { events, sessionIds, results, streams, compactions, agentParents, unparsable };
 }
 
 /**
  * Finds and reads the subagent transcripts of the given sessions:
  * <projectsDir>/<any folder>/<session id>/subagents/agent-*.jsonl, each file name once.
- * Returns {transcripts: [{sessionId, file, toolUseId, messages: [{id, tokens}]}], warnings, unparsable}.
+ * Returns {transcripts: [{sessionId, file, agentId, toolUseId, toolUseIds, messages: [{id, tokens}]}], warnings, unparsable}.
  */
 export function loadSubagents(sessionIds, projectsDir) {
   const transcripts = [], warnings = [];
@@ -182,20 +189,23 @@ export function loadSubagents(sessionIds, projectsDir) {
           try {
             const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
             if (typeof meta?.toolUseId === 'string' && meta.toolUseId) toolUseId = meta.toolUseId;
-          } catch { /* an unreadable meta file: the transcript is unattributed */ }
+          } catch { /* an unreadable meta file: the log agent link can still give its parent */ }
         }
-        const messages = [];
+        const messages = [], toolUseIds = new Set();
         for (const raw of readFileSync(path.join(dir, name), 'utf8').split('\n')) {
           const t = raw.trim();
           if (!t) continue;
           if (!t.startsWith('{')) continue;
           let o;
           try { o = JSON.parse(t); } catch { unparsable++; continue; }
+          if (o?.type === 'assistant' && Array.isArray(o.message?.content)) {
+            for (const block of o.message.content) if (block?.type === 'tool_use' && typeof block.id === 'string') toolUseIds.add(block.id);
+          }
           if (o?.type === 'assistant' && o.message?.usage) {
             messages.push({ id: typeof o.message.id === 'string' ? o.message.id : null, tokens: usageTokens(o.message.usage) });
           }
         }
-        transcripts.push({ sessionId: sid, file: name, toolUseId, messages });
+        transcripts.push({ sessionId: sid, file: name, agentId: name.slice(6, -6), toolUseId, toolUseIds: [...toolUseIds], messages });
       }
     }
   }
@@ -215,13 +225,20 @@ function markerOf(tu, current) {
   if (tu.name === 'Read') {
     const p = String(tu.input?.file_path ?? '');
     if (SHIP_READS.some((s) => p === s || p.endsWith('/' + s))) return 'ship';
+    if (current === 'preflight') {
+      for (const [skill, row] of Object.entries(ENTRY_READS)) {
+        const entry = `.claude/skills/${skill}/SKILL.md`;
+        if (p === entry || p.endsWith('/' + entry)) return row;
+      }
+    }
   }
   return null;
 }
 
 /**
  * Splits a parsed log into phase rows per session and adds the subagent tokens to the row
- * where their Agent call started. Returns {sessions: [{id, rows}], warnings}. Each row has
+ * where their parent call started, including nested calls. Parsed agentParents may be absent.
+ * Returns {sessions: [{id, rows}], warnings}. Each row has
  * tokens, maxContext, wall (minutes or null), active (minutes or null) and lines.
  * Also sets ev.row (the row name) on each main-session line event, for topInputs.
  */
@@ -248,7 +265,7 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
     sp.last = ts;
   };
   const closeSpan = (row, end) => { const sp = curSpan(row); if (sp) { sp.end = end; sp.open = false; } };
-  const agentRow = new Map(); // tool-use id -> {sid, name}
+  const toolRow = new Map(); // session and tool-use id -> {sid, name}
   const seenMsg = new Set();
   let anyMarker = false;
 
@@ -278,7 +295,10 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
           openSpan(s.current, ev.ts, false);
         }
       }
-      if (AGENT_TOOLS.has(tu.name) && typeof tu.id === 'string') agentRow.set(tu.id, { sid: ev.sid, name: s.current.name });
+      if (typeof tu.id === 'string') {
+        const key = ev.sid + '\u0000' + tu.id;
+        if (!toolRow.has(key)) toolRow.set(key, { sid: ev.sid, name: s.current.name });
+      }
     }
     timed(s.current, ev.ts);
     ev.row = s.current.name;
@@ -291,8 +311,33 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
   }
   for (const s of state.values()) if (s.current) closeSpan(s.current, curSpan(s.current) ? s.lastTs : null);
 
+  const ownerOf = new Map();
   for (const t of subagents.transcripts) {
-    const target = t.toolUseId ? agentRow.get(t.toolUseId) : null;
+    for (const id of t.toolUseIds || []) {
+      const key = t.sessionId + '\u0000' + id;
+      if (!ownerOf.has(key)) ownerOf.set(key, t);
+    }
+  }
+  const parentOf = (t) => t.toolUseId ?? parsed.agentParents?.get(t.sessionId + '\u0000' + t.agentId) ?? null;
+  const rowFor = (t) => {
+    const seen = new Set([t]);
+    let cur = t, hops = 0;
+    while (true) {
+      const parent = parentOf(cur);
+      if (!parent) return null;
+      const key = cur.sessionId + '\u0000' + parent;
+      if (toolRow.has(key)) return toolRow.get(key);
+      const next = ownerOf.get(key);
+      if (!next || seen.has(next) || hops === 5) return null;
+      seen.add(next);
+      cur = next;
+      hops++;
+    }
+  };
+  let unresolved = 0;
+  for (const t of subagents.transcripts) {
+    const target = rowFor(t);
+    if (!target) unresolved++;
     const s = sess(target ? target.sid : t.sessionId);
     const row = rowIn(s, target ? target.name : 'unattributed');
     for (const m of t.messages) {
@@ -303,6 +348,7 @@ export function phaseRows(parsed, subagents = { transcripts: [], warnings: [] })
       row.maxContext = Math.max(row.maxContext, m.tokens.input + m.tokens.cacheRead + m.tokens.cacheWrite);
     }
   }
+  if (unresolved) warnings.push(`${unresolved} subagent transcripts have no resolved parent call (no parent, a loop or more than 5 hops): unattributed`);
   warnings.push(...(subagents.warnings || []));
   if (!anyMarker) {
     warnings.push('no phase marker in the log: one "whole run" row');

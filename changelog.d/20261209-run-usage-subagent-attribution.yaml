@@ -1,0 +1,9 @@
+kind: fixed
+audience: internal
+scope: run-usage
+summary: |
+  Run usage puts subagent tokens in the step that started them, including forked skills and
+  nested subagents. A fresh step session starts its row when it reads the step skill.
+internal: |
+  The insights ledger keeps the old split for old lines and gets the new split for new or changed
+  run logs. Restart the dashboard after the change lands in the main checkout.
