@@ -1,0 +1,10 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard page and the Shipyard app showed no plans after the split of app.js: the page
+  script stopped at start. It starts again and shows the plans.
+internal: |
+  `app.js` passed `ckGroups` to `initRouter` as a plain value before its `const` line, so the
+  page threw "Cannot access 'ckGroups' before initialization". It now passes a getter. A new test
+  in `page-modules-c.test.mjs` fails when an init call reads a const or let before its line.

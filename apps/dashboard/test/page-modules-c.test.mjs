@@ -167,3 +167,46 @@ test('app entry stays small and uses every named import', () => {
   assert.deepEqual({ linesWithinLimit: lines <= 800, unused }, { linesWithinLimit: true, unused: [] },
     `app.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
 });
+
+// An init call at the top level runs while app.js loads: a const or let it reads as a plain value (not in a getter,
+// a setter or an arrow function) must be declared above it, or the page stops with "Cannot access … before
+// initialization" and shows no plans.
+test('app entry: the init calls read no const or let before its declaration', () => {
+  const lines = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8').split('\n');
+  const declared = new Map();
+  lines.forEach((line, i) => {
+    const m = /^(const|let)\s+(.*)$/.exec(line);
+    if (!m) return;
+    // a const line declares one name; a let line can declare several, split at the top bracket level
+    const parts = [''];
+    let depth = 0;
+    for (const c of m[2]) {
+      if ('{([`'.includes(c)) depth++;
+      if ('})]'.includes(c)) depth--;
+      if (c === ',' && depth === 0 && m[1] === 'let') parts.push(''); else parts[parts.length - 1] += c;
+    }
+    for (const part of m[1] === 'const' ? parts.slice(0, 1) : parts) {
+      const name = part.trim().split(/[\s=;]/)[0];
+      if (/^[\w$]+$/.test(name) && !declared.has(name)) declared.set(name, i + 1);
+    }
+  });
+  const early = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^(init[A-Z][\w$]*\(|const [\w$]+Operations = \{)/.test(lines[i])) continue;
+    let text = '', j = i, depth = 0;
+    do {
+      text += lines[j] + '\n';
+      for (const c of lines[j]) { if ('{('.includes(c)) depth++; if ('})'.includes(c)) depth--; }
+      j++;
+    } while (depth > 0 && j < lines.length);
+    const now = text
+      .replace(/\b(?:get|set)\s+[\w$]+\s*\([^)]*\)\s*\{[^{}]*\}/g, '')   // getters and setters run later
+      .replace(/=>\s*\{[^{}]*\}/g, '').replace(/=>[^,}\n]*/g, '')        // so do arrow functions
+      .replace(/[\w$]+\s*:/g, '');                                       // a key is not a read
+    for (const m of now.matchAll(/[\w$]+/g)) {
+      const at = declared.get(m[0]);
+      if (at && at > i + 1) early.push(`line ${i + 1} reads ${m[0]}, declared at line ${at}`);
+    }
+  }
+  assert.deepEqual(early, []);
+});
