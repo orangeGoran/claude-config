@@ -107,6 +107,7 @@ A finding is each place where the code breaks or skips one of these rules:
 
 ### Checklist
 - [ ] Callers of each changed public symbol still work
+- [ ] Untracked files of the diff read in full
 - [ ] Restart after dashboard changes respected
 - [ ] No npm dependencies respected
 - [ ] Public repo: no private data respected
@@ -143,7 +144,7 @@ After the fixes, run lint and the tests for the touched files (AGENTS.md, Comman
 
 If the verdict is APPROVE with no findings, the block reads: `Implementation validated clean — no changes required.`
 
-The block must be complete by itself: the branch, each instruction, each evidence citation and failure scenario. Write **no files**. The chat output is the full deliverable: the caller (`/decision-sheet`, or the owner) saves it.
+The block must be complete by itself: the branch, each instruction, each evidence citation and failure scenario. Write **no files**. The chat output is the full deliverable: the caller (`/skill-4-verify` through `codex exec -o`, `/decision-sheet`, or the owner) saves it.
 
 ## Rules
 
