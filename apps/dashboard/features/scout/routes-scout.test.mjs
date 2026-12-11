@@ -1,18 +1,18 @@
-// Unit tests of apps/dashboard/routes/scout.mjs, the route module of the Scout drawer and the scout proposals.
+// Unit tests of apps/dashboard/features/scout/routes.mjs, the route module of the Scout drawer and the scout proposals.
 // A fake server context over a temporary folder: the real CTX lives in server.mjs, which listens when it is imported.
 //
-//   node --test apps/dashboard/test/routes-scout.test.mjs
+//   node --test apps/dashboard/features/scout/routes-scout.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scoutRoutes, SCOUT_NEEDS } from '../routes/scout.mjs';
-import { contextProblems, routeProblems } from '../core/router.mjs';
+import { scoutRoutes, SCOUT_NEEDS } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
 
-const DASH_REPO = fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/, '');
-const SRC = readFileSync(new URL('../routes/scout.mjs', import.meta.url), 'utf8');
+const DASH_REPO = fileURLToPath(new URL('../../../..', import.meta.url)).replace(/\/$/, '');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** A fake context in a new temporary HOME; every function key that a case must not call throws. */
 const fakeCtx = () => {
@@ -45,7 +45,7 @@ test('SCOUT_NEEDS is complete: the module reads no ctx key that the list does no
   assert.deepEqual([...read].filter((k) => !SCOUT_NEEDS.includes(k)), []);
 });
 
-test('routes/scout.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
+test('features/scout/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
   const from = [...SRC.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('./') && !s.startsWith('../')), []);

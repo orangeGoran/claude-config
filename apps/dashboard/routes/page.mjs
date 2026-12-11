@@ -25,12 +25,81 @@ export function pageModuleRoutes(modules, sendJs) {
   return [...modules].flatMap(([file, src]) => ['/page/js/', '/js/'].map((prefix) => ({ method: 'GET', path: prefix + file, handler: ({ res }) => sendJs(res, src) })));
 }
 
+/** Returns the names exported by a feature page source. */
+export function featurePageExports(source) {
+  const names = [];
+  const exports = /\bexport\s+(?:(?:async\s+)?function\s*\*?\s*|class\s+)([$\w]+)|\bexport\s+(?:const|let|var)\s+|\bexport\s*\{([^}]*)\}/g;
+  for (const match of source.matchAll(exports)) {
+    if (match[1]) names.push(match[1]);
+    else if (match[2] !== undefined) for (const item of match[2].split(',')) {
+      const parts = item.trim().split(/\s+as\s+/);
+      if (parts[0]) names.push(parts[1] || parts[0]);
+    } else {
+      const declaration = source.slice(match.index + match[0].length);
+      let depth = 0, quote = '', escaped = false, part = '';
+      for (let i = 0; i <= declaration.length; i++) {
+        const ch = declaration[i];
+        if (quote) {
+          part += ch;
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'" || ch === '`') { quote = ch; part += ch; }
+        else if ('([{'.includes(ch) && ch) { depth++; part += ch; }
+        else if (')]}'.includes(ch) && ch) { depth--; part += ch; }
+        else if (!depth && (ch === ',' || ch === ';' || ch === undefined || (ch === '\n' && part.trim() && !/[,=+*?:&|.\-]$/.test(part.trimEnd()) && !/^\s*,/.test(declaration.slice(i + 1))))) {
+          const name = part.match(/^\s*([$\w]+)/);
+          if (name) names.push(name[1]);
+          part = '';
+          if (ch !== ',') break;
+        } else part += ch;
+      }
+    }
+  }
+  return names;
+}
+
+/** Returns duplicate export problems in feature page files. */
+export function featurePageProblems(features, readFile) {
+  const problems = [];
+  for (const { name, page = [] } of features) {
+    if (page.length < 2) continue;
+    const seen = new Map();
+    for (const file of page) {
+      for (const key of new Set(featurePageExports(readFile(name, file)))) {
+        for (const previous of seen.get(key) || []) problems.push(`${name}: duplicate export ${key} in ${previous} and ${file}`);
+        seen.set(key, [...(seen.get(key) || []), file]);
+      }
+    }
+  }
+  return problems;
+}
+
+const readFeaturePage = (name, file) => readFileSync(new URL(`../features/${name}/${file}`, import.meta.url), 'utf8');
+
+/** Builds the browser module for the listed feature page files. */
+export function featurePagesModule(features) {
+  const imports = [], entries = [];
+  for (const { name, page = [] } of features) {
+    if (!/^[a-z0-9-]+$/.test(name)) continue;
+    const ids = [];
+    for (const file of page) {
+      if (typeof file !== 'string' || !/^[a-z0-9-]+\.js$/.test(file)) continue;
+      const id = `feature${imports.length}`;
+      imports.push(`import * as ${id} from '../../features/${name}/${file}';`);
+      ids.push(id);
+    }
+    if (ids.length) entries.push({ name, ids });
+  }
+  return [...imports, `export const FEATURE_PAGES = { ${entries.map(({ name, ids }) => `${JSON.stringify(name)}: { ${ids.map((id) => '...' + id).join(', ')} }`).join(', ')} };`, ''].join('\n');
+}
+
 /** Makes routes for the JavaScript files listed by features. */
 // The form of an old page module path below page/js/ that a feature entry names in oldPage (e.g. drawers/fleet.js).
 export const OLD_PAGE_PATH = /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/;
 
 export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL('../features/', import.meta.url))) {
-  return features.flatMap(({ name, page, oldPage = {} }) => {
+  return features.flatMap(({ name, page = [], oldPage = {} }) => {
     if (!/^[a-z0-9-]+$/.test(name)) return [];
     return page.filter((file) => typeof file === 'string' && /^[a-z0-9-]+\.js$/.test(file))
       .flatMap((file) => {
@@ -40,7 +109,7 @@ export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL(
         const old = oldPage[file];
         if (typeof old === 'string' && OLD_PAGE_PATH.test(old)) {
           const shim = `export * from '${url}';\n`;
-          routes.push({ method: 'GET', path: `/js/${old}`, handler: ({ res }) => sendJs(res, shim) });
+          for (const prefix of ['/js/', '/page/js/']) routes.push({ method: 'GET', path: prefix + old, handler: ({ res }) => sendJs(res, shim) });
         }
         return routes;
       });
@@ -77,6 +146,10 @@ const APP_JS = fill(fill(fill(fill(fill(uiFile('js/main.js'),
 // Read the page modules once at startup. The filled entry has its own route.
 const PAGE_MODULES = readPageModules(path.join(UI_DIR, 'js'));
 PAGE_MODULES.delete('main.js');
+if (PAGE_MODULES.has('features.js')) throw new Error('page/js/features.js is reserved');
+const featureProblems = featurePageProblems(features, readFeaturePage);
+if (featureProblems.length) throw new Error(featureProblems.join('\n'));
+const FEATURE_JS = featurePagesModule(features);
 /**
  * Sends the text of a page module with status 200. A browser runs a module script only with a JavaScript MIME type;
  * `no-cache` makes the browser ask again after each restart, so an old main.js never runs against a new server.
@@ -96,6 +169,7 @@ const shim = "import '/page/js/main.js';\n";
 const routes = [
   ...['/app.js', '/js/main.js'].map((url) => ({ method: 'GET', path: url, handler: ({ res }) => sendJs(res, shim) })),
   { method: 'GET', path: '/page/js/main.js', handler: ({ res }) => sendJs(res, APP_JS) },
+  { method: 'GET', path: '/page/js/features.js', handler: ({ res }) => sendJs(res, FEATURE_JS) },
   ...pageModuleRoutes(PAGE_MODULES, sendJs),
   ...featurePageRoutes(features, sendJs),
 ];

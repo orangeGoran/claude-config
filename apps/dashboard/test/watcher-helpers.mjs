@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { jumpSlug, planStamp } from '../contracts-jump.mjs';
+import { jumpSlug, planStamp } from '../features/contracts-jump/contracts-jump.mjs';
 import { templatesHash } from '../../../skills/bootstrap-project/scripts/render.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');

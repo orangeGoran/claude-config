@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/routes/sprints.mjs, the route module of the sprints of a group.
+// Unit tests of apps/dashboard/features/sprints/routes.mjs, the route module of the sprints of a group.
 // A fake server context over a temporary folder: the real CTX lives in server.mjs, which listens when it is imported.
 //
 //   node --test apps/dashboard/test/routes-sprints.test.mjs
@@ -10,11 +10,11 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sprintsRoutes, SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { contextProblems, routeProblems } from '../core/router.mjs';
-import { sprintText } from '../sprints.mjs';
+import { sprintsRoutes, SPRINTS_NEEDS } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
+import { sprintText } from './sprints.mjs';
 
-const SRC = readFileSync(new URL('../routes/sprints.mjs', import.meta.url), 'utf8');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -97,7 +97,7 @@ test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does 
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
 
-test('routes/sprints.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
+test('features/sprints/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
   const from = [...SRC.matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);

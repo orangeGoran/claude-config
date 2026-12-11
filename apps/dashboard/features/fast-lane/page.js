@@ -1,6 +1,6 @@
 // The fast-lane chip and switch of a plan (docs/plans-dashboard.md, "Pipeline modes and run reports").
-// Pure: page/js/main.js imports it, test/fast-lane-page.test.mjs tests it.
-import { esc } from './text.js';
+// Pure: page/js/main.js imports it, features/fast-lane/fast-lane-page.test.mjs tests it.
+import { esc } from '../../page/js/text.js';
 
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 

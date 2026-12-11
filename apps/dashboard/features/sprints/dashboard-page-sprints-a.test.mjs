@@ -1,4 +1,4 @@
-import { pageCss } from '../page/styles.mjs';
+import { pageCss } from '../../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -12,20 +12,20 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
-import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { sameNameIn, writeVersioned } from '../../../../scripts/page-versions.mjs';
+import { QA_ICON, QA_ICON_URI } from '../../../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
-import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
-import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
+import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from '../../test/dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from '../../test/dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
-import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.mjs';
+import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
-  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
   const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has sprintShareText');
   const share = new Function(m[0] + '\nreturn sprintShareText;')();
@@ -445,12 +445,12 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
   assert.ok(t.sprintHistoryHtml([allDone], now).includes('<span class="chip ok">done on time</span>'));
   assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', name: '<b>x</b>' })], now).includes('<b>x</b>'));
   // a click on ✎ Edit in the summary does not open or close the fold
-  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
   assert.match(src, /querySelectorAll\('\[data-sprint-act\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', async \(e\) => \{\n[^\n]*\n\s*if \(e\) e\.preventDefault\(\);/);
 });
 
 test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
-  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];

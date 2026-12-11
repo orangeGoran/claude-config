@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, existsSync, writeFileSync, statSync } from '
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { safeGroup } from '../core/groups.mjs';
-import { parseSubPaths } from '../contracts-jump.mjs';
+import { parseSubPaths } from '../features/contracts-jump/contracts-jump.mjs';
 
 /** The server context keys used by these routes. */
 export const REGISTRY_NEEDS = ['REG_FILE', 'CENTRAL', 'ENV', 'loadJson', 'expand', 'safeName', 'json'];

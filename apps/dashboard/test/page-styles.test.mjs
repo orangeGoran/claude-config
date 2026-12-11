@@ -24,7 +24,7 @@ test('all page CSS files are listed once and have fewer than 800 lines', () => {
     const lines = text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
     assert.ok(lines < 800, `${file} has ${lines} lines`);
   }
-  for (const { name, css } of FEATURES) {
+  for (const { name, css = [] } of FEATURES) {
     assert.equal(new Set(css).size, css.length, `duplicate feature CSS path: ${name}`);
     for (const file of css) {
       const text = readFileSync(new URL(`../features/${name}/${file}`, import.meta.url), 'utf8');

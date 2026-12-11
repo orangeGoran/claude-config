@@ -1,7 +1,7 @@
 // The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the eight
 // /api/sprint… rows and the watcher sprint step.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
-// Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ../sprints.mjs
+// Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
 // (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
 // the checkpoints (sprintTick).
@@ -10,11 +10,11 @@ import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
   checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
-} from '../sprints.mjs';
-import { planUsage, runMinutes } from '../insights.mjs';
-import { safeGroup, planRows } from '../core/groups.mjs';
-import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
-import { redact } from '../core/watch.mjs';
+} from './sprints.mjs';
+import { planUsage, runMinutes } from '../../insights.mjs';
+import { safeGroup, planRows } from '../../core/groups.mjs';
+import { noteRecover, writeIfUnchanged } from '../../conductor.mjs';
+import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];

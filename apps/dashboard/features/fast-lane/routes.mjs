@@ -3,7 +3,7 @@
 // Guide: docs/plans-dashboard.md, "Pipeline modes and run reports".
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { planLane } from '../fast-lane.mjs';
+import { planLane } from './fast-lane.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const FAST_LANE_NEEDS = ['json', 'planPost', 'loadMeta', 'saveMeta'];

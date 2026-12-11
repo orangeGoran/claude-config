@@ -1,12 +1,12 @@
-// Unit tests of apps/dashboard/fast-lane.mjs: the lane line readers, the launcher test and the --fast rule.
+// Unit tests of apps/dashboard/features/fast-lane/fast-lane.mjs: the lane line readers, the launcher test and the --fast rule.
 //
-//   node --test apps/dashboard/test/fast-lane.test.mjs
+//   node --test apps/dashboard/features/fast-lane/fast-lane.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fastLaneValue, planLane, reportLane, launcherFast, fastLaunchOf, fastLaunchArg } from '../fast-lane.mjs';
+import { fastLaneValue, planLane, reportLane, launcherFast, fastLaunchOf, fastLaunchArg } from './fast-lane.mjs';
 
 const plan = (...head) => ['# Plan: demo', '', ...head, '', '## Goal', '', 'Text.'].join('\n');
 
