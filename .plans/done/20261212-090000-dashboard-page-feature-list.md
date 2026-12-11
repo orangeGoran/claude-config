@@ -57,9 +57,12 @@ Example, end to end:
 - `routes/page.mjs` builds `/page/js/features.js` from `FEATURES` at startup (`featurePagesModule()`). `featurePageProblems()` reads the listed page files, and the server does not start when two page files of one feature export the same name. A page file `page/js/features.js` is refused (the name is reserved).
 - `main.js` left the allowed importers of the guard test; a test checks that it imports no feature path.
 - Checks: the scoped tests passed (699 tests, 0 fail); a test dashboard showed no page error and its plans; `/page/js/features.js` and the old and new scout URLs answer 200. Removal check: a scratch copy without the scout entry showed no page error. A revert check proves the duplicate test fails without the check.
+- Codex review: round 1 REQUEST CHANGES (multi-name export missed, getter guard took property names, no fallback test; the fast-lane imports of `ship/` are left for 17e by decision); all fixed with revert checks. Round 2 REQUEST CHANGES on two residual points, listed under Open items (max 2 rounds).
 - The full suite runs once on the combined tree of 17d, 17e and 17f, which hold this change.
 
 ## Open items
 
 - After merge: `git pull` and `npm run restart` in the main checkout.
-- `ship/plan-rows.js` and `ship/launch-bar.js` still import fast-lane (on `KNOWN_USES`); they move in 17e.
+- `ship/plan-rows.js` and `ship/launch-bar.js` still import fast-lane (on `KNOWN_USES`); they move in 17e. Until then a list without fast-lane breaks those two page modules.
+- `featurePageExports()` is a text scan, not a parser: a regular-expression literal with `,` or `;` inside an exported multi-name `const` can hide the later names. The real feature page files have no such line. Fix when a page file needs it: keep one name per `export const`.
+- The fallback test checks the text of `main.js` (each name has a default, each line ends with `|| {}`), not the page running without a feature; the hand removal check (scout) covers that. A DOM-free test of `main.js` needs the 17d page modules to take their feature functions through operation objects.
