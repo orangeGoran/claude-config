@@ -426,6 +426,7 @@ test('a meta file without toolUseId puts its transcript in unattributed', () => 
   const rows = rowsOf(r);
   assert.equal(rows.unattributed.tokens.output, 8);
   assert.equal(rows.implement.tokens.output, 0);
+  assert.match(r.text, /1 subagent transcripts have no resolved parent call/);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -662,4 +663,67 @@ test('--top on the CLI: default 20 lines, a number limits them, 0 exits 1; witho
   assert.equal(zero.status, 1);
   assert.match(zero.stderr, /--top needs a number/);
   rmSync(dir, { recursive: true, force: true });
+});
+
+const subLine = ({ agentId, parent, sid = S1, min = null }) => JSON.stringify({ type: 'assistant', session_id: sid, parent_tool_use_id: parent, ...(agentId ? { agent_id: agentId } : {}), ...(min === null ? {} : { timestamp: T(min) }) });
+const putSub = (dir, sid, name, parent, out = 1, tools = []) => subagent(dir, '-tmp-acme-api', sid, `agent-${name}`, [asst({ id: `msg-${sid}-${name}`, out, tools })], parent ? { toolUseId: parent } : { agentType: 'general-purpose' });
+const baseCalls = () => [asst({ id: 'msg-main-a', tools: [skill('skill-2-implement'), agent('toolu-acme-a')] }), asst({ id: 'msg-main-b', tools: [skill('skill-3-test'), agent('toolu-acme-b')] })];
+const warning = (r, n) => assert.match(r.text, new RegExp(`${n} subagent transcripts have no resolved parent call`));
+
+test('a forked skill joins by the log agent id', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-fork-1', null, 30);
+  const r = analyze([asst({ id: 'msg-main', tools: [skill('skill-4-verify'), skill('code-review', 'toolu-acme-cr')] }), subLine({ agentId: 'acme-fork-1', parent: 'toolu-acme-cr' })], dir);
+  assert.equal(rowsOf(r)['verify › code-review'].tokens.output, 30); assert.equal(rowsOf(r).unattributed, undefined); rmSync(dir, { recursive: true, force: true });
+});
+test('the meta toolUseId wins over the log agent id', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-a', 3);
+  const r = analyze([...baseCalls(), subLine({ agentId: 'acme-a', parent: 'toolu-acme-b' })], dir);
+  assert.equal(rowsOf(r).implement.tokens.output, 3); rmSync(dir, { recursive: true, force: true });
+});
+test('the log link is scoped to its session', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-same', null, 3); putSub(dir, S2, 'acme-same', null, 4);
+  const r = analyze([init(S1), asst({ id: 'msg-main-1', tools: [skill('skill-4-verify'), skill('code-review', 'toolu-acme-cr')] }), subLine({ agentId: 'acme-same', parent: 'toolu-acme-cr' }), init(S2), asst({ id: 'msg-main-2', sid: S2 })], dir);
+  assert.equal(rowsOf(r)['verify › code-review'].tokens.output, 3); assert.equal(rowsOf(r, S2).unattributed.tokens.output, 4); rmSync(dir, { recursive: true, force: true });
+});
+test('a tool id of another session is no parent', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-x', 1, [agent('toolu-acme-x')]); putSub(dir, S2, 'acme-b', 'toolu-acme-x', 4);
+  const r = analyze([asst({ id: 'msg-main-1', tools: [skill('skill-2-implement'), agent('toolu-acme-x')] }), asst({ id: 'msg-main-2', sid: S2 })], dir);
+  assert.equal(rowsOf(r, S2).unattributed.tokens.output, 4); rmSync(dir, { recursive: true, force: true });
+});
+test('a heartbeat line gives no link', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', null, 3);
+  const r = analyze([...baseCalls(), subLine({ parent: 'toolu-acme-a' })], dir);
+  assert.equal(rowsOf(r).unattributed.tokens.output, 3); warning(r, 1); rmSync(dir, { recursive: true, force: true });
+});
+test('a self-loop stops', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-inner', 3, [agent('toolu-acme-inner')]);
+  const r = analyze(baseCalls(), dir); assert.equal(rowsOf(r).unattributed.tokens.output, 3); warning(r, 1); rmSync(dir, { recursive: true, force: true });
+});
+test('the same tool id in two transcripts: the first wins', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-a', 1, [agent('toolu-acme-dup')]); putSub(dir, S1, 'acme-b', 'toolu-acme-b', 2, [agent('toolu-acme-dup')]); putSub(dir, S1, 'acme-c', 'toolu-acme-dup', 4);
+  const r = analyze(baseCalls(), dir); assert.equal(rowsOf(r).implement.tokens.output, 5); assert.equal(rowsOf(r).test.tokens.output, 2); rmSync(dir, { recursive: true, force: true });
+});
+test('a subagent of a subagent goes to its top parent', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-b', 1, [agent('toolu-acme-inner')]); putSub(dir, S1, 'acme-b', 'toolu-acme-inner', 4);
+  const r = analyze(baseCalls(), dir); assert.equal(rowsOf(r).test.tokens.output, 5); assert.equal(rowsOf(r).unattributed, undefined); rmSync(dir, { recursive: true, force: true });
+});
+test('a loop of parents stops', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-a', 'toolu-acme-b-inner', 1, [agent('toolu-acme-a-inner')]); putSub(dir, S1, 'acme-b', 'toolu-acme-a-inner', 2, [agent('toolu-acme-b-inner')]);
+  const r = analyze(baseCalls(), dir); assert.equal(rowsOf(r).unattributed.tokens.output, 3); warning(r, 2); rmSync(dir, { recursive: true, force: true });
+});
+test('a chain longer than 5 hops stops', () => {
+  const dir = tmp(); for (let i = 1; i <= 7; i++) putSub(dir, S1, `acme-${i}`, i === 1 ? 'toolu-acme-a' : `toolu-acme-inner-${i - 1}`, 1, [agent(`toolu-acme-inner-${i}`)]);
+  const r = analyze(baseCalls(), dir); assert.equal(rowsOf(r).implement.tokens.output, 6); assert.equal(rowsOf(r).unattributed.tokens.output, 1); warning(r, 1); rmSync(dir, { recursive: true, force: true });
+});
+test('a Read of a step skill is an entry marker only', () => {
+  const dir = tmp(); const entry = (s) => `/tmp/wt/.claude/skills/${s}/SKILL.md`;
+  const r = analyze([asst({ id: 'msg-1', inp: 1, tools: [read(entry('skill-4-verify'))] }), asst({ id: 'msg-2', inp: 2, tools: [skill('code-review')] }), asst({ id: 'msg-3', inp: 4, tools: [read(entry('skill-4-verify'))] }), asst({ id: 'msg-4', sid: S2, inp: 8, tools: [read(entry('skill-6-finish'))] }), asst({ id: 'msg-5', sid: S2, inp: 16, tools: [read(entry('skill-3-test'))] })], dir);
+  const entries = analyze([asst({ id: 'msg-6', sid: 'session-implement-example', inp: 32, tools: [read(entry('skill-2-implement'))] }), asst({ id: 'msg-7', sid: 'session-test-example', inp: 64, tools: [read(entry('skill-3-test'))] })], dir);
+  assert.equal(rowsOf(entries, 'session-implement-example').implement.tokens.input, 32); assert.equal(rowsOf(entries, 'session-test-example').test.tokens.input, 64);
+  assert.equal(rowsOf(r)['verify › setup'].tokens.input, 1); assert.equal(rowsOf(r)['verify › code-review'].tokens.input, 6); assert.equal(rowsOf(r, S2).ship.tokens.input, 24); assert.equal(rowsOf(r, S2).test, undefined); rmSync(dir, { recursive: true, force: true });
+});
+test('the CLI on a log with a fork prints no unattributed row', () => {
+  const dir = tmp(); putSub(dir, S1, 'acme-fork-1', null, 30); const log = path.join(dir, 'run.log');
+  writeFileSync(log, [asst({ id: 'msg-main', tools: [skill('skill-4-verify'), skill('code-review', 'toolu-acme-cr')] }), subLine({ agentId: 'acme-fork-1', parent: 'toolu-acme-cr' }), result({ models: cost(1) })].join('\n')); 
+  const r = runCli([log, '--projects-dir', dir]); assert.equal(r.status, 0); assert.match(r.stdout, /\| verify › code-review \|/); assert.doesNotMatch(r.stdout, /\| unattributed \|/); rmSync(dir, { recursive: true, force: true });
 });

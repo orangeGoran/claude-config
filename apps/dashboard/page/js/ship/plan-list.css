@@ -1,0 +1,27 @@
+  /* the run strip scrolls with the plan list: a long strip must not squeeze the list out of a small screen */
+  .sidescroll { flex:1; min-height:0; overflow-y:auto; }
+  .ghead { padding:12px 13px 5px; font-size:calc(11px * var(--fs)); letter-spacing:.14em; font-weight:800;
+           color:var(--accent); text-transform:uppercase;
+           border-top:3px solid var(--accent); background:var(--card); }
+  .ghead:first-child { border-top:0; }
+  .phead { padding:7px 13px; font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; color:var(--fg);
+           border-top:2px solid var(--line); border-bottom:1px solid var(--line);
+           background:var(--thbg); display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px;
+           cursor:pointer; user-select:none; position:sticky; top:0; z-index:2; }
+  .phead:hover { background:var(--hover); }
+  .phead .cnt { font-weight:400; margin-left:auto; color:var(--dim); white-space:nowrap; }
+  .phead .chev { color:var(--dim); width:13px; flex-shrink:0; }
+  .phead .pname { min-width:0; overflow-wrap:anywhere; }
+  .phead .pbtn { padding:1px 6px; font-size:calc(11px * var(--fs)); border-radius:7px; flex-shrink:0;
+                 background:transparent; border-color:transparent; }
+  .phead .pbtn:hover { background:var(--btn); border-color:var(--accent); }
+  .item { padding:10px 13px; border-bottom:1px solid var(--line); cursor:pointer;
+          display:flex; gap:10px; }
+  .item:hover { background:var(--hover); }
+  /* a fixed box at the top of the row in every engine (Chromium centers a stretched checkbox, WebKit does not):
+     the guide lines of the plan tree meet its middle (x = row padding + 7.5px, y = 19.5px) */
+  .item input { width:15px; height:15px; margin:2px 0 0; align-self:flex-start; flex-shrink:0; }
+  .item .t { flex:1; min-width:0; }
+  .item .name { font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
+  .item.arch .name { color:var(--dim); }
+  .chiprow { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px; align-items:center; }

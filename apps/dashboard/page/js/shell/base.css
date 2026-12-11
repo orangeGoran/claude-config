@@ -1,0 +1,155 @@
+
+  /* colors copied from the VS Code theme "GitHub Dark" / "GitHub Light" (github.github-vscode-theme), the theme the
+     Claude Code panel takes its colors from; --accent is the Claude Code send-button orange. A few text colors are a
+     step lighter (dark) or darker (light) than the theme, so small text on tinted chips keeps 4.5:1 contrast */
+  :root { --bg:#24292e; --panel:#1f2428; --card:#2f363d; --line:#444d56; --fg:#e1e4e8;
+          --dim:#a8b0b8; --ok:#34d058; --run:#79b8ff; --warn:#ffea7f; --bad:#f97583;
+          --accent:#d97757; --accentfg:#1f2428; --link:#79b8ff; --input:#2f363d; --hover:#282e34; --sel:#39414a;
+          --btn:#444d56; --dot:#6a737d; --codebg:#1f2428; --codechip:#444d56; --thbg:#2f363d;
+          --logfg:#d1d5da; --stfg:#e08a6a; --addbg:#28a74530; --delbg:#d73a4930;
+          --gitM:#79b8ff; --gitA:#34d058; --gitD:#f97583; --merge:#b392f0; --mergefg:#1f2428;
+          --chrome:#16191d; color-scheme:dark; }
+  :root[data-theme="light"] { --bg:#f6f8fa; --panel:#ffffff; --card:#ffffff; --line:#e1e4e8;
+          --fg:#24292e; --dim:#586069; --ok:#116329; --run:#0366d6; --warn:#9a6700; --bad:#cb2431;
+          --accent:#b5532f; --accentfg:#fff; --link:#0366d6; --input:#fafbfc; --hover:#ebf0f4; --sel:#e2e5e9;
+          --btn:#e1e4e8; --dot:#d1d5da; --codebg:#f6f8fa; --codechip:#e1e4e8; --thbg:#f6f8fa;
+          --logfg:#444d56; --stfg:#b5532f; --addbg:#34d05822; --delbg:#d73a4922;
+          --gitM:#005cc5; --gitA:#116329; --gitD:#cb2431; --merge:#5a32a3; --mergefg:#fff;
+          --chrome:#e4e8ec; color-scheme:light; }
+  /* --fs scales text and reading widths up on wide screens, where fixed px text gets tiny */
+  :root { --fs:1; }
+  @media (min-width:1800px) { :root { --fs:1.08; } }
+  @media (min-width:2200px) { :root { --fs:1.18; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); height:100vh; display:flex;
+         flex-direction:column; font:calc(14px * var(--fs))/1.55 -apple-system,"Segoe UI",sans-serif; }
+  /* the page is one screen: each pane scrolls inside itself, so the window never scrolls (a wide row once let a trackpad swipe show the empty space beside the page) */
+  html, body { overflow:hidden; }
+  header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
+           align-items:center; gap:14px; flex-shrink:0; }
+  h1 { font-size:calc(15px * var(--fs)); margin:0; }
+  /* the page switch (Ship | Stats): the current page is in front, the other page floats behind it (up, right, further
+     away). A click on either swaps them: they turn around each other in 3D (pt-in, pt-out; only after a click, not on load) */
+  .pagetabs { display:grid; perspective:220px; perspective-origin:left center; transform-style:preserve-3d; padding:8px 2em 0 0; margin:-8px 0 0;
+              cursor:pointer; user-select:none; }
+  .pagetab { grid-area:1/1; justify-self:start; color:var(--fg); text-decoration:none; font-weight:600; transform-origin:left center; }
+  .pagetab:not([aria-current="page"]) { color:var(--dim); opacity:.7; transform:translate3d(4.4em, -0.45em, -120px); }
+  .pagetabs:hover .pagetab:not([aria-current="page"]) { opacity:.85; color:var(--accent); }
+  .pagetabs.anim .pagetab[aria-current="page"] { animation:pt-in .45s ease; }
+  .pagetabs.anim .pagetab:not([aria-current="page"]) { animation:pt-out .45s ease; }
+  @keyframes pt-in  { from { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; }
+                      50%  { transform:translate3d(85%, 15%, 30px); opacity:.9; }
+                      to   { transform:none; opacity:1; } }
+  @keyframes pt-out { from { transform:none; opacity:1; }
+                      50%  { transform:translate3d(-30%, -25%, -50px); opacity:.6; }
+                      to   { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; } }
+  @media (prefers-reduced-motion: reduce) { .pagetabs.anim .pagetab { animation:none; } }
+  /* one header row of Shipyard: Ship | Stats, the ⋯ menu, Code, the project picker, the Plan · PR switch, the open-plan
+     tabs, then the status on the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
+     the open-plan tabs */
+  header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
+  /* the Plan / Files switch is in the header, in the plan and in Files changed. Its x does not move when the pick
+     changes (the picker has a fixed width) or when Files changed hides the plan list. The switch starts
+     at the plan list's right edge and follows it when the list is dragged; the open-plan tabs start right after it.
+     The switch stays (greyed) with no plan open or no PR, so the tabs never move */
+  :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); }
+  /* a window of 1200 px or less: the picker is narrower */
+  @media (max-width:1200px) {
+    :root { --scw:calc(128px * var(--fs)); }
+  }
+  /* the left group fits its content; alignHeaderSwitch() in app.js gives it a min-width that reaches the plan list's right edge, so
+     the switch starts in line with that edge; with no room it is as wide as its content */
+  .mainhd .hdl { display:flex; align-items:center; gap:10px; width:max-content; flex-shrink:0; white-space:nowrap; }
+  /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */
+  .scopebox { width:var(--scw); flex-shrink:0; display:flex; min-width:0; }
+  .scopebox #scopeBtn { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
+  .scopebox.on #scopeBtn { border-color:var(--accent); border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scopebox #scopeBtn .ppill { font-size:calc(11px * var(--fs)); }
+  .scopebox #scopeClr { flex-shrink:0; padding:2px 7px; border-left:0; border-color:var(--accent);
+                        border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scopebox #scopeClr[hidden] { display:none; }
+  /* the recent picks next to the picker: one click switches; a long name ends in … */
+  .scoperecent { display:flex; gap:4px; min-width:0; }
+  .scoperecent:empty { display:none; }
+  .scoperecent .scoperc { display:flex; min-width:0; opacity:.75; }
+  .scoperecent .scoperc:hover, .scoperecent .scoperc:focus-within { opacity:1; }
+  .scoperecent .scoperc-go { max-width:calc(120px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* the × shows on hover or keyboard focus; it removes the chip from the recent picks */
+  .scoperecent .scoperc-x { display:none; padding:2px 6px; border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-go, .scoperecent .scoperc:focus-within .scoperc-go { border-top-right-radius:0; border-bottom-right-radius:0; }
+  .scoperecent .scoperc:hover .scoperc-x, .scoperecent .scoperc:focus-within .scoperc-x { display:block; }
+  .scoperecent .scoperc .ppill { font-size:calc(11px * var(--fs)); }
+  /* the picker menu: a filter box, then client names, groups and projects in sidebar order */
+  .scopemenu { min-width:calc(280px * var(--fs)); max-height:70vh; }
+  .scopemenu:popover-open { overflow:hidden; }
+  .scopemenu .scopeq { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:6px;
+                       padding:5px 8px; margin:0 0 4px; font-size:calc(13px * var(--fs)); }
+  .scopemenu .scoperows { overflow-y:auto; display:flex; flex-direction:column; gap:1px; min-height:0; }
+  .scopemenu .scopecl { font-size:calc(11px * var(--fs)); color:var(--dim); text-transform:uppercase; letter-spacing:.04em; padding:6px 10px 2px; }
+  .scopemenu .scoperow { display:flex; align-items:center; gap:6px; text-align:left; border:0; background:none; border-radius:6px;
+                         padding:5px 10px; font-size:calc(13px * var(--fs)); color:var(--fg); cursor:pointer; }
+  .scopemenu .scoperow:hover, .scopemenu .scoperow:focus-visible { background:var(--sel); outline:none; }
+  .scopemenu .scoperow.ind { padding-left:28px; }
+  .scopemenu .scoperow.cur { color:var(--accent); }
+  .scopemenu .scopeck { width:1em; flex-shrink:0; }
+  .scopemenu .scopen { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .scopemenu .scoperepos { font-size:calc(11px * var(--fs)); }
+  .scopemenu .scopecnt { margin-left:auto; display:flex; gap:4px; }
+  /* a project or group row with its 🔔 (mute) on the same line */
+  .scopemenu .scopeline { display:flex; align-items:center; }
+  .scopemenu .scopeline .scoperow { flex:1; min-width:0; }
+  .scopemenu .scopebell { border:0; background:none; cursor:pointer; padding:2px 6px; border-radius:6px; opacity:.55; }
+  .scopemenu .scopebell:hover, .scopemenu .scopebell:focus-visible { opacity:1; background:var(--sel); outline:none; }
+  .scopemenu .scopebell[aria-pressed="true"] { opacity:1; }
+  #hdtabs { flex-shrink:0; white-space:nowrap; display:flex; }
+  .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
+  .mainhd .hright > * { white-space:nowrap; }
+  /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
+  @media (max-width:600px) {
+    header.mainhd { flex-wrap:wrap; }
+    .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
+    #hdtabs { min-width:0; }
+    /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
+    aside { max-width:calc(100vw - 80px); }
+  }
+  /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
+  .mainhd .hdnote { display:none; }
+  body.busy .mainhd .hdnote { display:inline; }
+  #hdmenuBtn { font-weight:700; letter-spacing:1px; padding:2px 9px; }
+  /* Code is an icon only: no fill and no border, a background only on hover */
+  #dashCodeBtn { background:transparent; border-color:transparent; }
+  #dashCodeBtn:hover, #dashCodeBtn:focus-visible { background:var(--btn); border-color:var(--line); }
+  .nativemenu #hdmenuBtn { display:none; }   /* Shipyard: the items are in the macOS menu bar */
+  #hdmenuBtn.flag::after { content:''; display:inline-block; width:6px; height:6px; margin-left:4px; border-radius:50%;
+                           background:var(--warn); vertical-align:2px; }
+  /* the ⋯ menu: a popover under its button (app.js places it); a click outside or Esc closes it */
+  .hdmenu { margin:0; inset:auto; position:fixed; min-width:200px; padding:6px; border:1px solid var(--line); border-radius:10px;
+            background:var(--panel); color:var(--fg); box-shadow:0 12px 40px rgba(0,0,0,.4); }
+  .hdmenu:popover-open { display:flex; flex-direction:column; gap:2px; }
+  .hdmenu > button, .hdmenu > .hdlink { text-align:left; border:0; background:none; border-radius:6px; padding:6px 10px;
+            font-size:calc(13px * var(--fs)); color:var(--fg); }
+  .hdmenu > button:hover, .hdmenu > .hdlink:hover { background:var(--sel); }
+  .hdmenu > button.on { color:var(--accent); }
+  .hdmenu > button:disabled { opacity:.45; cursor:default; background:none; }
+  #tabmenu > button { display:flex; justify-content:space-between; gap:16px; }
+  #tabmenu kbd { color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .hdmenu hr { border:0; border-top:1px solid var(--line); margin:4px 0; width:100%; }
+  .hdmenu .hmfoot { font-size:calc(11px * var(--fs)); padding:4px 10px 2px; font-variant-numeric:tabular-nums; }
+  .wrap { flex:1; display:flex; min-height:0; }
+  /* the column right of the sidebar: the tab strip on top, then the plan, the board and the chat side by side */
+  .maincol { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
+  .mainrow { flex:1; min-height:0; display:flex; }
+  aside { width:var(--asw); border-right:1px solid var(--line); background:var(--panel);
+          flex-shrink:0; display:flex; flex-direction:column; }
+  .filters { padding:10px 12px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--line); }
+  .filters button { font-size:calc(12px * var(--fs)); }
+  .filters input { background:var(--input); color:var(--fg); border:1px solid var(--line);
+          border-radius:8px; padding:6px 10px; font-size:calc(13px * var(--fs)); }
+  .filters input { flex:1; min-width:0; }
+  /* search boxes: a ✕ in the theme's text color clears the text (the browser's own one is dark on dark) */
+  input[type=search] { -webkit-appearance:none; appearance:none; }
+  input[type=search]::-webkit-search-cancel-button { -webkit-appearance:none; width:14px; height:14px; margin-left:6px;
+    cursor:pointer; background:var(--dim); opacity:.8;
+    -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 3l8 8M11 3l-8 8' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat; }
+  input[type=search]::-webkit-search-cancel-button:hover { opacity:1; background:var(--fg); }
+  .filters button { padding:5px 9px; flex-shrink:0; }

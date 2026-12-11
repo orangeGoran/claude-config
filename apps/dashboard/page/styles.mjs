@@ -1,0 +1,32 @@
+import { readFileSync } from 'node:fs';
+
+/** The page CSS files, in cascade order. */
+export const CSS_FILES = [
+  'js/shell/base.css',
+  'js/ship/plan-list.css',
+  'js/ship/plan-tree.css',
+  'js/shell/buttons.css',
+  'js/drawers/lanes.css',
+  'js/setup/guide.css',
+  'js/pr/review.css',
+  'js/chat/panel.css',
+  'js/shell/status.css',
+  'js/alerts/toasts.css',
+  'js/shell/sticky-note.css',
+  'js/pr/merged.css',
+  'js/ship/board.css',
+  'js/stats/insights.css',
+  'js/drawers/scout.css',
+  'js/checklist/sidebar.css',
+  'js/chat/new-session.css',
+  'js/checklist/cards.css',
+  'js/drawers/fleet.css',
+  'js/shell/tabs.css',
+  'js/shell/palette.css',
+  'js/shell/panel-frame.css',
+];
+
+/** Read and join the page CSS files. */
+export function pageCss() {
+  return CSS_FILES.map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('');
+}

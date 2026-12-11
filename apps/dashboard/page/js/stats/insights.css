@@ -1,0 +1,125 @@
+  /* Insights (/insights): the run log and the plan counts; it hides the plan list, the plan and the chat */
+  body.insightsview aside, body.insightsview #asplit, body.insightsview .mainrow { display:none; }
+  body.insightsview #note, body.insightsview #notefab { display:none; }   /* the sticky note is for the plans: Stats hides it, Ship shows it again */
+  section#insights[hidden] { display:none; }
+  section#insights { flex:1; min-height:0; overflow-y:auto; padding:14px 18px 40px; background:var(--bg);
+                     border:1px solid var(--line); border-radius:8px; font-size:calc(13px * var(--fs)); }
+  .insbar { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin-bottom:12px; }
+  .inschips { display:flex; flex-wrap:wrap; gap:6px; }
+  .inschip, .insgrp, .insmini { padding:4px 11px; font-size:calc(12px * var(--fs)); border-radius:99px; }
+  .insgrp { color:var(--dim); } .insgrp.on { color:var(--fg); border-color:var(--accent); font-weight:600; }
+  /* the period button and its popover (#insperpop): presets on the left, a one-month range calendar on the right */
+  .insperbtn { display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:8px; font-size:calc(12.5px * var(--fs)); }
+  .insperbtn b { font-weight:600; }
+  /* the ‹ period › control: one bordered group, the parts split by thin lines */
+  .insper-g { display:inline-flex; align-items:stretch; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insper-g:hover { border-color:var(--accent); }
+  .insper-g > button { border:0; border-radius:0; background:none; }
+  /* a fixed width, so the ‹ › arrows do not move when the period changes; the text is centred, the ▾ sits at the right edge */
+  .insper-g > .insperbtn { width:calc(250px * var(--fs)); justify-content:center; white-space:nowrap; overflow:hidden; }
+  .insper-g > .insperbtn > :last-child { margin-left:auto; }
+  .insper-g > .insperbtn > :first-child { margin-left:auto; }
+  .insper-g > button:hover:not(:disabled) { background:var(--sel); }
+  .insarrow { padding:0 10px; color:var(--dim); font-size:calc(15px * var(--fs)); line-height:1; }
+  .insarrow:first-child { border-right:1px solid var(--line); }
+  .insarrow:last-child { border-left:1px solid var(--line); }
+  .insarrow:hover:not(:disabled) { color:var(--fg); }
+  .insarrow:disabled { opacity:.35; cursor:default; }
+  .insper-g > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  /* the $ / Tokens switch: the same joined look as the period control */
+  .insmet { display:inline-flex; background:var(--btn); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .insmet > button { border:0; border-radius:0; background:none; padding:4px 12px; color:var(--dim); font-size:calc(12.5px * var(--fs)); }
+  .insmet > button + button { border-left:1px solid var(--line); }
+  .insmet > button:hover { color:var(--fg); background:var(--sel); }
+  .insmet > button.on { color:var(--fg); background:var(--sel); font-weight:600; }
+  .insmet > button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .insperpop { position:fixed; inset:auto; margin:0; padding:0; background:var(--panel); color:var(--fg); border:1px solid var(--line);
+               border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.35); font-size:calc(13px * var(--fs)); }
+  .insperpop:popover-open { display:flex; }
+  .insprel { display:flex; flex-direction:column; padding:8px; border-right:1px solid var(--line); min-width:150px; }
+  .insprel button { border:0; background:none; border-radius:6px; text-align:left; padding:6px 10px; }
+  .insprel button:hover, .insprel button.cur { background:var(--sel); }
+  .insprel button.cur { font-weight:600; }
+  .inscal { padding:10px 12px; }
+  .inscalhd { display:flex; justify-content:space-between; align-items:center; font-weight:600; margin-bottom:6px; }
+  .inscalhd button { border:0; background:none; padding:0 8px; font-size:calc(15px * var(--fs)); }
+  .inscalhd button:disabled { opacity:.3; cursor:default; }
+  .inscalg { display:grid; grid-template-columns:repeat(7, calc(32px * var(--fs))); row-gap:2px; text-align:center; font-size:calc(12px * var(--fs)); }
+  .inscalg .wd { color:var(--dim); font-size:calc(11px * var(--fs)); padding-bottom:4px; }
+  .insd { height:calc(30px * var(--fs)); line-height:calc(30px * var(--fs)); padding:0; border:0; border-radius:0; background:none; color:var(--fg); font:inherit; }
+  button.insd:hover { outline:1px solid var(--accent); outline-offset:-1px; border-radius:6px; }
+  .insd.out { color:var(--dim); opacity:.4; }
+  .insd.in { background:var(--sel); }
+  .insd.a, .insd.b { background:var(--accent); color:var(--accentfg); font-weight:700; }
+  .insd.a { border-radius:6px 0 0 6px; } .insd.b { border-radius:0 6px 6px 0; } .insd.a.b { border-radius:6px; }
+  .insd.today { text-decoration:underline; }
+  .inscalft { font-size:calc(12px * var(--fs)); margin-top:8px; }
+  @media (max-width:560px) { .insperpop:popover-open { flex-direction:column; } .insprel { flex-direction:row; flex-wrap:wrap; border-right:0; border-bottom:1px solid var(--line); } }
+  .inschip { display:inline-flex; align-items:center; gap:6px; color:var(--dim); }
+  .inschip.on { color:var(--fg); border-color:var(--pc); }
+  .insdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--pc); flex-shrink:0; }
+  .inschip:not(.on) .insdot { background:none; border:1px solid var(--pc); }
+  td .insdot { margin-right:7px; }
+  .inshb .n .insdot { margin-right:7px; } .inshb .bar.pcx i { background:var(--pc); }
+  .insmsg { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); margin:0 0 12px; }
+  .inskpis { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+  .inskpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }
+  .inskpi .k { font-size:calc(11px * var(--fs)); color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .inskpi .v { font-size:calc(22px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; line-height:1.3; }
+  .inskpi .s { font-size:calc(11.5px * var(--fs)); }
+  .insgrid { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:12px; }
+  .inspanel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
+  .inspanel.w8 { grid-column:span 8; } .inspanel.w4 { grid-column:span 4; }
+  .inspanel.w7 { grid-column:span 7; } .inspanel.w5 { grid-column:span 5; } .inspanel.w6 { grid-column:span 6; }
+  .insph { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .insph h2 { font-size:calc(13px * var(--fs)); margin:0; flex:1; }
+  .insnone { margin:6px 0; }
+  .insweeks { width:100%; height:auto; display:block; }
+  .insgl { stroke:var(--line); stroke-width:1; }
+  .insax { fill:var(--dim); font-size:10px; }
+  .inshit { fill:transparent; }
+  .insweek:hover .inshit { fill:var(--sel); }
+  .inshb { display:grid; grid-template-columns:minmax(70px, 30%) 1fr auto; gap:8px; align-items:center; margin:5px 0; }
+  .inshb .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .inshb .bar { height:10px; background:var(--sel); border-radius:5px; overflow:hidden; }
+  .inshb .bar i { display:block; height:100%; background:var(--accent); border-radius:5px; }
+  .inshb.warn .bar i { background:var(--warn); }
+  .inshb.bad .bar i { background:var(--bad); }
+  .inshb .v { font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; }
+  .instscroll { overflow-x:auto; }
+  .instable { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  .instable th, .instable td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .instable th:first-child, .instable td:first-child { text-align:left; }
+  .instable th { color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); }
+  .instable td.bad { color:var(--bad); }
+  /* the PR flow panel: the outcome bar (merged / open / closed), its key, and the merge-rate bar of the Projects table */
+  .insout { display:flex; height:12px; border-radius:6px; overflow:hidden; gap:2px; background:var(--sel); }
+  .insout i { display:block; min-width:3px; }
+  .inskey { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:calc(11.5px * var(--fs)); margin:6px 0 10px; }
+  .inskey i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; vertical-align:baseline; }
+  .inskey b { color:var(--fg); font-variant-numeric:tabular-nums; }
+  .insflow { margin-top:4px; }
+  .insrate { display:inline-block; width:48px; height:6px; border-radius:3px; background:var(--sel); overflow:hidden; margin-right:6px; vertical-align:middle; }
+  .insrate i { display:block; height:100%; background:var(--merge); }
+  .insstep { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; min-width:0; }
+  .insstep .v { font-size:calc(18px * var(--fs)); font-weight:700; font-variant-numeric:tabular-nums; }
+  .insstep .k { font-size:calc(11px * var(--fs)); }
+  /* the Speed panel: the two tiles and the phase heading */
+  .insduo { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin-bottom:10px; }
+  .inssub { font-size:calc(12px * var(--fs)); color:var(--dim); font-weight:600; margin:4px 0 2px; }
+  .instip { position:fixed; z-index:40; pointer-events:none; white-space:pre-line; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:calc(12px * var(--fs));
+            box-shadow:0 6px 20px rgba(0,0,0,.3); }
+  .instip[hidden] { display:none; }
+  @media (max-width:900px) {
+    .inspanel.w8, .inspanel.w4, .inspanel.w7, .inspanel.w5, .inspanel.w6 { grid-column:1 / -1; }
+    .inskpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width:520px) {
+    section#insights { padding:10px 10px 30px; }
+    .inskpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  }
+  .bbar input[type=search] { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px;
+          padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }
+  .bbar button.primary:disabled { opacity:.5; cursor:default; }
+  .bcfile { margin-left:auto; }

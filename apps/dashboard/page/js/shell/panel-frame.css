@@ -1,0 +1,17 @@
+  /* panel frame like VS Code: the header and the gaps have the darker --chrome color, and each panel (the plan list,
+     the page, the board, the chat) is a rounded card with a thin border. The dividers (.csplit) are the gaps */
+  body { background:var(--chrome); }
+  header.mainhd { border-bottom:0; }
+  .wrap { padding:0 6px 6px; }
+  section#detail, section#board { background:var(--bg); }
+  aside, section#detail, section#board, #chat { border:1px solid var(--line); border-radius:8px; }
+  aside { overflow:hidden; }
+  .csplit { width:6px; margin:0; }
+  .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { border-radius:3px; }
+  body.bpanel:not(.review) section#detail { margin-left:6px; }
+  /* Files changed: the bar (.rbar) and the Not pushed yet strip are the toolbar on --chrome, with no line edge to
+     edge; only the body (the file tree and the diff, .prfiles) is the rounded card */
+  body.review section#detail { background:none; border:0; border-radius:0; }
+  body.review .rbar { background:var(--chrome); border-bottom:0; }
+  body.review .lstrip { background:none; border-bottom:0; padding:2px 14px 8px; }
+  body.review #prview.pvfiles .prfiles { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }

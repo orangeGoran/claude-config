@@ -1,0 +1,146 @@
+  /* chat panel: right of the page, beside the diff or the plan, its width dragged and remembered */
+  #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:70vw; padding:0; overflow:hidden;
+          display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
+  #chat[hidden], .csplit[hidden] { display:none; }
+  .csplit { width:9px; margin:0 -4px; cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
+  .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
+  .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
+  .chead .ppill { flex-shrink:0; margin:0; }
+  /* the conductor's pill: the shape of a project pill, in the accent color (a group has no project color) */
+  .ppgroup { --pc:var(--accent); }
+  .chead button { padding:3px 9px; font-size:calc(12px * var(--fs)); white-space:nowrap; flex-shrink:0; }
+  .chead .cicon { padding:4px 6px; line-height:0; }
+  .chead .cicon svg { display:block; }
+  /* the session text wraps at its spaces; in a narrow panel it moves to its own line (never one letter per line) */
+  .cwho { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:normal; overflow-wrap:break-word; flex:1 1 16ch; min-width:16ch; }
+  .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .cbase[hidden] { display:none; }
+  /* the status line under the header: is the branch up to date with its base? */
+  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-top:1px solid var(--line); flex-shrink:0;
+            font-size:calc(12.5px * var(--fs)); }
+  .csyncl[hidden] { display:none; }
+  .csyncl .ic { font-weight:700; flex-shrink:0; }
+  .csyncl .tx { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .csyncl button { padding:3px 9px; font:calc(12px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
+  .csyncl button[hidden] { display:none; }
+  .csyncl.bad { background:color-mix(in srgb, var(--bad) 12%, transparent); } .csyncl.bad .ic { color:var(--bad); }
+  .csyncl.warn { background:color-mix(in srgb, var(--warn) 12%, transparent); } .csyncl.warn .ic { color:var(--warn); }
+  .csyncl.live .ic { color:var(--run); }
+  .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
+  .ctabs[hidden] { display:none; }
+  .ctab { font:calc(11.5px * var(--fs)) ui-monospace,monospace; padding:3px 10px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0;
+    background:none; color:var(--dim); white-space:nowrap; }
+  .ctab:hover { background:var(--hover); border-color:transparent; }
+  .ctab.on, .ctab.on:hover { background:var(--card); border-color:var(--line); color:var(--fg); }
+  .ctabdot { color:var(--ok); font-size:.8em; }
+  .ctabask { color:var(--warn); font-weight:600; }
+  .ctabx { margin-left:4px; padding:0 3px; border-radius:3px; color:var(--dim); }
+  .ctabx:hover { background:var(--line); color:var(--fg); }
+  .ctabsn { align-self:center; margin-left:auto; padding:0 6px; font-size:calc(11px * var(--fs)); color:var(--dim); white-space:nowrap; }
+  .clog { flex:1; min-height:0; overflow:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+  #citems, #clive { display:flex; flex-direction:column; gap:8px; }
+  .cmore { text-align:center; font-size:calc(11px * var(--fs)); }
+  .cyou { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+  .ctime { font-size:calc(10.5px * var(--fs)); color:var(--dim); }
+  .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
+  .amsg.you { max-width:92%; background:color-mix(in srgb, var(--accent) 16%, var(--card)); white-space:pre-wrap; }
+  .amsg.agent { background:var(--card); border:1px solid var(--line); }
+  /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
+  .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
+  .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
+  .amsg.agent > :first-child { margin-top:0; } .amsg.agent > :last-child { margin-bottom:0; }
+  .ctool pre, .cnote pre, .cwait pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+  /* code in an answer keeps its lines (diagrams, tables) and scrolls sideways, as in VS Code */
+  .amsg.agent pre { white-space:pre; overflow-x:auto; }
+  /* Copy: on each code block, and for the whole answer; shown on hover or keyboard focus */
+  .amsg.agent, .cpre { position:relative; }
+  .ccopy { position:absolute; top:6px; right:6px; padding:2px 8px; font-size:calc(11.5px * var(--fs)); opacity:0; z-index:1; }
+  .cmsg { top:auto; bottom:6px; }
+  .amsg.agent:hover > .cmsg, .cpre:hover > .ccopy, .ccopy:focus-visible { opacity:1; }
+  .cat { position:absolute; bottom:9px; right:64px; padding:1px 6px; border-radius:4px; background:var(--card); font-size:calc(10.5px * var(--fs)); color:var(--dim); opacity:0; pointer-events:none; }
+  .amsg.agent:hover > .cat { opacity:1; }
+  @media (hover: none) { .ccopy { opacity:.8; } }
+  .ctool, .cnote { font:calc(11.5px * var(--fs)) ui-monospace,monospace; color:var(--dim); padding:0 4px; }
+  .ctool summary, details.cnote summary { cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ctool summary b { color:var(--fg); font-weight:600; }
+  .ctool.err summary b { color:var(--bad); }
+  .ctool pre, .cnote pre { background:var(--codebg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; margin:4px 0;
+                           max-height:320px; overflow:auto; color:var(--logfg); }
+  .ctool pre.out { border-style:dashed; }
+  .cnote .mdc { font-family:-apple-system,"Segoe UI",sans-serif; padding:4px 8px; }
+  .cnote.err, .cnote.err summary { color:var(--bad); }
+  .cnote.report summary, .cnote.report .mdc { color:var(--fg); }
+  .logitems { display:flex; flex-direction:column; gap:6px; white-space:normal; font:calc(13px * var(--fs))/1.55 -apple-system,system-ui,sans-serif; color:var(--fg); }
+  .logitems .cgroup > summary b { color:var(--dim); }
+  .logitems .cgroup[open] { display:flex; flex-direction:column; gap:4px; padding-bottom:4px; }
+  .logitems .cgroup > :not(summary) { margin-left:14px; }
+  .lograw { margin:0; padding:0 4px; white-space:pre-wrap; overflow-wrap:anywhere; font:calc(11.5px * var(--fs))/1.5 ui-monospace,monospace; color:var(--logfg); }
+  .logmore { align-self:center; }
+  .aend { font-size:calc(11px * var(--fs)); color:var(--dim); padding:0 4px; }
+  .aend.bad { color:var(--bad); white-space:pre-wrap; }
+  .cwork::after { content:''; display:inline-block; width:6px; height:6px; margin-left:6px; border-radius:50%; background:var(--accent);
+                  animation:cpulse 1s ease-in-out infinite; }
+  @keyframes cpulse { 50% { opacity:.2; } }
+  @media (prefers-reduced-motion: reduce) { .cwork::after { animation:none; } }
+  .askempty { padding:14px 4px; line-height:1.6; }
+  #cwaits { padding:0 12px; flex-shrink:0; max-height:45vh; overflow:auto; }
+  .cwait { border:1px solid var(--warn); border-radius:10px; padding:9px 12px; margin:8px 0 0; display:flex; flex-direction:column; gap:6px; }
+  .cask { display:flex; flex-direction:column; gap:5px; padding-top:4px; }
+  .cask + .cask { border-top:1px solid var(--line); padding-top:8px; }
+  .copt { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; background:var(--input); color:var(--fg);
+          border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; }
+  .copt:hover { border-color:var(--dim); }
+  .copt.on { border-color:var(--run); box-shadow:inset 3px 0 0 var(--run); }
+  .cother { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  .cwait code { font:calc(12px * var(--fs)) ui-monospace,monospace; word-break:break-all; }
+  .cwait pre { font:calc(11.5px * var(--fs)) ui-monospace,monospace; background:var(--codebg); border-radius:6px; padding:6px 8px; margin:0; max-height:200px; overflow:auto; }
+  .cplan { max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  .cbox { position:relative; border-top:1px solid var(--line); padding:8px 10px 10px; flex-shrink:0; }
+  .cinw { position:relative; }
+  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 46px 8px 10px; font:inherit; display:block; }
+  /* the one button inside the box: send, queue, or stop while the agent works and the box is empty */
+  .csend { position:absolute; right:8px; bottom:8px; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center;
+           background:var(--accent); border:1px solid var(--accent); color:var(--accentfg); cursor:pointer; }
+  .csend:disabled { opacity:.35; cursor:default; }
+  .csend.stop { background:var(--fg); border-color:var(--fg); color:var(--panel); }
+  .csend svg { display:block; }
+  .crow { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:calc(12.5px * var(--fs)); flex-wrap:wrap; }
+  /* the mode and model menus as small text menus: no box until hover or focus */
+  .crow select { background:transparent; color:var(--fg); border:1px solid transparent; border-radius:7px; padding:3px 4px; max-width:48%; cursor:pointer; }
+  .crow select:hover, .crow select:focus-visible { border-color:var(--line); background:var(--input); }
+  .cctx { display:inline-flex; align-items:center; gap:5px; color:var(--dim); white-space:nowrap; }
+  .cctx[hidden] { display:none; }
+  .cidle { color:var(--dim); white-space:nowrap; } .cidle[hidden] { display:none; } .cidle.warn { color:var(--warn); }
+  .cctx.warn { color:var(--warn); } .cctx.bad { color:var(--bad); }
+  .cchip { display:inline-flex; align-items:center; gap:4px; font:calc(11.5px * var(--fs)) ui-monospace,monospace; border:1px solid var(--line);
+           border-radius:6px; padding:1px 6px; margin:0 4px 4px 0; background:var(--card); white-space:normal; }
+  .cchip.csel { display:flex; margin:0 0 6px; } .cchip.csel b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .cchip.csel .dim { margin-left:auto; white-space:nowrap; }
+  .cimgs { display:flex; flex-wrap:wrap; gap:6px; } .cimgs:not(:empty) { margin:0 0 6px; }
+  .cimg { position:relative; display:inline-block; }
+  .cimg img { display:block; max-height:72px; max-width:140px; border:1px solid var(--line); border-radius:6px; background:var(--card); }
+  .amsg .cimg img { max-height:160px; max-width:240px; cursor:zoom-in; }
+  #cimgs .cimg img { cursor:zoom-in; }
+  .ctimgs { margin:2px 0 6px 18px; } .ctimgs .cimg img { max-height:160px; max-width:240px; cursor:zoom-in; }
+  .imgview { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px;
+             background:rgba(0,0,0,.78); cursor:zoom-out; }
+  .imgview img { max-width:100%; max-height:100%; border-radius:6px; box-shadow:0 8px 40px rgba(0,0,0,.5); }
+  .cimg button { position:absolute; top:-6px; right:-6px; padding:0 5px; line-height:16px; font-size:11px; border-radius:99px; }
+  .cchip.cview { cursor:pointer; color:inherit; } .cchip.cview:hover { border-color:var(--accent); }
+  #seldlg { width:min(760px,calc(100vw - 32px)); max-height:min(80vh,700px); padding:0; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:12px; box-shadow:0 24px 70px rgba(0,0,0,.45); }
+  #seldlg[open] { display:flex; flex-direction:column; }
+  #seldlg::backdrop { background:rgba(5,7,12,.5); }
+  .seldlg-top { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  .seldlg-top .ccopy { position:static; opacity:1; }
+  #seldlgnote { margin:0; padding:10px 14px; color:var(--bad); border-bottom:1px solid var(--line); line-height:1.5; }
+  #seldlgbody { margin:0; padding:12px 14px; overflow:auto; white-space:pre-wrap; word-break:break-word;
+                font:calc(12px * var(--fs)) ui-monospace,monospace; background:var(--codebg); }
+  .cchip button { border:0; background:none; padding:0 2px; color:var(--dim); cursor:pointer; }
+  .cmenu { position:absolute; left:10px; right:10px; bottom:100%; max-height:300px; overflow:auto; background:var(--panel);
+           border:1px solid var(--line); border-radius:8px; box-shadow:0 -6px 20px rgba(0,0,0,.25); z-index:5; }
+  .cmi { padding:5px 10px; cursor:pointer; font-size:calc(12.5px * var(--fs)); }
+  .cmi b { font-family:ui-monospace,monospace; font-weight:600; }
+  .cmi .dim { font-size:calc(11.5px * var(--fs)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .cmi.on, .cmi:hover { background:var(--sel); }
+  #ract { align-items:center; }

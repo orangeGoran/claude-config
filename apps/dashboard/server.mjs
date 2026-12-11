@@ -22,6 +22,7 @@
 // State: statuses and tags live centrally in ~/.claude/pipeline-dashboard/state/<project>/
 // for every project, never in the repo. Logs are always central for generic runs. Localhost only.
 import http from 'node:http';
+import { pageCss } from './page/styles.mjs';
 import {
   readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync,
   writeFileSync, renameSync, statSync, closeSync, readSync, realpathSync, linkSync, rmSync,
@@ -1698,7 +1699,7 @@ const history = historyRoutes(CTX);
 
 // ---------- page ----------
 
-// The browser page lives in page/: page.html is the shell, and app.css is inlined into it at startup. app.js (the
+// The browser page lives in page/: page.html is the shell, and the CSS files of styles.mjs are inlined into it at startup. app.js (the
 // entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /app.js
 // and /js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
 // boot id, the rings, the chat modes and the lead slug in app.js.
@@ -1709,7 +1710,7 @@ const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-
 // the macOS icon grid would only make the 16 px tab icon smaller.
 const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
 const PAGE = fill(fill(fill(uiFile('page.html'),
-  '<!--@CSS-->', uiFile('app.css')),
+  '<!--@CSS-->', pageCss()),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI);
 const APP_JS = fill(fill(fill(fill(fill(uiFile('app.js'),

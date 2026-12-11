@@ -1,0 +1,9 @@
+kind: fixed
+audience: internal
+scope: browser-usability-test
+summary: |
+  Report publishing now identifies project folders that start with two dots as inside the store.
+  The dashboard still does not serve dot folders, so reports in them get no new link in real use.
+internal: |
+  The publish path check rejects a parent folder and an absolute relative path, but accepts a
+  project folder such as `..cache`. A test checks that folder and a report outside the store.

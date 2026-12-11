@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Unit tests of apps/dashboard/page/js/not-ready.js (a not-ready button stays clickable and says what to do first),
 // with made-up elements, and checks that the merge button and Send answers use it.
 //
@@ -8,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { setReady, stopIfNotReady, clearHint } from '../page/js/not-ready.js';
 
 const APP = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8') + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8');
-const CSS = readFileSync(new URL('../page/app.css', import.meta.url), 'utf8');
+const CSS = pageCss();
 
 // a made-up element with the parts that the module touches
 const el = (tag = 'button', kids = []) => {

@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -393,7 +394,7 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   assert.match(render, /const sub = \(q\) => '<span class="dim">' \+ esc\(insHave\(q\.have, q\.of\)\) \+ '<\/span>';/);
   for (const [t, f, q] of [['Review rounds', 'insRoundPanel', 'qr'], ['Findings', 'insFindPanel', 'qf'], ['Revert checks', 'insRevertPanel', 'qv']])
     assert.ok(render.includes("panel('w4', '" + t + "', " + f + '(' + q + '), sub(' + q + '))'), t);
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   assert.match(css, /\.inshb\.warn \.bar i \{ background:var\(--warn\); \}/);
   assert.match(css, /\.inshb\.bad \.bar i \{ background:var\(--bad\); \}/);
   // the header project picker: the chips are the names of the pick, and every sum leaves out the names outside it

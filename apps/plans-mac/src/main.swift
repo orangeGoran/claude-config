@@ -58,7 +58,7 @@ func nextZoom(_ zoom: CGFloat, _ dir: Int) -> CGFloat {
   return zoomSteps.last { $0 < zoom - 0.001 } ?? zoomSteps.first!
 }
 
-/// The height of the page's header row in points at zoom 1 (header.mainhd in apps/dashboard/page/app.css).
+/// The height of the page's header row in points at zoom 1 (header.mainhd in apps/dashboard/page/js/shell/base.css).
 let headerHeight: CGFloat = 40
 /// The left padding that the header needs in points, so its buttons start right of the window buttons.
 let headerInset: CGFloat = 80

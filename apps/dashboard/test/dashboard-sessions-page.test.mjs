@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -214,7 +215,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
   assert.match(settings, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   assert.match(css, /h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
   assert.ok(css.indexOf('h2.fname.pctitle {') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');
 });
