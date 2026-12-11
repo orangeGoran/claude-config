@@ -390,7 +390,7 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   assert.deepEqual([...at].sort((a, b) => a - b), at, 'in order');
   // the quality panels: their sub line is the insHave() text, and the bar colours exist
   assert.ok(render.includes('const qr = insRounds(rs), qf = insFindings(rs), qv = insReverts(rs);'), 'the quality sums count rs: the period, the chips and the picker');
-  assert.match(server, /if \(r\.upgraded > 0\) console\.log\(`watcher: insights: \$\{r\.upgraded\} runs upgraded to the new line format`\);/);
+  assert.match(readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8'), /if \(r\.upgraded > 0\) console\.log\(`watcher: insights: \$\{r\.upgraded\} runs upgraded to the new line format`\);/);
   assert.match(render, /const sub = \(q\) => '<span class="dim">' \+ esc\(insHave\(q\.have, q\.of\)\) \+ '<\/span>';/);
   for (const [t, f, q] of [['Review rounds', 'insRoundPanel', 'qr'], ['Findings', 'insFindPanel', 'qf'], ['Revert checks', 'insRevertPanel', 'qv']])
     assert.ok(render.includes("panel('w4', '" + t + "', " + f + '(' + q + '), sub(' + q + '))'), t);
@@ -416,8 +416,9 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   // a project that joins or leaves the picked group changes the chips, so the group of each project is in the key too
   assert.match(key, /state\.map\(\(s\) => s\.name \+ ':' \+ \(s\.group \|\| ''\)\)/);
   // the server: the plan PR has the time it opened; PR_JQ reads it once, the watcher adds only the change time
-  assert.match(pageBlock(server, 'const PR_JQ', 'const listPrs'), /createdAt: \.created_at/);
-  assert.match(pageBlock(server, 'const refreshPrList', 'const prsFor'), /createdAt: p\.createdAt \|\| null \};/);
-  assert.doesNotMatch(/^const WATCH_PR_JQ = .*$/m.exec(server)[0], /createdAt/);
+  const ghLists = readFileSync(new URL('../routes/gh-lists.mjs', import.meta.url), 'utf8');
+  assert.match(pageBlock(ghLists, 'const PR_JQ', 'const listPrs'), /createdAt: \.created_at/);
+  assert.match(pageBlock(ghLists, 'const refreshPrList', 'const prsFor'), /createdAt: p\.createdAt \|\| null \};/);
+  assert.doesNotMatch(/^const WATCH_PR_JQ = .*$/m.exec(readFileSync(new URL('../routes/watcher-conditions.mjs', import.meta.url), 'utf8'))[0], /createdAt/);
 });
 

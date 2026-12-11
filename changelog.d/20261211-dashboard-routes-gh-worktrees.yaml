@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the contracts jump, the archive actions, the PR, needs-triage and PO question
+  lists and the worktrees outside the plan pipeline moved out of the big dashboard server file into
+  small route modules. No endpoint changes; nothing changes for the user.
+internal: |
+  New route modules: `routes/plan-actions.mjs`, `routes/gh-lists.mjs` and `routes/worktrees.mjs`,
+  each with `<AREA>_NEEDS` and no route rows. `server.mjs` went from 1,703 to 1,197 lines. The
+  `notifyMac` context entry passes the project first, as the mute guard test needs. New unit test
+  files: `routes-plan-actions`, `routes-gh-lists` and `routes-worktrees` (`.test.mjs`).

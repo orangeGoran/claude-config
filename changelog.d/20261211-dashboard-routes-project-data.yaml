@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the per-project data (plan files, metadata, run reports, runs, sessions, the
+  plan list and the full state) and the background summarizer moved out of the big dashboard
+  server file into small route modules. No endpoint changes; nothing changes for the user.
+internal: |
+  New route modules: `routes/project-plans.mjs`, `routes/project-runs.mjs` and
+  `routes/project-state.mjs`, each with `<AREA>_NEEDS` and no route rows. `server.mjs` went from
+  2,302 to 1,703 lines. New unit test files: `routes-project-plans`, `routes-project-runs` and
+  `routes-project-state` (`.test.mjs`); `watcher-context-cleanup.test.mjs` also checks them.
