@@ -73,7 +73,7 @@ test('changedEngines: only the steps that differ from the saved value, for the m
 });
 
 test('the settings save posts changedEngines, not the whole form', () => {
-  const src = readFileSync(new URL('../page/js/settings/panel.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../features/settings/panel.js', import.meta.url), 'utf8');
   assert.match(src, /post\('\/api\/engines', \{ engines: changedEngines\(JSON\.parse\(enginesSaved\), engines\) \}\)/);
 });
 
