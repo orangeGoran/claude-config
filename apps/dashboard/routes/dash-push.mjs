@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { readdirSync, statSync, existsSync } from 'node:fs';
 import { ownerQuestions } from '../conductor.mjs';
-import { hasMasterMarker } from '../plan-tree.mjs';
+import { hasMasterMarker } from '../core/plan-tree.mjs';
 
 /** The server context keys used by dash push. */
 export const DASH_PUSH_NEEDS = ['json', 'safeName', 'projByName', 'pipelineBase', 'tilde', 'gitIn', 'gitRaw', 'jumpPlanTrusted', 'conductorNow', 'refreshPrList', 'prOpenNow', 'prLists', 'worktreeOf', 'chats', 'parkedWorking', 'pipelineLive', 'chatMessage', 'savedModeModel', 'loadChat'];

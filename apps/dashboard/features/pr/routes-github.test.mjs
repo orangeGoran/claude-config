@@ -1,18 +1,18 @@
-// Unit tests of apps/dashboard/routes/github.mjs, the route module of the PR panel, the local changes, the board read
+// Unit tests of apps/dashboard/features/pr/routes.mjs, the route module of the PR panel, the local changes, the board read
 // and the trusted PO logins. A fake server context: the real CTX lives in server.mjs, which listens when it is imported.
 // No case runs gh or git: `gh` is a recorder, and `gitRaw` throws.
 //
-//   node --test apps/dashboard/test/routes-github.test.mjs
+//   node --test apps/dashboard/features/pr/routes-github.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { githubRoutes, GITHUB_NEEDS, taskLines } from '../routes/github.mjs';
-import { contextProblems, routeProblems } from '../core/router.mjs';
-import { parseRef } from '../features/sprints/sprints.mjs';
+import { githubRoutes, GITHUB_NEEDS, taskLines } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
+import { parseRef } from '../sprints/sprints.mjs';
 
-const SRC = readFileSync(new URL('../routes/github.mjs', import.meta.url), 'utf8');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** The temporary folders of fakeCtx(): removed after the last test. */
 const DIRS = [];

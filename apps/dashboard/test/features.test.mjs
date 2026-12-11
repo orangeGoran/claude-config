@@ -124,11 +124,10 @@ const KNOWN_USES = {
   // The conductor parses sprint tickets.
   'routes/conductor.mjs': ['sprints'],
   // GitHub checks sprint ticket overlaps.
-  'routes/github.mjs': ['sprints'],
+  'features/pr/routes.mjs': ['sprints'], // PR board checks sprint overlaps.
   // GitHub route tests parse sprint references.
-  'test/routes-github.test.mjs': ['sprints'],
-  // Plan actions create jump plans.
-  'routes/plan-actions.mjs': ['contracts-jump'],
+  'features/pr/routes-github.test.mjs': ['sprints'], // PR board tests use sprint references.
+  'test/markdown.test.mjs': ['pr'], // The page and server share image URL cases.
   // The watcher checks upstream contracts.
   'routes/watcher-conditions.mjs': ['contracts-jump'],
   // Project chats stamp plan names.
@@ -138,19 +137,18 @@ const KNOWN_USES = {
   // Watcher tests create and inspect jump plans.
   'test/watcher-helpers.mjs': ['contracts-jump'],
   // The checklist module tests import jump and sprint cards.
-  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints'],
+  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'pr'], // Shared page tests cover PR helpers.
+  'test/dashboard-plans.test.mjs': ['plans'], // Dashboard tests import the plan tree.
+  'test/page-modules-c.test.mjs': ['pr', 'launch', 'plans'], // Shared page tests cover plan menu helpers.
+  'test/routes-project-runs.test.mjs': ['plans'], // Project run tests build plan state.
+  'features/plans/project-plans.mjs': ['fast-lane'], // Plan reports read the lane.
+  'features/plans/routes-plan-actions.test.mjs': ['contracts-jump'], // Shared action test covers jump and archive.
   // The launch queue reads the lane when a plan starts.
-  'routes/launch.mjs': ['fast-lane'],
-  // Project plan rows read the lane from run reports.
-  'routes/project-plans.mjs': ['fast-lane'],
+  'features/launch/routes.mjs': ['fast-lane'],
   // Project run rows read the plan lane and sprint tickets.
   'routes/project-runs.mjs': ['fast-lane', 'sprints'],
   // Project state checks whether the launcher supports the fast lane.
   'routes/project-state.mjs': ['fast-lane'],
-  // The launch bar waits for lane saves.
-  'page/js/ship/launch-bar.js': ['fast-lane'],
-  // Plan rows display the lane chip.
-  'page/js/ship/plan-rows.js': ['fast-lane'],
   // The watcher test checks the lane chip.
   'test/watch.test.mjs': ['fast-lane'],
   // The dashboard starts QA and reads sprint helpers.

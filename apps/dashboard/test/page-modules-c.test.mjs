@@ -3,15 +3,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
-import * as diff from '../page/js/files/diff.js';
-import { initDividers } from '../page/js/files/dividers.js';
+import * as diff from '../features/pr/diff.js';
+import { initDividers } from '../features/pr/dividers.js';
 import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
-import * as launch from '../page/js/ship/launch-bar.js';
+import * as launch from '../features/launch/launch-bar.js';
 import * as log from '../page/js/chat/log.js';
 import { noteClamp } from '../page/js/shell/sticky-note.js';
-import { groupOffer } from '../page/js/ship/left-menu.js';
+import { groupOffer } from '../features/plans/left-menu.js';
 import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';
 
 async function globals(values, fn) {
@@ -112,7 +112,7 @@ test('router writes and reads the selected file and clears absent selection', as
 test('queue label counts plans outside the selected project', () => {
   const { byId } = nodes();
   const plans = [{ key: 'a', project: 'demo-app' }, { key: 'b', project: 'demo-web' }], picked = new Set(['a', 'b']);
-  launch.initLaunchBar({ byId, picked, find: (key) => plans.find((p) => p.key === key), projScope: 'demo-app', state: [] });
+  launch.initLaunchBar({ fastLaneSaves: () => null, byId, picked, find: (key) => plans.find((p) => p.key === key), projScope: 'demo-app', state: [] });
   assert.equal(launch.queuedLabel(), '2 queued (1 in other projects)');
   picked.clear(); assert.equal(launch.queuedLabel(), '0 queued');
 });

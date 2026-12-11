@@ -5,11 +5,11 @@ import { esc } from '../page/js/text.js';
 import * as chat from '../page/js/chat/panel.js';
 import * as stream from '../page/js/chat/stream.js';
 import * as composer from '../page/js/chat/composer.js';
-import * as selected from '../page/js/files/selected-lines.js';
-import * as local from '../page/js/files/not-pushed.js';
+import * as selected from '../features/pr/selected-lines.js';
+import * as local from '../features/pr/not-pushed.js';
 import * as tabs from '../page/js/pr/tabs.js';
-import * as body from '../page/js/pr/body-sections.js';
-import * as merged from '../page/js/pr/merged-card.js';
+import * as body from '../features/pr/body-sections.js';
+import * as merged from '../features/pr/merged-card.js';
 import * as sprints from '../features/sprints/sprints.js';
 import * as share from '../features/sprints/sprint-share.js';
 import * as jump from '../features/contracts-jump/jump-card.js';
@@ -74,7 +74,7 @@ test('Monaco file view shows an escaped error without loading the editor', async
   const old = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class { observe() {} };
   try {
-    const monaco = await import('../page/js/files/monaco.js');
+    const monaco = await import('../features/pr/monaco.js');
     const element = { style: {} };
     monaco.initMonaco({ byId: () => element, prDiff: { a: { error: '<b>error</b>' } }, esc });
     monaco.drawFilesView({ key: 'a' });
@@ -181,9 +181,9 @@ test('every operations object gives each name its modules read', async () => {
     return new Set([...body.matchAll(/(?:^|[{,\n])\s*(?:get |set )?([A-Za-z_$][\w$]*)\s*(?=[,(:}\n]|$)/g)].map((m) => m[1]));
   };
   const modules = {
-    'pr/tabs.js': 'prOperations', 'pr/body-sections.js': 'prOperations', 'pr/merged-card.js': 'prOperations',
-    'files/monaco.js': 'monacoOperations', 'files/not-pushed.js': 'notPushedOperations',
-    'files/selected-lines.js': 'selectedLinesOperations',
+    'pr/tabs.js': 'prOperations', '../features/pr/body-sections.js': 'prOperations', '../features/pr/merged-card.js': 'prOperations',
+    '../features/pr/monaco.js': 'monacoOperations', '../features/pr/not-pushed.js': 'notPushedOperations',
+    '../features/pr/selected-lines.js': 'selectedLinesOperations',
     'chat/composer.js': 'chatOperations', 'chat/panel.js': 'chatOperations', 'chat/stream.js': 'chatOperations',
     '../features/contracts-jump/jump-card.js': 'checklistOperations', 'checklist/view.js': 'checklistOperations',
     'checklist/panel.js': 'checklistOperations', '../../features/sprints/sprints.js': 'checklistOperations',

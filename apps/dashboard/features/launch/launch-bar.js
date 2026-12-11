@@ -1,15 +1,15 @@
-import { fastLaneSaves } from '../../../features/fast-lane/page.js';
-import { moveNext } from '../start-order.js';
-import { scopeHas } from '../shell/scope.js';
+import { moveNext } from './start-order.js';
+import { scopeHas } from '../../page/js/shell/scope.js';
 
 let ctx, post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack;
 /** Connects the launch bar to the page state and binds its button. */
 export function initLaunchBar(context) {
   ctx = context;
   ({ post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack } = ctx);
-  laneSaves = fastLaneSaves((u, b) => post(u, b, true));
+  laneSaves = ctx.fastLaneSaves((u, b) => post(u, b, true));
   bindLaunch();
   bindStartDrag();
+  return laneSaves;
 }
 
 export async function saveMetaFor(p, status, tags) {

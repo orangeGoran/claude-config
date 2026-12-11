@@ -4,9 +4,6 @@
 - **Parent**: .plans/20261205-210714-dashboard-split-parent.md (item 17, phase 17e)
 - **Tickets**: #163 (part 5 of 6)
 - **Waits for**: nothing (stacked on 17d-0)
-- **Status**: parked
-
-> Runs by hand with Codex in a worktree, in parallel with 17d and 17f. It is parked so the watcher does not start it; its draft PR moves this file to .plans/done.
 
 ## Goal
 
@@ -47,8 +44,16 @@ Each piece first lists its exact files with grep (importers, path strings, tests
 
 ## Result
 
-Not done yet.
+- **pr** → `features/pr/`: `routes.mjs` (was `routes/github.mjs`), `pr-images.mjs`, the page files `view.js`, `worktree-view.js`, `body-sections.js`, `merged-card.js` (from `page/js/pr/`) and `diff.js`, `dividers.js`, `image-view.js`, `monaco.js`, `not-pushed.js`, `selected-lines.js` (from `page/js/files/`), and the tests `dashboard-github`, `pr-images`, `routes-github`. `pr-update.mjs` went to `core/`, because the watcher also uses it. `routes/gh-lists.mjs` and `routes/worktrees.mjs` stay, because other features use them. `page/js/pr/tabs.js` stays, because the palette imports it. `merged.css` and `review.css` stay in `page/js/pr/`: they also hold the shared tour, chat and `.add`/`.del` rules.
+- **launch** → `features/launch/`: `routes.mjs` (was `routes/launch.mjs`), `start-order.js`, `launch-bar.js`, `launch.css` (the three launch-bar rules of `drawers/lanes.css`), and the tests `routes-launch`, `launch-gate`, `start-order`, `slot-wait`. `launch-gate.mjs` and `start-order.mjs` went to `core/`, because `routes/project-runs.mjs` and `server.mjs` also use them. `page/js/slot-wait.js` stays, because the plan rows also import it. `launch-bar.js` gets the fast-lane functions through its context and left `KNOWN_USES`.
+- **plans** → `features/plans/`: `project-plans.mjs` (was `routes/project-plans.mjs`), `routes.mjs` (the archive endpoints of `routes/plan-actions.mjs`), the page files `plan-detail.js`, `left-menu.js`, `plan-tree.js`, `plan-tree.css` (the tree-only rules), and the tests `board`, `plan-tree`, `routes-plan-actions`, `routes-project-plans`, `ship-modules`. The jump endpoints of `plan-actions.mjs` are in `features/contracts-jump/routes.mjs`. `board.mjs` and `plan-tree.mjs` went to `core/` (the conductor, the runs, dash-push, PR and the CLI use them). `ship/plans.js`, `ship/plan-rows.js`, `ship/board.js` and `plan-list.css` stay, because the shell imports them. `plan-rows.js` gets the fast-lane chip through its context and left `KNOWN_USES`.
+- The archive, unarchive and jump rows are served through the feature list; the route-order check found no other row with the same method and path. The CSS specificity check found no rule whose result changes (`launch.css`: no competing core rule; `plan-tree.css`: the generic `.chip` rule has lower specificity, and the `i` rules of other files style other containers).
+- Every moved page file answers 200 at its old and new URL. `server.mjs` has 768 lines, `main.js` 764; the context check still runs before the features are built.
+- Defect found by the scoped run and fixed at the root: `features/plans/routes.mjs` returned `{ ...projectPlansRoutes(ctx) }`, and the spread copied the value of the `indexPass` getter and dropped its setter. The plan list then never moved the pass counter, and a new validation report in the same folder mtime did not count. It now keeps the property descriptors; the `dashboard-plans` cache test failed before the fix and passes after it.
+- Checks: after each piece `node --check`, the import check and a test dashboard in headless Chromium (no page error; the moved CSS rules are in the page; the moved POST routes answer). Scoped tests on the lane tree: pr 1,252 of 1,253 (one load timeout, passes alone), launch 133 of 133, plans 1,148 of 1,151; the 3 failures (two stale tests and the `indexPass` defect) are fixed and their files pass.
+- The full suite runs once on the combined tree of 17d, 17e and 17f.
 
 ## Open items
 
 - After merge: `git pull` and `npm run restart` in the main checkout.
+- `plan-list.css` and the rest of `page/js/ship/` stay in the core until the shell gets their functions through the page context.

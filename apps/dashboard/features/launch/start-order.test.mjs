@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder, ORDER_MAX } from '../start-order.mjs';
-import { moveNext } from '../page/js/start-order.js';
+import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder, ORDER_MAX } from '../../core/start-order.mjs';
+import { moveNext } from './start-order.js';
 
 test('cleanOrder keeps valid keys, each one time, at most ORDER_MAX', () => {
   assert.deepEqual(cleanOrder(['a/x', 'a/x', 'bad', 'b/y/z', 3, '../x', 'b/y']), ['a/x', 'b/y']);

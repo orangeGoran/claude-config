@@ -56,8 +56,8 @@ test('CTX names every key that the route modules need, and a missing key stops t
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes('featureNeeds(FEATURES, CTX)'), 'the check reads feature needs');
   assert.ok(FEATURES.some((entry) => entry.name === 'sprints' && entry.needs === SPRINTS_NEEDS && entry.routes?.name === 'sprintsRoutes'), 'the check reads SPRINTS_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
+  assert.ok(FEATURES.some((entry) => entry.name === 'pr' && entry.needs === GITHUB_NEEDS && entry.routes?.name === 'githubRoutes'), 'the check reads GITHUB_NEEDS');
+  assert.ok(FEATURES.some((entry) => entry.name === 'launch' && entry.needs === LAUNCH_NEEDS && entry.routes?.name === 'launchRoutes'), 'the check reads LAUNCH_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, PAGE_NEEDS, 'page')"), 'the check reads PAGE_NEEDS');
   assert.ok(FEATURES.some((entry) => entry.name === 'fast-lane' && entry.needs === FAST_LANE_NEEDS && entry.routes?.name === 'fastLaneRoutes'), 'the feature check reads FAST_LANE_NEEDS');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const features = featureRoutes(FEATURES, CTX);'));
@@ -65,6 +65,5 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.ok(server.includes("if (ctxErrs.length) { console.error('Bad server context:\\n' + ctxErrs.join('\\n')); process.exit(1); }"),
     'a missing key prints "Bad server context" and exits with code 1');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const features = featureRoutes(FEATURES, CTX);'));
-  assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const launch = launchRoutes(CTX);'));
 });
 

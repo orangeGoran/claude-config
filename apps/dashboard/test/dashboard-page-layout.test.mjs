@@ -118,7 +118,7 @@ test('the page: the run strip has the 🚦 Ready, waiting for a run slot group w
 
 test('the page: an alert names the plan like its tab, not by its file name', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const selectedSrc = readFileSync(new URL('../page/js/files/selected-lines.js', import.meta.url), 'utf8');
+  const selectedSrc = readFileSync(new URL('../features/pr/selected-lines.js', import.meta.url), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const alerts = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8');
   const body = [pick(/^const tabTitle = .*$/m), alerts.replaceAll('ctx.', '').replace('export function alertBody', 'function alertBody').match(/^function alertBody.*$/m)[0]].join('\n');
@@ -132,7 +132,7 @@ test('the page: an alert names the plan like its tab, not by its file name', () 
 
 test('the page: the merged card shows for a fresh merge or a worktree left on disk, until you close it', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const moduleSrc = readFileSync(new URL('../page/js/pr/merged-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const moduleSrc = readFileSync(new URL('../features/pr/merged-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const pick = (re) => { const m = (src + moduleSrc).match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const shows = new Function(pick(/^const MERGED_CARD_DAYS = .*$/m) + '\n' +
     pick(/^function mergedCardShows\(p, closed, now\) \{[\s\S]*?\n\}$/m) + '\nreturn mergedCardShows;')();
@@ -153,7 +153,7 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // one merged line for every detail view (plan, worktree, upgrade run), with the button
   assert.equal(((src + moduleSrc).match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
   assert.equal(((src + moduleSrc).match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
-  assert.equal(((src + moduleSrc + readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + readFileSync(new URL('../page/js/pr/worktree-view.js', import.meta.url), 'utf8') + readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8')).match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
+  assert.equal(((src + moduleSrc + readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + readFileSync(new URL('../features/pr/worktree-view.js', import.meta.url), 'utf8') + readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8')).match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
 });
 
 test('the page: the sticky note stays inside the window, and the page has its menu button and note', async () => {
@@ -284,7 +284,7 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<div id="logpane">\n\s*<div class="csplit" id="lsplit" role="separator"/, 'the pane has a divider at its left edge');
-  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
   const f = selectedSrc.match(/^function setLogWidth\([\s\S]*?\n\}$/m);
   assert.ok(f, 'main.js has setLogWidth');
   const L = { style: {} }, store = {};
@@ -304,7 +304,7 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
 
 test('the page: Ready for review in Files changed goes back to the plan when GitHub did it', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
   const pa = selectedSrc.match(/^async function prAct\([\s\S]*?\n\}$/m);
   assert.ok(pa, 'main.js has prAct');
   assert.match(pa[0], /\n  return !!r\.ok;\n\}$/, 'prAct says if GitHub did the action');
@@ -315,7 +315,7 @@ test('the page: Ready for review in Files changed goes back to the plan when Git
 test('the page: the first paint and Back reveal and scroll to the open plan', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const reveal = !firstPaint && selected;\n\s*if \(reveal\) revealInSide\(selected\);\n\s*renderList\(\);\n\s*if \(reveal\) scrollToSelected\(\);/);
-  const menu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const menu = readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
   assert.match(menu, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
@@ -528,7 +528,7 @@ test('the page: a bare #123 in a plan links to the sibling repo named directly b
     t.set(t.chatIssues({ group: 'acme' }));
     assert.equal(t.inline('Web #1035 and Api #336'), 'Web ' + link(WEB, 1035) + ' and Api ' + link(API, 336), 'the conductor knows the last name part too');
     for (const re of [/mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n  let tab = prTab/, /mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n  const title = inline\(p\.title\);/])
-      assert.match(src + '\n' + readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), re, 'the plan panel and the board cards use planIssues()');
+      assert.match(src + '\n' + readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), re, 'the plan panel and the board cards use planIssues()');
   } finally { mdM.mdState.issues = ''; mdM.mdState.prImg = null; }
 });
 

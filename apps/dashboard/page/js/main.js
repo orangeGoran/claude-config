@@ -1,39 +1,25 @@
 import { FEATURE_PAGES } from './features.js';
 import { jumpToBottom, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
 import { initCopy, selectionIn, selectionLive, copyText } from './shell/copy.js';
-import { initDividers } from './files/dividers.js';
-import { initDiff, parseDiff, fullHunks, diffHtml, drawFiles } from './files/diff.js';
-import { initPrView, drawPr } from './pr/view.js';
-import { initPlanDetail, renderDetail, addCopyRow } from './ship/plan-detail.js';
 import { initStatePoll, refresh } from './shell/state-poll.js';
 import { initEscapeKeys, initKeys, nativeMenu } from './shell/keys.js';
 import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/lanes.js';
-import { initLaunchBar, saveMetaFor, queuedLabel, renderBar, laneSaves, laneSaved, fastUntil, afterLaunch, showLaunchError, cleanupRun, clearRun, archive } from './ship/launch-bar.js';
-import { initWorktreeView, renderWtDetail } from './pr/worktree-view.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
 import { initNewSession, openNewSession } from './chat/new-session.js';
 import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './ship/board.js';
 import { initPalette, byLastActive, paletteOpen, paletteDraw, openSearch, closeSearch } from './shell/palette.js';
 import { initSessionTabs, tabsOpen, tabsPreview, tabsPrune, tabsShown, saveTabViews, saveTabs, sideDoubleClick, keepTab, tabTitle, shownTabs, drawSessionTabs, openSession, closeSession, touchTab, IS_MAC } from './shell/session-tabs.js';
 import { initLog, drawerBack, setBack, openLog, closeLog, dropLogForm, loadLog } from './chat/log.js';
-import { initImageView } from './files/image-view.js';
 import { initHome, goHome } from './shell/home.js';
 import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initChecklistPanel, showChecklist, renderChecklist, openGroupForm } from './checklist/panel.js';
 import { initChecklistView, ckFolds, ckOpenAttr, ckLeadState, ckChatTabsHtml, checklistHtml, ckShowView, ckShowSprint, ckCondBarHtml } from './checklist/view.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
-import { initPrBodySections, savePrSec, prSecIsOpen, prSections, prTaskRender, prBodyHtml } from './pr/body-sections.js';
-import { initMergedCard, mergedLine, paintMergedCard } from './pr/merged-card.js';
-import { initMonaco, monoTheme, drawFilesView } from './files/monaco.js';
-import { initNotPushed, loadLocal, localOn, viewFiles, localStrip, bindStrip, localSoon, chatJump } from './files/not-pushed.js';
-import { initSelectedLines, setChatSel, paintSel, chatPickFromEditor, loadPr, renderLocalTab, renderPrTab, drawBarAction, busy, prAct, closePr, splitPrBody } from './files/selected-lines.js';
 import { initChatComposer, chatMenu, chatKey, chatImgLoad, chatAddImgs, paintImgs } from './chat/composer.js';
 import { initChatPanel, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode } from './chat/panel.js';
 import { initChatStream, chatLoad, chatTime, runningFor, minutesText, ticketUrl, planIssues, chatState, paintLive, chatSendMsg } from './chat/stream.js';
-import { initLeftMenu, collapsedProjects, foldedParents, saveCollapsed, saveFoldedParents, revealInSide, scrollToSelected, groupFold, groupFoldNext, groupBarHtml, groupOffer, saveGroups } from './ship/left-menu.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
-import { ROW0, planRows, kidChips, treeGuides } from './ship/plan-tree.js';
 import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
 import { initInsightsPage, renderInsights } from './stats/page.js';
 import { insState, initInsightsFilters, loadInsights, insPrKey } from './stats/filters.js';
@@ -50,17 +36,19 @@ import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActi
 import { insUsd, insMin, insPlanUsage, insTok } from './insights-math.js';
 import { BT, esc } from './text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './markdown.js';
-import { moveNext } from './start-order.js';
 import { slotWaiting, slotLabel } from './slot-wait.js';
 import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
 
 const emptyFeature = () => '';
+const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = emptyFeature, foldedParents = emptyFeature, saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
+const {  initDividers  = emptyFeature,  initDiff = emptyFeature, parseDiff = emptyFeature, fullHunks = emptyFeature, diffHtml = emptyFeature, drawFiles  = emptyFeature,  initPrView = emptyFeature, drawPr  = emptyFeature,  initWorktreeView = emptyFeature, renderWtDetail  = emptyFeature,  initImageView  = emptyFeature,  initPrBodySections = emptyFeature, savePrSec = emptyFeature, prSecIsOpen = emptyFeature, prSections = emptyFeature, prTaskRender = emptyFeature, prBodyHtml  = emptyFeature,  initMergedCard = emptyFeature, mergedLine = emptyFeature, paintMergedCard  = emptyFeature,  initMonaco = emptyFeature, monoTheme = emptyFeature, drawFilesView  = emptyFeature,  initNotPushed = emptyFeature, loadLocal = emptyFeature, localOn = emptyFeature, viewFiles = emptyFeature, localStrip = emptyFeature, bindStrip = emptyFeature, localSoon = emptyFeature, chatJump  = emptyFeature,  initSelectedLines = emptyFeature, setChatSel = emptyFeature, paintSel = emptyFeature, chatPickFromEditor = emptyFeature, loadPr = emptyFeature, renderLocalTab = emptyFeature, renderPrTab = emptyFeature, drawBarAction = emptyFeature, busy = emptyFeature, prAct = emptyFeature, closePr = emptyFeature, splitPrBody  = emptyFeature } = FEATURE_PAGES.pr || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
 const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature } = FEATURE_PAGES.sprints || {};
+const { initLaunchBar = emptyFeature, saveMetaFor = emptyFeature, queuedLabel = emptyFeature, renderBar = emptyFeature, laneSaved = emptyFeature, fastUntil = emptyFeature, afterLaunch = emptyFeature, showLaunchError = emptyFeature, cleanupRun = emptyFeature, clearRun = emptyFeature, archive = emptyFeature, moveNext = emptyFeature } = FEATURE_PAGES.launch || {};
 const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
 const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
-const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature } = FEATURE_PAGES['fast-lane'] || {};
+const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = emptyFeature } = FEATURE_PAGES['fast-lane'] || {};
 if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
 if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
@@ -312,7 +300,7 @@ async function post(url, data, thenRefresh) {
   return r;
 }
 initLog({ byId, find, selectionIn, copyText, md, get logKey() { return logKey; }, set logKey(v) { logKey = v; } });
-initLaunchBar({ post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack,
+const laneSaves = initLaunchBar({ fastLaneSaves, post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack,
   get projScope() { return projScope; }, get state() { return state; },
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },
   get selected() { return selected; }, set selected(v) { selected = v; }, set logKey(v) { logKey = v; } });
@@ -514,7 +502,7 @@ initPlans({
   get waitsStart() { return waitsStart; },
   get wts() { return wts; }
 });
-initPlanRows({ byId, outOf, OUT_CLASS, escA, prChip, projLook, get plans() { return plans; }, get wts() { return wts; }, get ups() { return ups; }, get selected() { return selected; }, get projScope() { return projScope; }, get state() { return state; } });
+initPlanRows({ fastLaneChip, byId, outOf, OUT_CLASS, escA, prChip, projLook, get plans() { return plans; }, get wts() { return wts; }, get ups() { return ups; }, get selected() { return selected; }, get projScope() { return projScope; }, get state() { return state; } });
 initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, renderBar, renderInsights, tabsShown,
   applyView, showChecklist, renderDetail, renderEmptyDetail, byId, projPill, projLook, escA, outOf, muteSave, answer, selectionLive, refresh,
   get projScope() { return projScope; }, set projScope(v) { projScope = v; },

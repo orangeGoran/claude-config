@@ -25,8 +25,8 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 
 // the PR body functions of the page, cut out and run with a fake localStorage and the renderer module
 const prPage = (store = {}) => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
-  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
   const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [TEXT_SRC.BT, TEXT_SRC.esc, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
@@ -158,7 +158,7 @@ test('the page: an open "Why" fold of the PR text stays open after a repaint', a
   assert.deepEqual(mdM.foldKeys(['Why', 'Why', 'More']), ['Why\n1', 'Why\n2', 'More\n1']);
   assert.deepEqual(mdM.foldKeys([]), []);
   // drawPr opens the remembered folds again and records each toggle
-  const app = (await (await get('/page/js/pr/view.js')).text());
+  const app = (await (await get('/features/pr/view.js')).text());
   const draw = app.slice(app.indexOf('function drawPr('), app.indexOf('\n}\n', app.indexOf('function drawPr(')));
   assert.match(draw, /querySelectorAll\('details\.mdfold'\)/);
   assert.match(draw, /foldKeys\(/);
@@ -333,7 +333,7 @@ test('the page: prBodyHtml opens the sections, folds the block, keeps the saved 
   assert.ok(out.indexOf('1. Ok?') < out.indexOf('1b. after') && out.indexOf('1b. after') < out.indexOf('2. a'));
   assert.ok(!out.includes('hidden'));
   assert.equal(r.count(), 4);
-  // the server's own taskLines() (routes/github.mjs) counts the same boxes, on the lines that hold them
+  // the server's own taskLines() (features/pr/routes.mjs) counts the same boxes, on the lines that hold them
   const lines = body.split('\n');
   assert.deepEqual(taskLines(body).map((t) => lines[t.line].slice(t.at)), ['[ ] 1. Ok?', '[ ] 1b. after the comment', '[x] 2. a', '[ ] 3. b']);
 });

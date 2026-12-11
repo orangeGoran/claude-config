@@ -31,7 +31,7 @@
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
 // It uses only fetch and Node built-ins.
 import { eventLine, hhmm, runTimesText, openedText, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from '../conductor.mjs';
-import { boardLine, BOARD_ITEMS_MAX } from '../board.mjs';
+import { boardLine, BOARD_ITEMS_MAX } from '../core/board.mjs';
 
 const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]

@@ -170,7 +170,7 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const leftMenu = readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
+  const leftMenu = readFileSync(new URL('../plans/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
@@ -320,9 +320,9 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
   assert.match(readFileSync(new URL('../../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /groupFoldNext\(g, state\.filter\(\(s\) => s\.group === g\)\.map\(\(s\) => s\.name\), collapsedProjects\);\s*saveCollapsed\(\); renderList\(\);/);
   // a hidden group shows its cards for a search, and a plan opened from a tab or the palette shows the group again
   assert.match(readFileSync(new URL('../../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const cards = fold === 'hide' && !filtering \? '' :/);
-  assert.match(readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /if \(g\) folds\.push\('grp:' \+ g\);/);
+  assert.match(readFileSync(new URL('../plans/left-menu.js', import.meta.url), 'utf8'), /if \(g\) folds\.push\('grp:' \+ g\);/);
   // the form saves through the Settings save, and a shortcut does nothing while it is open
-  assert.match(readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
+  assert.match(readFileSync(new URL('../plans/left-menu.js', import.meta.url), 'utf8'), /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
   assert.match(readFileSync(new URL('../../page/js/shell/keys.js', import.meta.url), 'utf8'), /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
   // ⚙ Settings suggests the existing groups
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
@@ -333,7 +333,7 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const css = pageCss();
-  const leftMenu = readFileSync(new URL('../../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
+  const leftMenu = readFileSync(new URL('../plans/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const t = new Function([pickMenu(/^const groupOffer = .*$/m), pickMenu(/^function projDropGroup\(el, proj\) \{[\s\S]*?\n\}$/m),
     pickMenu(/^const FOLD_SVG = [\s\S]*?;$/m), pickMenu(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),

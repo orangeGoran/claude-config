@@ -312,7 +312,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(pop, /setInsPeriod\(\{ days: 'custom', from: first <= day\.dataset\.day \? first : day\.dataset\.day/, 'the second click applies the range, in order');
   assert.match(readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8'), /if \(byId\('insperpop'\)\.matches\(':popover-open'\)\) return;/, 'Esc closes only the popover');
 
-  const detail = pageBlock(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function renderDetail(', 'syncUrl();');
+  const detail = pageBlock(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function renderDetail(', 'syncUrl();');
   // the page switches before syncUrl(); the project scope check sits between them, so the URL holds the new pick
   assert.match(detail, /if \(selected && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
   const show = pageBlock(router, 'function showInsights(', '\n}\n');

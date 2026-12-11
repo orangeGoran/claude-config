@@ -1,5 +1,5 @@
 // Pure helpers of the launch queue and its resource gate (docs/plans-dashboard.md, "Launch queue").
-// No imports: routes/launch.mjs reads the machine, the files and the plans, and gives the values here.
+// No imports: features/launch/routes.mjs reads the machine, the files and the plans, and gives the values here.
 
 const NAME = /^[A-Za-z0-9._-]+$/;
 const ID = /^[0-9a-f]{16}$/;

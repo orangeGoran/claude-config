@@ -1,12 +1,12 @@
 import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from '../features/contracts-jump/contracts-jump.mjs';
+import { parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 
-export const PLAN_ACTIONS_NEEDS = ['prLists', 'planBranch', 'loadWatch', 'projByName', 'gitIn', 'loadJson', 'tilde', 'redact', 'pipelineLive', 'genericRunInfo', 'worktreeOf'];
+export const CONTRACTS_JUMP_NEEDS = ['prLists', 'planBranch', 'loadWatch', 'projByName', 'gitIn', 'loadJson', 'tilde', 'redact', 'json'];
 
 /** Gives the contracts jump and plan archive actions. */
-export function planActionsRoutes(ctx) {
+export function contractsJumpRoutes(ctx) {
 // ---------- actions ----------
 
 // ---------- contracts jump: one jump plan for a watched submodule that is behind ----------
@@ -178,26 +178,11 @@ const jumpConfirm = (proj, b) => {
   ].join('\n');
   return { ok: true, slug, file: tilde(file), output };
 };
-const archivePlan = async (proj, slug) => {
-  const { pipelineLive, genericRunInfo, worktreeOf } = ctx;
-  const live = proj.hasPipeline ? await pipelineLive(proj, slug) : genericRunInfo(proj, slug).live;
-  if (live) return { ok: false, output: 'A session for this plan is still running.' };
-  if (proj.hasPipeline && existsSync(worktreeOf(proj, slug)))
-    return { ok: false, output: 'Worktree still exists — run Clean up first, then archive.' };
-  const src = path.join(proj.plansDir, slug + '.md');
-  if (!existsSync(src)) return { ok: false, output: 'Plan file not found.' };
-  mkdirSync(proj.doneDir, { recursive: true });
-  renameSync(src, path.join(proj.doneDir, slug + '.md'));
-  return { ok: true, output: `Moved to ${path.join(proj.doneDir, slug + '.md')} — commit the move if the folder is tracked.` };
-};
-const unarchivePlan = (proj, slug) => {
-  const src = path.join(proj.doneDir, slug + '.md');
-  if (!existsSync(src)) return { ok: false, output: 'Archived plan not found.' };
-  const dst = path.join(proj.plansDir, slug + '.md');
-  if (existsSync(dst)) return { ok: false, output: 'An active plan with this name already exists.' };
-  renameSync(src, dst);
-  return { ok: true, output: 'Moved back to active plans.' };
-};
-
-  return { routes: [], jumpCards, jumpPlanTrusted, jumpConfirm, archivePlan, unarchivePlan };
+  const routes = [{ method: 'POST', path: '/api/contracts/jump', handler: async ({ res, b, proj }) => {
+    if (!proj) return ctx.json(res, 400, { error: 'bad project' });
+    const r = jumpConfirm(proj, b);
+    return r === null ? ctx.json(res, 400, { error: 'not a watched submodule' })
+      : r === 'bad prs' ? ctx.json(res, 400, { error: 'bad prs' }) : ctx.json(res, 200, r);
+  } }];
+  return { routes, jumpCards, jumpPlanTrusted, jumpConfirm };
 }

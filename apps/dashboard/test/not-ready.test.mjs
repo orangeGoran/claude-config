@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { setReady, stopIfNotReady, clearHint } from '../page/js/not-ready.js';
 
 const APP = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8') + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8');
-const PR_VIEW = readFileSync(new URL('../page/js/pr/view.js', import.meta.url), 'utf8');
+const PR_VIEW = readFileSync(new URL('../features/pr/view.js', import.meta.url), 'utf8');
 const CSS = pageCss();
 
 // a made-up element with the parts that the module touches

@@ -27,7 +27,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
@@ -39,7 +39,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   // the narrow checklist (the drawer) also clears the closed plan's view, chat and header switch
   assert.match(fn('showChecklist'), /renderChecklist\(true\);\n[^\n]*\n\s*markDetailProject\(null\); syncChat\(null\); drawHdTabs\(null\);[\s\S]*byId\('detail'\)\.innerHTML = '<span class="dim">Select a plan on the left\.<\/span>';\n\s*syncUrl\(\);\n\s*return;/);
   // the queue count: run queuedLabel with made-up plans
-  const queuedLabel = new Function('picked', 'find', 'scopeHas', 'projScope', 'state', 'const ctx = { projScope, state };\n' + pageBlock(readFileSync(new URL('../page/js/ship/launch-bar.js', import.meta.url), 'utf8'), 'function queuedLabel(', '\n}\n') + '\n}\nreturn queuedLabel();');
+  const queuedLabel = new Function('picked', 'find', 'scopeHas', 'projScope', 'state', 'const ctx = { projScope, state };\n' + pageBlock(readFileSync(new URL('../features/launch/launch-bar.js', import.meta.url), 'utf8'), 'function queuedLabel(', '\n}\n') + '\n}\nreturn queuedLabel();');
   const projects = [{ name: 'acme-web' }, { name: 'demo' }];
   const find = (k) => ({ project: k.split('/')[0] });
   assert.equal(queuedLabel(new Set(['acme-web/a', 'acme-web/b', 'demo/c']), find, scope, 'demo', projects), '3 queued (2 in other projects)');
@@ -63,12 +63,12 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
-  const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const leftMenu = readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const prTabsSrc = readFileSync(new URL('../page/js/pr/tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const lanes = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const board = readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8');
-  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'renderBoard' ? board : name === 'drawHdTabs' ? prTabsSrc : name === 'revealInSide' ? leftMenu : name === 'boardWithTag' ? scout : name === 'openLanes' ? lanes : ['visiblePlans', 'archivedMatches'].includes(name) ? rows : ['visibleWts', 'renderList'].includes(name) ? listSrc : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);

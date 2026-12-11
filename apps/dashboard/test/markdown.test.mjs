@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as mdM from '../page/js/markdown.js';
 import * as textM from '../page/js/text.js';
-import { prImageTarget } from '../pr-images.mjs';
+import { prImageTarget } from '../features/pr/pr-images.mjs';
 import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 
 const MD_FILE = new URL('../page/js/markdown.js', import.meta.url);
@@ -84,10 +84,10 @@ const appFn = (app, head) => {
 
 test('main.js writes only the two mdState fields, and each caller that changes a field puts the old value back', () => {
   const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../page/js/checklist/view.js', import.meta.url)).replaceAll('ctx.', '');
-  const fields = [...new Set([...(app + '\n' + code(new URL('../page/js/pr/view.js', import.meta.url))).matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
+  const fields = [...new Set([...(app + '\n' + code(new URL('../features/pr/view.js', import.meta.url))).matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');
   // the open plan sets the issues address of its project
-  assert.match(appFn(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8'), 'async function renderDetail('), /\n {2}mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n/);
+  assert.match(appFn(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8'), 'async function renderDetail('), /\n {2}mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n/);
   // each swap keeps the old value and puts it back
   const swaps = { 'function chatItemHtml(': 'chatIssues(c && c.p)', 'function paintLive(': 'chatIssues(c.p)', 'function paintWaits(': 'chatIssues(c && c.p)',
     'const boardCard = (': 'planIssues(p.project, p.issuesUrl)', 'function checklistHtml(': "''" };
@@ -97,7 +97,7 @@ test('main.js writes only the two mdState fields, and each caller that changes a
     assert.match(fn, /(finally \{ |\n {2})mdState\.issues = keep;/, head + ' puts mdState.issues back');
   }
   // drawPr shows the pictures of its PR's own repo only while it draws the body
-  const pr = appFn(code(new URL('../page/js/pr/view.js', import.meta.url)), 'function drawPr(');
+  const pr = appFn(code(new URL('../features/pr/view.js', import.meta.url)), 'function drawPr(');
   const set = pr.indexOf('mdState.prImg = { project: p.project, number: d.number,');
   assert.ok(set >= 0, 'drawPr sets mdState.prImg to its PR');
   assert.ok(pr.indexOf('} finally { mdState.prImg = null; }', set) > set, 'drawPr sets mdState.prImg back to null in a finally');
