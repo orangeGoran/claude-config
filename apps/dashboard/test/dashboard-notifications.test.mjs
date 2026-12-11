@@ -41,7 +41,7 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
   // ?sel=group:<name>/conductor and ?sel=lead:<name>/lead find no plan; ?checklist=<group> opens the checklist (the conductor chat, the lead line with Open)
   assert.match(fn, /const query = proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
   assert.match(fn, /notifySend\([^\n]*, query, \{ extra, group: 'plans-ask-' \+ id \}\)/);
-  const page = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const page = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   assert.match(page, /const ckq = q\.get\('checklist'\);/, 'the page opens ?checklist=<group>');
   // the start runs the link actions of its own URL; a notification click in Shipyard runs them through openUrl()
   assert.match(page, /\nlinkActions\(location\.search\);\n/);
@@ -69,7 +69,7 @@ test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flag
 test('the page: serverRings() skips the page notification only where the server rings', () => {
   const src = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^const serverRings = [\s\S]*?;$/m);
-  assert.ok(m, 'app.js has serverRings');
+  assert.ok(m, 'main.js has serverRings');
   const rings = (r) => new Function('SERVER_RINGS', m[0] + '\nreturn serverRings;')(r);
   const on = rings({ asks: true, runs: true }), off = rings({ asks: false, runs: false });
   assert.equal(on('The agent asks for permission', { hasPipeline: false }), true);

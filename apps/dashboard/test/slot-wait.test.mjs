@@ -1,5 +1,5 @@
 // Unit tests of apps/dashboard/page/js/slot-wait.js, the run-strip group "🚦 Ready, waiting for a run slot"
-// (a browser module that page/app.js imports), with made-up plan rows.
+// (a browser module that page/js/main.js imports), with made-up plan rows.
 //
 //   node --test apps/dashboard/test/slot-wait.test.mjs
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ import * as slotM from '../page/js/slot-wait.js';
 
 const { slotWaiting, slotReason, slotLabel } = slotM;
 const MOD_FILE = new URL('../page/js/slot-wait.js', import.meta.url);
-const APP_FILE = new URL('../page/app.js', import.meta.url);
+const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 const HOLD = '2026-12-07T12:00:00Z';
 const GATE = 'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)';
 
@@ -21,12 +21,12 @@ const met = [{ text: 'hold-api PR #7 merged', met: true, error: null }];
 const unmet = [{ text: 'hold-api PR #7 merged', met: false, error: null }];
 const queued = (o) => ({ state: 'queued', at: HOLD, position: 1, reason: null, ...o });
 
-// the import statement of the module in app.js: { names, rest } (rest: app.js without that statement)
+// the import statement of the module in main.js: { names, rest } (rest: main.js without that statement)
 const appImport = () => {
   const app = readFileSync(APP_FILE, 'utf8');
-  const re = /import \{([^}]*)\} from '\.\/js\/slot-wait\.js';/;
+  const re = /import \{([^}]*)\} from '\.\/slot-wait\.js';/;
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './js/slot-wait.js'");
+  assert.ok(m, "main.js imports './slot-wait.js'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), rest: app.replace(re, '') };
 };
 
@@ -36,16 +36,16 @@ test('slot-wait.js is pure: no import, no document, no window, no localStorage i
   for (const word of ['document', 'window', 'localStorage']) assert.doesNotMatch(code, new RegExp('\\b' + word + '\\b'), word);
 });
 
-test('app.js imports each export of slot-wait.js that it uses, and only exports', () => {
+test('main.js imports each export of slot-wait.js that it uses, and only exports', () => {
   const { names, rest } = appImport();
   const exported = Object.keys(slotM);
   for (const n of names) assert.ok(exported.includes(n), n + ' is imported but not exported (the browser stops at a missing export)');
   for (const n of exported) {
-    if (new RegExp('(^|[^\\w$.])' + n + '\\b').test(rest)) assert.ok(names.includes(n), n + ' is used in app.js but not imported');
+    if (new RegExp('(^|[^\\w$.])' + n + '\\b').test(rest)) assert.ok(names.includes(n), n + ' is used in main.js but not imported');
   }
 });
 
-test('app.js declares no name that slot-wait.js exports (a second declaration is a SyntaxError in a module)', () => {
+test('main.js declares no name that slot-wait.js exports (a second declaration is a SyntaxError in a module)', () => {
   const { rest } = appImport();
   for (const n of Object.keys(slotM)) assert.doesNotMatch(rest, new RegExp('\\b(function\\*?|const|let|var|class)\\s+' + n + '\\b'), n);
 });

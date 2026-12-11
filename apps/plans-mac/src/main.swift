@@ -1,6 +1,6 @@
 // Shipyard, the Mac app of the plans dashboard: one window that shows the dashboard page, plus the ⌘ menu keys that a browser keeps for itself.
 // Plain AppKit + WebKit. Build it with `npm run build-app` (apps/plans-mac/build.mjs).
-// The menu calls the page only through its window.dashboard hooks (apps/dashboard/page/app.js).
+// The menu calls the page only through its window.dashboard hooks (apps/dashboard/page/js/main.js).
 // Closing the window hides it: the page stays loaded, and runs and chats never stop (they run under the server).
 // Run with -message, the program only sends one notification with the Shipyard icon and exits (see sendNotification).
 // Native parts: Allow / Deny on a permission ask notification, the Dock badge, keep awake, the reload after a server

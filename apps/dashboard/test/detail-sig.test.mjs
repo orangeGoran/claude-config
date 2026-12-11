@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { detailSig, detailTyping } from '../page/js/detail-sig.js';
 
-const APP_FILE = new URL('../page/app.js', import.meta.url);
+const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 
 test('detailSig: the same item gives the same fingerprint, a change of the item a new one', () => {
   const a = { key: 'demo/a', slug: 'a', run: { usage: { tokens: 100 } }, pr: { number: 7, state: 'OPEN' } };
@@ -39,9 +39,9 @@ test('detailTyping: a text field, a checkbox, a select and a text area are typin
   assert.equal(detailTyping(null), false);
 });
 
-test('app.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
+test('main.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
   const app = readFileSync(APP_FILE, 'utf8');
-  assert.ok(app.includes("import { detailSig, detailTyping } from './js/detail-sig.js';"));
+  assert.ok(app.includes("import { detailSig, detailTyping } from './detail-sig.js';"));
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const typing = byId\('detail'\)\.contains\(document\.activeElement\) && detailTyping\(document\.activeElement\);/,
     'the state tick asks detailTyping() whether the owner types');
   const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');

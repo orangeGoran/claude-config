@@ -198,7 +198,7 @@ const conductorMergeParent = async (b) => {
   if (!safeName(slug) || slug.startsWith('.') || !existsSync(path.join(proj.plansDir, slug + '.md'))) return no(404, 'plan not found');
   await refreshPrList(proj);
   if (!prOpenNow(proj, slug)) return no(409, 'the plan has no open PR, or the PR list cannot be read now');
-  // the PR's own base, as the /merge-parent button sends it (page/app.js: '/merge-parent ' + d.baseRefName)
+  // the PR's own base, as the /merge-parent button sends it (page/js/main.js: '/merge-parent ' + d.baseRefName)
   const base = prLists[proj.root].byBranch['auto/' + slug].base;
   if (!existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has no worktree: run /merge-parent by hand');
   const key = proj.name + '/' + slug;

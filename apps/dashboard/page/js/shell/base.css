@@ -57,7 +57,7 @@
   @media (max-width:1200px) {
     :root { --scw:calc(128px * var(--fs)); }
   }
-  /* the left group fits its content; alignHeaderSwitch() in app.js gives it a min-width that reaches the plan list's right edge, so
+  /* the left group fits its content; alignHeaderSwitch() in shell/top-menu.js gives it a min-width that reaches the plan list's right edge, so
      the switch starts in line with that edge; with no room it is as wide as its content */
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:max-content; flex-shrink:0; white-space:nowrap; }
   /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */
@@ -122,7 +122,7 @@
   .nativemenu #hdmenuBtn { display:none; }   /* Shipyard: the items are in the macOS menu bar */
   #hdmenuBtn.flag::after { content:''; display:inline-block; width:6px; height:6px; margin-left:4px; border-radius:50%;
                            background:var(--warn); vertical-align:2px; }
-  /* the ⋯ menu: a popover under its button (app.js places it); a click outside or Esc closes it */
+  /* the ⋯ menu: a popover under its button (shell/top-menu.js places it); a click outside or Esc closes it */
   .hdmenu { margin:0; inset:auto; position:fixed; min-width:200px; padding:6px; border:1px solid var(--line); border-radius:10px;
             background:var(--panel); color:var(--fg); box-shadow:0 12px 40px rgba(0,0,0,.4); }
   .hdmenu:popover-open { display:flex; flex-direction:column; gap:2px; }

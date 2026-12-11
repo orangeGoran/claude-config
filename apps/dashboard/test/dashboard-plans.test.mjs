@@ -238,9 +238,9 @@ test('the docs demo writes validation reports with the new names, one round for 
 });
 
 test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8');
   const m = src.match(/^const waitsForAnswer = .*$/m);
-  assert.ok(m, 'app.js has waitsForAnswer(p)');
+  assert.ok(m, 'main.js has waitsForAnswer(p)');
   const waits = new Function(m[0] + '\nreturn waitsForAnswer;')();
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'NEEDS DECISION — 1 questions' } }), true);
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'PR OPEN — https://example.test/pr/1' } }), false);
@@ -273,7 +273,7 @@ test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch
 
 
 test('the page: a held plan has no queue box (sidebar, board, lanes), and a Hold takes it out of the pick', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8');
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');
   assert.match(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), /const noQueue = p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.hold;/, 'board queue box');
   assert.match(readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8'), /if \(pl && !pl\.live && !pl\.worktree && !starting\(pl\) && !inLine\(pl\) && !pl\.hold\) picked\.add\(pl\.key\);/, 'lanes queue');

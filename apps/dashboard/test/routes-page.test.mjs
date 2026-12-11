@@ -32,7 +32,7 @@ test('page assets contain the context values and all plain modules', () => {
     assert.ok(APP_JS.includes(JSON.stringify(value)));
   assert.ok(!APP_JS.includes('/*@BOOT*/'));
   const files = readdirSync(JS_DIR, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isFile() && /^[a-z0-9-]+\.js$/.test(entry.name)) return [entry.name];
+    if (entry.isFile() && entry.name !== 'main.js' && /^[a-z0-9-]+\.js$/.test(entry.name)) return [entry.name];
     if (!entry.isDirectory() || !/^[a-z0-9-]+$/.test(entry.name)) return [];
     return readdirSync(path.join(JS_DIR, entry.name), { withFileTypes: true })
       .filter((file) => file.isFile() && /^[a-z0-9-]+\.js$/.test(file.name))

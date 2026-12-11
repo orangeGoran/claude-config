@@ -246,8 +246,8 @@ const stop = async (child) => {
 };
 
 const get = async (p) => fetch(`http://127.0.0.1:${port}${p}`);
-// what the browser gets: the page shell, then the page script served at /app.js (the order of the inlined page of before)
-const pageText = async () => (await (await get('/')).text()) + '\n' + (await (await get('/app.js')).text());
+// what the browser gets: the page shell, then the page script served at /js/main.js (the order of the inlined page of before)
+const pageText = async () => (await (await get('/')).text()) + '\n' + (await (await get('/js/main.js')).text());
 const post = (p, data) => fetch(`http://127.0.0.1:${port}${p}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
 }).then((r) => r.json());

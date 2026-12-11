@@ -280,9 +280,9 @@ test('upgradeStale: a confirmed non-stale state clears the key', () => {
     assert.deepEqual(upgradeStale(saved, run, bs), { key: null, event: null }, why);
 });
 
-// the page's autoChips() from app.js, with its helpers: the sidebar rows and the board cards use it
+// the page's autoChips() from main.js, with its helpers: the sidebar rows and the board cards use it
 const autoChips = (() => {
-  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', '');
   const pick = (re) => { const m = (src + '\n' + rows).match(re); assert.ok(m, 'page has ' + re); return m[0]; };
   const body = [
@@ -320,9 +320,9 @@ test('the page: a fast plan of a project with a --fast launcher shows the ⚡ fa
   assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /⚡ fast/, 'no lane line: no chip');
 });
 
-// the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers
+// the drawer's laneRowHtml() and laneCardHtml() from main.js, with the real esc and escA and stub helpers
 const drawer = (() => {
-  const src = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', '');
   const pick = (re) => { const m = (src + '\n' + rows).match(re); assert.ok(m, 'page has ' + re); return m[0]; };
   const body = [
@@ -360,7 +360,7 @@ test('the drawer: the card counts the waiting plans and lists them with the cond
 test('the drawer: a project with only waiting plans is not idle in the all-projects view', () => {
   const src = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8');
   const m = src.match(/^function renderLanes\(scope\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has renderLanes');
+  assert.ok(m, 'main.js has renderLanes');
   const box = { innerHTML: '' };
   const renderLanes = new Function('lanesRuns', 'laneCardHtml', 'byId', 'wireLanes', 'ago', 'esc', m[0] + '\nreturn renderLanes;')(
     { '*': { at: 0, projects: [

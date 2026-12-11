@@ -50,7 +50,7 @@ test('docs-media copies a dashboard that starts and serves the page, without the
     const script = copyDashboard(dash);
     assert.equal(existsSync(path.join(dash, 'scripts', 'node_modules')), false, 'scripts/node_modules is not copied');
     assert.equal(script, path.join(dash, 'apps', 'dashboard', 'server.mjs'));
-    for (const f of ['apps/dashboard/server.mjs', 'apps/dashboard/page/app.js', 'apps/dashboard/chat-relay.mjs',
+    for (const f of ['apps/dashboard/server.mjs', 'apps/dashboard/page/js/main.js', 'apps/dashboard/chat-relay.mjs',
       'scripts/artifact-copies.mjs', 'scripts/page-versions.mjs', 'skills/bootstrap-project/scripts/render.mjs',
       '.claude/scripts/run-usage.mjs'])
       assert.ok(existsSync(path.join(dash, f)), `${f} is copied`);

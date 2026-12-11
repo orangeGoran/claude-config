@@ -74,7 +74,6 @@ import {
 } from './conductor.mjs';
 import { syncLedger, LEDGER, chatTurnLine, appendChatTurn } from './insights.mjs';
 import { startQaReports, COPY_DIR, CLIPBOARD_IMAGE_JXA, pngBytes } from './qa-reports.mjs';
-
 const VERSION = '1.0.0';
 const HOME = os.homedir();
 const REG_FILE = path.join(HOME, '.claude', 'pipeline-projects.json');
@@ -578,7 +577,8 @@ const ROUTES = [
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
-  { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
+  { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, "import '/js/main.js';\n") },
+  { method: 'GET', path: '/js/main.js', handler: ({ res }) => sendJs(res, APP_JS) },
   ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
   ...usage.routes,
   ...history.routes,

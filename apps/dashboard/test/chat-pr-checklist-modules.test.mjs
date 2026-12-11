@@ -161,16 +161,16 @@ test('checklist panel detects the open checklist drawer', () => {
   assert.equal(panel.ckDrawer(), true);
 });
 
-// Each module reads page values through the operations object that app.js passes to its init function. A name
+// Each module reads page values through the operations object that main.js passes to its init function. A name
 // that the module reads (`ctx.<name>` or the `({ … } = operations)` list) but the object does not give is
 // undefined at run time: the Pull request tab once threw "prTabs is not defined" this way.
 test('every operations object gives each name its modules read', async () => {
   const { readFileSync } = await import('node:fs');
   const page = new URL('../page/', import.meta.url);
-  const app = readFileSync(new URL('app.js', page), 'utf8');
+  const app = readFileSync(new URL('js/main.js', page), 'utf8');
   const keysOf = (name) => {
     const start = app.indexOf('const ' + name + ' = {');
-    assert.ok(start >= 0, name + ' is in app.js');
+    assert.ok(start >= 0, name + ' is in main.js');
     let depth = 0, i = app.indexOf('{', start);
     const from = i;
     for (; i < app.length; i++) {
@@ -223,12 +223,12 @@ test('the Pull request tab renders its tabs row through prTabs', async () => {
   } finally { globalThis.document = before; }
 });
 
-// A getter `get x() { return x; }` in app.js hands a page value to a module. When x moved to a module and app.js
+// A getter `get x() { return x; }` in main.js hands a page value to a module. When x moved to a module and main.js
 // neither declares nor imports it, the getter throws "x is not defined" only when the module reads it: the left
 // list's guide link once failed this way (onbOpenCards).
-test('every getter in app.js returns a name that app.js declares or imports', async () => {
+test('every getter in main.js returns a name that main.js declares or imports', async () => {
   const { readFileSync } = await import('node:fs');
-  const app = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   const known = new Set(['Boolean']);   // browser built-ins that a getter may return
   for (const m of app.matchAll(/^import \{([^}]*)\}/gm)) for (const n of m[1].split(',')) if (n.trim()) known.add(n.trim().split(' as ').pop().trim());
   for (const m of app.matchAll(/^(?:async )?(?:function\*?|const|let|var|class) ([A-Za-z_$][\w$]*)/gm)) known.add(m[1]);
