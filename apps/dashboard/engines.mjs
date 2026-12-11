@@ -1,0 +1,71 @@
+// Pure helpers of the engine per pipeline step (docs/plans-dashboard.md, "Engine per pipeline step").
+// No imports: routes/engines.mjs reads engines.json and the Codex usage, and gives the values here.
+
+/** The pipeline steps that have an engine switch, in the order of the settings card. */
+export const ENGINE_STEPS = ['code-review', 'test-review'];
+
+/** The stored values of a switch (the contract of engines.json and of the AUTO_PIPELINE_ENGINE_* env values). */
+export const ENGINE_VALUES = ['claude', 'codex'];
+
+/** The launcher env name of each step. */
+export const ENGINE_ENV = { 'code-review': 'AUTO_PIPELINE_ENGINE_CODE_REVIEW', 'test-review': 'AUTO_PIPELINE_ENGINE_TEST_REVIEW' };
+
+/** The label of each step on the settings card. */
+export const ENGINE_LABELS = { 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' };
+
+/** The option text of each value per step: the text says what runs, the stored value stays `claude` or `codex`. */
+export const ENGINE_VALUE_LABELS = {
+  'code-review': { claude: 'Both (today)', codex: 'Codex only' },
+  'test-review': { claude: 'Claude (today)', codex: 'Codex' },
+};
+
+/** A Codex window at this percent or more sets each `codex` step back to `claude` at launch. */
+export const CODEX_NEAR_PCT = 90;
+
+/** A Codex window with no reset time counts only when its reading is younger than this (ms). */
+export const CODEX_NO_RESET_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Gives an object with each step of ENGINE_STEPS: the value of `obj[step]` when it is in ENGINE_VALUES, else `'claude'`.
+ * A value that is not an object gives `'claude'` for each step. Keys that are not steps are dropped.
+ * Example: `{ 'test-review': 'codex', 'code-review': 'gpt', x: 'codex' }` → `{ 'code-review': 'claude', 'test-review': 'codex' }`.
+ */
+export function cleanEngines(obj) {
+  const src = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  const out = {};
+  for (const step of ENGINE_STEPS) out[step] = ENGINE_VALUES.includes(src[step]) ? src[step] : 'claude';
+  return out;
+}
+
+/**
+ * Tells if Codex is near its limit. `usage` has the shape of the Codex usage reading: `{ windows: [{ name, pct, resetsAt, at, reset? }] }`.
+ * Gives the text `<name> <pct>%` of the first window with `pct` >= CODEX_NEAR_PCT that is not past its reset (`reset`),
+ * and that has a reset time (`resetsAt` > 0) or a reading younger than CODEX_NO_RESET_MS (`now - at`). Else gives null.
+ * Example: windows `five_hour` 12 % and `seven_day` 93 % → `'seven_day 93%'`.
+ */
+export function codexNear(usage, now = Date.now()) {
+  const wins = usage && Array.isArray(usage.windows) ? usage.windows : [];
+  for (const w of wins) {
+    if (!w || typeof w.pct !== 'number' || w.pct < CODEX_NEAR_PCT || w.reset) continue;
+    if (!(w.resetsAt > 0) && !(typeof w.at === 'number' && now - w.at < CODEX_NO_RESET_MS)) continue;
+    return `${w.name} ${w.pct}%`;
+  }
+  return null;
+}
+
+/**
+ * Gives the launcher env values of the engines: `{ AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW, AUTO_PIPELINE_ENGINE_NOTE }`.
+ * Each step comes from `cleanEngines(engines)`. When `codexNear(usage, now)` is not null, each `codex` step becomes `claude`,
+ * and the note is `codex near its limit: <window>` when a step changed; else the note is `''`.
+ * Example: `{ 'test-review': 'codex' }` with `seven_day` at 93 % → both `claude`, note `'codex near its limit: seven_day 93%'`.
+ */
+export function engineEnv(engines, usage, now = Date.now()) {
+  const e = cleanEngines(engines);
+  const near = codexNear(usage, now);
+  let changed = false;
+  if (near) for (const step of ENGINE_STEPS) if (e[step] === 'codex') { e[step] = 'claude'; changed = true; }
+  const env = {};
+  for (const step of ENGINE_STEPS) env[ENGINE_ENV[step]] = e[step];
+  env.AUTO_PIPELINE_ENGINE_NOTE = changed ? `codex near its limit: ${near}` : '';
+  return env;
+}

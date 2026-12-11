@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SKILL, EXAMPLE, node, readF, skillOf, PIPELINE_FILES, pipelineOf, bootstrapRepo, webUi, pipelineBash, NO_JQ, between, renderedFiles, CHAIN_SLUG, SPLIT_FIXTURES, LANE_RULE } from './bootstrap-project-helpers.mjs';
+import { SKILL, EXAMPLE, node, readF, skillOf, PIPELINE_FILES, pipelineOf, bootstrapRepo, webUi, pipelineBash, NO_JQ, between, renderedFiles, CHAIN_SLUG, SPLIT_FIXTURES, LANE_RULE, chainSetup } from './bootstrap-project-helpers.mjs';
 
 test('a fresh render passes every required verify check and the dashboard is green', () => {
   const { dir, repo } = bootstrapRepo();
@@ -546,5 +546,174 @@ test('lane-check.mjs ships as a core script: its self-test passes, three Command
     assert.equal(r.status, 0, r.stderr);
     // the fast run's guard (phase-fast.md) runs lane-check.mjs diff headless
     assert.ok(r.stdout.split('\n').includes(LANE_RULE), r.stdout);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- engine per step (plan 20261209-132913-codex-review-steps) ----
+// pipelineBash passes process.env through, and a pipeline run of this plan can have them set
+const NO_ENGINE = { AUTO_PIPELINE_ENGINE_CODE_REVIEW: '', AUTO_PIPELINE_ENGINE_TEST_REVIEW: '', AUTO_PIPELINE_ENGINE_NOTE: '' };
+
+test('engine_args: codex only for the exact value codex, in the order code-review, test-review', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const args = (env) => {
+      const r = pipelineBash(repo, ['engine_args'], `printf '[%s]' "$(engine_args)"; echo "|rc=$?"`, { ...NO_ENGINE, ...env });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    assert.equal(args({}), '[]|rc=0');
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex' }), '[ --test-review-engine=codex]|rc=0');
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex' }),
+      '[ --code-review-engine=codex --test-review-engine=codex]|rc=0');
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'CODEX', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude' }), '[]|rc=0');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('engine_line: the engines requested, a bad value named and cleaned, and the dashboard note on one line', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const report = path.join(dir, 'report.md');
+    const line = (env) => {
+      writeFileSync(report, '');
+      const r = pipelineBash(repo, ['now', 'engine_line'], `engine_line "${report}"; echo "rc=$?"`, { ...NO_ENGINE, ...env });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), 'rc=0');
+      const lines = readFileSync(report, 'utf8').split('\n').filter(Boolean);
+      assert.equal(lines.length, 1, lines.join('\n'));
+      assert.match(lines[0], /^- \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} — engines requested: /);
+      return lines[0].slice(lines[0].indexOf('engines requested'));
+    };
+    assert.equal(line({}), 'engines requested: code-review claude, test-review claude');
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%' }),
+      'engines requested: code-review codex, test-review claude (codex near its limit: seven_day 93%)');
+    assert.ok(line({ AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'gpt;rm' })
+      .endsWith('; AUTO_PIPELINE_ENGINE_TEST_REVIEW=gptrm is not claude or codex'));
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'first\nsecond' }),
+      'engines requested: code-review claude, test-review claude (first second)');
+    // the length limits: a bad value keeps 40 characters, the note 160
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'a'.repeat(60) }),
+      `engines requested: code-review claude, test-review claude; AUTO_PIPELINE_ENGINE_CODE_REVIEW=${'a'.repeat(40)} is not claude or codex`);
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'n'.repeat(200) }),
+      `engines requested: code-review claude, test-review claude (${'n'.repeat(160)})`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the launch and the resume pass $engine_arg after the fresh-sessions part and write the engine line', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
+    const src = readFileSync(f, 'utf8');
+    const resume = src.slice(src.indexOf('# --- subcommand: resume'), src.indexOf('# --- launch'));
+    const launch = src.slice(src.indexOf('# --- launch'));
+    const starts = src.split('\n').filter((l) => l.includes('start_session "$wt" "/skill-auto-pipeline $plan_base'));
+    assert.equal(starts.length, 2);
+    for (const l of starts) assert.ok(l.includes('$related_arg$fresh_arg$engine_arg'), l);
+    assert.ok(launch.includes('engine_arg="$(engine_args)"'));
+    assert.ok(launch.includes('--base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg"\n'), 'the launch chain prompt');
+    assert.ok(launch.indexOf('engine_line "$report"') > 0 && launch.indexOf('engine_line "$report"') < launch.indexOf('start_session "$wt"'),
+      'the launch writes the engine line before start_session');
+    assert.ok(resume.includes('engine_arg="$(engine_args)"'));
+    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg$(fresh_flag)$engine_arg"'), 'the resume chain prompt');
+    const req = resume.indexOf('— resume requested (mode: $STOP_AFTER)');
+    assert.ok(req > 0 && resume.indexOf('engine_line "$report"') > req, 'the resume writes the engine line after the resume requested line');
+    const usage = spawnSync('bash', [f, '--help'], { cwd: repo, encoding: 'utf8' });
+    assert.match(usage.stdout, /AUTO_PIPELINE_ENGINE_NOTE: why the dashboard set a step back to claude\./);
+    const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
+    assert.equal(n.status, 0, n.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a fresh-sessions chain keeps the engine option in each prompt', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const opt = ' --test-review-engine=codex';
+  const r = s.run({ prompt: s.base + opt, chain: s.base + opt,
+    env: { FAKE_FIRST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;' } });
+  assert.equal(r.prompts.length, 3, r.prompts.join('\n'));
+  for (const p of r.prompts) assert.ok(p.includes(opt), p);
+  assert.ok(r.prompts[1].startsWith(s.base + opt + ' --start-at=verify'), r.prompts[1]);
+});
+
+test('skill-4-verify: the code-review and test-review engines render with the codex, codexInVerify and test-review answers', () => {
+  const def = bootstrapRepo();
+  const noCiv = bootstrapRepo((p) => { p.pipeline.codexInVerify = false; return p; });
+  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  const noTr = bootstrapRepo((p) => { p.modules['test-review'] = false; return p; });
+  try {
+    const hints = (s) => s.split('\n').filter((l) => l.startsWith('argument-hint:'));
+    const v = skillOf(def.repo, 'skill-4-verify');
+    for (const x of ['-codex-started.txt', 'ended', 'BLOCKED: test-review (an earlier Codex run did not end)',
+      '-c sandbox_workspace_write.network_access=false', '--code-review-engine=codex', 'Claude: fallback (Codex OFF: <reason>)',
+      'an earlier round set it OFF for the rest of the run', '-before-codex.md', 'git status --porcelain --ignored --untracked-files=all -- .claude .vscode .codex',
+      'test-review engine: codex → claude (<reason in a few words>)', 'timeout: 3600000', '</dev/null', 'INVALID (sandbox: …)',
+      'a path under `.claude/`, `.vscode/` or `.codex/` is never allowed', 'git rev-parse HEAD', 'git hash-object', '--test-review-engine=codex']) {
+      assert.ok(v.includes(x), `default: ${x}`);
+    }
+    assert.deepEqual(hints(v), ['argument-hint: "[plan file | files] [--unattended] [--no-codex] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"']);
+    assert.ok(v.indexOf('After it returns, write `test-review engine: codex → claude') > v.indexOf('then run the Claude test review'),
+      'the engine line is written after the Claude fallback returns');
+    const s25 = v.indexOf('## Step 2.5');
+    const first = v.indexOf('**First, with any engine**', s25);
+    assert.ok(s25 >= 0 && first > s25 && first < v.indexOf('Invoke `Skill(skill: "test-review"', s25),
+      'the earlier-Codex-run check comes before the Claude test review, for any engine');
+    const firstPara = v.slice(first, v.indexOf('\n\n', first));
+    assert.ok(firstPara.includes('with `--test-review-engine=codex`, go to "Test review on Codex" below and do not invoke the `Skill` call'),
+      'the codex engine skips the Claude test review before it (no double review)');
+    assert.doesNotMatch(v, /@@/);
+
+    const c = skillOf(noCiv.repo, 'skill-4-verify');
+    assert.ok(!c.includes('--code-review-engine'), 'codexInVerify false: no code-review engine');
+    assert.ok(c.includes('--test-review-engine=codex') && c.includes('-before-codex.md') && c.includes('-codex-started.txt'));
+    assert.deepEqual(hints(c), ['argument-hint: "[plan file | files] [--unattended] [--test-review-engine=claude|codex]"']);
+
+    const n = skillOf(noCodex.repo, 'skill-4-verify');
+    assert.doesNotMatch(n, /engine/i, 'the codex module off: no engine text');
+    assert.equal(hints(n).length, 1);
+    assert.ok(!existsSync(path.join(noCodex.repo, '.codex/skills/test-review/SKILL.md')), 'the codex module off: no Codex test-review skill');
+
+    const tr = skillOf(noTr.repo, 'skill-4-verify');
+    assert.ok(!tr.includes('--test-review-engine'));
+    assert.ok(tr.includes('--code-review-engine=codex'));
+    assert.equal(hints(tr).length, 1);
+    assert.ok(!existsSync(path.join(noTr.repo, '.codex/skills/test-review/SKILL.md')));
+  } finally {
+    for (const x of [def, noCiv, noCodex, noTr]) rmSync(x.dir, { recursive: true, force: true });
+  }
+});
+
+test('the Codex test-review skill renders with the test-review module and names the files, the sandbox rules and its limits', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const s = readF(repo, '.codex/skills/test-review/SKILL.md');
+    for (const x of ['.claude/skills/test-review/SKILL.md', '.claude/agents/test-reviewer.md', 'Baseline first', 'INVALID (sandbox: network)',
+      'INVALID (sandbox: baseline failed)', 'INVALID (sandbox: check slot)', 'Test review: OFF', 'git commit', 'bare']) {
+      assert.ok(s.includes(x), x);
+    }
+    assert.match(s, /^name: test-review$/m);
+    const base = s.indexOf('**Baseline first**');
+    assert.ok(s.indexOf('`INVALID (command)`, and you do not run it', base) > base &&
+      s.indexOf('`INVALID (command)`, and you do not run it', base) < s.indexOf('Else run the check', base),
+      'the command check comes before the baseline run');
+    assert.doesNotMatch(s, /@@/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('render --vars lists VERIFY_ENGINE_HINT', () => {
+  const r = node('render.mjs', ['--vars']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\bVERIFY_ENGINE_HINT\b/);
+});
+
+test('skill-auto-pipeline takes both engine options and its Verify phase passes them to /skill-4-verify', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const core = skillOf(repo, 'skill-auto-pipeline');
+    const hint = core.split('\n').find((l) => l.startsWith('argument-hint:'));
+    assert.ok(hint.includes('[--code-review-engine=claude|codex] [--test-review-engine=claude|codex]'), hint);
+    assert.ok(core.includes('and the engine options (default `claude`; `phase-verify.md`)'));
+    const verify = readF(repo, '.claude/skills/skill-auto-pipeline/phase-verify.md');
+    assert.ok(verify.includes('invoke `/skill-4-verify <plan-file> --unattended`, plus each engine option that the run got'));
+    assert.ok(verify.includes('With `--code-review-engine=codex`, each round is one Codex review only'));
+    assert.ok(verify.includes('copy the `test-review engine:` line of its Tests row under `## Test review` too'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

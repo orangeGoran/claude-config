@@ -577,7 +577,7 @@ test('the launcher text: --fast parse, the Lane line, the fast arg on launch and
     const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
     const src = readFileSync(script, 'utf8');
     assert.ok(src.includes('    --fast) FAST="yes" ;;'));
-    const launch = between(src, 'git -C "$REPO" worktree add', 'start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg"');
+    const launch = between(src, 'git -C "$REPO" worktree add', 'start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg"');
     assert.ok(launch.includes('run_lane="$(launch_lane "$FAST" "$wt/.plans/$plan_base")"'));
     // fast_arg is reset in each pass of the plan loop, so a fast plan does not make the next plan fast
     assert.ok(launch.includes('  fast_arg=""\n  if [ "$run_lane" = fast ]; then\n'), 'launch: fast_arg reset before the lane branch');
@@ -587,7 +587,7 @@ test('the launcher text: --fast parse, the Lane line, the fast arg on launch and
     assert.ok(launch.includes('- **Mode**: $STOP_AFTER ($(mode_label "$STOP_AFTER"))\n- **Lane**: $run_lane\n'));
     assert.ok(launch.includes('echo "NOTE: $slug: the plan\'s lane line is not fast (${lane_value%)}): full run"'));
     const resume = between(src, 'report_lane "$report"', '--resume — RESUME MODE');
-    assert.ok(resume.includes('fresh_arg=""') && resume.includes('$fresh_arg$fast_arg'), resume);
+    assert.ok(resume.includes('fresh_arg=""') && resume.includes('$fresh_arg$engine_arg$fast_arg'), resume);
     // the resume is fast only when the report line is exactly "fast" (a run that fell back stays full)
     assert.ok(src.includes('  fast_arg=""\n  if [ "$(report_lane "$report")" = fast ]; then\n    fast_arg=" --fast"\n    fresh_arg=""\n  fi\n'), 'resume: exact fast condition');
     // the NOTE line, run through bash with a plan lane that has its own parentheses
@@ -635,7 +635,7 @@ test('the fast run in the other skills: ship, finish, core, decision sheet and d
     assert.ok(readF(web.repo, '.claude/skills/skill-auto-pipeline/phase-ship-finish.md').includes('(not in a fast run'));
     const core = skillOf(web.repo, 'skill-auto-pipeline');
     assert.ok(core.includes('(a fast run: item 8 only'));
-    assert.match(core, /^argument-hint: ".*\[--fast\]"$/m);
+    assert.match(core, /^argument-hint: ".*\[--fast\][^"]*"$/m);
     const sheet = skillOf(web.repo, 'decision-sheet');
     for (const s of ['⏭ Test review: not run (fast run)', '⏭ Finish: not run (fast run)', 'open (fast run: listed under Findings, no finish step)',
       '`<n> (listed under Findings, no ticket: fast run)`']) assert.ok(sheet.includes(s), s);

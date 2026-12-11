@@ -177,7 +177,7 @@ Example: the limit is 6 and 3 runs run. You launch 5 plans. The first one starts
 - ⟳ Resume and the launchers of generic projects start at once, but their runs count, and the next start from the line waits 30 s after them.
 - A `Waits for:` start and the line use the same gate; the first check that finds the gate open starts its plan. A plan in the line is started only from the line, also when its `Waits for:` lines become true.
 - The server that runs the [event watcher](#waits-for-and-the-event-watcher) starts the plans. When the watcher is off (`DASH_WATCH_MS=0`), the queue is off too, and ▶ Launch starts the plans at once.
-- A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit) and `launch-last.json` (the time of the last start).
+- A restart keeps the line. The files are in `~/.claude/pipeline-dashboard/`: `launch-queue/<project>/<slug>.json` (one file per plan in line), `launch-gate.json` (the limit), `launch-last.json` (the time of the last start) and `engines.json` (the engines, see [Engine per pipeline step](#engine-per-pipeline-step)).
 
 The run strip lists every plan that can start but has not started under **🚦 Ready, waiting for a run slot**: the plans in line, the plans of `dash launch` (queued by the conductor), the plans whose `Waits for:` lines are all met, and the held plans that have no run and no worktree. **⏳ Starting** lists only the plans whose launcher sets up now.
 - Each row says why the plan waits. When the last gate check of this dashboard found the gate closed, the row shows it as `last check: <reason>`, for example `last check: all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)`. A gate check older than `DASH_GATE_FRESH_MS` does not show in full: a plan in line then shows the short reason of the last closed check (for example `runs 3/3`), else `starts at the next check`; any other plan says `starts at the next watcher check`. A dashboard that does not run the watcher has no gate check and always shows that text.
@@ -186,6 +186,20 @@ The run strip lists every plan that can start but has not started under **🚦 R
 - A held plan in line keeps its place, and the plans after it can start. After **▶ Release**, the line checks again at once.
 - A hold does not stop a start that is already under way (the line marked the plan as started). When that start fails, the plan goes back in line and the hold keeps it there.
 - A hold stays with the plan: it is the `hold` key of the plan in `plan-meta.json`. A status or tag edit keeps it, and ↩ Unarchive brings it back. ⟳ Resume of a run is not held.
+
+## Engine per pipeline step
+
+The ⚙ Settings card "Engine per pipeline step (all projects)" picks Claude or Codex for each review step of the verify session. The setting is one for the computer.
+
+- `verify › code-review`: `Both (today)` (stored value `claude`: each verify round is one Claude `/code-review`, then one Codex review) or `Codex only` (`codex`: each round is one Codex review; a round with Codex OFF runs the Claude review in its place).
+- `verify › test-review`: `Claude (today)` (`claude`: the Claude `/test-review`) or `Codex` (`codex`: `codex exec` with `.codex/skills/test-review/SKILL.md`).
+- Save changes writes `~/.claude/pipeline-dashboard/engines.json` (`{ "code-review": "claude", "test-review": "codex" }`). A missing or bad file means `claude` for each step. `GET /api/engines` gives the steps, the labels, the saved values and the Codex usage; `POST /api/engines` with `{ "engines": { … } }` saves them (400 for a step or a value that is not known).
+- Each ▶ Launch and ⟳ Resume passes `AUTO_PIPELINE_ENGINE_CODE_REVIEW`, `AUTO_PIPELINE_ENGINE_TEST_REVIEW` and `AUTO_PIPELINE_ENGINE_NOTE` to `auto-pipeline.sh`. The launcher writes the Timeline line `engines requested: …` and adds `--code-review-engine=codex` or `--test-review-engine=codex` to the prompt.
+- When a Codex window (5-hour or weekly) is at 90 % or more at launch, each `codex` step goes back to `claude` for that run, and the note says why. The card shows the last Codex reading.
+- Inside the run, Codex falls back to Claude when it is missing, not logged in, out of quota, fails, or cannot run a check in its sandbox. The Tests row and the review rounds name the engine that ran.
+- A repo without the Codex review in verify (no codex module, or `pipeline.codexInVerify: false`) ignores the code-review switch. A repo without the codex module or the test-review module ignores the test-review switch: the Timeline line still says `codex`, and the test review runs as before. A repo whose `auto-pipeline.sh` is older than this setting ignores both switches until its bootstrap upgrade. A fast run (one light Claude review, no test review) ignores both switches; its Timeline line still names the requested engines.
+
+Example: you set `verify › test-review` to `Codex` and click Save changes. You launch `20261210-090000-order-notes.md`. The Timeline gets `engines requested: code-review claude, test-review codex`, and the verify session runs the test review on Codex. When the weekly Codex window is at 93 %, the same launch writes `engines requested: code-review claude, test-review claude (codex near its limit: seven_day 93%)`, and the test review runs on Claude.
 
 ## Start order
 

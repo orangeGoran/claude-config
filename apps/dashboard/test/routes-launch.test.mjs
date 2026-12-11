@@ -66,6 +66,7 @@ const fakeCtx = (over = {}) => {
     listPlans: never('listPlans'),
     chatEnd: never('chatEnd'),
     relatedEnv: never('relatedEnv'),
+    enginesEnv: never('enginesEnv'),
     pipelineModes: never('pipelineModes'),
     pipelineRunInfo: never('pipelineRunInfo'),
     genericRunInfo: never('genericRunInfo'),

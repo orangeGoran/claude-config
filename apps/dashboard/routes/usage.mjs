@@ -117,5 +117,5 @@ export function usageRoutes(ctx) {
   const routes = [
     { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
   ];
-  return { routes, usageClaudeSave, usageClaudeRefresh, usageState };
+  return { routes, usageClaudeSave, usageClaudeRefresh, usageState, usageCodex };
 }

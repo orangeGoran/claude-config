@@ -16,7 +16,7 @@ import { byOrder, firstBlocker } from '../start-order.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow'];
+export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv'];
 
 /**
  * Makes the launch area of one server from the server context `ctx` (the keys of LAUNCH_NEEDS). The module keeps the
@@ -61,9 +61,10 @@ export function launchRoutes(ctx) {
     for (const s of slugs) ctx.chatEnd(proj, s);
     for (const k of keys) { launches.set(k, { state: 'starting', at: Date.now() }); }
     // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist"),
-    // and their roots, for the run's read-only git -C rules
+    // and their roots, for the run's read-only git -C rules; the engine of each review step, read again at each start and resume
+    // (docs/plans-dashboard.md, "Engine per pipeline step")
     const child = spawn('bash', [proj.launcherScript, ...args], {
-      cwd: proj.root, env: { ...ctx.ENV, DASH_RELATED_REPOS: ctx.relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, ctx.allProjects()).join('\n') }, detached: true, stdio: ['ignore', fd, fd],
+      cwd: proj.root, env: { ...ctx.ENV, DASH_RELATED_REPOS: ctx.relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, ctx.allProjects()).join('\n'), ...ctx.enginesEnv() }, detached: true, stdio: ['ignore', fd, fd],
     });
     closeSync(fd); // the child holds its own copy
     child.on('exit', (code) => {

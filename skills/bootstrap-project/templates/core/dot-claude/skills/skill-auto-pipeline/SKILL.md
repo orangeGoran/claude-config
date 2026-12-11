@@ -7,7 +7,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--suite-result=<abs-path>] [--fast]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--suite-result=<abs-path>] [--fast] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
@@ -54,7 +54,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions` or `--fresh-sessions=all`, `--start-at=test|verify|document|finish`, `--handoff=<path>` and `--suite-result=<path>` (see **Fresh sessions** in this file; a run without them behaves as written here), and the optional `--fast` (`phase-fast.md`). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see `defects.md`, `## Defects in other repos`).
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, and the optional `--base=<branch>`, `--related=<path>`, `--resume`, `--fresh-sessions` or `--fresh-sessions=all`, `--start-at=test|verify|document|finish`, `--handoff=<path>` and `--suite-result=<path>` (see **Fresh sessions** in this file; a run without them behaves as written here), `--fast` (`phase-fast.md`), and the engine options (default `claude`; `phase-verify.md`). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see `defects.md`, `## Defects in other repos`).
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
@@ -80,7 +80,7 @@ The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So befo
 
 ## Fresh sessions
 
-Each step starts in a fresh session that reads the handoff file, not in one long session. The launcher passes `--fresh-sessions=all` (every step, and the full unit suite runs between two sessions), or `--fresh-sessions` with `AUTO_PIPELINE_FRESH_SESSIONS=3` (only cuts (a) and (b): verify and ship start fresh, the suite runs in the session); the owner turns both off with `AUTO_PIPELINE_FRESH_SESSIONS=0`. The launcher starts the next session itself, and a cut comes only after a phase that ran in this session (a session that starts at `TESTED` or `VERIFIED`, for example a resume after the launcher died between two sessions, first runs the next phase and does not cut before it):
+Each step starts in a fresh session that reads the handoff file, not in one long session. The launcher passes `--fresh-sessions=all` (every step, and the full unit suite runs between two sessions), or `--fresh-sessions` with `AUTO_PIPELINE_FRESH_SESSIONS=3` (only cuts (a) and (b): verify and ship start fresh, the suite runs in the session); the owner turns both off with `AUTO_PIPELINE_FRESH_SESSIONS=0`. The launcher starts the next session itself, and a cut comes only after a phase that ran in this session (a session that starts at `TESTED` or `VERIFIED`, for example a resume after the launcher died, first runs the next phase and does not cut before it):
 
 - **The cuts.** Each cut rule is in the file of the phase where the cut happens: (0) and (a) in `phase-implement-test.md`, (b) and (c) in `phase-verify.md`, (e) (the suite cut) in `unit-suite.md`, `## Suite cut entry (fresh sessions)`.
 @@IF MOD_DECISION_SHEET@@
@@ -95,9 +95,9 @@ Each step starts in a fresh session that reads the handoff file, not in one long
 - A stop state (`FAILED`, `BLOCKED`, `NEEDS DECISION`) is no cut: it ends the run as written in this skill. Write the Timeline lines exactly as the cut rules say: the launcher and the dashboard read `Test starts`, `Verify starts`, `Document starts` and `suite full runs between sessions; then <phase> continues`.
 @@END@@
 - When the handoff file and the report differ, the report wins.
-- A session can also compact itself inside a phase (the launcher sets the window, default 200k). After it, the `SessionStart` hook adds the plan, the report, the status, the last Timeline lines, the `Step` lines and the handoff file: read them, git status, this core, the skill of the current phase and the file that **Where you are** names for it, and continue that phase. A compaction is no cut: write no handoff line for it.
+- A session can also compact itself inside a phase (the launcher's window, default 200k). After it, the `SessionStart` hook adds the plan, the report, the status, the last Timeline lines, the `Step` lines and the handoff file: read them, git status, this core, the skill of the current phase and the file that **Where you are** names for it, and continue that phase. A compaction is no cut: write no handoff line for it.
 - An open owner question of the Implement phase in the handoff file counts as reported by `/skill-2-implement` (`needs-decision.md`, `## Needs decision`): the Verify session applies that section after the Verify phase, so it sets `NEEDS DECISION`, not cut (b), when a question is left.
-- `--start-at=test` skips the Implement phase; `--start-at=verify` skips the Implement and Test phases; `--start-at=document` skips Implement, Test and Verify.
+- `--start-at=test` skips the Implement phase; `--start-at=verify` also skips Test; `--start-at=document` also skips Verify.
 @@IF MOD_DECISION_SHEET@@
   `--start-at=finish` skips items 1–7 and starts at item 7.5, as a resume with a `PR: <url>` line (with `--suite-result`: at item 7.6, see (e)).
 @@END@@

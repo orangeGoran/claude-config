@@ -2,12 +2,15 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 
 ## Phases
 
-3. **Verify** — invoke `/skill-4-verify <plan-file> --unattended`. It runs the `/code-review` loop (max 2 rounds) and the rule audit (hard rules, contracts, doc comments, tests, secrets, security, plan scope).
+3. **Verify** — invoke `/skill-4-verify <plan-file> --unattended`, plus each engine option that the run got (`--code-review-engine=codex`, `--test-review-engine=codex`). It runs the `/code-review` loop (max 2 rounds) and the rule audit (hard rules, contracts, doc comments, tests, secrets, security, plan scope).
 @@IF CODEX_IN_VERIFY@@
-   - Each round of the loop is one Claude review, then one Codex review of the code that Claude's fixes left (max 2 rounds: Claude, Codex, Claude, Codex). It fixes the valid findings of both. Codex OFF (missing, not logged in, quota) never fails the phase: write one Timeline line with the reason.
+   - Each round of the loop is one Claude review, then one Codex review of the code that Claude's fixes left (max 2 rounds: Claude, Codex, Claude, Codex). It fixes the valid findings of both. Codex OFF (missing, not logged in, quota) never fails the phase: write one Timeline line with the reason. With `--code-review-engine=codex`, each round is one Codex review only; a round with Codex OFF runs the Claude review in its place.
 @@END@@
 @@IF MOD_TEST_REVIEW@@
    - It also runs `/test-review --fix`. Copy its `## Summary for the PR` under `## Test review`.
+@@IF MOD_CODEX@@
+     With `--test-review-engine=codex`, `/skill-4-verify` runs it on Codex, or on Claude after a fallback; copy the `test-review engine:` line of its Tests row under `## Test review` too.
+@@END@@
    - A `POSSIBLE PRODUCTION BUG` from the test review does not stop the run. A revert check that did not put a file back byte for byte (its `git hash-object` before and after differ) does: set `FAILED: test-review`, name the file under `## Diagnosis`, and end the session.
 @@END@@
    - If its review loop (with the lint run after it) or its test review changed a file, run the regression gate: the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `regression gate`. The skill runs only the scoped tests of its fixes. A failure counts toward the failure budget. A fix round of this phase changes the tree: run the gate again after that round.

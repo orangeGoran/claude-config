@@ -1045,6 +1045,10 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     MOD_CODEX: moduleOn(p, 'codex'),
     // Codex in the verify bug hunt (on unless pipeline.codexInVerify is false); plan validation and the decision sheet use MOD_CODEX
     CODEX_IN_VERIFY: moduleOn(p, 'codex') && p.pipeline?.codexInVerify !== false,
+    // the engine options of the skill-4-verify argument-hint: code-review with the Codex review in verify,
+    // test-review with the codex and test-review modules
+    VERIFY_ENGINE_HINT: (moduleOn(p, 'codex') && p.pipeline?.codexInVerify !== false ? ' [--code-review-engine=claude|codex]' : '') +
+      (moduleOn(p, 'codex') && moduleOn(p, 'test-review') ? ' [--test-review-engine=claude|codex]' : ''),
     MOD_CHANGELOG: moduleOn(p, 'changelog'),
     // the rendered validator always accepts `summary`; a project validator
     // (changelog.validateCmd) has its own field list, so it says so with changelog.summary
@@ -1192,6 +1196,11 @@ export function renderAll(params, { upgrade = false, now = new Date(), repo = nu
     if (p === '.claude/skills/staging-review/SKILL.md' && !vars.HAS_REVIEW_GATE) {
       // only with git.tickets.board.reviewStatus and git.staging
       files.set(p, { path: p, content: '', kind: 'orphan', note: 'git.tickets.board.reviewStatus is not set, so this skill is unused; delete by hand' });
+      continue;
+    }
+    if (p === '.codex/skills/test-review/SKILL.md' && !vars.MOD_CODEX) {
+      // only with the codex module: skill-4-verify runs it with --test-review-engine=codex
+      files.set(p, { path: p, content: '', kind: 'orphan', note: 'the codex module is off, so this skill is unused; delete by hand' });
       continue;
     }
     if (p === '.plans/first-plan.md') {
