@@ -111,9 +111,9 @@ test('the header switch starts at the plan list\'s right edge and keeps its x in
   assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
   assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
   assert.match(js, /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
-  assert.match(js, /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
+  assert.match(readFileSync(path.join(dir, 'js/pr/tabs.js'), 'utf8').replaceAll('ctx.', ''), /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
   // the branch status line sits right above the chat box, under the waits
-  const bind = pageBlock(js, 'function chatBind(', '\n}\n');
+  const bind = pageBlock(readFileSync(path.join(dir, 'js/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
   assert.ok(bind.indexOf('id="cwaits"') < bind.indexOf('id="csyncl"') && bind.indexOf('id="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
 });
 

@@ -1,0 +1,443 @@
+let ctx;
+export function initMonaco(operations) { ctx = operations; }
+
+// --- VS Code's diff view: Monaco, the editor inside VS Code, loaded from a CDN the first time
+// Files changed opens. It gets the whole file at both sides, rebuilt from the head version and
+// the diff (fullHunks), so no second gh call. Offline it fails once and the table above stays.
+const MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
+let monaco = null, monacoLoad = null, monacoFailed = false, monoEd = null;
+function loadMonaco() {
+  if (monacoLoad) return monacoLoad;
+  // the workers come from the CDN too; a data: URL lets them start from this page's origin
+  window.MonacoEnvironment = { getWorkerUrl: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(
+    'self.MonacoEnvironment={baseUrl:"' + MONACO + '/"};importScripts("' + MONACO + '/vs/base/worker/workerMain.js");') };
+  monacoLoad = new Promise((resolve, reject) => {
+    setTimeout(() => reject(new Error('timeout')), 20000);
+    const sc = document.createElement('script');
+    sc.src = MONACO + '/vs/loader.js';
+    sc.onerror = reject;
+    sc.onload = () => {
+      window.require.config({ paths: { vs: MONACO + '/vs' } });
+      window.require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
+    };
+    document.head.appendChild(sc);
+  }).then((m) => {
+    monaco = m;
+    // a lone file has no project around it: type errors would be false alarms
+    for (const d of [m.languages.typescript.typescriptDefaults, m.languages.typescript.javascriptDefaults])
+      d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true, noSuggestionDiagnostics: true });
+    monoTheme();
+    return m;
+  }, (e) => { monacoFailed = true; throw e; });
+  return monacoLoad;
+}
+// VS Code's Dark+ / Light+ colours on the dashboard's own background
+export function monoTheme() {
+  const css = getComputedStyle(document.documentElement), light = document.documentElement.dataset.theme === 'light';
+  const bg = css.getPropertyValue('--codebg').trim();
+  monaco.editor.defineTheme('dash', { base: light ? 'vs' : 'vs-dark', inherit: true, rules: [],
+    colors: bg ? { 'editor.background': bg, 'editorGutter.background': bg } : {} });
+  monaco.editor.setTheme('dash');
+}
+const monoLang = (file) => {
+  const name = file.slice(file.lastIndexOf('/') + 1).toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  const l = monaco.languages.getLanguages().find((x) =>
+    (x.filenames || []).some((f) => f.toLowerCase() === name) || (ext && (x.extensions || []).includes(ext)));
+  return l ? l.id : 'plaintext';
+};
+function mountMonaco(cur, keepTop) {
+  const rows = (cur.full || cur.hunks).flatMap((h) => h.lines);
+  const text = (skip) => rows.filter((l) => l[0] !== skip).map((l) => l[3]).join('\n');
+  const lang = monoLang(cur.path);
+  const models = [monaco.editor.createModel(text('+'), lang), monaco.editor.createModel(text('-'), lang)];
+  const fs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fs')) || 1;
+  const ed = monaco.editor.createDiffEditor(ctx.byId('mono'), {
+    readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: ctx.diffSplit, splitViewDefaultRatio: ctx.diffRatio,
+    useInlineViewWhenSpaceIsLimited: false, hideUnchangedRegions: { enabled: !ctx.diffFull && cur.hunks.length > 0 },
+    wordWrap: 'on', diffWordWrap: 'on', scrollBeyondLastLine: false, fontSize: Math.round(12 * fs),
+    minimap: { enabled: true }, renderOverviewRuler: true, ignoreTrimWhitespace: false,
+  });
+  ed.setModel({ original: models[0], modified: models[1] });
+  monoEd = { dispose: () => ed.dispose(), models, getModifiedEditor: () => ed.getModifiedEditor() };
+  // a repaint builds a new editor: the line dragged between the two sides is kept in diffRatio,
+  // which the next editor opens with. Monaco's double-click goes back to the ratio it opened with,
+  // so double-click is told to mean equal halves, as on the table's divider.
+  const onSash = (e) => e.target.closest && e.target.closest('.monaco-sash.vertical');
+  ctx.byId('mono').addEventListener('pointerdown', (e) => {
+    if (!onSash(e)) return;
+    ctx.monoDragging = true;
+    window.addEventListener('pointerup', () => requestAnimationFrame(() => {
+      ctx.monoDragging = false;
+      const box = ed.getModifiedEditor().getContainerDomNode().getBoundingClientRect();
+      const left = box.left - ctx.byId('mono')?.getBoundingClientRect().left;
+      if (box.width && left > 0) ctx.setDiffRatio(left / (left + box.width), true);
+    }), { capture: true, once: true });
+  }, true);
+  ctx.byId('mono').addEventListener('dblclick', (e) => {
+    if (!onSash(e)) return;
+    ctx.setDiffRatio(0.5, true);
+    ed.updateOptions({ splitViewDefaultRatio: 0.5 });
+  }, true);
+  // lines selected on either side go with the next chat message, as in the VS Code extension
+  for (const [e, side] of [[ed.getModifiedEditor(), 'new'], [ed.getOriginalEditor(), 'old']])
+    e.onDidChangeCursorSelection((ev) => ctx.chatPickFromEditor(e, side, cur.path, ev.selection));
+  // first diff: a new file opens at its first change, a repaint where it was
+  const once = ed.onDidUpdateDiff(() => {
+    once.dispose();
+    const m = ed.getModifiedEditor();
+    if (keepTop != null) return m.setScrollTop(keepTop);
+    const c = (ed.getLineChanges() || [])[0];
+    if (c) m.revealLineNearTop(Math.max(1, c.modifiedStartLineNumber || c.modifiedEndLineNumber || 1));
+  });
+}
+// Overview ruler at the right of a diff, like VS Code's scrollbar: a mark for every run of
+// removed (left half) and added (right half) lines at its place in the file, and a box for
+// the part on screen. Click or drag on it to scroll there.
+const diffShown = {};   // plan key -> the file and layout last opened, so a repaint keeps the scroll
+const diffHeld = {};    // plan key -> { view, top }: the place kept while the whole file is read again
+const rulerObs = new ResizeObserver((es) => es.forEach((e) => e.target._ruler && e.target._ruler()));
+function bindRuler(body, ruler) {
+  const tab = body.querySelector('.dtab');
+  const view = document.createElement('div');
+  view.className = 'dview';
+  const paint = () => {
+    if (!ruler.isConnected) return;
+    const H = ruler.clientHeight, total = body.scrollHeight;
+    const t0 = body.getBoundingClientRect().top - body.scrollTop;   // where the content's top is now
+    const marks = [];
+    let last = {};
+    for (const td of tab.querySelectorAll('td.ln.a, td.ln.d')) {
+      const side = td.classList.contains('a') ? 'a' : 'd';
+      const r = td.getBoundingClientRect();
+      const top = (r.top - t0) / total * H, h = Math.max(2, r.height / total * H);
+      const m = last[side];
+      if (m && top <= m.top + m.h + 1) m.h = Math.max(m.h, top + h - m.top);
+      else marks.push(last[side] = { side, top, h });
+    }
+    ruler.innerHTML = marks.map((m) => '<i class="' + m.side + '" style="top:' + m.top.toFixed(1) + 'px;height:' +
+      m.h.toFixed(1) + 'px"></i>').join('');
+    ruler.appendChild(view);
+    place();
+  };
+  const place = () => {
+    const H = ruler.clientHeight, total = body.scrollHeight;
+    view.style.top = (body.scrollTop / total * H) + 'px';
+    view.style.height = Math.max(8, body.clientHeight / total * H) + 'px';
+  };
+  const go = (e) => {
+    const r = ruler.getBoundingClientRect();
+    body.scrollTop = (e.clientY - r.top) / r.height * body.scrollHeight - body.clientHeight / 2;
+  };
+  body.addEventListener('scroll', place, { passive: true });
+  ruler.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); go(e);
+    ruler.setPointerCapture(e.pointerId);
+    const mv = (ev) => go(ev);
+    ruler.addEventListener('pointermove', mv);
+    ruler.addEventListener('pointerup', () => ruler.removeEventListener('pointermove', mv), { once: true });
+  });
+  tab._ruler = paint; body._ruler = paint;
+  rulerObs.observe(tab); rulerObs.observe(body);
+  paint();
+}
+export function drawFilesView(p) {
+  const v = ctx.byId('prview'), df = ctx.prDiff[p.key];
+  if (!v || !df) return;
+  v.className = 'pvfiles';
+  v.style.padding = '';
+  if (df.error) {
+    v.innerHTML = '<div class="metabox">⚠️ ' + ctx.esc(df.error) + '</div>';
+    return;
+  }
+  const L = ctx.prLocal[p.key], files = ctx.viewFiles(p, df), strip = ctx.localStrip(p);
+  const cur = files.find((f) => f.path === ctx.prFile[p.key]) || files[0];
+  if (!cur) {
+    v.innerHTML = strip + '<div class="dim" style="padding:14px">No changed files' + (ctx.localShow !== 'all' ? ' in this filter' : '') + '.</div>';
+    ctx.bindStrip(p, v);
+    return;
+  }
+  ctx.prFile[p.key] = cur.path;
+  ctx.syncUrl();
+  const treeTop = ctx.byId('ptree') ? ctx.byId('ptree').scrollTop : 0;
+  const treeW = ctx.byId('ptree') ? ctx.byId('ptree').style.width : '';   // a width dragged by hand
+  // folder tree like VS Code's: folders first, a folder with one subfolder and no files
+  // shares its row ("domains/ai"), and a folder's box ticks every file under it
+  const closed = ctx.prClosedDirs[p.key] = ctx.prClosedDirs[p.key] || new Set();
+  // the search box: every word typed must be somewhere in the file's path
+  const fileQ = () => (ctx.prFileQ[p.key] || '').trim().toLowerCase();
+  const fileShown = (f) => fileQ().split(' ').filter(Boolean).every((w) => f.path.toLowerCase().includes(w));
+  const rootOf = (list) => {
+    const root = { dirs: {}, files: [] };
+    for (const f of list) {
+      const parts = f.path.split('/');
+      let node = root;
+      for (const d of parts.slice(0, -1)) node = node.dirs[d] = node.dirs[d] || { dirs: {}, files: [] };
+      node.files.push(f);
+    }
+    return root;
+  };
+  // with local changes the list has two parts: the files the PR does not have yet, then the PR's files.
+  // A PR file changed again here stays in its place in the PR part, with its PR+local tag.
+  const groups = ctx.localShow === 'all' && files.some((f) => f.where) ? [
+    ['Not in the PR yet', files.filter((f) => f.where === 'local'), 'local'], ['In PR #' + (p.pr && p.pr.number), files.filter((f) => f.where !== 'local'), 'pr'],
+  ].filter((g) => g[1].length) : [[null, files]];
+  const fresh = (f) => f.where && f.where !== 'pr' && Date.now() - (L.fresh[f.path] || 0) < ctx.FRESH_MS;
+  const LTAG = { local: '<span class="ltag local" title="Changed only in the worktree, not pushed">local</span>',
+    both: '<span class="ltag both" title="In the PR, then changed again in the worktree">PR+local</span>' };
+  const under = (node) => [...node.files, ...Object.values(node.dirs).flatMap(under)];
+  let tree;
+  const walk = (node, prefix, depth) => {
+    for (let name of Object.keys(node.dirs).sort()) {
+      let d = node.dirs[name];
+      while (!d.files.length && Object.keys(d.dirs).length === 1) {
+        const only = Object.keys(d.dirs)[0];
+        name += '/' + only; d = d.dirs[only];
+      }
+      const full = prefix + name, all = under(d), nSeen = all.filter((f) => ctx.isViewed(p, f)).length;
+      tree += '<div class="pf" tabindex="0" style="--d:' + depth + '" data-dir="' + ctx.escA(full) + '">' +
+        '<span class="chev">' + (!fileQ() && closed.has(full) ? '▸' : '▾') + '</span>' +
+        '<input type="checkbox" tabindex="-1" aria-label="mark the folder as viewed" data-seendir="' + ctx.escA(full) + '"' + (nSeen === all.length ? ' checked' : '') +
+        (nSeen && nSeen < all.length ? ' data-some="1"' : '') + ' title="mark everything in this folder as viewed">' +
+        '<span class="nm">' + ctx.esc(name) + '</span></div>';
+      if (fileQ() || !closed.has(full)) walk(d, full + '/', depth + 1);
+    }
+    for (const f of node.files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
+      const seen = ctx.isViewed(p, f);
+      tree += '<div class="pf ' + f.st + (f === cur ? ' on' : '') + (ctx.isRecheck(p, f) ? ' rk' : '') + (fresh(f) ? ' fresh' : '') + '" tabindex="0" style="--d:' + depth + '" data-file="' +
+        ctx.escA(f.path) + '" title="' + ctx.escA(f.path) + '"><span class="chev"></span>' +
+        '<input type="checkbox" tabindex="-1" aria-label="viewed" data-seen="' + ctx.escA(f.path) + '"' + (seen ? ' checked' : '') + ' title="viewed">' +
+        '<span class="nm">' + ctx.esc(f.path.slice(f.path.lastIndexOf('/') + 1)) + '</span>' +
+        '<button class="flag" tabindex="-1" data-flag="' + ctx.escA(f.path) + '" aria-pressed="' + ctx.isRecheck(p, f) + '" ' +
+          'title="Recheck this file later (F)" aria-label="recheck later">⚑</button>' + (LTAG[f.where] || '') +
+        '<span class="fst ' + f.st + '">' + f.st + '</span></div>';
+    }
+  };
+  const treeHtml = () => {
+    tree = '';
+    for (const [label, list, grp] of groups) {
+      const hits = list.filter(fileShown), shut = !fileQ() && ctx.closedGroups.has(grp);
+      if (!hits.length) continue;
+      if (label) tree += '<div class="pf pgrp" tabindex="0" role="button" aria-expanded="' + !shut + '" data-grp="' + grp + '" title="' + (shut ? 'Show' : 'Hide') + ' these files">' +
+        '<span class="chev">' + (shut ? '▸' : '▾') + '</span><span class="nm">' + ctx.esc(label) + ' · ' + hits.length + '</span></div>';
+      if (!label || !shut) walk(rootOf(hits), '', 0);
+    }
+    return tree || '<div class="dim" style="padding:8px 12px">No file matches this search.</div>';
+  };
+  treeHtml();
+  const countText = () => fileQ() ? files.filter(fileShown).length + ' of ' + files.length : '';
+  const nSeen = files.filter((f) => ctx.isViewed(p, f)).length;
+  // VS Code's diff view (Monaco) when it loads; our own table is the fallback (offline, binary)
+  // a rename with no edits has no diff lines: show its body, read from the head version
+  const pureRename = cur.st === 'R' && !cur.hunks.length && !cur.binary && !cur.noPatch;
+  const mono = !monacoFailed && !cur.binary && (cur.hunks.length > 0 || pureRename) && !(cur.full === null && cur.fullErr);
+  if (mono && !monaco) loadMonaco().then(() => {}, () => {}).then(() => { if (ctx.prFile[p.key] === cur.path && ctx.byId('ptree')) drawFilesView(p); });
+  const big = !mono && cur.n > 3000 && !cur.show;
+  // whole file: added and deleted files are whole in the diff already; others need the head version
+  const wantFull = pureRename || ((mono || ctx.diffFull) && cur.hunks.length && !big && (cur.st === 'M' || cur.st === 'R'));
+  if (wantFull && cur.full === undefined && !cur.loading) {
+    cur.loading = true;
+    fetch(cur.src === 'local'
+      ? '/api/local-file?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug) + '&path=' + encodeURIComponent(cur.path)
+      : '/api/pr-file?project=' + p.project + '&sha=' + p.pr.head + '&path=' + encodeURIComponent(cur.path))
+      .then((r) => r.json()).catch((e) => ({ output: String(e) })).then((r) => {
+        cur.loading = false;
+        cur.full = r.ok ? ctx.fullHunks(cur, r.text) : null;
+        cur.fullErr = r.ok ? '' : r.output || r.error;
+        if (ctx.prFile[p.key] === cur.path && ctx.byId('ptree')) drawFilesView(p);
+      });
+  }
+  if (ctx.byId('rseen')) ctx.byId('rseen').textContent = ctx.marksText(p, files);
+  // a repaint of the same view keeps the diff where it was; a new file opens at its first change
+  const view = cur.path + '|' + ctx.diffSplit + '|' + (wantFull && !!cur.full) + '|' + ctx.diffFull;
+  const oldBody = v.querySelector('.pdbody');
+  const topNow = monoEd ? monoEd.getModifiedEditor().getScrollTop() : oldBody ? oldBody.scrollTop : null;
+  // the PR moved, so the whole file is read again: the Loading paint must not lose the place
+  const loadingFull = wantFull && cur.full === undefined, fullView = cur.path + '|' + ctx.diffSplit + '|true|' + ctx.diffFull;
+  const held = diffHeld[p.key];
+  if (!loadingFull) delete diffHeld[p.key];
+  else if (diffShown[p.key] === fullView && !(held && held.view === fullView)) diffHeld[p.key] = { view: fullView, top: topNow };
+  const keepTop = held && held.view === view ? held.top : diffShown[p.key] !== view ? null : topNow;
+  const showMono = mono && monaco && !(wantFull && cur.full === undefined);
+  const rowKey = (r) => r.dataset.file || r.dataset.dir || r.dataset.grp;
+  const focusKey = document.activeElement && document.activeElement.closest && document.activeElement.closest('.pf')
+    ? rowKey(document.activeElement.closest('.pf')) : null;
+  const caret = document.activeElement && document.activeElement.id === 'pfq' ? document.activeElement.selectionStart : null;
+  v.innerHTML = strip + '<div class="prfiles"><div class="ptree" id="ptree">' +
+    '<div class="pfsearch"><input id="pfq" type="search" autocomplete="off" spellcheck="false" placeholder="search files…" aria-label="Search the changed files" ' +
+      'title="Type parts of a file name or folder. Esc clears." value="' + ctx.escA(ctx.prFileQ[p.key] || '') + '">' +
+      '<span id="pfcount" role="status">' + countText() + '</span></div>' +
+    '<div id="ptrows">' + tree + '</div></div>' +
+    '<div class="tsplit" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Divider between the file list and the diff" ' +
+    'title="Drag to resize the file list. Double-click: default width."></div>' +
+    '<div class="pdiff"><div class="pdhead"><span class="pdpath" title="' + ctx.escA(cur.path) + '">' + ctx.esc(cur.path) + '</span>' +
+      '<span class="add">+' + cur.add + '</span><span class="del">−' + cur.del + '</span>' +
+      '<button data-full title="Click to show ' + (ctx.diffFull ? 'only the changes' : 'the whole file') + '">' +
+        (ctx.diffFull ? 'Whole file' : 'Changes only') + '</button>' +
+      '<button data-split title="Click to show ' + (ctx.diffSplit ? 'one column' : 'side by side') + '">' +
+        (ctx.diffSplit ? 'Side by side' : 'One column') + '</button>' +
+      '<button class="flagbtn" data-flag="' + ctx.escA(cur.path) + '" aria-pressed="' + ctx.isRecheck(p, cur) + '" title="Come back to this file later (F)">⚑ Recheck</button>' +
+      '<label><input type="checkbox" data-seen="' + ctx.escA(cur.path) + '"' + (ctx.isViewed(p, cur) ? ' checked' : '') + '> Viewed</label></div>' +
+    '<div class="pdmain"><div class="pdbody' + (showMono ? ' monoon' : '') + '" tabindex="0" aria-label="diff">' +
+      (showMono ? '<div class="mono" id="mono"></div>'
+      : cur.binary ? '<div class="dim">Binary file — no diff to show.</div>'
+      : cur.noPatch ? '<div class="dim">GitHub sends no diff for this file (binary or too large).</div>'
+      : !cur.hunks.length && !pureRename ? '<div class="dim">' + (cur.st === 'R' ? 'Renamed, no content changes.' : 'No content changes.') + '</div>'
+      : mono && !monaco ? '<div class="dim">Loading VS Code’s diff view…</div>'
+      : big ? '<div class="dim">Large diff (' + cur.n + ' lines). <button id="showbig">Show it</button></div>'
+      : wantFull && cur.full === undefined ? '<div class="dim">Loading the whole file…</div>'
+      : (wantFull && cur.fullErr ? '<div class="dim">⚠️ Could not load the whole file (' + ctx.esc(cur.fullErr) +
+          '). Showing the changes only.</div>' : '') +
+        ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
+      (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
+  if (monoEd) { monoEd.dispose(); monoEd.models.forEach((m) => m.dispose()); monoEd = null; }
+  if (showMono) { mountMonaco(cur, keepTop); diffShown[p.key] = view; }
+  ctx.byId('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
+  const body = v.querySelector('.pdbody'), tab = body.querySelector('.dtab');
+  // size the two sides now: done later by the observer, the rewrap moves the lines after the jump
+  body.querySelectorAll('.dwrap').forEach((w) => { w.dataset.obs = '1'; ctx.splitObs.observe(w); ctx.layoutSplit(w); });
+  if (tab) {
+    if (keepTop != null) body.scrollTop = keepTop;
+    else {
+      diffShown[p.key] = view;
+      const first = tab.querySelector('td.a, td.d');
+      if (first) body.scrollTop += first.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 4;
+    }
+    bindRuler(body, v.querySelector('.druler'));
+  }
+  ctx.byId('ptree').scrollTop = treeTop;
+  // keyboard: ↑/↓ move, Enter opens a file or folds a folder, Space marks it viewed
+  const back = focusKey && [...v.querySelectorAll('.pf')].find((r) => rowKey(r) === focusKey);
+  if (back) back.focus({ preventScroll: true });
+  const search = ctx.byId('pfq');
+  // a repaint (a new local change, a file opened) must not take the box away from the typing
+  if (caret != null) { search.focus({ preventScroll: true }); search.setSelectionRange(caret, caret); }
+  // searching repaints only the tree: the open diff stays as it is
+  const searchFiles = (text) => {
+    ctx.prFileQ[p.key] = text;
+    const rowsBox = ctx.byId('ptrows');
+    rowsBox.innerHTML = treeHtml();
+    bindRows(rowsBox);
+    ctx.byId('pfcount').textContent = countText();
+    ctx.byId('ptree').scrollTop = 0;
+  };
+  search.addEventListener('input', () => searchFiles(search.value));
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && search.value) {   // only a second Esc leaves Files changed
+      e.stopPropagation();
+      search.value = '';
+      searchFiles('');
+    } else if (e.key === 'Enter') {
+      const first = ctx.byId('ptrows').querySelector('[data-file]');
+      if (first) first.click();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();   // the tree's own handler would move one row further
+      const first = ctx.byId('ptrows').querySelector('.pf');
+      if (first) first.focus();
+    }
+  });
+  ctx.byId('ptree').addEventListener('keydown', (e) => {
+    const rows = [...byId('ptree').querySelectorAll('.pf')];
+    const i = rows.indexOf(document.activeElement);
+    if (i < 0) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const r = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (r) r.focus();
+      else if (e.key === 'ArrowUp') ctx.byId('pfq').focus();
+    } else if (e.key === 'Enter') { e.preventDefault(); rows[i].click(); }
+    else if (e.key === ' ') {
+      e.preventDefault();
+      const cb = rows[i].querySelector('input');
+      if (!cb) { rows[i].click(); return; }
+      cb.checked = !cb.checked; cb.dispatchEvent(new Event('change'));
+    } else if ((e.key === 'f' || e.key === 'F') && rows[i].dataset.file) {
+      e.preventDefault(); rows[i].querySelector('.flag').click();
+    }
+  });
+  const markSeen = (list, on) => {
+    const k = ctx.marksKey(p), m = ctx.prViewed[k] = ctx.prViewed[k] || {}, r = ctx.prRecheck[k] = ctx.prRecheck[k] || {};
+    for (const f of list) { if (on) { m[f.path] = f.hash; delete r[f.path]; } else delete m[f.path]; }
+    ctx.saveViewed(); ctx.saveRecheck(); paintMarks();
+  };
+  const markRecheck = (f, on) => {
+    const k = ctx.marksKey(p), m = ctx.prViewed[k] = ctx.prViewed[k] || {}, r = ctx.prRecheck[k] = ctx.prRecheck[k] || {};
+    if (on) { r[f.path] = true; delete m[f.path]; } else delete r[f.path];
+    ctx.saveViewed(); ctx.saveRecheck(); paintMarks();
+  };
+  // only the marks and the count change: rebuilding the tree and the diff made the screen flicker
+  const paintMarks = () => {
+    v.querySelectorAll('[data-flag]').forEach((b) => {
+      const f = files.find((x) => x.path === b.dataset.flag), on = !!f && ctx.isRecheck(p, f);
+      b.setAttribute('aria-pressed', String(on));
+      if (b.classList.contains('flag')) b.closest('.pf').classList.toggle('rk', on);
+    });
+    v.querySelectorAll('[data-seen]').forEach((cb) => {
+      const f = files.find((x) => x.path === cb.dataset.seen);
+      if (f) cb.checked = ctx.isViewed(p, f);
+    });
+    v.querySelectorAll('[data-seendir]').forEach((cb) => {
+      const all = files.filter((x) => x.path.startsWith(cb.dataset.seendir + '/') && fileShown(x)), n = all.filter((x) => ctx.isViewed(p, x)).length;
+      cb.checked = n === all.length; cb.indeterminate = n > 0 && n < all.length;
+    });
+    if (ctx.byId('rseen')) ctx.byId('rseen').textContent = ctx.marksText(p, files);
+  };
+  // scope is the whole view on a full paint, only the tree when a folder folds
+  const bindRows = (scope) => {
+    scope.querySelectorAll('[data-file]').forEach((el) => el.addEventListener('click', (e) => {
+      if (e.target.matches('input')) return;
+      ctx.prFile[p.key] = el.dataset.file; drawFilesView(p);
+    }));
+    scope.querySelectorAll('[data-flag]').forEach((el) => el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const f = files.find((x) => x.path === el.dataset.flag);
+      if (f) markRecheck(f, !ctx.isRecheck(p, f));
+    }));
+    scope.querySelectorAll('[data-seen]').forEach((el) => el.addEventListener('change', () =>
+      markSeen(files.filter((x) => x.path === el.dataset.seen), el.checked)));
+    scope.querySelectorAll('[data-seendir]').forEach((el) => {
+      el.indeterminate = !!el.dataset.some;
+      el.addEventListener('change', () =>
+        markSeen(files.filter((x) => x.path.startsWith(el.dataset.seendir + '/') && fileShown(x)), el.checked));
+    });
+    // folding a folder or a group repaints only the tree: the open diff stays as it is
+    const repaintTree = (attr, key) => {
+      const pt = ctx.byId('ptree'), top = pt.scrollTop;
+      const rowsBox = ctx.byId('ptrows');
+      rowsBox.innerHTML = treeHtml();
+      bindRows(rowsBox);
+      pt.scrollTop = top;
+      const row = [...pt.querySelectorAll('[data-' + attr + ']')].find((r) => r.dataset[attr] === key);
+      if (row) row.focus({ preventScroll: true });
+    };
+    scope.querySelectorAll('[data-dir]').forEach((el) => el.addEventListener('click', (e) => {
+      if (e.target.matches('input') || fileQ()) return;   // a search keeps every folder open
+      const d = el.dataset.dir;
+      closed.has(d) ? closed.delete(d) : closed.add(d);
+      repaintTree('dir', d);
+    }));
+    scope.querySelectorAll('[data-grp]').forEach((el) => el.addEventListener('click', () => {
+      if (fileQ()) return;
+      const g = el.dataset.grp;
+      ctx.closedGroups.has(g) ? ctx.closedGroups.delete(g) : ctx.closedGroups.add(g);
+      try { localStorage.setItem('dash-closed-groups', JSON.stringify([...closedGroups])); } catch {}
+      repaintTree('grp', g);
+    }));
+  };
+  bindRows(v);
+  ctx.bindStrip(p, v);
+  if (v.querySelector('.pf.fresh')) setTimeout(() => v.querySelectorAll('.pf.fresh').forEach((r) => r.classList.remove('fresh')), ctx.FRESH_MS);
+  v.querySelectorAll('[data-split]').forEach((el) => el.addEventListener('click', () => {
+    ctx.diffSplit = !ctx.diffSplit;
+    try { localStorage.setItem('dash-diff-split', ctx.diffSplit ? '1' : '0'); } catch {}
+    drawFilesView(p);
+  }));
+  v.querySelectorAll('[data-full]').forEach((el) => el.addEventListener('click', () => {
+    ctx.diffFull = !ctx.diffFull;
+    try { localStorage.setItem('dash-diff-full', ctx.diffFull ? '1' : '0'); } catch {}
+    drawFilesView(p);
+  }));
+  if (ctx.byId('showbig')) ctx.byId('showbig').addEventListener('click', () => { cur.show = true; drawFilesView(p); });
+}
+

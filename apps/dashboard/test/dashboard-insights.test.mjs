@@ -276,7 +276,7 @@ test('the page: the quality panels draw their bars, the note and the empty texts
 
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
   const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
-  const page = ((await pageText()) + '\n' + statsSource()).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   // one click switches the page: two links side by side in the header, no dropdown
@@ -375,7 +375,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
 
 test('the page: the run panels of Insights, the project picker on Insights and the PR open time', async () => {
   const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
-  const page = ((await pageText()) + '\n' + statsSource()).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   const render = fn('renderInsights');

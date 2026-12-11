@@ -1,0 +1,162 @@
+// Unit tests for the chat, files, PR and checklist modules, with made-up data.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { esc } from '../page/js/text.js';
+import * as chat from '../page/js/chat/panel.js';
+import * as stream from '../page/js/chat/stream.js';
+import * as composer from '../page/js/chat/composer.js';
+import * as selected from '../page/js/files/selected-lines.js';
+import * as local from '../page/js/files/not-pushed.js';
+import * as tabs from '../page/js/pr/tabs.js';
+import * as body from '../page/js/pr/body-sections.js';
+import * as merged from '../page/js/pr/merged-card.js';
+import * as sprints from '../page/js/checklist/sprints.js';
+import * as share from '../page/js/checklist/sprint-share.js';
+import * as jump from '../page/js/checklist/jump-card.js';
+import * as view from '../page/js/checklist/view.js';
+import * as panel from '../page/js/checklist/panel.js';
+
+const escA = (s) => esc(String(s)).replace(/"/g, '&quot;');
+
+test('chat identifiers distinguish project, group and lead chats', () => {
+  assert.equal(chat.hasChat({ kind: 'wt', sessions: ['x'] }), false);
+  assert.equal(chat.chatNoPlan({ group: 'example-team' }), true);
+  assert.deepEqual(chat.chatWho({ lead: 'example-app', slug: 'lead' }), { lead: 'example-app', slug: 'lead' });
+  assert.equal(chat.chatQs({ project: 'example app', slug: 'one' }), 'project=example%20app&slug=one');
+  assert.equal(chat.chatMetaKey({ group: 'example-team' }), 'group:example-team');
+});
+
+test('stream formats durations and ticket URLs', () => {
+  assert.equal(stream.minutesText(65.9), '1h 05m');
+  assert.equal(stream.minutesText(-2), '0m');
+  assert.equal(stream.ticketUrl({ number: 7 }, 'https://example.test/issues/'), 'https://example.test/issues/7');
+  assert.equal(stream.ticketUrl({ number: 7 }, ''), '');
+});
+
+test('composer menu filters and escapes commands and reads the current chat getter', () => {
+  const input = { value: '/pl', selectionStart: 3 };
+  const menu = { hidden: true, querySelectorAll: () => [], querySelector: () => null };
+  let current = { key: 'a', p: { project: 'a' } };
+  composer.initChatComposer({ byId: (id) => id === 'cin' ? input : menu, esc,
+    get ch() { return current; }, chatMetaKey: (p) => p.project, prDiff: {},
+    chatMetas: { a: { commands: [{ name: 'plan', description: '<b>unsafe</b>' }] }, b: { commands: [{ name: 'plugin' }] } } });
+  composer.chatMenu();
+  assert.match(menu.innerHTML, /\/plan/);
+  assert.match(menu.innerHTML, /&lt;b&gt;unsafe&lt;\/b&gt;/);
+  assert.doesNotMatch(menu.innerHTML, /<b>unsafe<\/b>/);
+  current = { key: 'b', p: { project: 'b' } };
+  composer.chatMenu();
+  assert.match(menu.innerHTML, /\/plugin/);
+  assert.doesNotMatch(menu.innerHTML, /\/plan/);
+  input.value = '/missing'; input.selectionStart = input.value.length;
+  composer.chatMenu();
+  assert.equal(menu.hidden, true);
+});
+
+test('selected lines module splits decision sheet sections without losing text', () => {
+  const text = 'Intro\n<!-- decision-sheet:start -->\n## Decide\nChoice\n## Findings\nMore\n<!-- decision-sheet:end -->';
+  const parts = selected.splitPrBody(text);
+  assert.equal(parts.pre, 'Intro\n');
+  assert.match(parts.dec, /## Decide\nChoice/);
+  assert.match(parts.post, /## Findings/);
+  assert.equal(parts.pre + parts.dec + parts.post, text);
+  assert.deepEqual(selected.splitPrBody('plain'), { pre: 'plain', dec: '', post: '' });
+});
+
+test('not-pushed helper recognizes meaningful local changes', () => {
+  assert.equal(local.localOn(null), false);
+  assert.equal(local.localOn({ d: { ok: true }, pr: [] }), false);
+  assert.equal(local.localOn({ d: { ok: true, dirty: 1 }, pr: [] }), true);
+  assert.equal(local.localOn({ d: { ok: true, none: true, dirty: 1 }, pr: [] }), false);
+});
+
+test('Monaco file view shows an escaped error without loading the editor', async () => {
+  const old = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} };
+  try {
+    const monaco = await import('../page/js/files/monaco.js');
+    const element = { style: {} };
+    monaco.initMonaco({ byId: () => element, prDiff: { a: { error: '<b>error</b>' } }, esc });
+    monaco.drawFilesView({ key: 'a' });
+    assert.match(element.innerHTML, /&lt;b&gt;error&lt;\/b&gt;/);
+  } finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
+});
+
+test('PR chips show draft and merged states and file marks', () => {
+  tabs.initPrTabs({ esc, prViewed: { 'local:a': { 'file.js': 'h1' } }, prRecheck: { 'local:a': { 'other.js': true } } });
+  assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
+  assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /✓ PR #12 · merged/);
+  assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ⚑ 1 to recheck');
+});
+
+test('PR body parser preserves fenced headings and renders section and checks', () => {
+  body.initPrBodySections({ BT: '`', esc, inline: esc, md: (s) => s });
+  assert.equal(body.prSections('## Old\ntext'), null);
+  const items = body.prSections('## Summary\n```\n## code\n```\nChecks: all passed\n<details>\n<summary>Checks and details</summary>\nMore\n</details>');
+  assert.deepEqual(items.map((i) => i.kind), ['sec', 'checks', 'fold']);
+  assert.match(items[0].src, /## code/);
+  const html = body.prBodyHtml(items, esc, (_title, def) => def);
+  assert.match(html, /class="prsec" data-sec="Summary" open/);
+  assert.match(html, /class="prchecks ok"/);
+  assert.match(html, /class="prfold"/);
+  assert.equal(body.checksTone('Checks: failed and skipped'), 'bad');
+});
+
+test('merged card eligibility honors closure, age and worktrees', () => {
+  const now = Date.parse('2026-01-10T00:00:00Z');
+  const p = { key: 'a', pr: { state: 'MERGED', mergedAt: '2026-01-09T00:00:00Z' } };
+  assert.equal(merged.mergedCardShows(p, new Set(), now), true);
+  assert.equal(merged.mergedCardShows(p, new Set(['a']), now), false);
+  assert.equal(merged.mergedCardShows(p, new Set(), now + 8 * 86400000), false);
+  assert.equal(merged.mergedCardShows({ ...p, worktree: true }, new Set(), now + 8 * 86400000), true);
+});
+
+test('sprint facts count work and choose the nearest future checkpoint', () => {
+  sprints.initSprints({});
+  const later = { at: 8000000 }, next = { at: 2000000 }, missed = { at: 1, missed: true };
+  assert.deepEqual(sprints.sprintFacts({ tickets: [{ done: true }, { plans: [{ step: 'running' }] }], checkpoints: [later, missed, next] }, 1000000),
+    { total: 2, done: 1, going: 1, missed: [missed], next, soon: true });
+  assert.equal(sprints.cpName({ refs: ['example/app#1', 'example/app#2'] }, 1), '#1 +1');
+});
+
+test('sprint copy action formats the visible table as text', async () => {
+  let click, copied;
+  const cell = (text) => ({ cloneNode: () => ({ textContent: text, querySelectorAll: () => [] }) });
+  const card = { querySelector: (sel) => sel === '.ck-sp-name' ? { textContent: 'One' } : null,
+    querySelectorAll: (sel) => sel === '.ck-tt tbody tr' ? [{ cells: ['1', 'Fix', '#7', '@example-app', 'plan', 'running', 'review'].map(cell), className: 'ck-tr-going', classList: { contains: () => true } }] : [] };
+  const button = { textContent: 'Copy', dataset: { sprintCopy: 'text' }, closest: () => card, addEventListener: (_name, fn) => { click = fn; } };
+  share.initSprintShare({ copyText: (text) => { copied = text; return true; } });
+  share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-copy]' ? [button] : [] }, 'example-team');
+  await click();
+  assert.equal(copied, 'Sprint One\n👉 1. #7 Fix @example-app — running\n   Plan: plan\n   Waits for: review');
+  assert.equal(button.textContent, 'Copied ✓');
+});
+
+test('jump card renders selected recommendations and escapes titles', () => {
+  jump.initJumpCard({ esc, escA, projPill: esc });
+  const item = { project: 'example-app', path: 'contract', state: 'batch', pin: '12345678', tip: 'abcdef12', recommended: [{ number: 7, title: '<b>change</b>' }] };
+  const html = jump.jumpCardHtml([item], new Set(['example-app\ncontract#7']));
+  assert.match(html, /1234567 → abcdef1/);
+  assert.match(html, /&lt;b&gt;change&lt;\/b&gt;/);
+  assert.doesNotMatch(html, / checked/);
+  assert.equal(jump.jumpCardHtml([], new Set()), '');
+  assert.equal(jump.ledgerBody('# Title\n## Empty\n\n## Notes\nHello'), '## Notes\n\nHello');
+});
+
+test('checklist chat tabs read the current fallback slot getter', () => {
+  let slot = 'lead-one';
+  view.initChecklistView({ esc, escA, projPill: esc, get LEAD_SLUG() { return slot; } });
+  const data = { live: true, leads: [{ project: 'example-app', live: true, busy: true }] };
+  assert.match(view.ckChatTabsHtml(data, null), /data-slot="lead-one"/);
+  slot = 'lead-two';
+  const html = view.ckChatTabsHtml(data, { project: 'example-app', slug: 'lead-two' });
+  assert.match(html, /data-slot="lead-two" aria-pressed="true"/);
+  assert.match(html, /working/);
+  assert.deepEqual(view.ckAskLines(' First \n\n Second '), ['First', 'Second']);
+  assert.deepEqual(view.ckAskLines('x'.repeat(281) + ' (A) One (B) Two').slice(1), ['(A) One', '(B) Two']);
+});
+
+test('checklist panel detects the open checklist drawer', () => {
+  panel.initChecklistPanel({ byId: (id) => id === 'grpdlg' ? { addEventListener() {} } : id === 'logpane' ? { classList: { contains: (name) => name === 'open' } } : { textContent: panel.CK_DRAWER } });
+  assert.equal(panel.ckDrawer(), true);
+});

@@ -35,7 +35,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.mjs';
 
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
   const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has sprintShareText');
   const share = new Function(m[0] + '\nreturn sprintShareText;')();
@@ -455,12 +455,12 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
   assert.ok(t.sprintHistoryHtml([allDone], now).includes('<span class="chip ok">done on time</span>'));
   assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', name: '<b>x</b>' })], now).includes('<b>x</b>'));
   // a click on ✎ Edit in the summary does not open or close the fold
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
   assert.match(src, /querySelectorAll\('\[data-sprint-act\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', async \(e\) => \{\n[^\n]*\n\s*if \(e\) e\.preventDefault\(\);/);
 });
 
 test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];

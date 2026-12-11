@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page code of the Ship views (the chat panel, the files views, the pull request tabs and the
+  Checklist) moved out of the big dashboard page file into small browser modules. Nothing changes
+  on the screen.
+internal: |
+  New browser modules that `app.js` imports: `page/js/chat/` (`panel.js`, `stream.js`,
+  `composer.js`), `page/js/files/` (`selected-lines.js`, `not-pushed.js`, `monaco.js`),
+  `page/js/pr/` (`tabs.js`, `body-sections.js`, `merged-card.js`) and `page/js/checklist/`
+  (`sprints.js`, `sprint-share.js`, `jump-card.js`, `view.js`, `panel.js`). Each gets the page
+  values through an init function with getters and setters; the page state stays in `app.js`.
+  `app.js` went from 8,356 to 5,099 lines. New unit test file: `chat-pr-checklist-modules.test.mjs`.
