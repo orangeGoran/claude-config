@@ -10,7 +10,7 @@
 # CONFIG block below; the rest is the same in every repo.
 #
 # Usage:
-#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--trust-worktree] <plan-file>...
+#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--fast] [--trust-worktree] <plan-file>...
 #   bash .claude/scripts/auto-pipeline.sh --resume <slug> [--stop-at-verify | --full | --to-pr]
 #   bash .claude/scripts/auto-pipeline.sh --status
 #   bash .claude/scripts/auto-pipeline.sh --cleanup <slug>
@@ -20,6 +20,7 @@
 #   --stop-at-verify  stop after checks + code review; nothing is committed or pushed
 #   --full            also move the plan to .plans/done/ and make one commit; nothing is pushed
 #   --to-pr           also merge the base branch, push auto/<slug> and open a DRAFT PR
+#   --fast            run the fast lane (one session, short chain) when the plan's lane line is "fast"; else a full run
 #   (no mode flag)    asks in a terminal [default: stop at verify]
 #   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
 #   --status          list all runs and their status
@@ -112,7 +113,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -139,6 +140,29 @@ existing_worktree() { # $1 = slug
 # Only this script writes them, at launch, at resume and after each session.
 report_status() { sed -n 's|^## Status: *||p' "$1" | head -n 1; }
 report_mode() { sed -n 's|^- \*\*Mode\*\*: *\([a-z]*\).*|\1|p' "$1" | head -n 1; }
+
+# Prints the fast-lane value of the report: the value of the first `- **Lane**: ` line of its
+# header (the lines before the first `## ` line), with a trailing \r and trailing spaces removed,
+# or "none" when the header has no such line or the report is missing. A resume passes --fast
+# only when it prints exactly "fast". Returns 0.
+report_lane() { # $1 = report
+  local v
+  v="$(awk '/^## / { exit } /^- \*\*Lane\*\*:/ { sub(/^- \*\*Lane\*\*:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "${1:-}" 2>/dev/null || true)"
+  printf '%s\n' "${v:-none}"
+  return 0
+}
+
+# Prints the fast-lane value of a launch, for the report line `- **Lane**: <value>`. Not asked
+# (no --fast) → "full". Asked → "fast" when the plan header (the lines before the first `## `
+# line) has the lane line `- **Lane**: fast` exactly (a trailing \r and trailing spaces removed),
+# else "full (plan lane: <value or none>)". The launcher never makes a full plan fast. Returns 0.
+launch_lane() { # $1 = "yes" when --fast was asked, else "no"; $2 = the plan file
+  local v
+  if [ "${1:-}" != yes ]; then printf 'full\n'; return 0; fi
+  v="$(awk '/^## / { exit } /^- \*\*Lane\*\*:/ { sub(/^- \*\*Lane\*\*:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "${2:-}" 2>/dev/null || true)"
+  if [ "$v" = fast ]; then printf 'fast\n'; else printf 'full (plan lane: %s)\n' "${v:-none}"; fi
+  return 0
+}
 
 # sets `- **<key>**: <value>` directly after the Mode line, and drops an older copy
 set_report_line() { # $1 = report path, $2 = key, $3 = value
@@ -452,6 +476,8 @@ run_commands() {
   echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
   # the check slot of the full test rows (test, verify, ship)
   echo "node .claude/scripts/check-slot.mjs full"
+  # the guard of a fast run (phase-fast.md)
+  echo "node .claude/scripts/lane-check.mjs diff --base origin/x"
   if [ -f "${REPO:-}/.claude/bootstrap.json" ]; then
     jq -r '.stack.extraCommands[]? | select(.run == true) | .cmd // empty | gsub("^\\s+|\\s+$"; "")' "${REPO:-}/.claude/bootstrap.json" 2>/dev/null \
       || echo "(.claude/bootstrap.json cannot be read, so its run commands were not checked)"
@@ -1154,9 +1180,15 @@ if [ "${1:-}" = "--resume" ]; then
   set_report_line "$report" Outcome running
   # fresh sessions: the resume reads the handoff file when there is one; the chain adds its own --handoff
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"
+  # the fast lane: the report line owns it after the launch; a run that fell back reads "full (guard: …)"
+  fast_arg=""
+  if [ "$(report_lane "$report")" = fast ]; then
+    fast_arg=" --fast"
+    fresh_arg=""
+  fi
   chain=""
   [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$(fresh_flag)"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
     "$report" "$log" "$run_settings" "$chain"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
@@ -1167,12 +1199,14 @@ fi
 # --- launch -------------------------------------------------------------------
 STOP_AFTER=""
 TRUST_WT="ask"
+FAST="no"
 PLANS=()
 for arg in "$@"; do
   case "$arg" in
     --stop-at-verify) STOP_AFTER="verify" ;;
     --full) STOP_AFTER="commit" ;;
     --to-pr) STOP_AFTER="pr" ;;
+    --fast) FAST="yes" ;;
     --trust-worktree) TRUST_WT="yes" ;;
     -h|--help) usage ;;
     *) PLANS+=("$arg") ;;
@@ -1256,6 +1290,18 @@ for plan in "${PLANS[@]}"; do
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   echo "-> creating worktree $wt on $branch (from $BASE_REF)"
   git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
+  # the fast lane (phase-fast.md): read from the worktree copy of the plan (the pushed plan);
+  # set in each pass, so a fast plan does not make the next plan of this launch fast
+  run_lane="$(launch_lane "$FAST" "$wt/.plans/$plan_base")"
+  fast_arg=""
+  if [ "$run_lane" = fast ]; then
+    # one session: no fresh sessions, so no chain
+    fast_arg=" --fast"
+    fresh_arg=""
+  elif [ "$FAST" = yes ]; then
+    lane_value="${run_lane#full (plan lane: }"
+    echo "NOTE: $slug: the plan's lane line is not fast (${lane_value%)}): full run"
+  fi
   env_missing=()
   for env_file in ${ENV_FILES[@]+"${ENV_FILES[@]}"}; do
     if [ -f "$REPO/$env_file" ]; then
@@ -1292,6 +1338,7 @@ for plan in "${PLANS[@]}"; do
 - **Worktree**: \`$wt\`
 - **Log**: \`.plans/auto-runs/$slug.log\`
 - **Mode**: $STOP_AFTER ($(mode_label "$STOP_AFTER"))
+- **Lane**: $run_lane
 - **Outcome**: running
 - **Launched**: $(now)
 
@@ -1348,7 +1395,7 @@ EOF
   echo "-> launching headless pipeline (log: .plans/auto-runs/$slug.log)"
   chain=""
   [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg" \
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$fast_arg" \
     "$report" "$log" "$run_settings" "$chain"
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"
