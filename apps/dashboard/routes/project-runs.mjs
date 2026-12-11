@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { prUpdateView } from '../pr-update.mjs';
-import { parseTickets } from '../groups.mjs';
+import { parseTickets } from '../core/groups.mjs';
 import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
 import { parseSprintLine } from '../sprints.mjs';
 import { planLane } from '../fast-lane.mjs';

@@ -1,4 +1,4 @@
-import { contextProblems } from '../router.mjs';
+import { contextProblems } from '../core/router.mjs';
 
 /**
  * The feature list. Each entry has a folder name, a routes builder, a needs

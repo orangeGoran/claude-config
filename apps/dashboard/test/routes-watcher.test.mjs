@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { contextProblems } from '../router.mjs';
+import { contextProblems } from '../core/router.mjs';
 import { watcherRoutes, WATCHER_NEEDS } from '../routes/watcher.mjs';
 
 const src = readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8');

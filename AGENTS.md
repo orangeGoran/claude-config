@@ -21,6 +21,8 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | Path | What |
 | --- | --- |
 | `apps/dashboard/` | The dashboard server (server.mjs), the QA report server (qa-reports.mjs), the chat relay and the restart command; rules in `apps/dashboard/AGENTS.md` |
+| `apps/dashboard/core/` | Shared dashboard server code. |
+| `apps/dashboard/bin/` | Hand-run commands; old paths are forwarders. |
 | `apps/dashboard/features/` | Feature modules and assets; listed page files use `/features/<name>/<file>`. |
 | `apps/dashboard/page/` | The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |

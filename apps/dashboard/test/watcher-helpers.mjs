@@ -544,7 +544,7 @@ const queuePlans = (...slugs) => Object.fromEntries(slugs.map((s) => [s, '# Plan
 const launchIn = (name, slugs, mode = 'pr', p = port) =>
   postTo(p, '/api/launch', { project: name, items: slugs.map((slug) => ({ slug, mode })) });
 // ---- dash launch: the conductor's go record, started by the watcher (conductor plan 3b, D1–D5) ----
-const DASH = path.join(path.dirname(SCRIPT), 'dash.mjs');
+const DASH = path.join(path.dirname(SCRIPT), 'bin', 'dash.mjs');
 const goPlan = (decisions = ['D1 one', 'D2 two', 'D3 three'], more = '') =>
   '# Plan: go\n\n- **Base**: main\n\n## Decisions taken for the owner\n\n' + decisions.map((d) => '- ' + d).join('\n') + '\n\n' + more + '## Goal\n\nDo it.\n';
 // a pipeline repo in group `group` with a local bare origin; push() commits and pushes plans, validate() adds a decision log

@@ -39,7 +39,7 @@ const jl = (...xs) => xs.map((x) => JSON.stringify(x) + '\n').join('');
 // registry and a real claude are never touched. Each test has its own group, so the tests do not share a chat.
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SCRIPT = path.join(APP, 'server.mjs'), DASH = path.join(APP, 'dash.mjs');
+const SCRIPT = path.join(APP, 'server.mjs'), DASH = path.join(APP, 'bin', 'dash.mjs');
 const DASH_REPO = path.resolve(APP, '..', '..');
 const DASH_RULE = 'Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

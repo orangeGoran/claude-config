@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from
 import os from 'node:os';
 import path from 'node:path';
 import { historyRoutes, HISTORY_NEEDS } from '../routes/history.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 
 const SRC = readFileSync(new URL('../routes/history.mjs', import.meta.url), 'utf8');
 const dirs = [];

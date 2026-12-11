@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, existsSync, writeFileSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { safeGroup } from '../groups.mjs';
+import { safeGroup } from '../core/groups.mjs';
 import { parseSubPaths } from '../contracts-jump.mjs';
 
 /** The server context keys used by these routes. */

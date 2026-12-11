@@ -1,9 +1,9 @@
-// Unit tests of apps/dashboard/run-rules.mjs, the permission rules that the dashboard passes on.
+// Unit tests of apps/dashboard/core/run-rules.mjs, the permission rules that the dashboard passes on.
 //
 //   node --test apps/dashboard/test/run-rules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from '../run-rules.mjs';
+import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from '../core/run-rules.mjs';
 
 const slug = '20261201-090000-invoice-filter';
 const lines = ['Bash(git commit*)', `Bash(git push -u origin auto/${slug})`, `Bash(git push origin auto/${slug})`, ''];

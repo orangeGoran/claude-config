@@ -3,14 +3,14 @@
 // lanes, the run log and the run report rows.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
-// Pure helpers: ../launch-gate.mjs, ../watch.mjs, ../start-order.mjs, ../fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Pure helpers: ../launch-gate.mjs, ../core/watch.mjs, ../start-order.mjs, ../fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { runningCount, redact } from '../watch.mjs';
-import { localRepos } from '../run-rules.mjs';
+import { runningCount, redact } from '../core/watch.mjs';
+import { localRepos } from '../core/run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../launch-gate.mjs';
 import { byOrder, firstBlocker } from '../start-order.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane.mjs';

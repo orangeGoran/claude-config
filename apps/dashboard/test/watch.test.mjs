@@ -1,16 +1,16 @@
-// Unit tests of apps/dashboard/watch.mjs, the pure helpers of the event watcher.
+// Unit tests of apps/dashboard/core/watch.mjs, the pure helpers of the event watcher.
 //
 //   node --test apps/dashboard/test/watch.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../page/js/fast-lane.js';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../watch.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../core/watch.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

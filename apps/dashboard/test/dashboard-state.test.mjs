@@ -271,7 +271,7 @@ test('DASH_STATE_CACHE_MS that is not a number gives 1000 ms, and compare fails 
     // compare: the main test server has the project "demo", this one has no project
     let code = 0, out = '';
     try {
-      out = execFileSync(process.execPath, [path.join(path.dirname(SCRIPT), 'state-load.mjs'), 'compare', String(port), String(envPort)],
+      out = execFileSync(process.execPath, [path.join(path.dirname(SCRIPT), 'bin', 'state-load.mjs'), 'compare', String(port), String(envPort)],
         { encoding: 'utf8', timeout: 60000, stdio: 'pipe' });
     } catch (e) { code = e.status; out = String(e.stdout || '') + String(e.stderr || ''); }
     assert.equal(code, 1, out);

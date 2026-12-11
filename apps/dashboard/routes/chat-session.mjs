@@ -1,9 +1,9 @@
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
-import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from '../run-rules.mjs';
+import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from '../core/run-rules.mjs';
 import { changedParents, createdTickets } from '../conductor.mjs';
 import { chatTurnLine, appendChatTurn } from '../insights.mjs';
-import { redact } from '../watch.mjs';
+import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by the live chat session. */
 export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO'];

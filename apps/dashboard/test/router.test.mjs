@@ -1,16 +1,16 @@
-// Unit tests of apps/dashboard/router.mjs, the pure helpers of the route table.
+// Unit tests of apps/dashboard/core/router.mjs, the pure helpers of the route table.
 //
 //   node --test apps/dashboard/test/router.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ROUTE_METHODS, findRoute, routeProblems, contextProblems } from '../router.mjs';
+import { ROUTE_METHODS, findRoute, routeProblems, contextProblems } from '../core/router.mjs';
 
 const h = () => {};
 const row = (method, path) => ({ method, path, handler: h });
 
 test('router.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../router.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../core/router.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

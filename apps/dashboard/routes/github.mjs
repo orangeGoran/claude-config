@@ -7,7 +7,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { repoOf } from '../groups.mjs';
+import { repoOf } from '../core/groups.mjs';
 import { checkLogins } from '../questions.mjs';
 import { parseRef, sprintOverlaps } from '../sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../board.mjs';

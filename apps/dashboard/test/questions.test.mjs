@@ -28,10 +28,10 @@ const row = (body, user = 'bea-dev', association = 'MEMBER', extra = {}) => {
     url: 'https://github.com/example/acme-web/issues/31#issuecomment-' + seq, ...extra };
 };
 
-test('questions.mjs imports only ./groups.mjs (AGENTS.md hard rule: no npm dependency)', () => {
+test('questions.mjs imports only ./core/groups.mjs (AGENTS.md hard rule: no npm dependency)', () => {
   const src = readFileSync(new URL('../questions.mjs', import.meta.url), 'utf8');
   const imports = [...src.matchAll(/^\s*import\s.*from\s+'([^']+)'/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['./groups.mjs']);
+  assert.deepEqual(imports, ['./core/groups.mjs']);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
   assert.deepEqual(QUESTION_KINDS, ['blocking', 'check-after-push', 'for-information']);
   assert.equal(TRUSTED_MAX, 50);

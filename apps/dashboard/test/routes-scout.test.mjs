@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scoutRoutes, SCOUT_NEEDS } from '../routes/scout.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 
 const DASH_REPO = fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/, '');
 const SRC = readFileSync(new URL('../routes/scout.mjs', import.meta.url), 'utf8');

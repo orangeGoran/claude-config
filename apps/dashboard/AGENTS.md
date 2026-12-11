@@ -2,9 +2,13 @@
 
 Rules for `apps/dashboard/` (the server, `qa-reports.mjs` and the page). The root `AGENTS.md` applies too.
 
+Shared server code lives in `core/`.
+
+Hand-run commands live in `bin/`; the old paths are forwarders.
+
 Feature modules and assets live in `features/`; listed page files use `/features/<name>/<file>`.
 
-- **A new endpoint is one row of `ROUTES`** or of the `routes` of a route module (next rule). Add `{ method, path, handler }` to `ROUTES` in `server.mjs`; `findRoute()` in `router.mjs` matches the exact path, and the server does not start when `routeProblems()` finds a duplicate. Use `planPost()` for a POST that needs a project and a plan slug. Examples: the `/api/app` row (GET); the `/api/archive` row (`planPost()`).
+- **A new endpoint is one row of `ROUTES`** or of the `routes` of a route module (next rule). Add `{ method, path, handler }` to `ROUTES` in `server.mjs`; `findRoute()` in `core/router.mjs` matches the exact path, and the server does not start when `routeProblems()` finds a duplicate. Use `planPost()` for a POST that needs a project and a plan slug. Examples: the `/api/app` row (GET); the `/api/archive` row (`planPost()`).
 - **An area's endpoints live in a route module of `routes/`.** `routes/<area>.mjs` exports `<AREA>_NEEDS` (the keys of `CTX` it reads) and `<area>Routes(ctx)`, which gives `{ routes, … }`; `server.mjs` gives it `CTX` and spreads its `routes` into `ROUTES`. A server function that a module needs goes into `CTX` and into `<AREA>_NEEDS`; the server does not start when a key is missing. Example: `routes/scout.mjs`.
 - **A new feature starts in its own module, and a file stays under about 800 lines.** New server code goes into a route module of `routes/` (or a helper module), new page code into a module of `page/js/`; never add a new section to `server.mjs` or `page/js/main.js`. A change that takes a file over about 800 lines splits that file first, or names the split as an open item in its report. A small fix inside an existing section of `server.mjs` or `main.js` may stay there. Example: `routes/sprints.mjs`, `page/js/markdown.js`.
 - **A modal is a `<dialog>` that owns the keys.** Add each new dialog to `keysOwned()` in `page/js/main.js`, so the global keys and the Shipyard hooks do nothing while it is open; Esc closes it natively, and the page-wide Esc handler returns while any `dialog[open]` exists. Example: `#newdlg` and `openNewSession()`.

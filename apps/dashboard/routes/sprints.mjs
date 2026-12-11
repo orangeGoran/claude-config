@@ -12,9 +12,9 @@ import {
   checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
 } from '../sprints.mjs';
 import { planUsage, runMinutes } from '../insights.mjs';
-import { safeGroup, planRows } from '../groups.mjs';
+import { safeGroup, planRows } from '../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
-import { redact } from '../watch.mjs';
+import { redact } from '../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];
