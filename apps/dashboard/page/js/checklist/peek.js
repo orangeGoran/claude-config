@@ -1,6 +1,6 @@
-import { sprintPeekKeys } from './sprints.js';
-
 let ctx;
+// the open plan keys of a sprint, in the row order: sprintPeekKeys() of the sprints feature, which main.js passes in ctx
+const sprintPeekKeys = (s) => (ctx && ctx.sprintPeekKeys ? ctx.sprintPeekKeys(s) : []);
 
 // the search text of the checklist (only in the open page): `q` as typed, `composing` while an input method builds a
 // word, `box` the search box where that word started (a box that left the page ends the word), `timer` the redraw that

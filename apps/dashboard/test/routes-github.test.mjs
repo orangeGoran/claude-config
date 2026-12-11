@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { githubRoutes, GITHUB_NEEDS, taskLines } from '../routes/github.mjs';
 import { contextProblems, routeProblems } from '../core/router.mjs';
-import { parseRef } from '../sprints.mjs';
+import { parseRef } from '../features/sprints/sprints.mjs';
 
 const SRC = readFileSync(new URL('../routes/github.mjs', import.meta.url), 'utf8');
 

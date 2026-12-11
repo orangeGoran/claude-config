@@ -89,3 +89,14 @@ test('deep page modules and listed feature files have safe exact routes', () => 
     assert.equal(routes.find((route) => route.path === '/features/example/../x.js'), undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+
+test('generated feature module route serves the listed imports', () => {
+  const route = pageRoutes(fakeCtx(), FEATURES).routes.find((item) => item.method === 'GET' && item.path === '/page/js/features.js');
+  assert.ok(route);
+  const res = fakeRes(); route.handler({ res });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['Content-Type'], 'text/javascript; charset=utf-8');
+  assert.equal(res.headers['Cache-Control'], 'no-cache');
+  assert.deepEqual([...res.body.matchAll(/from '([^']+)'/g)].map((m) => m[1]), FEATURES.flatMap(({ name, page = [] }) => page.map((file) => `../../features/${name}/${file}`)));
+});

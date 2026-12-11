@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard page now loads the code of each feature from one list, so a feature that is
+  removed from the list also leaves the page. Nothing changes for the user.
+internal: |
+  The server builds `/page/js/features.js` from `FEATURES` at startup; it exports
+  `FEATURE_PAGES` (the page exports of each feature). `page/js/main.js` imports no feature file
+  and has a fallback for each feature function. The server does not start when two page files
+  of one feature export the same name.

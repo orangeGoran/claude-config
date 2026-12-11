@@ -1,3 +1,4 @@
+import { FEATURE_PAGES } from './features.js';
 import { jumpToBottom, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
 import { initCopy, selectionIn, selectionLive, copyText } from './shell/copy.js';
 import { initDividers } from './files/dividers.js';
@@ -21,10 +22,7 @@ import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initChecklistPanel, showChecklist, renderChecklist, openGroupForm } from './checklist/panel.js';
 import { initChecklistView, ckFolds, ckOpenAttr, ckLeadState, ckChatTabsHtml, checklistHtml, ckShowView, ckShowSprint, ckCondBarHtml } from './checklist/view.js';
-import { initJumpCard, ledgerBody, ckJumpOff, jumpCardHtml, bindJumpCard } from './checklist/jump-card.js';
-import { initSprints, ckSpan, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, ckMatchCount } from './checklist/sprints.js';
 import { initChecklistPeek, ckSearch } from './checklist/peek.js';
-import { initSprintShare, bindSprintBox } from './checklist/sprint-share.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPrBodySections, savePrSec, prSecIsOpen, prSections, prTaskRender, prBodyHtml } from './pr/body-sections.js';
 import { initMergedCard, mergedLine, paintMergedCard } from './pr/merged-card.js';
@@ -45,8 +43,6 @@ import { initGuide, onbOpenCards, markDetailProject, renderEmptyDetail, openGuid
 import { initTour, startTour } from './setup/tour.js';
 import { initLauncher, openLauncherSetup } from './settings/launcher.js';
 import { initSettings, openSettings, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './settings/panel.js';
-import { initScout, scoutPeek, openScout } from './drawers/scout.js';
-import { initFleet, openFleet } from '../../features/fleet/drawer.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
@@ -57,9 +53,17 @@ import { BT, esc } from './text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './markdown.js';
 import { moveNext } from './start-order.js';
 import { slotWaiting, slotLabel } from './slot-wait.js';
-import { fastLaneChip, fastLaneSwitch } from './fast-lane.js';
 import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
+
+const emptyFeature = () => '';
+const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
+const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature, sprintTicketHit = () => true, ckMatchCount = () => 0, sprintPeekKeys = () => [] } = FEATURE_PAGES.sprints || {};
+const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
+const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
+const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature } = FEATURE_PAGES['fast-lane'] || {};
+if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
+if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour
@@ -750,7 +754,7 @@ initSelectedLines(selectedLinesOperations);
 initChatComposer(chatOperations);
 initChatPanel(chatOperations);
 initChatStream(chatOperations);
-const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
+const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
 initJumpCard(checklistOperations);
 initChecklistView(checklistOperations);
 initChecklistPanel(checklistOperations);

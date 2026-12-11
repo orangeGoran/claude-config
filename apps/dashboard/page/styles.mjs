@@ -17,7 +17,6 @@ export const CSS_FILES = [
   'js/pr/merged.css',
   'js/ship/board.css',
   'js/stats/insights.css',
-  'js/drawers/scout.css',
   'js/checklist/sidebar.css',
   'js/chat/new-session.css',
   'js/checklist/cards.css',
@@ -30,5 +29,5 @@ export const CSS_FILES = [
 /** Read and join the page CSS files. */
 export function pageCss(features = FEATURES, featureDir = new URL('../features/', import.meta.url)) {
   return CSS_FILES.map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('') +
-    features.flatMap(({ name, css }) => css.map((file) => readFileSync(new URL(`${name}/${file}`, featureDir), 'utf8'))).join('');
+    features.flatMap(({ name, css = [] }) => css.map((file) => readFileSync(new URL(`${name}/${file}`, featureDir), 'utf8'))).join('');
 }

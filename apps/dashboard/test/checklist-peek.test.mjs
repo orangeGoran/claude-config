@@ -1,45 +1,16 @@
-// Tests of the plan peek and the checklist search: the pure helpers of page/js/checklist/sprints.js and
-// page/js/checklist/peek.js, and text checks of the page wiring (the node tests cannot click or press keys).
+// Tests of the plan peek and the checklist search: the pure helpers of page/js/checklist/peek.js, and text checks of the page wiring (the node tests cannot click or press keys).
 //
 //   node --test apps/dashboard/test/checklist-peek.test.mjs
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sprintTicketHit, sprintPeekKeys, ckMatchCount } from '../page/js/checklist/sprints.js';
 import { peekStep, peekTextOk, peekNeighbor, peekSyncSteps, peekState, initChecklistPeek, openPeek, bindCkSearch, ckSearch } from '../page/js/checklist/peek.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
-const ticket = { ref: '#42', label: 'Language picker', projects: ['acme-web'],
-  plans: [{ project: 'acme-web', slug: '20261201-090000-invoice-filter', title: 'Invoice filter' }] };
-
-test('sprintTicketHit: each word of the query is in the label, the ref, the projects or a plan slug or title', () => {
-  for (const q of ['', '   ', 'invoice', 'INVOICE', '#42', 'acme-web picker', 'picker '])
-    assert.equal(sprintTicketHit(ticket, q), true, JSON.stringify(q));
-  for (const q of ['codex', 'invoice codex'])
-    assert.equal(sprintTicketHit(ticket, q), false, JSON.stringify(q));
-});
-
-test('sprintPeekKeys: the open plans in the row order, each plan once', () => {
-  const p = (slug, step) => ({ project: 'p', slug, step });
-  const s = { tickets: [
-    { ref: '#1', plans: [p('a', 'done'), p('b', 'running')] },
-    { ref: '#2', plans: [p('d', 'planned'), p('c', 'needs-you')] },
-    { ref: '#3', plans: [p('b', 'running')] },
-  ] };
-  assert.deepEqual(sprintPeekKeys(s), ['p/b', 'p/c', 'p/d']);
-  assert.deepEqual(sprintPeekKeys(null), []);
-});
-
-test('ckMatchCount: counts the matching tickets of the active, paused, proposed and ended sprints', () => {
-  const t = (label) => ({ ref: '#1', label, projects: [], plans: [] });
-  const list = [
-    { name: 'a', status: 'active', tickets: [t('Invoice one'), t('Invoice two'), t('Other')] },
-    { name: 'b', status: 'ended', tickets: [t('Invoice old')] },
-    { name: 'c', status: 'missing', tickets: [t('Invoice lost')] },
-  ];
-  assert.equal(ckMatchCount(list, 'invoice'), 3);
-});
+// the open plan keys of a made-up sprint (the sprints feature gives sprintPeekKeys() to peek.js in ctx; its own test is
+// features/sprints/sprints-search.test.mjs): every plan of sprintOf() is open and once, so the keys are in the row order
+const peekKeys = (s) => (s ? s.tickets.flatMap((t) => t.plans.map((p) => p.project + '/' + p.slug)) : []);
 
 test('peekStep: the place of a plan and its neighbours', () => {
   assert.deepEqual(peekStep(['a', 'b', 'c'], 'b'), { i: 1, n: 3, prev: 'a', next: 'c' });
@@ -73,7 +44,7 @@ const fakePeek = () => {
   globalThis.document = { addEventListener() {} };
   globalThis.window = { innerHeight: 844 };
   globalThis.CSS = { escape: (s) => s };
-  initChecklistPeek({ byId: () => D, find: () => null, esc: String, escA: String });
+  initChecklistPeek({ byId: () => D, find: () => null, esc: String, escA: String, sprintPeekKeys: peekKeys });
   // every field of the shared peekState is reset (dashboard AGENTS.md): a blink of an earlier test must not carry over
   clearTimeout(peekState.blinkTimer);
   Object.assign(peekState, { sprints: [], key: 'p/a', sprint: 's', body: { querySelectorAll: (sel) => (sel === '[data-sopen="p/a"][data-peek-sprint="s"]' ? [link] : []) }, openFull: null, full: false,
@@ -177,7 +148,7 @@ const pageFake = (plans) => {
   globalThis.fetch = (url) => new Promise((resolve) => answers.push({ url, resolve }));
   const ctx = { byId: (id) => ids[id] || null, find: (k) => plans[k] || null, esc: (s) => String(s).replace(/</g, '&lt;'), escA: String,
     inline: (s) => '<i>' + s + '</i>', md: (s) => '<md>' + s + '</md>', mdState: { issues: 'keep' }, planIssues: () => 'plan issues',
-    projPill: (p) => '[' + p + ']', keysOwned: () => false, paletteOpen: () => false };
+    projPill: (p) => '[' + p + ']', keysOwned: () => false, paletteOpen: () => false, sprintPeekKeys: peekKeys };
   initChecklistPeek(ctx);
   clearTimeout(peekState.blinkTimer);
   Object.assign(peekState, { sprints: [sprintOf('s', ['a', 'b'])], key: '', sprint: '', body: null, openFull: null, full: false,
