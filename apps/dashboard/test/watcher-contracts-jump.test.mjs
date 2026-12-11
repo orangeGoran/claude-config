@@ -306,6 +306,52 @@ test('contracts jump: Confirm refuses a project whose plans folder is not <root>
   } finally { unregister(['cj8-api', 'cj8-web']); }
 });
 
+test('contracts jump: a plan below a folder named ..cache is inside the root and gets its push state', async () => {
+  const w = subWorld('cj11');
+  setPrs('cj11-api', []);
+  w.push();
+  const dotdot = path.join(w.web, '..cache');
+  mkdirSync(dotdot, { recursive: true });
+  writeFileSync(path.join(dotdot, '20261210-090000-contracts-jump-contracts.md'), '# Plan: jump\n\n- **Base**: main\n- **Contracts jump**: contracts\n\n## Goal\n\nx\n');
+  try {
+    register([{ name: 'cj11-api', root: w.api },
+      { name: 'cj11-web', root: w.web, group: 'cj11-group', watchSubmodules: ['contracts'], plansDir: dotdot }]);
+    const c = await cardIn('cj11-group', 'blocked');
+    assert.equal(c.blockers[0].slug, '20261210-090000-contracts-jump-contracts');
+    assert.equal(c.blockers[0].pushed, false);
+    assert.match(c.blockers[0].push, /^git add -- '\.\.cache\/20261210-090000-contracts-jump-contracts\.md'\n/);
+  } finally { unregister(['cj11-api', 'cj11-web']); }
+});
+
+test('contracts jump: an outside blocker has no push commands', async () => {
+  const w = subWorld('cj12');
+  setPrs('cj12-api', []); w.push();
+  const folder = path.join(tmp, 'cj12-plans');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, '20261210-090000-contracts-jump-contracts.md'), '# Plan: jump\n\n- **Base**: main\n- **Contracts jump**: contracts\n');
+  try {
+    register([{ name: 'cj12-api', root: w.api },
+      { name: 'cj12-web', root: w.web, group: 'cj12-group', watchSubmodules: ['contracts'], plansDir: folder }]);
+    const c = await cardIn('cj12-group', 'blocked');
+    assert.equal(c.blockers[0].pushed, null);
+    assert.equal(c.blockers[0].push, '');
+  } finally { unregister(['cj12-api', 'cj12-web']); }
+});
+
+test('contracts jump: push quotes a plans folder with a space', async () => {
+  const w = subWorld('cj13');
+  setPrs('cj13-api', []); w.push();
+  const folder = path.join(w.web, 'my plans');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, '20261210-090000-contracts-jump-contracts.md'), '# Plan: jump\n\n- **Base**: main\n- **Contracts jump**: contracts\n');
+  try {
+    register([{ name: 'cj13-api', root: w.api },
+      { name: 'cj13-web', root: w.web, group: 'cj13-group', watchSubmodules: ['contracts'], plansDir: folder }]);
+    const c = await cardIn('cj13-group', 'blocked');
+    assert.match(c.blockers[0].push, /^git add -- 'my plans\/20261210-090000-contracts-jump-contracts\.md'\n/);
+  } finally { unregister(['cj13-api', 'cj13-web']); }
+});
+
 test('contracts jump: Settings keep the good submodule paths and name the dropped ones', async () => {
   const oldText = readFileSync(regFile(), 'utf8');
   const root = makeRepo('cj6-set');
