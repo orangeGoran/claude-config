@@ -202,6 +202,14 @@ Untick a line that you do not agree with, and say why in the plan chat (💬).
 <!-- decision-sheet:end -->
 ```
 
+- In a fast run (the pipeline report has `- **Lane**: fast`): write `⏭ Test review: not run (fast run)` and `⏭ Finish: not run (fast run)`.
+@@IF HAS_BROWSER_TEST@@
+@@IF HAS_TICKETS@@
+  The "Browser test" line says `After pictures` in place of `before/after pictures`.
+@@END@@
+@@END@@
+  The "Defects in other repos" line says `<n> (listed under Findings, no ticket: fast run)`, or "none".
+  A `deferred finding` or `older defect` item of a `deferred (pre-existing)` finding gets the action `open (fast run: listed under Findings, no finish step)` in place of the action of its policy row: the finish step does not run, and a fast run opens no new ticket. Compute the status as usual: a ⏭ line can make it 🟡 with no Needs you item.
 - No Needs you item → put `Needs you: none.` in place of its list, and keep the rest. No Decided by policy item → put `Nothing decided by policy.` in place of its list. The CI check passes when every box is ticked.
 - Each "Checked by machines" line states what really ran. A check that did not run is ⏭ with the reason, never ✅.
 - A policy item whose action the finish step did ends with the link from `## Finish` (`action: done (<url>)`), or, for a `backend gap` or `older defect` item, the ticket URL of the report's `D<n>` line that ends with `(item: <the item text>)`, and a finding that Part 1 fixed is a ticked policy item with its commit; a `needs you (<reason>)` line is a Needs you item.

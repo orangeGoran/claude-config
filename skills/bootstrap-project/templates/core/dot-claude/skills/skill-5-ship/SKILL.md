@@ -193,6 +193,8 @@ For each ticket on the plan's **Tickets** line (skip this step when the plan has
    When the plan has a **Browser test** section that is not `None`, add the before/after pictures of the browser test to the same comment, the way the `browser-usability-test` skill posts pictures on a ticket (its section "Upload evidence to GitHub"): copy the pictures next to `body.md` as `1-before.png`, `1-after.png`, and so on, and add for each pair a `**Before:** <what the user sees>` line with `![Before: <what the picture shows>](./1-before.png)`, then the same for After. Unattended: post them without asking.
 
    Use the pairs that the browser test took (`/skill-3-test` Step 2.5 takes one `changeShot` pair, old code and new code, for each view the plan changes); take no new picture here. A row that no pair shows (for example an API field, or a view the test did not take) gets no pair: its "How it was checked" cell names the test.
+
+   A fast run (the report has `- **Lane**: fast`) has After shots only: post them as `**After:**` lines, with no Before line.
 @@END@@
 2. Post it: `gh issue comment <n> --body-file <abs path to body.md>`, with one `--attach <abs path>` for each picture (gh uploads it and rewrites its `./` reference).
 3. Read it back: `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`. Note the comment link.
@@ -356,6 +358,8 @@ Run it when the plan has a **Browser test** section that is not `None — <reaso
 | d | The links line (the last line of `## Summary`) names each ticket and links the report page of the browser test, in its `Report page:` part. |
 
 A plan without a **Tickets** line has no comment to check: rows b and c do not apply, and the links line has only its `Report page:` part.
+
+In a fast run (the report has `- **Lane**: fast`), row b needs one After picture per ticket and no Before picture.
 @@END@@
 @@IFNOT HAS_TICKETS@@
 
@@ -377,6 +381,7 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 
 ## Step 6 — Push and open the PR
 
+0. Unattended, when the report has `- **Lane**: fast`: run `node .claude/scripts/lane-check.mjs diff --base origin/<base>` first, with the Timeline line `fast guard (final): exit <code> — <output>`. Exit 1 or 2 → do not push: the stop of `.claude/skills/skill-auto-pipeline/phase-fast.md` (**Last guard**).
 1. `git push -u origin <current branch>`.
 2. `gh pr create --draft --base <base> --title "<title>" --body-file <abs path to body>`. The title is a Conventional Commits subject for the whole change, for example `feat(orders): add the order export endpoint`. When the branch already has an open PR (`gh pr view --json number,url,state`), update its body instead: `gh pr edit <number> --body-file <abs path to body>`.
 @@IF MOD_CHANGELOG@@
