@@ -3,6 +3,7 @@
 - **Base**: main
 - **Parent**: .plans/20261211-172343-dashboard-navigation-parent.md
 - **Tickets**: #95
+- **Sprint**: dashboard-navigation
 - **Lane**: full (off: pipeline.fastLane is not set)
 
 ## Goal

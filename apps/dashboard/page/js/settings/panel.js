@@ -1,4 +1,5 @@
 import { openLauncherSetup } from './launcher.js';
+import { engineCardHtml, changedEngines } from '../engine-card.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm;
 /** Wires the settings panel to the page operations. */
@@ -193,17 +194,20 @@ export async function openSettings() {
   byId('logtitle').textContent = '⚙ settings — projects';
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const [reg, gi] = await Promise.all([
+  const [reg, gi, ei] = await Promise.all([
     fetch('/api/registry').then((r) => r.json()),
     // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
     fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    // the engine per pipeline step (docs/plans-dashboard.md, "Engine per pipeline step"); null when it cannot be read
+    fetch('/api/engines').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
   const savedRows = JSON.stringify(rows);
   // kept outside render(), which runs again on edits
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
-  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved;
+  let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
+  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved;
   const gateHint = () => !gi ? 'The launch gate cannot be read now.'
     : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
     : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
@@ -216,6 +220,7 @@ export async function openSettings() {
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
       '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
+    if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
       'that project\u2019s plans through it (⚡ the script\u2019s own modes, worktrees, reports) — nothing to ' +
@@ -300,11 +305,19 @@ export async function openSettings() {
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
     const gm = byId('gateMax');
     if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
+    byId('logbody').querySelectorAll('select[data-engine]').forEach((el) =>
+      el.addEventListener('change', () => { engines[el.dataset.engine] = el.value; }));
     byId('saveReg').addEventListener('click', async () => {
       if (gi && gateMax !== gateSaved) {
         const g = await post('/api/launch-gate', { maxRuns: gateMax });
         if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
         gateSaved = gateMax;
+      }
+      if (ei && JSON.stringify(engines) !== enginesSaved) {
+        // only the steps changed on this form: the server merges, so a step saved in another window keeps its value
+        const e = await post('/api/engines', { engines: changedEngines(JSON.parse(enginesSaved), engines) });
+        if (!e.ok) { if (!e.output) alert('⚠️ ' + (e.error || 'The engines were not saved.')); return; }
+        enginesSaved = JSON.stringify(engines);
       }
       const r = await post('/api/registry', { projects: rows });
       // the saved form leaves the pane: its edited fields are no unsent work for appStatus()

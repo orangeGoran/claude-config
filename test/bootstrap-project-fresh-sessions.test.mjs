@@ -300,7 +300,7 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     const src = readFileSync(f, 'utf8');
     const starts = src.split('\n').filter((l) => l.includes('start_session "$wt" "/skill-auto-pipeline $plan_base'));
     assert.equal(starts.length, 2, 'the two start_session prompt lines stay two');
-    for (const l of starts) assert.ok(l.includes('$related_arg$fresh_arg'), l);
+    for (const l of starts) assert.ok(l.includes('$related_arg$fresh_arg$engine_arg'), l);
     const resume = src.slice(src.indexOf('# --- subcommand: resume'), src.indexOf('# --- launch'));
     const launch = src.slice(src.indexOf('# --- launch'));
     assert.ok(resume.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"'));
@@ -311,8 +311,8 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"'));
     for (const part of [resume, launch]) assert.match(part, /"\$report" "\$log" "\$run_settings" "\$chain"/);
     // the launch chain prompt is the launch prompt itself, set only when fresh sessions are on
-    assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg"\n'));
-    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg$(fresh_flag)"'), 'the resume chain prompt has no --resume and no --handoff');
+    assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg"\n'));
+    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg$(fresh_flag)$engine_arg"'),'the resume chain prompt has no --resume and no --handoff');
     // the resume guard sees a live session and a live suite between two sessions
     assert.ok(resume.includes('pgrep -f "claude -p /skill-auto-pipeline $plan_base"'));
     assert.ok(resume.includes('pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base"'));

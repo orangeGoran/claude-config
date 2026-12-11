@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: pipeline
+summary: |
+  The plans dashboard can now run the two review steps of a pipeline run on Codex instead of
+  Claude. A new card in Settings picks the engine for the code review and for the test review
+  of the verify session. Claude stays the default. When Codex is near its usage limit, missing,
+  not logged in or fails, the step runs on Claude, and the run report says which engine ran.
+  Projects get this with their bootstrap upgrade.
+internal: |
+  New `apps/dashboard/engines.mjs` (cleanEngines, codexNear, engineEnv) and
+  `routes/engines.mjs` (`GET` and `POST /api/engines`, file
+  `~/.claude/pipeline-dashboard/engines.json`); the launch route passes
+  `AUTO_PIPELINE_ENGINE_CODE_REVIEW`, `AUTO_PIPELINE_ENGINE_TEST_REVIEW` and
+  `AUTO_PIPELINE_ENGINE_NOTE` to the launcher. New page module `page/js/engine-card.js` in the
+  Settings panel. The `auto-pipeline.sh` template gets `engine_args()` and `engine_line()` (the
+  `engines requested:` Timeline line, the `--code-review-engine=codex` and
+  `--test-review-engine=codex` options on launch, resume and the chain prompt).
+  `skill-auto-pipeline` passes the options to `skill-4-verify`, which runs a Codex-only review
+  round or the Codex test review (new template `.codex/skills/test-review/SKILL.md`) with the
+  Claude fallbacks. New render value `VERIFY_ENGINE_HINT`.
