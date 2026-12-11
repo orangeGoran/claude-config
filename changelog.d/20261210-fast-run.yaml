@@ -1,0 +1,19 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  Bootstrapped projects can now run a fast plan in a fast run. The run uses one session and a
+  short chain: implement, the scoped tests and lint, one code review, then document, commit and
+  a draft PR. A guard checks the change three times. When the change grows too big or risky,
+  the run falls back to the full pipeline in the same session. A fast run opens no ticket and
+  has no finish step. Projects get this with their bootstrap upgrade.
+internal: |
+  New pipeline file `skill-auto-pipeline/phase-fast.md` (items Implement, Guard, Checks, Review,
+  the end of each mode, Fall back, Resume). `auto-pipeline.sh` takes `--fast`: the new
+  `launch_lane()` reads the plan header lane line, the report gets `- **Lane**: <value>` after
+  the Mode line, and a fast launch passes `--fast` with no `--fresh-sessions`. A resume passes
+  `--fast` only when `report_lane()` prints `fast`. The guard runs `lane-check.mjs diff --base
+  origin/<base>` after Implement, after the review and before the commit and the push; its rule
+  `Bash(node .claude/scripts/lane-check.mjs *)` is now in the run overlay. `skill-5-ship`,
+  `decision-sheet`, `defects.md` and `phase-ship-finish.md` get the fast-run lines (After
+  pictures only, `ticket: none (fast run)`, the ⏭ lines, no item 7.5 on a resume).

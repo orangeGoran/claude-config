@@ -7,7 +7,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--suite-result=<abs-path>]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--suite-result=<abs-path>] [--fast]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS
@@ -54,7 +54,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 ## Step 0 — Parse arguments and preflight
 
-From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions` or `--fresh-sessions=all`, `--start-at=test|verify|document|finish`, `--handoff=<path>` and `--suite-result=<path>` (see **Fresh sessions** in this file; a run without them behaves as written here). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see `defects.md`, `## Defects in other repos`).
+From `$ARGUMENTS` take the plan filename, `--report=<path>`, `--stop-after=verify|commit|pr`, the optional `--base=<branch>`, the optional `--related=<path>`, the optional `--resume`, and the optional `--fresh-sessions` or `--fresh-sessions=all`, `--start-at=test|verify|document|finish`, `--handoff=<path>` and `--suite-result=<path>` (see **Fresh sessions** in this file; a run without them behaves as written here), and the optional `--fast` (`phase-fast.md`). When `--related` is given, read that file (JSON: `self`, the run's own GitHub repo, and `related[]`, each with `repo`, `project` and `short`): these are the other repos of the project's group (see `defects.md`, `## Defects in other repos`).
 
 Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 
@@ -72,7 +72,7 @@ Preflight (on failure: status `FAILED: preflight` with the reason, then end):
 **Resume:** read the report's Status and Timeline, `git status` and `git diff` (the work of finished phases is uncommitted until the Commit phase). Continue from the first incomplete phase. Do not redo completed phases. Add a Timeline entry that says where you resumed and why the earlier session stopped. With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file: a session can change code and stop before it rewrites the file. `--suite-result` means a resume: apply these rules, then see **Fresh sessions** in this file and `unit-suite.md`, `## Suite cut entry (fresh sessions)`.
 @@IF MOD_DECISION_SHEET@@
 Without a `PR: <url>` line, in "to PR" mode, a resumed run that has its commit runs item 5.2 (Which case → After the commit, unless the sheet is done) before it ships.
-A resumed run that has a `PR: <url>` line skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
+A resumed run that has a `PR: <url>` line (a fast run: item 8 only, `phase-fast.md`) skips item 5.2 and item 7 (Ship): it does item 7.5 (which sets `RUNNING`), then item 7.6 (`/skill-6-finish` skips its done parts).
 @@IF HAS_BOARD@@
 The ship writes the `PR: <url>` line before its Step 6.5 (Board status). So before item 7.5, such a resume does `skill-5-ship` Step 6.5 again when the Timeline has no line of it after the `PR: <url>` line (it only sets a Status, so a second pass changes nothing).
 @@END@@
@@ -127,6 +127,7 @@ Find the first file from the `--start-at` option and the Timeline, not from the 
 
 | The run | Read |
 | --- | --- |
+| `--fast` and the lane line `fast`, or a `lane: fast → full` line | `phase-fast.md` (first) |
 | No finished phase | `phase-implement-test.md` |
 | Implement done, or `--start-at=test` | `phase-implement-test.md` (item 2) |
 | Test done, or `--start-at=verify` | `phase-verify.md` |
@@ -142,8 +143,6 @@ Find the first file from the `--start-at` option and the Timeline, not from the 
 | A resume after `NEEDS DECISION` | `needs-decision.md`, then the file of the first unfinished phase |
 
 Verify mode: after Verify, read `phase-verify.md` only. Commit mode: never `phase-ship-finish.md`; its end is **commit mode**.
-
-The phase files: `phase-implement-test.md` (items 1 and 2), `phase-verify.md` (item 3 and **If `--stop-after=verify`**), `phase-document-commit.md` (items 4 to 6 and **commit mode**), `phase-ship-finish.md` (**pr mode**: item 7 and after).
 
 Read these files when a phase needs them:
 

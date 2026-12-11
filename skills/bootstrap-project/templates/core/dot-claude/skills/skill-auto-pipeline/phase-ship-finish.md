@@ -58,7 +58,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 @@IF MOD_DECISION_SHEET@@
 7.6. **Finish** — after item 7.5, before item 8 (`RUNNING` was set in item 7.5). Read `.claude/skills/skill-6-finish/SKILL.md` and follow it end to end with `<PR#> --unattended --report <report> --base <base> --plan .plans/done/<plan-file>`. It ends with the `PR OPEN` status line again or a stop state. A stop state ends the session (item 8 does not run).
 @@END@@
-8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again.
+8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again (not in a fast run: `phase-fast.md`).
 
 ```markdown
 ## Next — your part
