@@ -147,7 +147,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the 💬 Chats header button opens the palette with only the chats
   assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
-  assert.match(page, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
+  const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');
+  assert.match(topMenu, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
   assert.match(page, /const acts = onlyChats \? \[\] :/);
   // every palette row starts with its kind

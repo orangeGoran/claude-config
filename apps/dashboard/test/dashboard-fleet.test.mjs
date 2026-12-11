@@ -72,7 +72,7 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   const page = await pageText();
   // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
   const code = TEXT_SRC.esc + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
-    pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
+    readFileSync(new URL('../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
     pageBlock(page, "const FLEET_TITLE = '", "byId('fleetBtn').addEventListener") + 'return renderFleet;';
   const drawer = (answer, projScope) => {
     const body = { innerHTML: '', querySelectorAll: () => [] };

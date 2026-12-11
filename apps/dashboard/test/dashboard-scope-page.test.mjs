@@ -24,6 +24,7 @@ import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
+import { scopeHas } from '../page/js/shell/scope.js';
 import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
@@ -34,12 +35,13 @@ after(async () => { await cleanup(server); });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
   const page = await pageText();
-  const scope = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') + 'return scopeHas;')();
-  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  const scope = scopeHas;
+  const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
-  assert.match(set, /if \(pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*dashSearch = '\?' \+ q;/);
-  assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\) && !boardOn && pageNow !== 'insights'\) return showChecklist/, 'a group pick on Stats stays on Stats');
+  assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
+  assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\) && !boardOn && routerState\.pageNow !== 'insights'\) return showChecklist/, 'a group pick on Stats stays on Stats');
   assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*if \(look\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced');
   // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan
   assert.match(pageBlock(page, 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
@@ -67,7 +69,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
   const page = await pageText();
-  const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
+  const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
   assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);

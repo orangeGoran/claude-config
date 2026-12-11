@@ -366,7 +366,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     let narrow = false;
     const window = { matchMedia: () => ({ matches: narrow }) };
     const matchMedia = window.matchMedia;
-    let pageNow = 'dashboard';
+    const routerState = { pageNow: 'dashboard' };
     const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
@@ -377,7 +377,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
-        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page;
+        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) routerState.pageNow = o.page;
         } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');

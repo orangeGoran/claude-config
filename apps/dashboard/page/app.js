@@ -1,3 +1,7 @@
+import { scopeHas, scopeFor, scopeRecentAdd, scopeRecentShown, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch, muteNames, scopeMuted, alertMuted, applyMuteLocal } from './js/shell/scope.js';
+import { initScopeMenu, scopeRecent, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu } from './js/shell/scope-menu.js';
+import { initTopMenu, drawChatsBtn } from './js/shell/top-menu.js';
+import { routerState, initRouter, applyPage, setPage } from './js/shell/router.js';
 // The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
 import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, insSpan, INS_MON, insDayShort, insPeriodText, insShift, insSpanDays,
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
@@ -293,113 +297,7 @@ const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key 
   || pcs.find((c) => c.key === key);
 // the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
 const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
-// --- project scope ---
-// The pick of the header picker: '' is all projects, '<project>' is one project, 'group:<group>' is one group of repos.
-/** Gives true when the pick `scope` holds `project`. `projects` is the /api/state list ({ name, group, client, … }). */
-function scopeHas(scope, project, projects) {
-  if (!scope || scope === project) return true;
-  if (!scope.startsWith('group:')) return false;
-  const e = projects.find((s) => s.name === project);
-  return !!e && e.group === scope.slice(6);
-}
-/** Gives `scope` when it holds `project`, else `project` (the pick that shows the project). */
-function scopeFor(scope, project, projects) {
-  return scopeHas(scope, project, projects) ? scope : project;
-}
-/**
- * Gives the list of recent picks `list` with the pick `v` first, without doubles, at most `max` long.
- * '' (all projects) is not a recent pick: it gives `list` unchanged.
- */
-function scopeRecentAdd(list, v, max = 4) {
-  if (!v) return list;
-  return [v, ...list.filter((x) => x !== v)].slice(0, max);
-}
-/**
- * Gives the recent picks of `list` that the header shows as one-click chips: picks that are still in `projects`,
- * not the current pick `cur`, at most `n`. The first one is the pick that Ctrl+` goes back to.
- */
-function scopeRecentShown(list, cur, projects, n = 2) {
-  return list.filter((v) => v && v !== cur && scopeValid(v, projects) === v).slice(0, n);
-}
-/** Gives `scope` when its project or group is in `projects`, else '' (all projects). */
-function scopeValid(scope, projects) {
-  if (!scope) return '';
-  const g = scope.startsWith('group:') ? scope.slice(6) : null;
-  return projects.some((s) => (g ? s.group === g : s.name === scope)) ? scope : '';
-}
-/**
- * Gives the rows of the picker in sidebar order: all projects, then per client its name, then its projects.
- * The first project of a group puts the group row at its place, followed by every project of that group in that client.
- */
-function scopeMenu(projects) {
-  const rows = [{ kind: 'all', value: '' }];
-  for (const c of [...new Set(projects.map((s) => s.client))]) {
-    rows.push({ kind: 'client', label: c });
-    const mine = projects.filter((s) => s.client === c), done = new Set();
-    for (const s of mine) {
-      if (!s.group) { rows.push({ kind: 'project', value: s.name, label: s.name, indent: false }); continue; }
-      if (done.has(s.group)) continue;
-      done.add(s.group);
-      rows.push({ kind: 'group', value: 'group:' + s.group, label: s.group, repos: projects.filter((o) => o.group === s.group).length });
-      for (const o of mine) if (o.group === s.group) rows.push({ kind: 'project', value: o.name, label: o.name, indent: true });
-    }
-  }
-  return rows;
-}
-/**
- * Gives the pick from the `proj` URL value `param` (null when the URL has none): '*' gives '', another value stays.
- * With no value, it gives `stored` at page start (`atStart`), else '' (Back to an entry from before the picker).
- */
-function scopeFromUrl(param, stored, atStart) {
-  if (param === '*') return '';
-  if (param != null) return param;
-  return atStart ? stored : '';
-}
-/** Gives the `proj` URL value of the pick: '*' for all projects, else the pick. */
-function scopeToUrl(scope) { return scope ? scope : '*'; }
-/**
- * Gives the new pick when the open plan `key` of `project` is outside the pick `scope`, else null.
- * The same key as the last check (`lastKey`) gives null: a redraw of the same plan never changes the pick.
- */
-function scopeOpenSwitch(scope, lastKey, key, project, projects) {
-  if (key === lastKey || scopeHas(scope, project, projects)) return null;
-  return scopeFor(scope, project, projects);
-}
-/**
- * Gives the project names that the bell of the picker value `value` changes: '' (all projects) gives [],
- * 'group:<g>' gives every project of group g, a project name gives [value] when it is in `projects`, else [].
- */
-function muteNames(value, projects) {
-  if (!value) return [];
-  if (value.startsWith('group:')) { const g = value.slice(6); return projects.filter((s) => s.group === g).map((s) => s.name); }
-  return projects.some((s) => s.name === value) ? [value] : [];
-}
-/** Gives true when muteNames(value, projects) is not empty and every one of those projects has `mute: true`. */
-function scopeMuted(value, projects) {
-  const names = muteNames(value, projects);
-  return names.length > 0 && names.every((n) => projects.some((s) => s.name === n && s.mute === true));
-}
-/**
- * Tells if the alert of the item `it` is muted (its project has `mute: true` in `projects`). An item that left the
- * lists (`it` is null) still has its project in its key `key` (`<project>/<slug>`).
- */
-function alertMuted(it, key, projects) {
-  const k = String(key || ''), i = k.indexOf('/');
-  return scopeMuted(it ? it.project : i > 0 ? k.slice(0, i) : k, projects);
-}
-/**
- * Puts the bell saves of the last 15 s (`local`: name → { on, at }) on the new /api/state list `projects`, so an
- * answer that started before a save does not bring back the old value. It removes from `local` each save that is
- * older than 15 s at `now`, whose project is gone, or that `projects` already shows.
- */
-function applyMuteLocal(projects, local, now) {
-  for (const [name, m] of Object.entries(local)) {
-    const e = projects.find((s) => s.name === name);
-    if (now - m.at > 15000 || !e || !!e.mute === m.on) { delete local[name]; continue; }
-    if (m.on) e.mute = true; else delete e.mute;
-  }
-}
-// --- end project scope ---
+
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
 /** Gives true when the run stopped on owner questions (NEEDS DECISION): it waits on you, but after the answer it continues with Resume. */
@@ -691,16 +589,6 @@ const wtSectionHtml = (proj, list) => {
     (working ? '<span class="chip live">● ' + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map(wtItemHtml).join(''));
 };
-/** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
-function drawChatsBtn() {
-  const live = pcs.filter((c) => !c.archived);
-  const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
-  const n = asks || working;
-  byId('chatsN').textContent = n ? String(n) : '';
-  byId('chatsN').className = 'chip ' + (asks ? 'bad' : 'live');
-  byId('chatsN').hidden = !n;
-  byId('chatsBtn').title = 'All chats (' + live.length + ')' + (asks ? ', ' + asks + ' ask you' : '') + (working ? ', ' + working + ' working' : '');
-}
 // ---- favicon mood ring ----
 // the 16px tab should answer "is the fleet working, or does it want me?" on its own.
 // running/waiting = machine's turn; dead/done = your turn, most urgent first.
@@ -1159,7 +1047,7 @@ function renderList() {
 // The pick (proj) is a history entry only when the owner picked it (scopePush); a pick that follows a plan or a state
 // change replaces the entry. A start link (urlReplaceNext) replaces the entry for any change.
 function syncUrl() {
-  if (pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in dashSearch
+  if (routerState.pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in routerState.dashSearch
   const pickPush = scopePush, replaceAll = urlReplaceNext;
   scopePush = urlReplaceNext = false;
   const q = new URLSearchParams(location.search);
@@ -1179,18 +1067,18 @@ function syncUrl() {
 function readUrl(atStart) {
   let stored = null;
   try { stored = localStorage.getItem('dash-page'); } catch {}
-  pageNow = pageFromUrl(location.pathname, location.search, stored);
-  if (pageNow === 'insights') {
-    // the path wins over a query: the plan of /insights?sel=… waits in dashSearch for the Dashboard item
+  routerState.pageNow = pageFromUrl(location.pathname, location.search, stored);
+  if (routerState.pageNow === 'insights') {
+    // the path wins over a query: the plan of /insights?sel=… waits in routerState.dashSearch for the Dashboard item
     selected = null; boardOn = false;
     if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
-    if (location.search) dashSearch = location.search;
+    if (location.search) routerState.dashSearch = location.search;
     if (location.pathname !== '/insights') history.replaceState(null, '', '/insights');
     lastPrDraw = null;
     return;
   }
   if (location.pathname !== '/dashboard') history.replaceState(null, '', '/dashboard' + location.search);
-  dashSearch = location.search;
+  routerState.dashSearch = location.search;
   const q = new URLSearchParams(location.search);
   projScope = scopeFromUrl(q.get('proj'), projScope, atStart);
   selected = q.get('sel') || null;
@@ -1224,7 +1112,7 @@ function openUrl(href) {
 async function renderDetail(loadPlan) {
   applyView();
   // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
-  if (selected && pageNow !== 'dashboard') setPage('dashboard');
+  if (selected && routerState.pageNow !== 'dashboard') setPage('dashboard');
   const p = find(selected);
   lastDetailSig = detailSig(selected, p);   // a state tick skips the next drawing while this stays the same
   // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
@@ -1911,14 +1799,6 @@ function paintIdle() {
 }
 setInterval(paintIdle, 30000);
 
-/** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
-function paintHdClock() {
-  const d = new Date();
-  byId('hdclock').textContent = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) +
-    ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-}
-paintHdClock();
-setInterval(paintHdClock, 10000);
 // a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
 // The status line above the chat box: is the PR's branch up to date with its base? It reads the plan row's
@@ -2632,27 +2512,6 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
-/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
- *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
- *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
- *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
- *  when the header padding changes there (full screen, zoom). */
-function alignHeaderSwitch() {
-  const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
-  if (!hdl || !side) return;
-  if (!(document.body && document.body.classList.contains('review'))) alignHeaderSwitch.edge = side.offsetWidth ? side.getBoundingClientRect().right : 0;
-  else if (alignHeaderSwitch.edge === undefined) return;
-  const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
-  const edge = alignHeaderSwitch.edge || 0;
-  const room = edge && window.innerWidth > 600 ? edge - hdl.getBoundingClientRect().left - gap : 0;
-  const min = room > 0 ? Math.round(room) + 'px' : '';
-  if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
-}
-// the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
-new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
-new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
-window.addEventListener('resize', alignHeaderSwitch);
-alignHeaderSwitch();
 byId('asplit').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   const bar = e.currentTarget;
@@ -4864,7 +4723,6 @@ async function openSettings() {
   render();
 }
 byId('settingsbtn').addEventListener('click', openSettings);
-byId('dashCodeBtn').addEventListener('click', () => post('/api/vscode-dash', {}));
 // suggest-batch: deterministic lane analysis (plan-lanes.mjs), rendered in the drawer as grouped lists.
 // The last run per scope ('*' = all projects, else a project name) stays in localStorage together with
 // the plans you ticked (none by default), so reopening shows it at once. Re-run fetches a fresh analysis and clears the ticks.
@@ -5150,7 +5008,7 @@ function renderEmptyDetail(byUser) {
   const checklist = !boardOn && ckGroups(state).length && (!projScope || pickGroup);
   // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
   // on Insights the right area is hidden: its chat stream closes too
-  if (!checklist || pageNow === 'insights' || (ch && !chatNoPlan(ch.p))) syncChat(null);
+  if (!checklist || routerState.pageNow === 'insights' || (ch && !chatNoPlan(ch.p))) syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
   document.body.classList.remove('review');
@@ -5815,7 +5673,7 @@ async function refreshOnce() {
     else if (!selected) renderEmptyDetail();
     renderBoard();
     // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
-    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
+    if (routerState.pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
     if (!firstPaint && !state.length && !byId('onb').classList.contains('open')) {
       let closed = null;
       try { closed = sessionStorage.getItem('dash-guide-closed'); } catch {}
@@ -6646,42 +6504,10 @@ function openBoard() {
   renderList(); renderEmptyDetail(); showBoard(true);
 }
 function leaveBoard() { boardOn = false; selected = null; applyView(); renderList(); renderEmptyDetail(); }
-// --- page switch: the Dashboard (/dashboard) or Insights (/insights). The path names the page; `/` opens the page
-// used last (dash-page). Insights hides the plan list, the plan and the chat; it keeps the Dashboard query in
-// dashSearch and clears `selected`, so a state refresh cannot pull the page back. A new way to show something in
-// #detail (a plan, the Board, a checklist) calls setPage('dashboard') first, as renderDetail, openBoard, startTour and
-// showChecklist do: Insights hides that area.
-let pageNow = 'dashboard', dashSearch = '';
-/** Shows the page of pageNow, marks its menu item, saves it as the page used last, and loads the Insights data. */
-function applyPage() {
-  const ins = pageNow === 'insights';
-  document.body.classList.toggle('insightsview', ins);
-  byId('insights').hidden = !ins;
-  for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
-    on ? byId(id).setAttribute('aria-current', 'page') : byId(id).removeAttribute('aria-current');
-  byId('home').title = ins ? 'Stats. Click to go to Ship (the plans)' : 'Ship. Click to go to Stats (the run log)';
-  try { localStorage.setItem('dash-page', pageNow); } catch {}
-  if (ins) loadInsights();
-}
-/** Sets the page and shows it. It writes no history. */
-function setPage(name) { pageNow = name; applyPage(); }
-/** Leaves the Dashboard for Insights: keeps the Dashboard query, closes the open plan, its run log and the Board, and adds a history entry. */
-function showInsights() {
-  dashSearch = location.search;
-  if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
-  selected = null; boardOn = false; applyView();
-  setPage('insights');
-  renderEmptyDetail();   // after setPage: its syncUrl() returns at once; it clears the plan tabs and the chat stream
-  history.pushState(null, '', '/insights');
-}
-/** Goes back to the Dashboard with the plan, tab or Board that was open when Insights opened. */
-function showDashboard() {
-  history.pushState(null, '', '/dashboard' + dashSearch);
-  setPage('dashboard');
-  readUrl(true); if (selected) revealInSide(selected);   // true: a Dashboard query with no proj keeps the pick
-  drawScopeBtn();
-  applyView(); renderList(); renderDetail(true); renderBoard(); scrollToSelected();
-}
+initRouter({ byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
+  renderList, renderDetail, renderBoard, scrollToSelected,
+  get logKey() { return logKey; }, get selected() { return selected; }, set selected(v) { selected = v; },
+  get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; } });
 function openFromBoard(key) {
   if (selected === key) return;
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
@@ -7087,117 +6913,6 @@ let scopeKey = null;         // the plan key the last scope check in renderDetai
 let scopePush = false;       // the next syncUrl() adds a history entry for a pick of the owner
 let urlReplaceNext = false;  // the next syncUrl() replaces the entry for any change (a start link)
 const saveScope = () => { try { localStorage.setItem('dash-scope', projScope); } catch {} };
-// the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
-let scopeRecent = [];
-try { const r = JSON.parse(localStorage.getItem('dash-scope-recent') || '[]'); if (Array.isArray(r)) scopeRecent = r.filter((x) => typeof x === 'string'); } catch {}
-/**
- * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
- * On Insights, the pick also goes into the waiting Dashboard query (dashSearch), so Ship does not bring back the old pick;
- * a waiting plan outside the pick leaves that query, as an open plan outside the pick closes.
- */
-function scopeSet(v) {
-  projScope = v; saveScope();
-  if (pageNow === 'insights') {
-    const q = new URLSearchParams(dashSearch), wp = q.get('sel') && find(q.get('sel'));
-    q.set('proj', scopeToUrl(v));
-    if (wp && !scopeHas(v, wp.project, state)) for (const k of ['sel', 'tab', 'file']) q.delete(k);
-    dashSearch = '?' + q;
-  }
-  drawScopeBtn(); renderList(); drawSessionTabs(); renderBoard(); renderBar();
-  if (pageNow === 'insights' && insData) renderInsights();   // the chips and every panel but Quota follow the pick
-}
-/**
- * Sets the pick that the owner made (a picker row, ✕, "+N other"). An open plan outside the pick closes: the first tab
- * of the pick opens, else nothing (on the Board, the panel closes). A group pick shows its checklist, except on the Board.
- */
-function setProjScope(v) {
-  scopePush = true;
-  scopeRecent = scopeRecentAdd(scopeRecentAdd(scopeRecent, projScope), v);
-  try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
-  const was = selected, p = selected && find(selected);
-  if (p && !scopeHas(v, p.project, state))
-    selected = boardOn ? null : tabsShown(sessionTabs, (k) => !!find(k) && scopeHas(v, find(k).project, state))[0] || null;
-  applyView();
-  scopeSet(v);
-  // on Stats (Insights) a group pick only sets the pick, as a project pick does: the checklist is a part of Ship
-  if (v.startsWith('group:') && !boardOn && pageNow !== 'insights') return showChecklist(v.slice(6));
-  if (selected) renderDetail(selected !== was); else renderEmptyDetail();
-}
-/** Draws the picker label, its ✕, the search placeholder and the ⚡ button for the pick. */
-function drawScopeBtn() {
-  const b = byId('scopeBtn');
-  if (!b) return;
-  const s = projScope, g = s.startsWith('group:') ? s.slice(6) : null;
-  b.innerHTML = !s ? 'All projects' : g ? '☑ ' + esc(g) : projPill(s) + ' ' + esc(s);
-  b.title = !s ? 'All projects. Click to show one project or one group' : (g ? 'Group ' + g : s) + '. Click to pick another';
-  b.closest('.scopebox')?.classList.toggle('on', !!s);
-  byId('scopeClr').hidden = !s;
-  const rc = byId('scopeRecent');
-  if (rc) rc.innerHTML = scopeRecentShown(scopeRecent, s, state).map((v, i) => {
-    const rg = v.startsWith('group:') ? v.slice(6) : null;
-    const name = rg ? 'group ' + rg : v;
-    return '<span class="scoperc"><button class="hdbtn scoperc-go" data-recent="' + escA(v) + '" title="' + escA((rg ? 'Group ' + rg : v) + (i ? '' : ' (Ctrl+`)')) + '">' +
-      (rg ? '☑ ' + esc(rg) : projPill(v) + ' ' + esc(v)) + '</button>' +
-      '<button class="hdbtn scoperc-x" data-recent-drop="' + escA(v) + '" title="' + escA('Remove ' + name + ' from the recent picks') + '" aria-label="' + escA('Remove ' + name + ' from the recent picks') + '">×</button></span>';
-  }).join('');
-  byId('q').placeholder = s ? 'search in ' + (g || s) + '…' : 'search plans, archived too…';
-  const sa = byId('suggestAll');
-  if (s && !g) {
-    const e = state.find((x) => x.name === s);
-    sa.textContent = '⚡ ' + projLook(s).short;
-    sa.disabled = !(e && e.hasLanes);
-    sa.title = e && e.hasLanes ? 'Suggest a parallel launch batch for ' + s
-      : s + ' has no lane checker (.claude/scripts/plan-lanes.mjs), so no batch can be suggested';
-  } else {
-    sa.disabled = lanesAllBusy;
-    sa.textContent = lanesAllBusy ? '⚡ …' : '⚡ All';
-    sa.title = 'Suggest one parallel launch batch across all projects';
-  }
-}
-let scopeMenuQ = '';   // the text in the picker's filter box
-/** Fills the picker menu: a filter box, then the rows of scopeMenu() with a ✓ on the pick and their counts. */
-function drawScopeMenu() {
-  const M = byId('scopemenu');
-  const q = scopeMenuQ.trim().toLowerCase();
-  const rows = scopeMenu(state).filter((r) => r.kind === 'client' || !q || (r.kind === 'all' ? 'all projects' : r.label).toLowerCase().includes(q))
-    // a client name shows only above a project or group row that is left
-    .filter((r, i, a) => r.kind !== 'client' || (a[i + 1] && a[i + 1].kind !== 'client'));
-  const counts = (v) => {
-    const ps = plans.filter((p) => scopeHas(v, p.project, state));
-    const wait = ps.filter((p) => !p.live && !p.launch && outOf(p) === 'needs-you').length, run = ps.filter((p) => p.live).length;
-    return (wait ? '<span class="chip ok" title="waiting on you">✓ ' + wait + '</span>' : '') +
-      (run ? '<span class="chip live" title="running">● ' + run + '</span>' : '');
-  };
-  const row = (r) => r.kind === 'client' ? '<div class="scopecl">' + esc(r.label) + '</div>'
-    : '<button class="scoperow ' + r.kind + (r.indent ? ' ind' : '') + (r.value === projScope ? ' cur' : '') + '" data-scope="' + escA(r.value) + '"' +
-      (r.value === projScope ? ' aria-current="true"' : '') + ' title="' + escA(r.kind === 'all' ? 'All projects' : r.kind === 'group' ? 'Group ' + r.label + ': ' + r.repos + (r.repos === 1 ? ' repo' : ' repos') : r.label) + '">' +
-      '<span class="scopeck">' + (r.value === projScope ? '✓' : '') + '</span>' +
-      (r.kind === 'all' ? '<span class="scopen">All projects</span>'
-        : r.kind === 'group' ? '<span class="scopen">☑ ' + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
-        : projPill(r.value) + '<span class="scopen">' + esc(r.label) + '</span>') +
-      '<span class="scopecnt">' + counts(r.value) + '</span></button>';
-  // a project or group row gets a 🔔 that mutes its alerts; "All projects" has none (the ⋯ menu switch does that)
-  const bell = (r) => {
-    const muted = scopeMuted(r.value, state);
-    const title = muted ? 'Alerts muted for ' + r.label + ': no sound, no notification. Click to turn them on'
-      : r.kind === 'group' ? 'Mute the alerts of every repo in ' + r.label : 'Mute the alerts of ' + r.label;
-    return '<button class="scopebell" data-mute="' + escA(r.value) + '" aria-pressed="' + muted + '"' + (muteBusy ? ' disabled' : '') +
-      ' title="' + escA(title) + '" aria-label="' + escA(title) + '">' + (muted ? '🔕' : '🔔') + '</button>';
-  };
-  const line = (r) => r.kind === 'client' ? row(r) : '<div class="scopeline">' + row(r) + (r.kind === 'all' ? '' : bell(r)) + '</div>';
-  let list = M.querySelector('.scoperows');
-  if (!list) {
-    M.innerHTML = '<input class="scopeq" type="search" autocomplete="off" spellcheck="false" placeholder="Filter projects…" aria-label="Filter projects">' +
-      '<div class="scoperows"></div>';
-    list = M.querySelector('.scoperows');
-  }
-  // a redraw for a state tick gives the focus back to the row or the bell that had it
-  const act = list.contains(document.activeElement) ? document.activeElement : null;
-  const had = act ? act.dataset.scope : null, hadBell = act ? act.dataset.mute : null;
-  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(line).join('') : '<div class="scopecl">No match</div>';
-  if (had != null) [...list.querySelectorAll('[data-scope]')].find((el) => el.dataset.scope === had)?.focus();
-  if (hadBell != null) [...list.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === hadBell)?.focus();
-}
 let ckGen = 0;           // each render takes a number: only the newest request paints
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
 let ckPending = '';      // the groups and pick of the newest request on its way ("<groups>|<pick>")
@@ -8445,7 +8160,7 @@ async function renderChecklist(byUser) {
   // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
   // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
   // Insights hides the right area
-  if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
+  if (!drawer) syncChat(routerState.pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
     : ckChat ? { key: 'lead:' + ckChat.project + '/' + ckChat.slug, lead: ckChat.project, slug: ckChat.slug }
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
@@ -8851,8 +8566,6 @@ let newDownOut = false;
 /** Gives true when the mouse event `e` is outside the box of element `el` (on a dialog's backdrop). */
 const outsideOf = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
 byId('newdlg').addEventListener('mousedown', (e) => { newDownOut = e.target === e.currentTarget && outsideOf(e.currentTarget, e); });
-byId('newBtn').addEventListener('click', () => openNewSession());
-byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
 /** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
 const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
 /**
@@ -9194,39 +8907,6 @@ window.addEventListener('storage', (e) => {
 });
 paintNote();
 // --- end sticky note ---
-// plan usage in the header: one pill per tool, its logo and the used percent, e.g. "✳ 88%".
-// With two windows: the 5-hour one first, then the weekly one, "✳ 12% · 88%"; the tooltip names them. The logos are the ones the
-// Claude Code and Codex VS Code extensions ship.
-const USAGE_LONG = { five_hour: '5-hour', seven_day: 'Weekly' };
-const USAGE_ICON = {
-  Claude: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>',
-  Codex: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"/></svg>',
-};
-const usageWhen = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-const usagePill = (label, u, none) => {
-  const ws = (u && u.windows || []).slice().sort((a, b) => (a.name === 'five_hour' ? -1 : 0) - (b.name === 'five_hour' ? -1 : 0));
-  if (!ws.length) return '<span title="' + escA(label + ': ' + none) + '">' + USAGE_ICON[label] + '–</span>';
-  const top = Math.max(...ws.map((w) => w.pct));
-  const tip = label + '\n' + ws.map((w) => (USAGE_LONG[w.name] || w.name) + ' limit: ' + w.pct + '% used'
-    + (w.reset ? ' (reset since the last reading)' : w.resetsAt ? ', resets ' + usageWhen(w.resetsAt) : '')
-    + (w.at ? ' · read ' + ago(w.at) : '')).join('\n') + (u.plan ? '\nPlan: ' + u.plan : '');
-  return '<span class="' + (top >= 90 ? 'bad' : top >= 75 ? 'warn' : '') + '" title="' + escA(tip) + '" aria-label="' + escA(tip) + '">'
-    + USAGE_ICON[label] + ws.map((w) => w.pct + '%').join(' · ') + '</span>';
-};
-// a failed request keeps the last reading in the header
-const usagePeek = async () => {
-  let u;
-  try {
-    const res = await fetch('/api/usage');
-    if (!res.ok) return;
-    u = await res.json();
-  } catch { return; }
-  if (!u || typeof u !== 'object') return;
-  byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
-    + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
-};
-usagePeek();
-setInterval(usagePeek, 60000);
 byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBoard());
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
@@ -9236,74 +8916,14 @@ byId('stabs').addEventListener('wheel', (e) => {
   if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
   e.preventDefault(); S.scrollLeft += e.deltaY;
 }, { passive: false });
-// the ⋯ menu opens under its button, and a pick in it closes it
-byId('hdmenu').addEventListener('toggle', (e) => {
-  if (e.newState !== 'open') return;
-  const r = byId('hdmenuBtn').getBoundingClientRect(), M = byId('hdmenu');
-  M.style.top = Math.round(r.bottom + 4) + 'px';
-  M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
-});
-byId('hdmenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('hdmenu').hidePopover(); });
-// the project picker opens under its box (popovertarget on #scopeBtn), with an empty filter and the focus in it
-byId('scopemenu').addEventListener('toggle', (e) => {
-  if (e.newState !== 'open') return;
-  const M = byId('scopemenu');
-  scopeMenuQ = ''; M.innerHTML = '';
-  drawScopeMenu();
-  const r = byId('scopeBtn').closest('.scopebox').getBoundingClientRect();
-  M.style.top = Math.round(r.bottom + 4) + 'px';
-  M.style.left = Math.round(Math.max(8, Math.min(r.left, innerWidth - M.offsetWidth - 8))) + 'px';
-  M.querySelector('.scopeq').focus();
-});
-byId('scopemenu').addEventListener('input', (e) => { if (e.target.matches('.scopeq')) { scopeMenuQ = e.target.value; drawScopeMenu(); } });
-byId('scopemenu').addEventListener('click', async (e) => {
-  // the 🔔 of a row mutes or unmutes; the menu stays open
-  const bell = e.target.closest('[data-mute]');
-  if (bell) { const v = bell.dataset.mute; await muteSave(muteNames(v, state), !scopeMuted(v, state)); return; }
-  const r = e.target.closest('[data-scope]');
-  if (!r) return;
-  byId('scopemenu').hidePopover();
-  setProjScope(r.dataset.scope);
-});
-// arrow keys move between the rows, Enter picks (in the filter box: the first row); Esc closes (the browser does it)
-byId('scopemenu').addEventListener('keydown', (e) => {
-  const rows = [...byId('scopemenu').querySelectorAll('[data-scope]')];
-  // a focused 🔔 counts as its own row, so the arrows move to the row above or below it
-  const act = document.activeElement;
-  const i = rows.indexOf(act && act.matches('[data-mute]') ? act.closest('.scopeline')?.querySelector('[data-scope]') : act);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    const j = i < 0 ? (e.key === 'ArrowDown' ? 0 : rows.length - 1) : i + (e.key === 'ArrowDown' ? 1 : -1);
-    if (j < 0) byId('scopemenu').querySelector('.scopeq').focus(); else rows[Math.min(j, rows.length - 1)]?.focus();
-  } else if (e.key === 'Enter' && e.target.matches('.scopeq') && rows.length) {
-    e.preventDefault(); rows[0].click();
-  }
-});
-byId('scopeClr').addEventListener('click', () => setProjScope(''));
-byId('scopeRecent').addEventListener('click', (e) => {
-  // × removes the pick from the recent picks; the current pick stays
-  const x = e.target.closest('[data-recent-drop]');
-  if (x) {
-    scopeRecent = scopeRecent.filter((v) => v !== x.dataset.recentDrop);
-    try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
-    return drawScopeBtn();
-  }
-  const b = e.target.closest('[data-recent]');
-  if (b) setProjScope(b.dataset.recent);
-});
-// the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
-// The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
-// ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
-const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
-byId('home').addEventListener('click', (e) => {
-  if (!plainClick(e)) {
-    if (!e.target.closest('a')) { e.preventDefault(); open(pageNow === 'insights' ? '/dashboard' : '/insights', '_blank'); }
-    return;
-  }
-  e.preventDefault();
-  byId('home').classList.add('anim');
-  pageNow === 'insights' ? showDashboard() : showInsights();
-});
+initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, renderBar, renderInsights, tabsShown,
+  applyView, showChecklist, renderDetail, renderEmptyDetail, byId, projPill, projLook, escA, outOf, muteSave,
+  get projScope() { return projScope; }, set projScope(v) { projScope = v; },
+  get state() { return state; }, get plans() { return plans; },
+  get selected() { return selected; }, set selected(v) { selected = v; },
+  get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; },
+  set scopePush(v) { scopePush = v; }, get insData() { return insData; },
+  get lanesAllBusy() { return lanesAllBusy; }, get muteBusy() { return muteBusy; } });
 // --- Insights drawing: the panels of /insights from GET /api/insights. The server sends the runs and the plan
 // counts; the page does the sums (page/js/insights-math.js), so a period or chip click needs no request.
 let insData = null, insErr = null, insReq = 0, insTable = false;
@@ -9332,14 +8952,14 @@ async function loadInsights() {
   } catch (e) {
     if (n !== insReq) return;
     insErr = String((e && e.message) || e);
-    if (pageNow === 'insights' && !insData) renderInsights();
+    if (routerState.pageNow === 'insights' && !insData) renderInsights();
     return;
   }
   if (n !== insReq) return;
   insData = data; insErr = null;
-  if (pageNow === 'insights') renderInsights();
+  if (routerState.pageNow === 'insights') renderInsights();
 }
-setInterval(() => { if (pageNow === 'insights') loadInsights(); }, 60000);
+setInterval(() => { if (routerState.pageNow === 'insights') loadInsights(); }, 60000);
 // the chip names: every registered project, then every project that is only in the run log
 function insNames() {
   const names = (insData.projects || []).map((p) => p.name);
@@ -9729,6 +9349,7 @@ byId('insights').addEventListener('pointermove', (e) => {
   tip.style.top = (e.clientY + 14) + 'px';
 });
 byId('insights').addEventListener('pointerleave', () => { const tip = byId('insights').querySelector('.instip'); if (tip) tip.hidden = true; });
+initTopMenu({ byId, post, openNewSession, openSearch, escA, ago, get pcs() { return pcs; } });
 readUrl(true);
 drawScopeBtn();   // the stored or linked pick shows before the first state arrives
 applyView();
