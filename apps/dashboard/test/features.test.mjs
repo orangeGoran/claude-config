@@ -235,3 +235,42 @@ test('main imports the generated feature module and no feature files', () => {
   assert.match(source, /import \{ FEATURE_PAGES \} from '\.\/features\.js'/);
   assert.doesNotMatch(source, /(?:from\s*|import\s*\()(['"])[^'"]*features\//);
 });
+
+
+test('feature page export scan finds every variable across nested values and lines', () => {
+  const source = `export const first = call(1, 2), same = [1, 2];
+export let third =\n  { text: 'a,b', list: [1, 2] },
+  fourth = "a,b";
+export var fifth = 1,
+  sixth = (a, b) => ({ a, b });`;
+  assert.deepEqual(featurePageExports(source), ['first', 'same', 'third', 'fourth', 'fifth', 'sixth']);
+});
+
+test('feature page problems detect duplicates in later variable bindings', () => {
+  const features = [{ name: 'example', page: ['one.js', 'two.js'] }];
+  const files = { 'one.js': 'export const first = 1, same = 2;', 'two.js': 'export const same = 3;' };
+  assert.deepEqual(featurePageProblems(features, (_, file) => files[file]), ['example: duplicate export same in one.js and two.js']);
+});
+
+test('feature page bindings have defaults and missing features hide their buttons', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const lines = source.split('\n').filter((line) => /^const \{.*\} = FEATURE_PAGES/.test(line));
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    assert.match(line, /\|\| \{\};\s*$/, line);
+    const bindings = line.slice(line.indexOf('{') + 1, line.lastIndexOf('} = FEATURE_PAGES'));
+    // Remove nested default expressions before splitting the bindings.
+    let depth = 0, quote = '', escaped = false, part = '';
+    for (const ch of bindings + ',') {
+      if (quote) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+      else if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth--;
+      else if (ch === ',' && !depth) { assert.match(part.trim(), /^[A-Za-z_$][\w$]*\s*=/, line); part = ''; }
+      else if (!depth) part += ch;
+    }
+  }
+  for (const feature of ['scout', 'fleet']) {
+    assert.ok(source.includes(`if (!FEATURE_PAGES.${feature}) document.getElementById('${feature}Btn').hidden = true;`));
+  }
+});

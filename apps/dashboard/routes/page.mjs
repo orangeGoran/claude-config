@@ -28,12 +28,32 @@ export function pageModuleRoutes(modules, sendJs) {
 /** Returns the names exported by a feature page source. */
 export function featurePageExports(source) {
   const names = [];
-  const exports = /\bexport\s+(?:(?:async\s+)?function\s*\*?\s*|(?:const|let|var|class)\s+)([$\w]+)|\bexport\s*\{([^}]*)\}/g;
+  const exports = /\bexport\s+(?:(?:async\s+)?function\s*\*?\s*|class\s+)([$\w]+)|\bexport\s+(?:const|let|var)\s+|\bexport\s*\{([^}]*)\}/g;
   for (const match of source.matchAll(exports)) {
     if (match[1]) names.push(match[1]);
-    else for (const item of match[2].split(',')) {
+    else if (match[2] !== undefined) for (const item of match[2].split(',')) {
       const parts = item.trim().split(/\s+as\s+/);
       if (parts[0]) names.push(parts[1] || parts[0]);
+    } else {
+      const declaration = source.slice(match.index + match[0].length);
+      let depth = 0, quote = '', escaped = false, part = '';
+      for (let i = 0; i <= declaration.length; i++) {
+        const ch = declaration[i];
+        if (quote) {
+          part += ch;
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'" || ch === '`') { quote = ch; part += ch; }
+        else if ('([{'.includes(ch) && ch) { depth++; part += ch; }
+        else if (')]}'.includes(ch) && ch) { depth--; part += ch; }
+        else if (!depth && (ch === ',' || ch === ';' || ch === undefined || (ch === '\n' && part.trim() && !/[,=+*?:&|.\-]$/.test(part.trimEnd()) && !/^\s*,/.test(declaration.slice(i + 1))))) {
+          const name = part.match(/^\s*([$\w]+)/);
+          if (name) names.push(name[1]);
+          part = '';
+          if (ch !== ',') break;
+        } else part += ch;
+      }
     }
   }
   return names;
