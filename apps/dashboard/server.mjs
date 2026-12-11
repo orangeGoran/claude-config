@@ -22,8 +22,6 @@
 // State: statuses and tags live centrally in ~/.claude/pipeline-dashboard/state/<project>/
 // for every project, never in the repo. Logs are always central for generic runs. Localhost only.
 import http from 'node:http';
-import net from 'node:net';
-import { EventEmitter } from 'node:events';
 import {
   readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync,
   writeFileSync, renameSync, statSync, fstatSync, closeSync, readSync, realpathSync, appendFileSync, linkSync, rmSync,
@@ -39,7 +37,7 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, running
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateText } from './launch-gate.mjs';
 import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, repoOf, triageEvents, ticketKey, leadPlanRequest } from './groups.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, repoOf, triageEvents, ticketKey } from './groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks } from './questions.mjs';
 import { parseSprintLine, slotOrder, plansSprintTicket } from './sprints.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
@@ -56,6 +54,10 @@ import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
 import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
 import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
 import { historyRoutes, HISTORY_NEEDS } from './routes/history.mjs';
+import { chatRoutes, CHAT_NEEDS } from './routes/chat.mjs';
+import { chatSessionRoutes, CHAT_SESSION_NEEDS } from './routes/chat-session.mjs';
+import { chatActionsRoutes, CHAT_ACTIONS_NEEDS } from './routes/chat-actions.mjs';
+import { projectChatRoutes, PROJECT_CHAT_NEEDS } from './routes/project-chat.mjs';
 import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
   CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
@@ -569,7 +571,7 @@ const pipelineLive = async (proj, slug) => {
   const mark = 'skill-auto-pipeline ' + slug + '.md';
   if ((await processLines())?.some((l) => l.includes(mark))) return true;
   // the chat panel's own claude runs there too, and chatting is not running the plan
-  return !chats.has(proj.name + '/' + slug) && !parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+  return !chat.chats.has(proj.name + '/' + slug) && !chat.parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
 };
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
@@ -730,10 +732,10 @@ const listPlans = async (proj) => {
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],
-        ...planSessions(proj, slug),
-        asked: existsSync(chatFile(proj, slug)),
-        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size || parkedWorking(key)),
-        chatWaits: chats.get(key)?.waits.size || 0,
+        ...chat.planSessions(proj, slug),
+        asked: existsSync(chat.chatFile(proj, slug)),
+        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
+        chatWaits: chat.chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
         prUpdate: prUpdateOf(slug, prOf(slug)),
         go: live ? null : goBy.get(slug) || null,
@@ -773,10 +775,10 @@ const listPlans = async (proj) => {
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
         status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
-        ...planSessions(proj, slug),
-        asked: existsSync(chatFile(proj, slug)),
-        chatting: !!(chats.get(key)?.busy || chats.get(key)?.bg.size || parkedWorking(key)),
-        chatWaits: chats.get(key)?.waits.size || 0,
+        ...chat.planSessions(proj, slug),
+        asked: existsSync(chat.chatFile(proj, slug)),
+        chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
+        chatWaits: chat.chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
       };
     });
@@ -812,8 +814,8 @@ const fullState = async (keep = () => true) => {
       // the chat of the last upgrade run's Claude session (💬 on the project row)
       upgradeChat: upgradeChatOf(proj),
       // the project chats of the ⌘N sheet (archived ones too) and whether "New plan" can run here
-      chats: projectChatsOf(proj),
-      hasPlanSkill: hasPlanSkill(proj),
+      chats: projectChat.projectChatsOf(proj),
+      hasPlanSkill: projectChat.hasPlanSkill(proj),
       // the lead chats that write a plan now (the "Planning now" group of the run strip)
       planning: conductor.leadPlanning(proj),
       // the template updates collector: only on the card of the collector repo
@@ -1273,7 +1275,7 @@ const upgradeChatOf = (proj) => {
   const slug = run && run.session ? 'bootstrap-upgrade-' + run.session.hash : '';
   const up = slug ? upgradeSession(proj, slug) : null;
   if (!up) return null;
-  const key = proj.name + '/' + slug, ch = chats.get(key);
+  const key = proj.name + '/' + slug, ch = chat.chats.get(key);
   return { slug, hash: up.hash, session: up.id, runDir: up.runDir, worktree: up.worktree,
     // the PR from the PR list (state, base, title) when it is there, so the page shows the same PR view as a plan's
     branch: run.hash === up.hash ? run.branch || null : null,
@@ -1282,7 +1284,7 @@ const upgradeChatOf = (proj) => {
     endedAt: run.endedAt || null, runFolderGone: !existsSync(up.runDir),
     // a merged or closed PR cannot change any more: the chat goes to the archived list (search finds it)
     archived: run.hash === up.hash && ['MERGED', 'CLOSED'].includes(run.prState),
-    asked: existsSync(chatFile(proj, slug)), chatting: !!(ch?.busy || ch?.bg.size || parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 };
+    asked: existsSync(chat.chatFile(proj, slug)), chatting: !!(ch?.busy || ch?.bg.size || chat.parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 };
 };
 
 // root -> the upgrade child this server started and that has not exited: between the spawn and
@@ -1768,87 +1770,6 @@ const archivePlan = async (proj, slug) => {
   mkdirSync(proj.doneDir, { recursive: true });
   renameSync(src, path.join(proj.doneDir, slug + '.md'));
   return { ok: true, output: `Moved to ${path.join(proj.doneDir, slug + '.md')} — commit the move if the folder is tracked.` };
-};
-// --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
-/** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
-const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
-const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootstrap-project first.';
-/** Gives true when the project has the project skill /skill-1-plan, which a "New plan" chat sends. */
-const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
-/**
- * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
- * that the page needs: `{ slug, type, title, createdAt, lastActive, archived, chatting, chatWaits }`.
- * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
- */
-const projectChatsOf = (proj) => {
-  let names = [];
-  try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
-  const dir = transcriptDirFor(proj.root);
-  const out = [];
-  for (const n of names) {
-    const slug = n.endsWith('.json') ? n.slice(0, -5) : '';
-    if (!PROJECT_CHAT.test(slug)) continue;
-    const a = loadChat(proj, slug);
-    if (a.chat !== 'ask' && a.chat !== 'plan') continue;
-    const ch = chats.get(proj.name + '/' + slug);
-    let lastActive = a.createdAt || null;
-    const id = ch?.session || a.current?.id;
-    if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); } catch {}
-    out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
-      chatting: !!(ch?.busy || ch?.bg.size || parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 });
-  }
-  return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
-};
-/**
- * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, mode, model }`.
- * The chat starts in `b.mode` (the mode the page last used); a missing or unknown mode gives "Ask before edits" (`default`). A `plan` chat sends
- * `/skill-1-plan <text>`. Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
- */
-const projectChatStart = async (proj, b) => {
-  const type = b.type;
-  let text = String(b.text || '').trim();
-  // a question can be only a pasted picture; a new plan needs words for /skill-1-plan
-  const pics = Array.isArray(b.images) && b.images.length > 0;
-  if (!text && (type === 'plan' || !pics)) return { ok: false, output: 'Type a message first.' };
-  if (type === 'plan') {
-    if (!hasPlanSkill(proj)) return { ok: false, output: NO_PLAN_SKILL };
-    // the owner may type the command out of habit: it is sent once (only the whole command, so /skill-1-planner stays)
-    text = text.replace(/^\/skill-1-plan(?:\s+|$)/, '');
-    if (!text) return { ok: false, output: 'Type a message first.' };
-  }
-  const slug = 'chat-' + planStamp(new Date());
-  const title = text ? text.split('\n').find((l) => l.trim()).trim().slice(0, 80) : 'Question about an image';
-  const file = chatFile(proj, slug);
-  try {
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ root: true, current: null, fork: false, chat: type, title, createdAt: new Date().toISOString() }, null, 2), { flag: 'wx' });
-  } catch (e) {
-    if (e && e.code === 'EEXIST') return { ok: false, output: 'A chat with this name exists. Try again in one second.' };
-    return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };
-  }
-  let r;
-  try {
-    // the chat starts in the mode the page last used; chatMessage makes an unknown mode "Ask before edits"
-    r = await chatMessage(proj, slug, { text: type === 'plan' ? '/skill-1-plan ' + text : text, images: b.images, mode: b.mode, model: b.model });
-  } catch (e) {
-    try { rmSync(file, { force: true }); } catch (e2) { console.log('project chat ' + proj.name + ': cannot remove ' + redact(String(e2.code || e2))); }
-    console.log('project chat ' + proj.name + ': ' + redact(String(e.message || e)));
-    return { ok: false, output: 'The chat could not start (' + ((e && e.code) || 'error') + '). The server log has the details.' };
-  }
-  if (!r.ok) { rmSync(file, { force: true }); return r; }
-  return { ok: true, slug };
-};
-/**
- * Sets `archived` of a project chat. Gives null when the chat file is missing or is not a project
- * chat, `{ ok: false, output }` while the agent works (a turn or a background task), else `{ ok: true }`.
- */
-const projectChatArchive = (proj, slug, archived) => {
-  const a = loadChat(proj, slug);
-  if (!a.chat) return null;
-  const ch = chats.get(proj.name + '/' + slug);
-  if ((ch && (ch.busy || ch.bg.size)) || parkedWorking(proj.name + '/' + slug)) return { ok: false, output: 'The agent is still working. Stop it or wait for the answer first.' };
-  saveChat(proj, slug, { ...a, archived });
-  return { ok: true };
 };
 const unarchivePlan = (proj, slug) => {
   const src = path.join(proj.doneDir, slug + '.md');
@@ -2449,10 +2370,10 @@ const noteAsk = (ch, id, request) => {
     const { proj, slug } = ch;
     // a muted project (registry `mute`) gets no server notification, also for an ask; the id is not marked as rung
     if (!proj.isGroup && mutedNow(proj.name)) return;
-    const a = loadChat(proj, slug);
+    const a = chat.loadChat(proj, slug);
     const rung = Array.isArray(a.rung) ? a.rung : [];
     if (rung.includes(id)) return;
-    saveChat(proj, slug, { ...a, rung: [...rung, id].slice(-ASK_RUNG_KEPT) });
+    chat.saveChat(proj, slug, { ...a, rung: [...rung, id].slice(-ASK_RUNG_KEPT) });
     const tool = String(request?.tool_name || 'a tool');
     const field = Object.hasOwn(ASK_TARGET, tool) ? ASK_TARGET[tool] : null;
     const target = field ? request?.input?.[field] : undefined;
@@ -2732,10 +2653,10 @@ const dropPrLock = (proj, slug) => {
 };
 /** Tells if a plan is busy: a live run, a running report, a launch that starts, a busy chat, or a Push or Discard. */
 const prUpdateBusy = async (proj, slug, plan, now) => {
-  const key = proj.name + '/' + slug, ch = chats.get(key);
+  const key = proj.name + '/' + slug, ch = chat.chats.get(key);
   if (await pipelineLive(proj, slug)) return true;
   return !!((plan && isRunning(plan, now)) || launch.launches.get(key)?.state === 'starting'
-    || (ch && (ch.busy || ch.waits.size)) || parkedWorking(key) || localLocks.has(key));
+    || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || localLocks.has(key));
 };
 /**
  * Updates one open auto/ PR (`item` = `{ branch, number, base, head }`): merges origin/<base> into its head in a
@@ -3244,8 +3165,8 @@ const watchProject = async (proj, projects, cache) => {
     };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
-      const key = proj.name + '/' + p.slug, ch = chats.get(key);
-      if (launch.launches.get(key) || (ch && (ch.busy || ch.waits.size)) || parkedWorking(key) || prUpdateHeld(proj, p.slug)) return true;
+      const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
+      if (launch.launches.get(key) || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || prUpdateHeld(proj, p.slug)) return true;
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
@@ -3355,12 +3276,12 @@ const refreshOrder = async (projects) => {
   if (!order.length) { startReady = ready; return order; }
   try {
     for (const q of queueOn() ? launch.readQueue() : []) {
-      const key = q.project + '/' + q.slug, ch = chats.get(key);
+      const key = q.project + '/' + q.slug, ch = chat.chats.get(key);
       waiting.add(key);
       // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
       const qp = projects.find((p) => p.name === q.project);
       if (qp && loadMeta(qp)[q.slug]?.hold) continue;
-      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !parkedWorking(key)) ready.add(key);
+      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !chat.parkedWorking(key)) ready.add(key);
     }
     for (const proj of projects) {
       if (!proj.group || !proj.hasPipeline) continue;
@@ -3547,1188 +3468,8 @@ const pipelineBase = (proj) => {
   return 'main';
 };
 
-// ---------- chat: talk to a plan's Claude session from the browser ----------
-// The chat panel (beside Files changed and the plan) keeps one `claude -p` per plan open and
-// talks to it in stream-json both ways, the protocol the VS Code extension uses: messages and
-// Stop go in, the answer streams out word by word, and a call that needs permission comes to
-// the page as Allow / Deny (--permission-prompt-tool stdio). It resumes the plan's latest run
-// session in the plan's own folder (claude finds a transcript by its cwd); Fork goes on in a
-// copy (--fork-session), so the run's transcript keeps only what the run did. The history the
-// panel shows is that session's transcript: the run and the chat in one list. A chat with no
-// message for CHAT_IDLE_MS stops; the next message resumes the same session.
-const CHAT_IDLE_MS = 15 * 60 * 1000;
-const CHAT_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
-const chats = new Map();         // plan key -> the open claude
-// plan key -> the claudes of the session tabs that are not open: a tab you leave while it works goes on
-// here, and comes back to `chats` when you open its tab again (chatSwitch). Plan chats only, never a
-// conductor or a lead chat.
-const parked = new Map();
-/** Gives the claudes of the tabs of `key` that are not open (an empty array when there are none). */
-const parkedOf = (key) => [...(parked.get(key) || [])];
-/** Tells if `ch` is the claude of a tab that is not open. */
-const isParked = (ch) => !!parked.get(ch.key)?.has(ch);
-/** Moves the open claude `ch` of its chat to the tabs that are not open; it goes on with its work. */
-const chatPark = (ch) => {
-  if (chats.get(ch.key) === ch) chats.delete(ch.key);
-  if (!parked.has(ch.key)) parked.set(ch.key, new Set());
-  parked.get(ch.key).add(ch);
-  ch.partial = ''; ch.landing = [];
-};
-/** Takes `ch` out of the tabs that are not open (it closed, or its tab opens again). */
-const chatUnpark = (ch) => {
-  const s = parked.get(ch.key);
-  if (s && s.delete(ch) && !s.size) parked.delete(ch.key);
-};
-/** Tells if a claude of a tab that is not open still works: a turn, a permission ask or a background task. */
-const parkedWorking = (key) => parkedOf(key).some((c) => !c.closing && (c.busy || c.waits.size || c.bg.size));
-const chatClients = new Map();   // plan key -> the pages listening (server-sent events)
-const chatNotes = new Map();     // plan key -> how the last claude ended, when it failed
-// Each chat's claude runs under apps/dashboard/chat-relay.mjs, detached, so a restart of this server
-// (launchctl kickstart -k ends its whole process group) does not end it. The relay listens on
-// a socket in CHAT_SOCKS; a .json in CHAT_DIR says whose chat it is and where its socket is,
-// and a restarted server reads those and connects again (chatReattach). One folder per port:
-// a test server on another port never takes the live server's chats. The sockets sit in a
-// short folder because macOS allows a socket path of 104 characters at most.
-const CHAT_RELAY = fileURLToPath(new URL('./chat-relay.mjs', import.meta.url));
-const CHAT_DIR = path.join(CENTRAL, 'chats', String(PORT));
-const CHAT_SOCKS = '/tmp/plans-chat-' + (process.getuid?.() ?? 'u');
-// the relay as the child process the chat code talks to: stdin, stdout, stderr, kill, exit
-const relayChild = (sockPath) => {
-  const c = new EventEmitter();
-  c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
-  let sock = null, queue = [], ended = false, tries = 0;
-  const end = (code) => { if (!ended) { ended = true; c.emit('exit', code); } };
-  c.stdin = { write: (s) => { if (sock) sock.write(s); else if (!ended) queue.push(s); return true; }, on: () => {} };
-  c.kill = () => c.stdin.write('{"relay":"kill"}\n');
-  const connect = () => {
-    const s = net.connect(sockPath);
-    let buf = '', open = false;
-    s.on('connect', () => { open = true; sock = s; for (const q of queue) s.write(q); queue = []; });
-    s.on('error', () => {});
-    s.on('data', (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        const t = line[0], v = line.slice(2);
-        if (t === 'o') c.stdout.emit('data', v + '\n');
-        else if (t === 'e') { try { c.stderr.emit('data', JSON.parse(v)); } catch {} }
-        else if (t === 'p') c.pid = +v;
-        else if (t === 'b') c.emit('busy');
-        else if (t === 'x') {
-          let x = {};
-          try { x = JSON.parse(v); } catch {}
-          if (x.spawnError) { if (!ended) { ended = true; c.emit('error', new Error(x.spawnError)); } }
-          else end(x.code);
-        }
-      }
-    });
-    s.on('close', () => {
-      sock = null;
-      // the relay is still starting: try again for a few seconds
-      if (!open && !ended && ++tries < 100) return setTimeout(connect, 50);
-      end(1);   // the relay went without saying how: claude is gone with it
-    });
-  };
-  connect();
-  return c;
-};
-// a chat's files: <hash>-<start>.json in CHAT_DIR (whose chat, for chatReattach) and the relay's socket in CHAT_SOCKS
-const chatRelayStart = (key, meta, argv, cwd) => {
-  mkdirSync(CHAT_DIR, { recursive: true });
-  mkdirSync(CHAT_SOCKS, { recursive: true, mode: 0o700 });
-  const base = path.join(CHAT_DIR, createHash('sha1').update(key).digest('hex').slice(0, 12) + '-' + Date.now().toString(36));
-  const metaFile = base + '.json', sockPath = path.join(CHAT_SOCKS, createHash('sha1').update(base).digest('hex').slice(0, 16) + '.sock');
-  writeFileSync(metaFile, JSON.stringify({ ...meta, sock: sockPath }));
-  spawn(process.execPath, [CHAT_RELAY, sockPath, ...argv], { cwd, env: ENV, detached: true, stdio: 'ignore' }).unref();
-  return { child: relayChild(sockPath), metaFile };
-};
-// after a restart: the chats still running come back, with the turn that runs now replayed
-const chatReattach = () => {
-  let files = [];
-  try { files = readdirSync(CHAT_DIR).filter((f) => f.endsWith('.json')); } catch { return; }
-  // newest first (the start part of the name): of two relays of one chat, the older one is ended
-  const startOf = (f) => parseInt(f.slice(f.lastIndexOf('-') + 1, -'.json'.length), 36) || 0;
-  files.sort((x, y) => startOf(y) - startOf(x));
-  for (const f of files) {
-    const metaFile = path.join(CHAT_DIR, f);
-    let m = null;
-    try { m = JSON.parse(readFileSync(metaFile, 'utf8')); } catch {}
-    if (!m || !m.sock || !existsSync(m.sock)) { try { unlinkSync(metaFile); } catch {} continue; }
-    // a conductor's meta file names its group as `group:<group>`; a reattached chat carries no batch (D5)
-    // a lead chat's meta file names its project as `lead:<project>` (plan 3b D6)
-    const mp = String(m.project);
-    const proj = mp.startsWith('group:') ? ledger.groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? ledger.leadChatProj(mp.slice(5)) : projByName(m.project);
-    const key = proj && proj.name + '/' + m.slug;
-    // a plan chat's claude of a tab that is not open comes back as a tab that is not open
-    let away = false;
-    if (proj && !proj.isGroup && !proj.isLead && m.session && !m.fork) {
-      const a = loadChat(proj, m.slug);
-      away = m.session !== (a.current ? a.current.id : defaultSession(planSessions(proj, m.slug)));
-    }
-    const twin = away ? parkedOf(key).some((c) => c.session === m.session) : chats.has(key);
-    // a chat of a project no longer registered, or a second one for a plan or a tab: nobody can talk to it
-    if (!proj || twin) { relayChild(m.sock).kill(); try { unlinkSync(metaFile); } catch {} continue; }
-    chatAttach(proj, m.slug, relayChild(m.sock), { ...m, metaFile, fresh: false, park: away });
-    console.log('Chat ' + key + ' reconnected.');
-  }
-};
-/**
- * Keeps bg, the set of the chat's background tasks (agents and shells) that still run, up to date from
- * one stream message j. claude sends the whole list in background_tasks_changed; task_started and
- * task_notification add and remove one. While bg has one, the agent is not done: the plan shows
- * "working", and the idle close waits. Gives true when bg changed.
- */
-const bgTrack = (bg, j) => {
-  if (j.type !== 'system') return false;
-  const was = [...bg].join();
-  if (j.subtype === 'background_tasks_changed' && Array.isArray(j.tasks)) { bg.clear(); for (const t of j.tasks) if (t && t.task_id) bg.add(t.task_id); }
-  else if (j.subtype === 'task_started' && j.is_backgrounded && j.task_id) bg.add(j.task_id);
-  else if (j.subtype === 'task_notification' && j.task_id) bg.delete(j.task_id);
-  return [...bg].join() !== was;
-};
-// a background shell (Bash run_in_background) is a zsh/bash/sh child of claude; its MCP servers are not shells
-const shellsRunning = (pid) => new Promise((resolve) => {
-  if (!pid) return resolve(false);
-  execFile('pgrep', ['-lP', String(pid)], (e, out) => resolve(/^\d+\s+-?(zsh|bash|sh)$/m.test(out || '')));
-});
-const chatFile = (proj, slug) => path.join(proj.stateDir, 'ask', slug + '.json');
-const loadChat = (proj, slug) => {
-  try { return JSON.parse(readFileSync(chatFile(proj, slug), 'utf8')); } catch { return {}; }
-};
-const saveChat = (proj, slug, a) => {
-  mkdirSync(path.dirname(chatFile(proj, slug)), { recursive: true });
-  writeFileSync(chatFile(proj, slug), JSON.stringify(a, null, 2));
-};
-// The pinned session moves to its VS Code copy once you continue the copy there.
-// A project's vscode-session-copy.mjs forks headless sessions into copies the extension
-// lists, and records old id -> copy id in .vscode-copies.json in the transcript dir.
-// Without this the panel kept showing the old session and the next message went on in it.
-// Not while the chat is open: its claude is on the pinned session. A session tab you clicked
-// (a.current.at) stays open until its VS Code copy changes after the click.
-/**
- * Read the VS Code copies of a transcript dir.
- * @param {string} dir the transcript dir
- * @returns {Record<string, string>} old session id -> copy id ({} when there is no index)
- */
-const vscodeCopies = (dir) => {
-  try { return JSON.parse(readFileSync(path.join(dir, '.vscode-copies.json'), 'utf8')) || {}; } catch { return {}; }
-};
-/**
- * Tell if a VS Code copy is still as vscode-session-copy.mjs wrote it: its last record is the
- * "Auto-pipeline: …" title the script adds at the end. A message in VS Code writes records after it.
- * The file time cannot tell: the script writes the copy just after the run, so a new copy is newer.
- * @param {string} file the transcript of the copy
- * @returns {boolean} true when nobody continued the copy yet
- */
-const copyUntouched = (file) => {
-  let fd;
-  try {
-    fd = openSync(file, 'r');
-    const size = fstatSync(fd).size, len = Math.min(size, 8192), buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, size - len);
-    const last = JSON.parse(buf.toString('utf8').trim().split('\n').at(-1));
-    return last.type === 'ai-title' && String(last.aiTitle || '').startsWith('Auto-pipeline: ');
-  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
-};
-/**
- * Give the session that a session leads to in VS Code: its copy, when you continued the copy
- * after the session and after `since`, and then the copy of that copy. A copy nobody continued
- * (copyUntouched) is not followed, though its file is newer than the session.
- * @param {string} dir the transcript dir
- * @param {string} id the session id
- * @param {number} [since] a time in ms: a copy that last changed before it is not followed
- * @returns {string} the session id to open
- */
-const followCopies = (dir, id, since = 0) => {
-  const map = vscodeCopies(dir);
-  const mtime = (s) => { try { return statSync(path.join(dir, s + '.jsonl')).mtimeMs; } catch { return -1; } };
-  for (let n = 0; n < 10; n++) {
-    const to = map[id];
-    if (!to || to === id) break;
-    const copyAt = mtime(to);
-    if (copyAt < 0 || copyAt <= Math.max(mtime(id), since) || copyUntouched(path.join(dir, to + '.jsonl'))) break;
-    id = to;
-  }
-  return id;
-};
-const followVscodeCopy = (proj, slug, a) => {
-  if (!a.current || chats.has(proj.name + '/' + slug)) return a;
-  const up = upgradeSession(proj, slug);
-  const dir = transcriptDirFor(up ? up.runDir : proj.hasPipeline ? worktreeOf(proj, slug) : proj.root);
-  const to = followCopies(dir, a.current.id, a.current.at || 0);
-  if (to === a.current.id) return a;
-  a.current = { ...a.current, id: to };
-  saveChat(proj, slug, a);
-  return a;
-};
-// A confirmed scout proposal plans in a chat in the repo root (a.root), because it has no worktree
-// yet. Once a pipeline run makes the worktree, the plan's sessions are the worktree's again.
-const rootChat = (proj, slug, a) => !!a.root && !(proj.hasPipeline && existsSync(worktreeOf(proj, slug)));
-// the sessions a plan's runs made; the chat's copies are its own and not listed. A root chat shares
-// the repo root's transcript dir with every other session there, so only its own sessions (a.own) count.
-const planSessions = (proj, slug) => {
-  const a = loadChat(proj, slug);
-  const up = upgradeSession(proj, slug);
-  if (up) {
-    // the run folder is in the temp folder, which the OS may clean: claude needs it as its cwd
-    try { mkdirSync(up.runDir, { recursive: true }); } catch {}
-    const transcriptDir = transcriptDirFor(up.runDir), copies = new Set(a.copies || []);
-    return { wtPath: up.runDir, transcriptDir, sessions: sessionsIn(transcriptDir, null).filter((s) => !copies.has(s.id)),
-      addDirs: up.worktree && existsSync(up.worktree) ? [up.worktree] : [] };
-  }
-  const root = rootChat(proj, slug, a);
-  const wtPath = proj.hasPipeline && !root ? worktreeOf(proj, slug) : proj.root;
-  const transcriptDir = transcriptDirFor(wtPath);
-  const copies = new Set(a.copies || []);
-  const only = root ? new Set([...(proj.hasPipeline ? [] : sessionIdsInLog(proj, slug)), ...(a.own || [])])
-    : proj.hasPipeline ? null : sessionIdsInLog(proj, slug);
-  const sessions = sessionsIn(transcriptDir, only).filter((s) => !copies.has(s.id));
-  return { wtPath, transcriptDir, sessions };
-};
-/**
- * Give the run's own sessions: the plan's sessions without the VS Code copies. In a pipeline
- * project a VS Code copy is in the same transcript dir as the run, and is often the newest.
- * @param {{ transcriptDir: string, sessions: { id: string }[] }} ps the result of planSessions
- * @returns {{ id: string }[]} oldest first
- */
-const runSessions = (ps) => {
-  const copies = new Set(Object.values(vscodeCopies(ps.transcriptDir)));
-  return ps.sessions.filter((s) => !copies.has(s.id));
-};
-/**
- * Give the session the chat opens when no tab is picked: the run's latest session, or its
- * VS Code copy when you continued the copy.
- * @param {{ transcriptDir: string, sessions: { id: string }[] }} ps the result of planSessions
- * @returns {string | null} the session id
- */
-const defaultSession = (ps) => {
-  const run = runSessions(ps).at(-1)?.id;
-  return run ? followCopies(ps.transcriptDir, run) : ps.sessions.at(-1)?.id || null;
-};
-// headless runs ignore .claude/settings.json, so its allow rules travel on the command line
-// (key 'deny' gives the deny rules, passed as --disallowedTools)
-const repoAllowRules = (dirs, key = 'allow') => {
-  const rules = new Set();
-  for (const d of new Set(dirs))
-    for (const f of ['settings.json', 'settings.local.json'])
-      try {
-        for (const r of JSON.parse(readFileSync(path.join(d, '.claude', f), 'utf8')).permissions?.[key] || [])
-          rules.add(String(r));
-      } catch {}
-  return [...rules];
-};
-const planPathOf = (proj, slug) => {
-  const f = path.join(proj.plansDir, slug + '.md');
-  return existsSync(f) ? f : path.join(proj.doneDir, slug + '.md');
-};
-
-// --- the live session ---
-const chatSend = (ch, o) => { try { ch.child.stdin.write(JSON.stringify(o) + '\n'); } catch {} };
-const chatControl = (ch, request) => new Promise((resolve) => {
-  const id = 'dash-' + Math.random().toString(36).slice(2);
-  ch.pending.set(id, resolve);
-  chatSend(ch, { type: 'control_request', request_id: id, request });
-  setTimeout(() => { if (ch.pending.delete(id)) resolve(null); }, 20000);
-});
-const chatEmit = (key, event, data) => {
-  for (const res of chatClients.get(key) || []) res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
-};
-const chatEmitState = (proj, slug) => {
-  const key = proj.name + '/' + slug;
-  if ((chatClients.get(key) || new Set()).size) chatEmit(key, 'state', chatState(proj, slug));
-};
-// the transcript is written around the time stdout says so: look a little later, and again
-const chatHistorySoon = (ch) => {
-  clearTimeout(ch.histTimer);
-  clearTimeout(ch.histAgain);
-  ch.histTimer = setTimeout(() => chatEmit(ch.key, 'history', {}), 250);
-  ch.histAgain = setTimeout(() => chatEmit(ch.key, 'history', {}), 1000);
-};
-// claude prints a finished text block at once but logs it with the whole message, so after a
-// long tool input the log has it seconds later. Until then the block stays in the live area.
-// Ids grow across restarts, so a page never takes a new block for one that has landed.
-let chatLandSeq = Date.now();
-const chatLanded = (ch, items) => {
-  while (ch.landing.length) {
-    const l = ch.landing[0];
-    if (!items.some((it) => it.k === 'agent' && it.mid === l.mid && it.text === l.text)) return;
-    ch.landing.shift();
-    ch.landed = l.id;
-  }
-};
-const chatLandWatch = (ch) => {
-  if (ch.landTimer) return;
-  ch.landTimer = setInterval(() => {
-    const was = ch.landing.length;
-    const tr = was && chats.get(ch.key) === ch && history.chatTranscript(ch.proj, ch.slug);
-    if (tr) chatLanded(ch, history.readTranscript(tr.file, tr.wtPath).items);
-    if (ch.landing.length < was) chatEmit(ch.key, 'history', {});
-    if (!ch.landing.length || chats.get(ch.key) !== ch) { clearInterval(ch.landTimer); ch.landTimer = null; }
-  }, 200);
-};
-// closing marks the chat at once: a message sent before its exit opens a new session
-const chatKill = (ch) => { ch.closing = true; ch.child.kill(); };
-const chatIdle = (ch) => {
-  clearTimeout(ch.idleTimer);
-  ch.idleTimer = setTimeout(async () => {
-    if (ch.busy || ch.waits.size || ch.bg.size || await shellsRunning(ch.child.pid)) return chatIdle(ch);
-    // an idle claude of a tab that is not open closes too: its next message opens it again
-    if ((chats.get(ch.key) !== ch && !isParked(ch)) || ch.busy) return;
-    chatKill(ch);
-  }, CHAT_IDLE_MS);
-};
-// 4, 8: the mode and the model the page asks for. The mode is sent only when it differs from
-// the session's, which claude reports at each turn (it leaves Plan mode on its own), unless the
-// person picked it just now.
-const MODEL_RE = /^[A-Za-z0-9.[\]-]{1,60}$/;
-const chatModel = (m) => (MODEL_RE.test(m || '') ? m : 'default');
-// the mode and the model of a chat: the live chat's, else the ones its record saved last
-const savedModeModel = (ch, a) => ch ? { mode: ch.mode, model: ch.model }
-  : { mode: CHAT_MODES.includes(a.mode) ? a.mode : 'default', model: chatModel(a.model) };
-const applyModeModel = (ch, b, picked) => {
-  if (CHAT_MODES.includes(b.mode) && (picked || b.mode !== ch.mode)) {
-    ch.mode = b.mode;
-    chatControl(ch, { subtype: 'set_permission_mode', mode: b.mode });
-  }
-  const model = chatModel(b.model);
-  if (model !== ch.model) { ch.model = model; chatControl(ch, { subtype: 'set_model', model }).then(() => chatContextRefresh(ch)); }
-  chatMetaSave(ch);
-};
-// the chat record keeps the mode and the model too: a chat that closed (idle, restart) starts
-// again in them when the conductor or the lead path opens it without the page (savedModeModel)
-const chatMetaSave = (ch) => {
-  const a = loadChat(ch.proj, ch.slug);
-  if (a.mode !== ch.mode || a.model !== ch.model) saveChat(ch.proj, ch.slug, { ...a, mode: ch.mode, model: ch.model });
-  if (!ch.metaFile || !existsSync(ch.metaFile)) return;
-  try {
-    const m = JSON.parse(readFileSync(ch.metaFile, 'utf8'));
-    writeFileSync(ch.metaFile, JSON.stringify({ ...m, session: ch.session, fork: ch.fork, mode: ch.mode, model: ch.model }));
-  } catch {}
-};
-// how full the session's context is, asked of claude itself: the count includes the system
-// prompt and tools. It is asked when the session opens, at the end of each turn (a /compact is
-// a turn), after a model change (the window can differ), and at most every CHAT_CONTEXT_MS
-// during a long turn. The last answer is saved for the time the session is closed.
-const CHAT_CONTEXT_MS = 15000;
-const chatContextRefresh = async (ch) => {
-  ch.contextAt = Date.now();
-  const r = await chatControl(ch, { subtype: 'get_context_usage' });
-  const u = r && r.subtype === 'success' && r.response;
-  if (!u || !Number.isFinite(u.totalTokens) || chats.get(ch.key) !== ch) return;
-  ch.context = { used: u.totalTokens, max: u.maxTokens || 0 };
-  const a = loadChat(ch.proj, ch.slug);
-  // a conductor's first measure of a session is its base for the growth rule of the fresh session (D2)
-  const base = ch.proj.isGroup && a.baseUsed == null ? { baseUsed: u.totalTokens } : {};
-  saveChat(ch.proj, ch.slug, { ...a, context: { ...ch.context, session: ch.session }, ...base });
-  chatEmitState(ch.proj, ch.slug);
-};
-// closed session: the last answer's size from the transcript, or after a compact the saved one
-const chatContext = (proj, slug, ch, a) => {
-  if (ch && ch.context) return ch.context;
-  const tr = history.chatTranscript(proj, slug);
-  if (!tr) return null;
-  const saved = a.context || {};
-  const used = history.readTranscript(tr.file, tr.wtPath).used || (saved.session === tr.id ? saved.used : 0);
-  return used ? { used, max: saved.max || 0 } : null;
-};
-// the commands, skills and models a session in that folder offers: from the open chat, or a
-// claude started only to answer the first question of the protocol (no message is sent)
-const chatMetaCache = new Map();   // cwd -> { at, commands, models }
-const metaOf = (r) => r && r.subtype === 'success' && r.response ? {
-  at: Date.now(),
-  commands: (r.response.commands || []).map((c) => ({ name: c.name, description: String(c.description || '').slice(0, 300), hint: c.argumentHint || '' })),
-  models: (r.response.models || []).map((m) => ({ value: m.value, name: m.displayName || m.value, description: m.description || '' })),
-} : null;
-const chatMetaLookups = new Map();   // cwd -> the lookup running now, shared by every page asking
-const chatMeta = (proj, slug) => {
-  const { wtPath } = planSessions(proj, slug);
-  const hit = chatMetaCache.get(wtPath);
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return Promise.resolve({ ok: true, ...hit });
-  if (!chatMetaLookups.has(wtPath))
-    chatMetaLookups.set(wtPath, chatMetaProbe(wtPath).finally(() => chatMetaLookups.delete(wtPath)));
-  return chatMetaLookups.get(wtPath);
-};
-const chatMetaProbe = async (wtPath) => {
-  if (!existsSync(wtPath)) return { ok: false, commands: [], models: [] };
-  const child = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--permission-prompt-tool', 'stdio'], { cwd: wtPath, env: ENV, stdio: ['pipe', 'pipe', 'ignore'] });
-  const probe = { child, pending: new Map() };
-  const ended = () => { for (const f of probe.pending.values()) f(null); probe.pending.clear(); };
-  child.on('error', ended);
-  child.on('exit', ended);
-  let buf = '';
-  child.stdout.on('data', (d) => {
-    buf += d;
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      try {
-        const j = JSON.parse(line), f = j.type === 'control_response' && probe.pending.get(j.response?.request_id);
-        if (f) { probe.pending.delete(j.response.request_id); f(j.response); }
-      } catch {}
-    }
-  });
-  child.stdin.on('error', () => {});
-  const m = metaOf(await chatControl(probe, { subtype: 'initialize' }));
-  // the window size, so a session never chatted with can already show its percent
-  const u = m && await chatControl(probe, { subtype: 'get_context_usage' });
-  child.kill('SIGTERM');
-  if (!m) return { ok: false, commands: [], models: [] };
-  m.contextMax = u?.response?.maxTokens || 0;
-  chatMetaCache.set(wtPath, m);
-  return { ok: true, ...m };
-};
-/**
- * Gives the owner and the kind of a chat for the chat usage log: a conductor (its group), a lead (its project and group),
- * a project chat ('planning' for a "New plan" chat, else 'project') or a chat on a plan ('plan').
- */
-const chatUsageOwner = (proj, slug) => {
-  if (proj.isGroup) return { project: null, group: proj.group, kind: 'conductor' };
-  if (proj.isLead) return { project: proj.project, group: proj.group || null, kind: 'lead' };
-  if (PROJECT_CHAT.test(slug)) return { project: proj.name, group: proj.group || null, kind: loadChat(proj, slug).chat === 'plan' ? 'planning' : 'project' };
-  return { project: proj.name, group: proj.group || null, kind: 'plan' };
-};
-const chatOnLine = (ch, j) => {
-  const { proj, slug } = ch;
-  // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
-  if (j.type !== 'control_response') ch.lastLineAt = Date.now();
-  if (j.type === 'rate_limit_event') usage.usageClaudeSave(j.rate_limit_info);
-  // the claude of a tab that is not open: its lines change its tab's state, never the open tab's view
-  const away = isParked(ch);
-  if (away && j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
-    // its session got a new id: its tab follows it
-    const a = loadChat(proj, slug), from = ch.session;
-    ch.session = j.session_id;
-    if ((a.copies || []).includes(from)) {
-      a.copies = a.copies.map((id) => (id === from ? j.session_id : id));
-      a.bases = { ...(a.bases || {}), [j.session_id]: (a.bases || {})[from] || from };
-      saveChat(proj, slug, a);
-    }
-    chatMetaSave(ch);
-    chatEmitState(proj, slug);
-  } else if (j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
-    ch.session = j.session_id;
-    const a = loadChat(proj, slug);
-    if (ch.fork && a.current && j.session_id !== a.current.id) {
-      // a fork of a session that is not its own base and not a recorded copy (a VS Code copy the
-      // chat followed): record it first, so its tab stays when the new copy takes its place
-      const from = a.current.id, keep = from !== a.current.base && !(a.copies || []).includes(from);
-      a.copies = [...new Set([...(a.copies || []), ...(keep ? [from] : []), j.session_id])];
-      a.bases = { ...(a.bases || {}), ...(keep ? { [from]: a.current.base } : {}), [j.session_id]: a.current.base };
-      a.current = { id: j.session_id, base: a.current.base, copy: true };
-      a.fork = false;
-      ch.fork = false;
-    } else if (a.current) a.current.id = j.session_id;
-    else if (a.root) a.current = { id: j.session_id, base: j.session_id, copy: false };
-    if (a.root) a.own = [...new Set([...(a.own || []), j.session_id])];
-    saveChat(proj, slug, a);
-    chatMetaSave(ch);
-    chatEmitState(proj, slug);
-  }
-  if (bgTrack(ch.bg, j)) chatEmitState(proj, slug);
-  if (j.type === 'system' && j.subtype === 'init' && CHAT_MODES.includes(j.permissionMode) && j.permissionMode !== ch.mode) {
-    ch.mode = j.permissionMode;
-    chatMetaSave(ch);
-    chatEmitState(proj, slug);
-  }
-  // a message sent during a turn may be answered in that turn or in a turn of its own, so
-  // busy is "a turn is running": on when one starts, off at its result
-  if (!j.parent_tool_use_id && !ch.busy && (j.type === 'assistant' || (j.type === 'stream_event' && j.event?.type === 'message_start'))) {
-    ch.busy = true;
-    chatEmitState(proj, slug);
-  }
-  if (j.type === 'stream_event') {
-    if (j.parent_tool_use_id) return;   // a subagent's words: its tool line says enough
-    const e = j.event || {};
-    if (e.type === 'message_start') {
-      ch.partial = '';
-      if (away) return;
-      chatEmit(ch.key, 'delta', { reset: true });
-      chatHistorySoon(ch);   // a queued message the agent has just read moves up, above this new step
-    }
-    else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
-      ch.partial += e.delta.text;
-      if (!away) chatEmit(ch.key, 'delta', { text: e.delta.text });
-    }
-  } else if (j.type === 'control_request' && j.request?.subtype === 'can_use_tool') {
-    ch.waits.set(j.request_id, j.request);
-    noteAsk(ch, j.request_id, j.request);
-    // only the first permission card of a lead turn goes to the conductor (ch.leadAsked, reset at the result), once per
-    // request id, also after a replay (D10): the later cards of the turn show in the lead chat and in "Needs you now"
-    if (proj.isLead && !ch.leadAsked) {
-      ch.leadAsked = true;
-      try {
-        const a = loadChat(proj, slug);
-        if (j.request_id && a.lastAskId !== j.request_id) {
-          // the key and the waiting event in one write: a restart or a failed event write never loses the event
-          saveChat(proj, slug, { ...a, lastAskId: j.request_id,
-            pending: conductor.leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || ''), what: waitWhat(j.request).slice(0, 200) }) });
-          conductor.leadFlushOne(proj);
-        }
-      } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
-    }
-    chatEmitState(proj, slug);
-  } else if (j.type === 'control_cancel_request') {
-    ch.waits.delete(j.request_id);
-    chatEmitState(proj, slug);
-  } else if (j.type === 'control_response') {
-    const f = ch.pending.get(j.response?.request_id);
-    if (f) { ch.pending.delete(j.response.request_id); f(j.response); }
-  } else if (j.type === 'assistant' || j.type === 'user') {
-    // a tab that is not open reads its history from the transcript when you open it again
-    if (away) { if (!j.parent_tool_use_id) ch.partial = ''; return; }
-    if (!j.parent_tool_use_id) {
-      if (j.type === 'assistant') for (const b of j.message?.content || [])
-        if (b.type === 'text' && b.text?.trim()) ch.landing.push({ id: ++chatLandSeq, mid: j.message.id, text: b.text.trim() });
-      ch.partial = ''; chatEmit(ch.key, 'delta', { reset: true, landing: ch.landing });
-      if (ch.landing.length) chatLandWatch(ch);
-      if (Date.now() - (ch.contextAt || 0) > CHAT_CONTEXT_MS) chatContextRefresh(ch);
-    }
-    chatHistorySoon(ch);
-  } else if (j.type === 'result') {
-    ch.turnsEnded++;
-    ch.busy = false;
-    ch.partial = '';
-    ch.waits.clear();
-    ch.leadAsked = false;
-    ch.last = { ok: !j.is_error && j.subtype === 'success', subtype: j.subtype, cost: j.total_cost_usd };
-    try { appendChatTurn(chatTurnLine({ at: Date.now(), ...chatUsageOwner(proj, slug), slug, result: j })); }
-    catch (e) { console.log('chat usage ' + proj.name + '/' + slug + ': ' + redact(String(e.message || e))); }
-    if (proj.isGroup) {
-      // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
-      let putBack = false;
-      try { putBack = conductor.conductorAck(ch, ch.last.ok, j.subtype); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
-      if (!putBack) conductor.conductorSoon(proj.group);
-    }
-    if (proj.isLead) {
-      // the lead's reply goes to the conductor once per result: the relay sends the last result again after a restart (D10)
-      try {
-        const rk = j.uuid ? String(j.uuid) : j.session_id + ':' + j.num_turns + ':' + j.duration_ms;
-        const a = loadChat(proj, slug);
-        if (a.lastResultKey !== rk) {
-          const text = String(j.result || '');
-          // the parent plans that the lead changed, read from the whole reply: the event keeps only its start (#75)
-          const parents = changedParents(text);
-          // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
-          saveChat(proj, slug, { ...a, lastResultKey: rk,
-            lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
-            pending: conductor.leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...conductor.groupTickets(proj.group, createdTickets(text)), ...(parents.length ? { parents } : {}) }) });
-          conductor.leadFlushOne(proj);
-        }
-      } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
-    }
-    chatEmitState(proj, slug);
-    chatContextRefresh(ch);
-    chatHistorySoon(ch);
-    const upTo = chatLandSeq;
-    setTimeout(() => {
-      // the turn is over and the log is written: a block still waiting will not come
-      if (ch.landing.some((l) => l.id <= upTo)) { ch.landing = ch.landing.filter((l) => l.id > upTo); ch.landed = Math.max(ch.landed, upTo); }
-      chatEmit(ch.key, 'history', {});
-    }, 1200);
-    chatIdle(ch);
-  }
-};
-const chatStart = (proj, slug, b) => {
-  const key = proj.name + '/' + slug;
-  let a = loadChat(proj, slug);
-  // a group chat (the conductor) has no plan session: it is a root chat in the group folder;
-  // a lead chat is a root chat in the repo root (D6)
-  if ((proj.isGroup || proj.isLead) && !a.root) { a = { ...a, root: true }; saveChat(proj, slug, a); }
-  // the run made the worktree: the root chat's session stays in the repo root, so the chat moves on
-  if (a.root && !rootChat(proj, slug, a)) { a = { ...a, root: false, current: null, fork: false }; saveChat(proj, slug, a); }
-  const ps = planSessions(proj, slug), { wtPath } = ps;
-  // an upgrade chat runs in its run folder and edits the files of the upgrade worktree
-  const addDirs = (ps.addDirs || []).flatMap((d) => ['--add-dir', d]);
-  a = followVscodeCopy(proj, slug, a);
-  // a root chat with no session yet starts a new one; chatOnLine records its id
-  const id = a.current ? a.current.id : a.root ? null : defaultSession(ps);
-  if (!id && !a.root) return { error: 'This plan has no Claude session to continue yet.' };
-  if (!a.current && id) a.current = { id, base: id, copy: false };
-  const fork = !!a.fork;
-  saveChat(proj, slug, a);
-  const mode = CHAT_MODES.includes(b.mode) ? b.mode : 'default';
-  const model = chatModel(b.model) === 'default' ? '' : b.model;
-  // the conductor gets one rule: the read-only dash CLI and its dash note (D3)
-  const dirs = [wtPath, ...(ps.addDirs || []), proj.root];
-  // the chat of an open "to PR" run, in its run worktree, also gets the rules of the run:
-  // auto-pipeline.sh --chat-rules prints them (an older script without the case is never run).
-  // Only the plan's run worktree: not the repo root and not the run folder of an upgrade chat
-  const inWorktree = !proj.isGroup && proj.hasPipeline && wtPath !== proj.root && wtPath === worktreeOf(proj, slug) && existsSync(wtPath);
-  let lines = [];
-  if (inWorktree)
-    try {
-      if (CHAT_RULES_RE.test(readFileSync(proj.launcherScript, 'utf8')))
-        lines = execFileSync('bash', [proj.launcherScript, '--chat-rules', slug], {
-          cwd: proj.root, env: { ...ENV, DASH_LOCAL_REPOS: localRepos(proj, allProjects()).join('\n') },
-          timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n');
-    } catch { lines = []; }
-  // the PR list is read only when there are rules to give: a group or root chat starts no gh call
-  const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
-  const lead = proj.isLead ? conductor.leadArgs(proj) : { settings: [], allow: [] };
-  const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run, ...lead.allow];
-  const deny = proj.isGroup ? [] : repoAllowRules(dirs, 'deny');
-  // the flags the VS Code extension starts its sessions with; --disallowedTools and
-  // --allowedTools take every word after them, so they come last
-  const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
-  const { child, metaFile } = chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
-    ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
-    ...lead.settings, ...permissionArgs({ allow, deny })], wtPath);
-  return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
-};
-// the chat's state around its claude. fresh: claude has just started; otherwise this is a
-// reconnect after a restart, and the relay replays the turn running now through chatOnLine.
-const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, fresh, park }) => {
-  const key = proj.name + '/' + slug, { wtPath } = planSessions(proj, slug);
-  const ch = { key, proj, slug, child, metaFile, session, fork: !!fork, mode, model: model || 'default', busy: false,
-    closing: false, turnsEnded: 0, partial: '', landing: [], landed: 0, waits: new Map(), pending: new Map(), bg: new Set(), err: '', last: null,
-    lastLineAt: 0, carrying: null, stoppedByOwner: false, introSent: false, leadAsked: false };
-  if (park) chatPark(ch);
-  else { chats.set(key, ch); chatNotes.delete(key); }
-  const gone = () => { try { unlinkSync(metaFile); } catch {} };
-  child.on('exit', gone);
-  child.on('error', gone);
-  // a reconnect: the relay says a turn is running before it replays it
-  child.on('busy', () => { ch.busy = true; });
-  child.stdin.on('error', () => {});
-  let buf = '';
-  child.stdout.on('data', (d) => {
-    buf += d;
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      let j;
-      try { j = JSON.parse(line); } catch { continue; }
-      chatOnLine(ch, j);
-    }
-  });
-  child.stderr.on('data', (d) => { ch.err = (ch.err + d).slice(-2000); });
-  const done = (code) => {
-    // a conductor batch that this claude carried goes back to the queue (a replaced chat only drops it)
-    if (proj.isGroup) try { conductor.conductorAck(ch, false, 'claude ended'); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
-    if (isParked(ch)) {
-      // the claude of a tab that is not open ended: its tab shows it is no longer working
-      chatUnpark(ch);
-      clearTimeout(ch.idleTimer);
-      for (const f of ch.pending.values()) f(null);
-      chatEmitState(proj, slug);
-      return;
-    }
-    if (chats.get(key) !== ch) return;
-    chats.delete(key);
-    clearTimeout(ch.idleTimer);
-    for (const f of ch.pending.values()) f(null);
-    if (code && ch.busy) chatNotes.set(key, (ch.err.trim() || 'claude stopped (exit ' + code + ')').slice(-600));
-    chatEmitState(proj, slug);
-    chatEmit(key, 'history', {});
-  };
-  child.on('exit', done);
-  child.on('error', (e) => { ch.err = 'Could not start claude: ' + e.message; ch.busy = true; done(-1); });
-  if (fresh) chatControl(ch, { subtype: 'initialize' }).then((r) => {
-    const m = metaOf(r);
-    if (m) chatMetaCache.set(wtPath, { ...chatMetaCache.get(wtPath), ...m });
-    chatContextRefresh(ch);
-  });
-  else chatContextRefresh(ch);
-  chatIdle(ch);
-  return ch;
-};
 // a message from the page; it starts the session when none is open. `opts` comes only from the server
 // (the conductor delivery): `fromConductor`, and `carry` with `gen` for the batch this message carries (D5, D7).
-const chatMessage = async (proj, slug, b, opts = {}) => {
-  const key = proj.name + '/' + slug;
-  let q = String(b.text || '').trim().slice(0, 20000);
-  const imgs = chatImages(b.images);
-  if (imgs.error) return { ok: false, output: imgs.error };
-  if (!q && !imgs.length) return { ok: false, output: 'Type a message first.' };
-  if (localLocks.has(key) || prUpdateHeld(proj, slug))
-    return { ok: false, output: 'A Push, Discard or PR update is running in this plan. Send it when that has finished.' };
-  // the conductor runs in its group folder, made at its first message
-  if (proj.isGroup) mkdirSync(proj.root, { recursive: true });
-  const { wtPath } = planSessions(proj, slug);
-  let ch = chats.get(key);
-  if (ch && ch.closing) {
-    // it is being closed (idle, a run starting, Stop): let it go, then open the session again
-    await new Promise((r) => { ch.child.once('exit', r); setTimeout(r, 5000); });
-    if (chats.get(key) === ch) chats.delete(key);
-    ch = chats.get(key);
-  }
-  // the open tab's claude may still run as a tab that is not open: it takes the message
-  if (!ch) { chatTakeParked(proj, slug); ch = chats.get(key); }
-  if (!ch) {
-    if (!existsSync(wtPath)) return { ok: false, output: 'The folder ' + tilde(wtPath) + ' is gone, so the session cannot run there.' };
-    if (existsSync(path.join(proj.plansDir, slug + '.md'))
-      && (proj.hasPipeline ? await pipelineLive(proj, slug) : genericRunInfo(proj, slug).live))
-      return { ok: false, output: 'A run or another chat is working in this plan right now. Send it when that has stopped.' };
-    ch = chatStart(proj, slug, b);
-    if (ch.error) return { ok: false, output: ch.error };
-  } else applyModeModel(ch, b, false);   // the pickers change the open session, as the extension's do
-  if (proj.isGroup) {
-    let a = loadChat(proj, slug);
-    // a new conductor session gets the intro first, also before an owner message (D9); a second message
-    // sent before claude reports the session id (a.current) must not get it again
-    const intro = conductor.conductorIntro(proj.group);
-    if ((!a.current && !ch.introSent) || a.introOwed) {
-      ch.introSent = true;
-      // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
-      // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
-      const owed = q.startsWith('/');
-      if (!owed) q = intro + '\n\n' + q;
-      const h = owed ? a.introHash : conductor.introHash(intro);
-      if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; saveChat(proj, slug, a); }
-    } else if (a.current && !q.startsWith('/') && a.introHash !== conductor.introHash(intro)) {
-      // a session that started before the dashboard changed its rules gets the new rules once
-      q = conductor.INTRO_CHANGED + '\n' + intro + '\n\n' + q;
-      a = { ...a, introHash: conductor.introHash(intro) }; saveChat(proj, slug, a);
-    }
-    // an owner message ends a pause (D11)
-    if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
-    // an owner message closes the conductor's open owner message (plan 3b D11); a slash command (/model, /compact)
-    // is no answer, so the message stays open
-    if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { ledger.CONDUCTOR_IO.remove(conductor.askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
-  }
-  if (proj.isLead) {
-    const la = loadChat(proj, slug), intro = conductor.leadIntro(proj, slug);
-    if (!ch.introSent && !la.current) {
-      // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
-      ch.introSent = true;
-      q = intro + '\n\n' + q;
-      saveChat(proj, slug, { ...la, introHash: conductor.introHash(intro) });
-    } else if (la.current && !q.startsWith('/') && la.introHash !== conductor.introHash(intro)) {
-      // a lead session that started before the dashboard changed its rules gets the new rules once
-      q = conductor.INTRO_CHANGED + '\n' + intro + '\n\n' + q;
-      saveChat(proj, slug, { ...la, introHash: conductor.introHash(intro) });
-    }
-    // the plan request of the slot, for the "Planning now" group of the run strip (conductor.leadPlanning)
-    const lb = loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
-    if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) saveChat(proj, slug, { ...lb, planReq });
-  }
-  const content = [];
-  // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
-  const sel = proj.isGroup || proj.isLead ? '' : selectionTag(proj, slug, wtPath, b.selection);
-  if (sel) content.push({ type: 'text', text: sel });
-  content.push(...imgs);
-  if (q) content.push({ type: 'text', text: q });
-  // the batch is carried from the send on, with no await in between, so no result can come before it (D5)
-  if (proj.isGroup && opts.carry) ch.carrying = { kind: opts.carry, gen: opts.gen };
-  chatSend(ch, { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content } });
-  ch.busy = true;
-  ch.partial = '';
-  chatIdle(ch);
-  chatEmitState(proj, slug);
-  return { ok: true };
-};
-// pasted pictures, as the image blocks the VS Code extension sends; the page scales them down first
-const CHAT_IMG_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const chatImages = (list) => {
-  if (!Array.isArray(list) || !list.length) return [];
-  if (list.length > 10) return { error: 'Send at most 10 images in one message.' };
-  const out = [];
-  for (const x of list) {
-    const type = String(x?.media_type || ''), data = String(x?.data || '');
-    if (!CHAT_IMG_TYPES.has(type) || !/^[A-Za-z0-9+/]+={0,2}$/.test(data))
-      return { error: 'An image is not a PNG, JPEG, GIF or WebP picture.' };
-    if (data.length > 7e6) return { error: 'An image is larger than 5 MB.' };
-    out.push({ type: 'image', source: { type: 'base64', media_type: type, data } });
-  }
-  return out;
-};
-// lines picked in the diff or the plan, in the words the VS Code extension uses for them
-const selectionTag = (proj, slug, wtPath, s) => {
-  if (!s || typeof s.text !== 'string' || !s.text.trim()) return '';
-  const file = String(s.file || '');
-  if (file && (file.startsWith('/') || file.split('/').some((x) => x === '..'))) return '';
-  const abs = s.side === 'plan' ? planPathOf(proj, slug) : file ? path.join(wtPath, file) : '';
-  const where = !abs ? 'the dashboard' : s.side === 'old' ? 'the version before this pull request of ' + abs : abs;
-  const lines = +s.start > 0 && +s.end >= +s.start ? 'the lines ' + +s.start + ' to ' + +s.end + ' from ' : 'this text ' + (abs ? 'from ' : 'in ');
-  return '<ide_selection>The user selected ' + lines + where + ':\n' + s.text.slice(0, 20000) +
-    '\n\nThis may or may not be related to the current task.</ide_selection>';
-};
-const chatAnswer = (proj, slug, b) => {
-  // the ask can come from the claude of a tab that is not open (an Allow in a notification)
-  const key = proj.name + '/' + slug;
-  const ch = [chats.get(key), ...parkedOf(key)].find((c) => c && c.waits.has(b.id)), req = ch && ch.waits.get(b.id);
-  if (!req) return { ok: false, output: 'The agent no longer waits for this answer.' };
-  ch.waits.delete(b.id);
-  // "for this chat": the rules claude suggested, kept for this session only
-  const rules = (req.permission_suggestions || []).filter((s) => s.type === 'addRules')
-    .map((s) => ({ ...s, destination: 'session' }));
-  // "all edits": the session switches to acceptEdits, as the extension's "allow all edits" does
-  const edits = b.edits && (req.permission_suggestions || []).some((s) => s.type === 'setMode' && s.mode === 'acceptEdits');
-  if (edits) ch.mode = 'acceptEdits';
-  // an approved plan ends Plan mode; the next turn's init says which mode claude went on in
-  if (b.allow && req.tool_name === 'ExitPlanMode' && ch.mode === 'plan') ch.mode = 'default';
-  // AskUserQuestion: the answers go into the tool's input, keyed by the question text, as the
-  // extension's question form sends them
-  let input = req.input || {};
-  if (b.allow && req.tool_name === 'AskUserQuestion' && b.answers && typeof b.answers === 'object') {
-    const asked = new Set((input.questions || []).map((q) => q.question));
-    const answers = Object.fromEntries(Object.entries(b.answers)
-      .filter(([q, a]) => asked.has(q) && typeof a === 'string' && a.trim()).map(([q, a]) => [q, a.trim().slice(0, 4000)]));
-    if (!Object.keys(answers).length) { ch.waits.set(b.id, req); return { ok: false, output: 'Pick an answer first.' }; }
-    input = { ...input, answers };
-  }
-  const response = b.allow
-    ? { behavior: 'allow', updatedInput: input, ...(edits ? { updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] }
-      : b.always && rules.length ? { updatedPermissions: rules } : {}) }
-    : { behavior: 'deny', message: String(b.message || 'The user said no. Wait for their next message.').slice(0, 2000) };
-  chatSend(ch, { type: 'control_response', response: { subtype: 'success', request_id: b.id, response } });
-  chatEmitState(proj, slug);
-  return { ok: true };
-};
-const chatStop = (proj, slug) => {
-  const ch = chats.get(proj.name + '/' + slug);
-  if (!ch) return { ok: true };
-  // a Stop during a delivered conductor turn pauses the delivery, whatever result follows (D11)
-  if (ch.carrying) ch.stoppedByOwner = true;
-  for (const id of ch.waits.keys())
-    chatSend(ch, { type: 'control_response', response: { subtype: 'success', request_id: id,
-      response: { behavior: 'deny', message: 'The user stopped this.', interrupt: true } } });
-  ch.waits.clear();
-  chatControl(ch, { subtype: 'interrupt' });
-  // a turn that does not end on the interrupt ends with the process. A turn that did end may
-  // be followed at once by a new one for the queued messages, and that one stays.
-  const turns = ch.turnsEnded;
-  setTimeout(() => { if (chats.get(ch.key) === ch && ch.busy && ch.turnsEnded === turns) chatKill(ch); }, 8000);
-  return { ok: true };
-};
-/**
- * Moves one running tool call of the chat (a Bash command or an Agent) to the background, as Ctrl+B does in the
- * terminal and "Run in background" does in the VS Code extension. It sends the control request background_tasks with
- * the tool_use_id `b.id`; claude then goes on with the turn while the task runs. Gives { ok } and a message when
- * the call was not moved (it ended, it already runs in the background, or the session turns background tasks off).
- */
-const chatBackground = async (proj, slug, b) => {
-  const ch = chats.get(proj.name + '/' + slug), id = String(b.id || '');
-  if (!/^[\w-]{1,200}$/.test(id)) return { ok: false, output: 'bad tool call' };
-  if (!ch || !ch.busy) return { ok: false, output: 'Nothing runs in this chat now.' };
-  const r = await chatControl(ch, { subtype: 'background_tasks', tool_use_id: id });
-  if (!r) return { ok: false, output: 'Claude did not answer. Try again.' };
-  if (r.subtype !== 'success') return { ok: false, output: 'Could not move this to the background: ' + String(r.error || 'unknown error').slice(0, 300) };
-  if (r.response && r.response.backgrounded === false)
-    return { ok: false, output: 'Could not move this to the background. It may have just finished or already run in the background.' };
-  return { ok: true };
-};
-// a run is starting in this folder: the chat gives way (its transcript stays) and lets go of
-// its pinned session, because a launch or resume starts a new session that reads the report.
-// Kept pinned, the panel showed the session from before the resume and never the new one.
-const chatEnd = (proj, slug) => {
-  const ch = chats.get(proj.name + '/' + slug);
-  if (ch) chatKill(ch);
-  for (const c of parkedOf(proj.name + '/' + slug)) chatKill(c);
-  const a = loadChat(proj, slug);
-  if (a.root || (!a.current && !a.fork)) return;   // a root chat moves on by itself in chatStart
-  a.current = null; a.fork = false;
-  saveChat(proj, slug, a);
-};
-/**
- * Tells why the open claude `ch` of a chat cannot leave its tab, or '' when it can. A claude that works
- * (a turn, a permission ask or a background task) can leave only in a plan chat, with its session known.
- */
-const chatLeaveBlock = (proj, ch) => {
-  if (!ch || ch.closing || !(ch.busy || ch.waits.size || ch.bg.size)) return '';
-  return proj.isGroup || proj.isLead || ch.fork || !ch.session ? 'The agent is still working. Stop it or wait for the answer first.' : '';
-};
-/**
- * Leaves the open claude `ch` of the chat `key`: one that works goes on as a tab that is not open
- * (chatPark), an idle one closes. Call chatLeaveBlock first.
- */
-const chatLeave = (key, ch) => {
-  if (!ch) return;
-  if (!ch.closing && (ch.busy || ch.waits.size || ch.bg.size)) return chatPark(ch);
-  chats.delete(key);
-  ch.child.kill();
-};
-/**
- * Makes the claude of the open tab the open claude again when it still runs as a tab that is not open,
- * so one session never gets two claudes. Does nothing while a Fork is pending (it makes a new session).
- */
-const chatTakeParked = (proj, slug) => {
-  const key = proj.name + '/' + slug, a = loadChat(proj, slug);
-  if (chats.has(key) || a.fork || !parked.has(key)) return;
-  const open = a.current ? a.current.id : defaultSession(planSessions(proj, slug));
-  const c = parkedOf(key).find((p) => p.session === open && !p.closing);
-  if (!c) return;
-  chatUnpark(c);
-  chats.set(key, c);
-  chatNotes.delete(key);
-  chatIdle(c);
-};
-// Fork: the next message goes on in a copy of this session. New chat: the next message
-// starts again from the run's latest session. Both leave the open claude (chatLeave).
-const chatRestart = (proj, slug, fork) => {
-  const key = proj.name + '/' + slug, ch = chats.get(key);
-  const block = chatLeaveBlock(proj, ch);
-  if (block) return { ok: false, output: block };
-  chatLeave(key, ch);
-  const a = loadChat(proj, slug);
-  if (fork) a.fork = true;
-  else { a.current = null; a.fork = false; }
-  // the next session gets the intro again (plan 3e D17): a fork with the refresh, a new chat with the intro
-  delete a.introHash;
-  // a conductor's New chat or Fork starts a new measure of the context
-  if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
-  saveChat(proj, slug, a);
-  chatNotes.delete(key);
-  chatTakeParked(proj, slug);
-  chatEmitState(proj, slug);
-  chatEmit(key, 'history', {});
-  return { ok: true };
-};
-// transcript file -> { key: 'size:mtimeMs', last }: the last message you sent in a tab's session.
-// A tab that is not open does not change, so its text comes from here and its transcript is not read again.
-const tabLastCache = new Map();
-const TAB_LAST_KEPT = 100;
-const TAB_TAIL_BYTES = 256 * 1024;
-/**
- * Give the last message you sent in a transcript, cut to 120 characters. Reads only the end of
- * the file (more when that end has no message of yours), and not through the shared transcript
- * cache, so many copy tabs do not push the open chats out of it.
- * @param {string} file the transcript file
- * @param {string} cwd the folder of the session (for the selection labels)
- * @param {number} size the size of the file
- * @returns {string} the text, or '' when there is none
- */
-const lastYouText = (file, cwd, size) => {
-  for (let n = TAB_TAIL_BYTES; ; n *= 4) {
-    const from = Math.max(0, size - n), buf = Buffer.alloc(size - from), t = { items: [], tools: new Map() };
-    const fd = openSync(file, 'r');
-    try { readSync(fd, buf, 0, buf.length, from); } finally { closeSync(fd); }
-    const lines = buf.toString('utf8').split('\n');
-    if (from > 0) lines.shift();   // the first line is cut
-    for (const line of lines) history.transcriptLine(t, line, cwd);
-    const you = t.items.findLast((it) => it.k === 'you' && it.text);
-    if (you || from === 0) return you ? String(you.text).slice(0, 120) : '';
-  }
-};
-/**
- * Give the session tabs of a chat: the run's latest session (kind 'run'), then each copy
- * that Fork made, then the open session when it is in neither (a VS Code copy, kind 'copy').
- * A session with no transcript file gets no tab.
- * @param {object} a the chat file (loadChat), after followVscodeCopy
- * @param {{ wtPath: string, transcriptDir: string, sessions: { id: string }[] }} ps the result of planSessions
- * @returns {{ id: string, kind: 'run' | 'copy', at: number, last: string }[]}
- */
-const chatTabs = (a, ps) => {
-  const ids = [], seen = new Set();
-  const add = (id, kind) => { if (id && !seen.has(id)) { seen.add(id); ids.push({ id, kind }); } };
-  add(runSessions(ps).at(-1)?.id, 'run');
-  for (const id of a.copies || []) add(id, 'copy');
-  add(a.current ? a.current.id : defaultSession(ps), 'copy');
-  const tabs = [];
-  for (const { id, kind } of ids) {
-    const file = path.join(ps.transcriptDir, id + '.jsonl');
-    let st;
-    try { st = statSync(file); } catch { continue; }
-    const key = st.size + ':' + st.mtimeMs, hit = tabLastCache.get(file);
-    let last;
-    if (hit && hit.key === key) last = hit.last;
-    else {
-      last = lastYouText(file, ps.wtPath, st.size);
-      tabLastCache.delete(file);
-      tabLastCache.set(file, { key, last });
-      if (tabLastCache.size > TAB_LAST_KEPT) tabLastCache.delete(tabLastCache.keys().next().value);
-    }
-    tabs.push({ id, kind, at: st.mtimeMs, last });
-  }
-  return tabs;
-};
-/**
- * Switch the chat to one of its session tabs: the next message continues that session.
- * A click on the open tab only cancels a pending Fork. Leaves the open claude, as Fork does (chatLeave),
- * and opens the claude of the picked tab again when it still runs.
- * @param {object} proj the project
- * @param {string} slug the plan slug
- * @param {string} id the session id of the tab
- * @returns {{ ok: boolean, output?: string }}
- */
-const chatSwitch = (proj, slug, id) => {
-  const key = proj.name + '/' + slug, ch = chats.get(key);
-  const block = chatLeaveBlock(proj, ch);
-  if (block) return { ok: false, output: block };
-  const a = followVscodeCopy(proj, slug, loadChat(proj, slug));
-  const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), run = tabs.find((t) => t.kind === 'run');
-  const tab = tabs.find((t) => t.id === id);
-  if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
-  const open = a.current ? a.current.id : defaultSession(ps);
-  if (id === open) {
-    a.fork = false;
-    saveChat(proj, slug, a);
-    chatEmitState(proj, slug);
-    return { ok: true };
-  }
-  // a claude that works goes on in its tab, which is not open any more
-  chatLeave(key, ch);
-  // the open session you leave: the pinned one, or the VS Code copy the chat opened by itself
-  const leave = open;
-  if (leave && tabs.some((t) => t.id === leave) && !runSessions(ps).some((s) => s.id === leave) && !(a.copies || []).includes(leave)) {
-    a.copies = [...(a.copies || []), leave];
-    a.bases = { ...(a.bases || {}), [leave]: a.current ? a.current.base : run?.id || leave };
-  }
-  // at: the chat stays on the session you picked until its VS Code copy changes after this click
-  if (tab.kind === 'run') a.current = { id, base: id, copy: false, at: Date.now() };
-  else a.current = { id, base: (a.bases || {})[id] || run?.id || id, copy: true, at: Date.now() };
-  a.fork = false;
-  // the other session may know another intro: its next message gets the refresh (plan 3e D17)
-  delete a.introHash;
-  // a conductor that switches to another session starts a new measure of the context, as New chat does
-  if (proj.isGroup) Object.assign(a, { baseUsed: null, notes: null, notesFails: 0 });
-  saveChat(proj, slug, a);
-  chatNotes.delete(key);
-  chatTakeParked(proj, slug);
-  chatEmitState(proj, slug);
-  chatEmit(key, 'history', {});
-  return { ok: true };
-};
-/**
- * Close a copy tab of the chat: its tab goes away and its claude stops, also when it still works.
- * Its transcript stays. When the copy is the open tab, the chat goes back to the run tab first (chatSwitch).
- * The run tab cannot be closed.
- * @param {object} proj the project
- * @param {string} slug the plan slug
- * @param {string} id the session id of the copy tab
- * @returns {{ ok: boolean, output?: string }}
- */
-const chatCloseTab = (proj, slug, id) => {
-  const key = proj.name + '/' + slug, a = followVscodeCopy(proj, slug, loadChat(proj, slug));
-  const ps = planSessions(proj, slug), tabs = chatTabs(a, ps), tab = tabs.find((t) => t.id === id);
-  if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
-  if (tab.kind === 'run') return { ok: false, output: 'The run tab cannot be closed.' };
-  const run = tabs.find((t) => t.kind === 'run');
-  if (id === (a.current ? a.current.id : defaultSession(ps))) {
-    if (!run) return { ok: false, output: 'Open another tab first.' };
-    const r = chatSwitch(proj, slug, run.id);
-    if (!r.ok) return r;
-  }
-  for (const c of parkedOf(key)) if (c.session === id) chatKill(c);
-  const b = loadChat(proj, slug);
-  b.copies = (b.copies || []).filter((x) => x !== id);
-  if (b.bases) delete b.bases[id];
-  saveChat(proj, slug, b);
-  chatEmitState(proj, slug);
-  return { ok: true };
-};
-const chatSetMode = (proj, slug, b) => {
-  const ch = chats.get(proj.name + '/' + slug);
-  if (!ch || ch.closing) return { ok: true };   // the next message starts the session with them
-  applyModeModel(ch, b, true);
-  chatEmitState(proj, slug);
-  return { ok: true };
-};
-/** Gives the main value of the permission request `r`: its command, file, URL, pattern or skill, else ''. */
-const waitWhat = (r) => { const i = (r && r.input) || {}; return String(i.command || i.file_path || i.url || i.pattern || i.skill || ''); };
-// what the panel shows around the history: who it talks to, what it waits for
-const waitView = (id, r) => {
-  const i = r.input || {};
-  return {
-    id, tool: r.display_name || r.tool_name, description: r.description || i.description || '',
-    what: history.clip(waitWhat(r), 2000),
-    detail: r.tool_name === 'ExitPlanMode' ? history.clip(i.plan, 20000) : r.tool_name === 'Bash' || r.tool_name === 'Read' ? '' : history.toolInput(r.tool_name, i),
-    plan: r.tool_name === 'ExitPlanMode',
-    // AskUserQuestion: the page shows the questions with their options instead of Allow / Deny
-    ask: r.tool_name === 'AskUserQuestion' && Array.isArray(i.questions) ? i.questions.slice(0, 8).map((q) => ({
-      question: history.clip(q.question, 2000), header: history.clip(q.header, 60), multi: !!q.multiSelect,
-      options: (Array.isArray(q.options) ? q.options : []).slice(0, 12).map((o) => ({ label: history.clip(o.label, 200), description: history.clip(o.description, 1000) })),
-    })) : null,
-    always: (r.permission_suggestions || []).some((s) => s.type === 'addRules'),
-    edits: (r.permission_suggestions || []).some((s) => s.type === 'setMode' && s.mode === 'acceptEdits'),
-  };
-};
-const chatState = (proj, slug) => {
-  const key = proj.name + '/' + slug, ch = chats.get(key), a = followVscodeCopy(proj, slug, loadChat(proj, slug));
-  const ps = planSessions(proj, slug);
-  const latest = defaultSession(ps);
-  // each tab says if its claude works and if it asks for a permission: the open tab's claude, or one of a tab that is not open
-  const away = parkedOf(key);
-  const tabs = chatTabs(a, ps).map((t) => {
-    const c = away.find((p) => p.session === t.id) || (ch && ch.session === t.id ? ch : null);
-    return { ...t, working: !!(c && !c.closing && (c.busy || c.bg.size || c.waits.size)), asks: !!(c && c.waits.size) };
-  });
-  return {
-    live: !!ch, busy: !!(ch && ch.busy), bg: ch ? ch.bg.size : 0, mode: ch ? ch.mode : null, model: ch ? ch.model : null,
-    session: ch && ch.session ? ch.session : a.current ? a.current.id : latest,
-    current: a.current || null, latest, fork: !!a.fork, tabs,
-    waits: ch ? [...ch.waits].map(([id, r]) => waitView(id, r)) : [],
-    partial: ch ? ch.partial : '', landing: ch ? ch.landing : [], last: ch ? ch.last : null, error: chatNotes.get(key) || '',
-    context: chatContext(proj, slug, ch, a),
-    idleFrom: chatIdleFrom(proj, slug),
-    startedAt: chatStartedAt(proj, slug),
-  };
-};
-// when the session began: the time of the first item in its transcript (a copy keeps its base's start)
-const chatStartedAt = (proj, slug) => {
-  const tr = history.chatTranscript(proj, slug);
-  if (!tr) return null;
-  try { return (history.readTranscript(tr.file, tr.wtPath).items.find((it) => it.at) || {}).at || null; } catch { return null; }
-};
-// when the session last wrote to its transcript: the composer counts the idle time from it,
-// because the prompt cache usually expires after an hour without a request
-const chatIdleFrom = (proj, slug) => {
-  const tr = history.chatTranscript(proj, slug);
-  try { return tr ? statSync(tr.file).mtimeMs : null; } catch { return null; }
-};
-const chatEvents = (req, res, proj, slug) => {
-  const key = proj.name + '/' + slug;
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  if (!chatClients.has(key)) chatClients.set(key, new Set());
-  chatClients.get(key).add(res);
-  res.write('event: state\ndata: ' + JSON.stringify(chatState(proj, slug)) + '\n\n');
-  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-  chatWatchAdd(key, proj, slug);
-  req.on('close', () => { clearInterval(ping); chatClients.get(key)?.delete(res); });
-};
-
-// ---------- chat file check: a transcript that grows without this dashboard's claude ----------
-// A VS Code copy, a terminal session or a chat from before a restart writes the transcript, but only the
-// dashboard's own claude sends `history`. One timer for all open chat streams compares the size and time of each
-// transcript (one stat per chat) and sends `history` and `state` when they change. It finds the transcript again
-// (chatTranscript reads the session folder) only when the folder changes, or every CHAT_FIND_TICKS ticks.
-const CHAT_CHECK_MS = process.env.DASH_CHAT_CHECK_MS == null ? 2000 : +process.env.DASH_CHAT_CHECK_MS;   // 0: off
-const CHAT_FIND_TICKS = 15;
-const chatChecked = new Map();   // plan key -> { proj, slug, file, dir, sig, dirSig, n }
-let chatCheckTimer = null;
-const statSig = (f) => { try { const s = statSync(f); return s.size + ':' + s.mtimeMs; } catch { return ''; } };
-/** Finds the transcript that the chat `w` shows now, and keeps its folder for the next ticks. */
-const chatCheckFind = (w) => {
-  const tr = history.chatTranscript(w.proj, w.slug);
-  w.file = tr ? tr.file : null;
-  w.dir = tr ? path.dirname(tr.file) : null;
-  w.dirSig = w.dir ? statSig(w.dir) : '';
-  w.n = 0;
-};
-/** Starts the check of the chat `key` for an open stream. The first tick has a change only when the transcript changes after now. */
-const chatWatchAdd = (key, proj, slug) => {
-  if (!CHAT_CHECK_MS) return;
-  let w = chatChecked.get(key);
-  if (!w) {
-    w = { proj, slug };
-    try { chatCheckFind(w); } catch { w.file = w.dir = null; w.dirSig = ''; w.n = 0; }
-    w.sig = w.file ? w.file + '|' + statSig(w.file) : '';
-    chatChecked.set(key, w);
-  }
-  if (!chatCheckTimer) { chatCheckTimer = setInterval(chatCheckTick, CHAT_CHECK_MS); chatCheckTimer.unref(); }
-};
-/** One check of every chat with an open stream. A chat without streams leaves the check; without chats the timer stops. */
-const chatCheckTick = () => {
-  for (const [key, w] of chatChecked) {
-    if (!(chatClients.get(key) || new Set()).size) { chatChecked.delete(key); continue; }
-    try {
-      if (++w.n >= CHAT_FIND_TICKS || (w.dir && statSig(w.dir) !== w.dirSig)) chatCheckFind(w);
-      const sig = w.file ? w.file + '|' + statSig(w.file) : '';
-      if (sig === w.sig) continue;
-      w.sig = sig;
-      // a turn of the dashboard's own claude sends its own history events
-      if (chats.get(key)?.busy) continue;
-      chatEmit(key, 'history', {});
-      chatEmitState(w.proj, w.slug);
-    } catch (e) { console.log(`chat check: ${key}: ${redact(e.message || e)}`); }
-  }
-  if (!chatChecked.size) { clearInterval(chatCheckTimer); chatCheckTimer = null; }
-};
-
 // ---------- http ----------
 
 // a run's log is stream-json mixed with plain launcher output; both become the chat's items.
@@ -4962,47 +3703,25 @@ const planPost = (fn) => async (c) => {
  * dashboard that owns the conductors (D7, D14): a bad chat answers 400, another dashboard answers `{ ok: false }`. A plan
  * chat needs a project and a plan slug, as planPost(). Then it answers 200 with `await fn(proj, slug, b)`.
  */
-const chatPost = (fn) => async (c) => {
-  const k = ledger.chatKind(c.b);
-  if (k) {
-    if (k.bad) return json(c.res, 400, { error: 'bad request' });
-    if (!conductor.ownsConductors()) return json(c.res, 200, { ok: false, output: conductor.NOT_OWNER });
-    // the delivery fields are never read from a body: chatMessage gets three arguments here
-    return json(c.res, 200, await fn(k.proj, k.slug, c.b));
-  }
-  if (!c.proj || !safeName(c.b.slug)) return json(c.res, 400, { error: 'bad request' });
-  return json(c.res, 200, await fn(c.proj, c.b.slug, c.b));
-};
-
-/**
- * Gives the handler of a GET chat path. A conductor chat: `group` and the slug `conductor`; a lead chat: `lead` and the
- * slug `lead`; else a plan chat of `project`. It answers 400 `bad request` for a bad chat, a missing project or a bad
- * slug, else it gives the result of `fn(c, proj)`.
- */
-const chatGet = (fn) => async (c) => {
-  const { res, url, slug, getProj } = c;
-  const k = ledger.chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
-  if (k && k.bad) return json(res, 400, { error: 'bad request' });
-  const proj = k ? k.proj : getProj();
-  if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
-  return fn(c, proj);
-};
-
 /**
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ planSessions, followVscodeCopy, defaultSession, chatLandSeq: () => chatLandSeq, chatLanded, CHAT_IMG_TYPES, json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
+const CTX = Object.freeze({ get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode, canNotify, mutedNow, eventsFile,
   gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
-  saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, chats, parkedWorking, pipelineLive, prUpdateHeld,
-  text, chatEnd, relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
+  saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, get chats() { return chat.chats; }, get parkedWorking() { return chat.parkedWorking; }, pipelineLive, prUpdateHeld,
+  text, chatEnd: (...args) => chatActions.chatEnd(...args), relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
-  triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext, askFile: (...args) => conductor.askFile(...args), chatFile, waitView, waitWhat, ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
-  ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel, chatContextRefresh, chatEmitState, chatRestart, gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel, writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow });
+  triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
+  upgradeSession, transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+const projectChat = projectChatRoutes(CTX);
+const chat = chatRoutes(CTX);
+const chatSession = chatSessionRoutes(CTX);
+const chatActions = chatActionsRoutes(CTX);
 const ctxErrs = [...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
-  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history')];
+  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
 const scout = scoutRoutes(CTX);
@@ -5033,7 +3752,7 @@ const PAGE = fill(fill(fill(uiFile('page.html'),
   '{{QA_PORT}}', String(QA_PORT)),
   '{{ICON}}', ICON_URI);
 const APP_JS = fill(fill(fill(fill(fill(uiFile('app.js'),
-  '/*@CHAT_MODES*/[]', JSON.stringify(CHAT_MODES)),
+  '/*@CHAT_MODES*/[]', JSON.stringify(chat.CHAT_MODES)),
   "/*@BOOT*/''", JSON.stringify(BOOT)),
   '/*@RINGS*/{}', JSON.stringify(RINGS)),
   // the slug of lead chat slot 1 (conductor.mjs LEAD_SLUG): the page opens it for a button with no data-slot
@@ -5069,6 +3788,8 @@ const ROUTES = [
   ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
   ...usage.routes,
   ...history.routes,
+  ...chat.routes,
+  ...chatSession.routes,
   { method: 'GET', path: '/api/app', handler: async ({ res }) => json(res, 200, appState()) },
   { method: '*', path: '/api/state', handler: async ({ res }) => {
     const { n, body } = await buildStateBody();
@@ -5134,18 +3855,7 @@ const ROUTES = [
     }
     return json(res, 200, { events: events.slice(-limit) });
   } },
-  // the GET chat paths: a plan chat, a conductor chat (`group`) or a lead chat (`lead`); chatGet() checks the chat
-  { method: 'GET', path: '/api/chat', handler: chatGet(({ res, slug }, proj) => json(res, 200, chatState(proj, slug))) },
-  { method: 'GET', path: '/api/chat/history', handler: chatGet(({ res, url, slug }, proj) => json(res, 200, history.chatHistory(proj, slug,
-    Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))))) },
-  { method: 'GET', path: '/api/chat/meta', handler: chatGet(async ({ res, slug }, proj) => json(res, 200, await chatMeta(proj, slug))) },
-  { method: 'GET', path: '/api/chat/image', handler: chatGet(({ res, url, slug }, proj) => {
-    const im = history.chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
-    if (!im) return json(res, 404, { error: 'image not found' });
-    res.writeHead(200, { 'Content-Type': im.type, 'Cache-Control': 'private, max-age=604800' });
-    return res.end(im.data);
-  }) },
-  { method: 'GET', path: '/api/chat/events', handler: chatGet(({ req, res, slug }, proj) => chatEvents(req, res, proj, slug)) },
+  ...chatActions.routes.filter((r) => r.method === 'GET'),
   // ---- POST rows: the server reads the JSON body (`b`) and its project (`proj`) before the handler ----
   // test hook (DASH_TEST_TICK): one whole watcher tick and queue check per request, one request after another;
   // without the hook, or with the watcher off, the route does not exist
@@ -5226,37 +3936,8 @@ const ROUTES = [
     return r === null ? json(res, 400, { error: 'not a watched submodule' })
       : r === 'bad prs' ? json(res, 400, { error: 'bad prs' }) : json(res, 200, r);
   } },
-  // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
-  { method: 'POST', path: '/api/project-chat', handler: async ({ res, b, proj }) => {
-    if (!proj) return json(res, 400, { error: 'bad project' });
-    if (b.type !== 'ask' && b.type !== 'plan') return json(res, 400, { error: 'bad type' });
-    return json(res, 200, await projectChatStart(proj, b));
-  } },
-  { method: 'POST', path: '/api/project-chat/archive', handler: async ({ res, b, proj }) => {
-    if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
-    const r = projectChatArchive(proj, b.slug, b.archived);
-    return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
-  } },
-  // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
-  // on http://shipyard.test is not a secure context and cannot write an image to the clipboard itself
-  { method: 'POST', path: '/api/clipboard-image', handler: async ({ res, b }) => {
-    const png = pngBytes(b.png);
-    if (!png) return json(res, 400, { error: 'bad png' });
-    const file = path.join(COPY_DIR, 'shipyard-share.png');
-    try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
-    const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
-    return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
-  } },
-  // the POST chat paths of a plan chat, a conductor chat (`group`) or a lead chat (`lead`): chatPost() checks the chat
-  { method: 'POST', path: '/api/chat/send', handler: chatPost(chatMessage) },
-  { method: 'POST', path: '/api/chat/answer', handler: chatPost(chatAnswer) },
-  { method: 'POST', path: '/api/chat/stop', handler: chatPost(chatStop) },
-  { method: 'POST', path: '/api/chat/background', handler: chatPost(chatBackground) },
-  { method: 'POST', path: '/api/chat/mode', handler: chatPost(chatSetMode) },
-  { method: 'POST', path: '/api/chat/fork', handler: chatPost((p, s) => chatRestart(p, s, true)) },
-  { method: 'POST', path: '/api/chat/new', handler: chatPost((p, s) => chatRestart(p, s, false)) },
-  { method: 'POST', path: '/api/chat/switch', handler: chatPost((p, s, b) => chatSwitch(p, s, String(b.id || ''))) },
-  { method: 'POST', path: '/api/chat/close-tab', handler: chatPost((p, s, b) => chatCloseTab(p, s, String(b.id || ''))) },
+  ...projectChat.routes,
+  ...chatActions.routes.filter((r) => r.method === 'POST'),
   // the per-plan POST paths: planPost() checks the project and the plan slug of the body
   { method: 'POST', path: '/api/meta', handler: planPost(async ({ res, b, proj }) => {
     const m = loadMeta(proj);
@@ -5691,7 +4372,7 @@ server.on('error', (e) => {
 });
 
 server.listen(PORT, BIND, () => {
-  chatReattach();
+  chat.chatReattach();
   startWatcher();
   // the domain setup-macos.sh gave Caddy, else the local port
   const sfx = PORT === 80 ? '' : `:${PORT}`;

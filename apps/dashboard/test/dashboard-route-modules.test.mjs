@@ -54,10 +54,10 @@ test('the sprints code lives in routes/sprints.mjs: server.mjs spreads its rows 
 
 test('CTX names every key that the route modules need, and a missing key stops the server at startup', () => {
   const server = readFileSync(SCRIPT, 'utf8');
-  const m = /const CTX = Object\.freeze\(\{([^}]*)\}\);/.exec(server);
+  const m = /const CTX = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(server);
   assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
   // a key with a value (`sprintsLoad: (group) => …`) counts by its name
-  const keys = m[1].split(',').map((k) => k.split(':')[0].trim()).filter(Boolean);
+  const keys = m[1].split(',').map((k) => k.split(':')[0].trim().replace(/^get (\w+)\(\).*$/, '$1')).filter(Boolean);
   assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
