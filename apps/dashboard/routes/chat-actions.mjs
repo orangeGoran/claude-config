@@ -322,7 +322,7 @@ export function chatActionsRoutes(ctx) {
     const a = ctx.chatNow().followVscodeCopy(proj, slug, ctx.chatNow().loadChat(proj, slug));
     const ps = ctx.chatNow().planSessions(proj, slug), tabs = chatTabs(a, ps), run = tabs.find((t) => t.kind === 'run');
     const tab = tabs.find((t) => t.id === id);
-    if (!tab) return { ok: false, output: 'This session is not a tab of this ctx.chatNow().' };
+    if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
     const open = a.current ? a.current.id : ctx.chatNow().defaultSession(ps);
     if (id === open) {
       a.fork = false;
@@ -365,7 +365,7 @@ export function chatActionsRoutes(ctx) {
   const chatCloseTab = (proj, slug, id) => {
     const key = proj.name + '/' + slug, a = ctx.chatNow().followVscodeCopy(proj, slug, ctx.chatNow().loadChat(proj, slug));
     const ps = ctx.chatNow().planSessions(proj, slug), tabs = chatTabs(a, ps), tab = tabs.find((t) => t.id === id);
-    if (!tab) return { ok: false, output: 'This session is not a tab of this ctx.chatNow().' };
+    if (!tab) return { ok: false, output: 'This session is not a tab of this chat.' };
     if (tab.kind === 'run') return { ok: false, output: 'The run tab cannot be closed.' };
     const run = tabs.find((t) => t.kind === 'run');
     if (id === (a.current ? a.current.id : ctx.chatNow().defaultSession(ps))) {

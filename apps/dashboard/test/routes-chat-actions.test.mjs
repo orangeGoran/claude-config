@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contextProblems, routeProblems } from '../router.mjs';
@@ -52,4 +52,14 @@ test('route handlers reject a missing project and bad slug', async () => {
   await actions.routes.find((r) => r.path === '/api/chat/send').handler({ res: 'R', b: { slug: 'demo' }, proj: null });
   await actions.routes.find((r) => r.path === '/api/chat/history').handler({ res: 'R', slug: '../bad', url: new URL('http://example.test/'), getProj: () => ({}) });
   assert.deepEqual(replies.map((r) => [r.code, r.body]), [[400, { error: 'bad request' }], [400, { error: 'bad request' }]]);
+});
+test('switch and close-tab answer the exact text for a session that is not a tab', () => {
+  const { dir, actions } = setup();
+  const chat = { chats: new Map(), parkedOf: () => [], runSessions: (ps) => ps.sessions, defaultSession: () => null, followVscodeCopy: (p, s, a) => a, loadChat: () => ({}), planSessions: () => ({ sessions: [], transcriptDir: dir }) };
+  const ctx = base(CHAT_ACTIONS_NEEDS, { chatNow: () => chat, ledgerNow: () => ({ chatKind: () => null }) });
+  const own = chatActionsRoutes(ctx), proj = { name: 'example-app' };
+  const want = { ok: false, output: 'This session is not a tab of this chat.' };
+  assert.deepEqual(own.chatSwitch(proj, 'demo', 'missing'), want);
+  assert.deepEqual(own.chatCloseTab(proj, 'demo', 'missing'), want);
+  assert.ok(actions);
 });

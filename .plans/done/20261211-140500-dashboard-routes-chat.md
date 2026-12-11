@@ -49,7 +49,7 @@ Example, end to end:
 ## How to verify
 
 - `node --test --test-timeout=600000` on the conductor, watcher, routes, dashboard-chat, route-modules, router, state, project-chat, runs and page-pr-modules test files: 498 tests, 498 pass.
-- `node --test apps/dashboard/test/routes-chat*.test.mjs apps/dashboard/test/routes-project-chat.test.mjs apps/dashboard/test/dashboard-route-modules.test.mjs`: 17 tests, 17 pass.
+- `node --test apps/dashboard/test/routes-chat*.test.mjs apps/dashboard/test/routes-project-chat.test.mjs apps/dashboard/test/dashboard-route-modules.test.mjs`: 18 tests, 18 pass.
 - The full suite runs once at the end of the lane.
 
 ## Open items
