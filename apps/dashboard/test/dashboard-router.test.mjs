@@ -186,7 +186,7 @@ test('the launch queue and the run actions live in routes/launch.mjs: server.mjs
     assert.ok(!src.includes("path: '" + p + "'"), p);
   for (const call of ['...launch.routes', 'launch.queueTick', 'launch.busy()'])
     assert.ok(src.includes(call), call);
-  assert.ok(readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8').includes('launch.withStartLock('));
+  assert.ok(readFileSync(new URL('../features/watcher/watcher.mjs', import.meta.url), 'utf8').includes('launch.withStartLock('));
   assert.match(src, /^const planWaits = /m, 'planWaits() stays in server.mjs');
   assert.match(src, /^const runTestTick = /m, 'the test tick stays in server.mjs');
 });

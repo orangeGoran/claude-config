@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pageCss } from '../page/styles.mjs';
-import { LEAD_SLUG, EVENTS_HEAD } from '../conductor.mjs';
+import { LEAD_SLUG, EVENTS_HEAD } from '../features/conductor/conductor.mjs';
 
 /** The server context keys used by the page module. */
 export const PAGE_NEEDS = ['chat', 'shipyard', 'QA_PORT'];

@@ -2,7 +2,7 @@ import { tabsByUse, switchStart, tabLabelHtml, tabTitle, tabStatus, shownTabs, o
 import { matchesFields, matchesQ } from '../../page/js/ship/plan-rows.js';
 import { ago } from '../../page/js/ship/plans.js';
 import { prNumChip } from '../../page/js/pr/tabs.js';
-import { hasChat, focusChat } from '../../page/js/chat/panel.js';
+import { hasChat, focusChat } from '../chat/panel.js';
 import { openSettings } from '../settings/panel.js';
 import { openGuide } from '../settings/guide.js';
 import { esc } from '../../page/js/text.js';

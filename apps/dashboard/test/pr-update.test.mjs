@@ -235,7 +235,7 @@ test('prUpdateView: running, then queued, then a stop at the same head; no open 
 
 // the page's syncView() from main.js: what the status line under the chat header shows
 const syncView = (() => {
-  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function syncView\(u, d, base\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has syncView()');
   return new Function(m[0] + '\nreturn syncView;')();
