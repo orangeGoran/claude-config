@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -441,7 +442,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   // the PO questions run last: each render calls md() once, and the mdState.issues check above counts those calls
   poQuestions();
   // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   assert.match(css, /\.ckv \.bad, #grperr, #boarderr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
   assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
   } finally { mdM.mdState.issues = ''; }

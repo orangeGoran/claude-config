@@ -1,3 +1,4 @@
+import { pageCss } from '../page/styles.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -401,7 +402,7 @@ test('the page: sprintBoxHtml groups many sprints by state, each a fold with a b
     at('data-ckfold="sp:idea-2"') < at('<div class="ck-sp-grp">Plans that name no live sprint') && at('<div class="ck-sp-grp">Plans that name no live sprint') < at('Plan one'));
   // under the mouse a card's whole border gets lighter, in one neutral colour for every state (no state colours)
   assert.ok(h.includes('<div class="ck-box ck-sprint ck-sp-fix">') && !h.includes('ck-spf-active'));
-  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const css = pageCss();
   assert.ok(css.includes('.ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }'));
   assert.ok(!/\.ck-spf-(active|paused|proposed)/.test(css), 'no state colour on the edge');
   // only the active sprint is open by default

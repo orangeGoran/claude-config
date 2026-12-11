@@ -1,0 +1,38 @@
+  /* session tabs: one tab per opened plan, in the header row; the strip scrolls sideways when the tabs do not fit */
+  #stabs { display:flex; gap:2px; flex:1 1 0; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  #stabs::-webkit-scrollbar { display:none; }
+  /* a tab is short: pill, PR number (or a cut title), status dot; the × shows on the open tab and on hover */
+  .stabn { max-width:120px; }
+  .stabdot { margin-top:0; width:8px; height:8px; }
+  .stab .ppill { font-size:calc(10.5px * var(--fs)); }
+  .stab:not(.on):not(:hover) .stabx { visibility:hidden; }
+  .stab.dragging { opacity:.4; }
+  .stab.dropl { box-shadow:inset 2px 0 0 var(--accent); }
+  .stab.dropr { box-shadow:inset -2px 0 0 var(--accent); }
+  .srt { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .stab { display:flex; align-items:center; flex-shrink:0; border:1px solid transparent; border-radius:7px; max-width:380px; }
+  .stab:hover { background:var(--hover); }
+  .stab.on { background:var(--card); border-color:var(--line); }
+  .stab button { border:0; background:none; color:inherit; font:inherit; cursor:pointer; padding:3px 6px; }
+  .stabgo { display:flex; align-items:center; gap:6px; min-width:0; font-size:calc(12.5px * var(--fs)); color:var(--dim); }
+  .stab.on .stabgo { color:var(--fg); }
+  .stabn { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .stabpr { font-weight:600; white-space:nowrap; }
+  .stabst { flex-shrink:0; white-space:nowrap; }
+  .stab.prev .stabn { font-style:italic; }
+  .stab kbd, .pali kbd { font:calc(11px * var(--fs)) ui-monospace,monospace; color:var(--dim); }
+  .stabx { color:var(--dim); border-radius:5px; padding:1px 6px; }
+  .stabx:hover { color:var(--fg); background:var(--sel); }
+  /* the open tabs that the project picker hides: one button at the end of the strip brings them back */
+  .stabmore { flex-shrink:0; border:1px dashed var(--line); border-radius:7px; background:none; color:var(--dim);
+              font-size:calc(12px * var(--fs)); padding:2px 8px; cursor:pointer; white-space:nowrap; }
+  .stabmore:hover { color:var(--fg); background:var(--hover); }
+  /* the Ctrl+Tab switcher: the tabs in the order of last use, like VS Code's; open while Ctrl is held */
+  .tabsw { position:fixed; top:12vh; left:50%; transform:translateX(-50%); z-index:61; width:min(560px, 94vw); max-height:60vh; overflow:auto;
+           background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 18px 60px rgba(0,0,0,.45); padding:4px 0 6px; }
+  .tabswh { padding:8px 14px 4px; color:var(--dim); font-size:calc(10.5px * var(--fs)); font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
+  .tabswi { display:flex; align-items:center; gap:8px; min-width:0; padding:6px 14px; cursor:pointer; font-size:calc(12.5px * var(--fs)); }
+  .tabswi:hover, .tabswi.on { background:var(--hover); }
+  .tabswi.on { box-shadow:inset 3px 0 0 var(--accent); }
+  .tabswt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tabswi .stabn { display:none; }

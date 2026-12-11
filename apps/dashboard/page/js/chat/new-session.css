@@ -1,0 +1,22 @@
+  /* the ⌘N new-session sheet (#newdlg), built like #grpdlg */
+  #newdlg { width:min(560px, calc(100vw - 32px)); padding:16px 18px; background:var(--panel); color:var(--fg);
+            border:1px solid var(--line); border-radius:12px; }
+  #newdlg::backdrop { background:rgba(5,7,12,.5); }
+  .newform h3 { margin:0 0 10px; }
+  .newchoices { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .newchoices button { flex:1 1 140px; padding:7px 10px; border-radius:8px; }
+  .newchoices button[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
+  .newf-proj { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-bottom:8px; }
+  .newpjs { display:flex; flex-wrap:wrap; gap:6px; font-weight:400; }
+  .newpj { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:8px; }
+  .newpj[aria-pressed="true"] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:600; }
+  .newpj .ppill { margin:0; }
+  .newpjo { font-weight:400; font-size:calc(11.5px * var(--fs)); margin-top:4px; }
+  .newform textarea { box-sizing:border-box; width:100%; min-height:96px; font:inherit; padding:8px 10px; resize:vertical; }
+  .newf-acts { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .newf-acts .hint { margin:0 auto 0 0; }
+  #newerr { color:var(--bad); }
+  /* a project chat title is a sentence: it wraps between words (.item .name and h2.fname break inside words, for file names) */
+  h2.fname.pctitle { word-break:normal; overflow-wrap:anywhere; }
+  .ck-tip { margin-top:18px; padding:14px 16px; max-width:560px; border:1px dashed var(--line); border-radius:10px; line-height:1.5; }
+  .ckv { max-width:900px; }

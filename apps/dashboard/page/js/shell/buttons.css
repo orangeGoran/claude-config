@@ -1,0 +1,51 @@
+  /* the standard button states: filled buttons get lighter on hover, every button moves down 1px while pressed,
+     a keyboard focus ring, and a disabled or not-ready button looks off. A not-ready button (aria-disabled) stays
+     clickable, and its click says what to do first (page/js/not-ready.js). */
+  button.primary:hover, button.merge:hover { filter:brightness(1.1); }
+  button:active:not(:disabled):not([aria-disabled=true]) { transform:translateY(1px); filter:brightness(.92); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button:disabled, button[aria-disabled=true] { opacity:.45; cursor:not-allowed; filter:none; }
+  .whyoff { flex-basis:100%; color:var(--warn); font-size:calc(12.5px * var(--fs)); }
+  .nudge { animation:nudge .9s ease-out 2; border-radius:6px; }
+  @keyframes nudge { 0% { box-shadow:0 0 0 0 var(--warn); } 100% { box-shadow:0 0 0 7px transparent; } }
+  .planview { margin-top:18px; border-top:1px solid var(--line); padding-top:14px; }
+  .mdc { max-width:calc(820px * var(--fs)); }
+  .mdc h1, .mdc h2, .mdc h3, .mdc h4 { margin:20px 0 8px; line-height:1.3; }
+  .mdc h1 { font-size:calc(20px * var(--fs)); } .mdc h2 { font-size:calc(17px * var(--fs)); border-bottom:1px solid var(--line); padding-bottom:5px; }
+  .mdc h3 { font-size:calc(15px * var(--fs)); } .mdc p { margin:8px 0; } .mdc ul, .mdc ol { margin:8px 0; padding-left:24px; }
+  .mdc li { margin:3px 0; }
+  .mdc code { background:var(--codechip); border-radius:5px; padding:1px 6px; font:calc(12px * var(--fs)) ui-monospace,monospace; }
+  .mdc pre { background:var(--codebg); border:1px solid var(--line); border-radius:10px; padding:13px;
+             overflow-x:auto; font:calc(12px * var(--fs))/1.5 ui-monospace,monospace; }
+  .mdc pre code { background:none; padding:0; }
+  /* a mermaid block: the drawing, its code folded under it */
+  .mmd { margin:8px 0; }
+  .mmdsvg { background:var(--codebg); border:1px solid var(--line); border-radius:10px; padding:13px; overflow-x:auto; text-align:center; cursor:zoom-in; }
+  .mmdsvg:hover, .mmdsvg:focus-visible { border-color:var(--accent); }
+  .mmdsvg svg { max-width:100%; height:auto; }
+  /* full screen: the drawing at its own size, moved and scaled by a transform */
+  .mmdfull { position:fixed; inset:0; z-index:10000; background:var(--bg); }
+  .mmdstage { position:absolute; inset:0; overflow:hidden; cursor:grab; touch-action:none; user-select:none; }
+  .mmdstage.drag { cursor:grabbing; }
+  .mmdpan { position:absolute; left:0; top:0; transform-origin:0 0; }
+  .mmdpan svg { display:block; max-width:none !important; overflow:visible; }   /* a table moved past the edge stays visible */
+  .mmdpan .node, .mmdpan g[id^="entity-"] { cursor:move; }
+  .mmdbar { position:absolute; top:10px; right:14px; z-index:1; display:flex; align-items:center; gap:6px; padding:5px; background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+  .mmdbar button { font-size:calc(14px * var(--fs)); line-height:1; padding:5px 10px; cursor:pointer;
+                   background:var(--btn); color:var(--fg); border:1px solid var(--line); border-radius:6px; }
+  .mmdpct { min-width:44px; text-align:center; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .mmd details summary { cursor:pointer; color:var(--dim); font-size:calc(12px * var(--fs)); margin-top:4px; }
+  a { color:var(--link); }   /* every link, not only plan text: the browser's blue is unreadable on the dark theme */
+  .mdc a { color:var(--link); }
+  .mdc blockquote { border-left:3px solid var(--accent); margin:8px 0; padding:2px 14px; color:var(--dim); }
+  .mdc table { border-collapse:collapse; margin:10px 0; display:block; overflow-x:auto; }
+  /* break-word, not the message's anywhere: anywhere lets a column shrink to one letter ("PR #21" in five lines); a long word now widens the table, which scrolls */
+  .mdc th, .mdc td { border:1px solid var(--line); padding:5px 11px; font-size:calc(13px * var(--fs)); text-align:left; vertical-align:top; overflow-wrap:break-word; }
+  .mdc th { background:var(--thbg); }
+  .mdc hr { border:0; border-top:1px solid var(--line); margin:16px 0; }
+  .plink { cursor:pointer; color:var(--link); }
+  .plink:hover { text-decoration:underline; }
+  .hdwarn { font-size:calc(12px * var(--fs)); color:var(--warn); }
+  .copycmd { cursor:pointer; color:var(--warn); font-weight:700;
+             text-decoration:underline dotted; text-underline-offset:2px; }
+  .copycmd:hover { text-decoration:underline; }

@@ -162,7 +162,7 @@
       },
       {
         "path": "apps/dashboard/page/",
-        "what": "The dashboard page (page.html, app.js, app.css) and its section modules (`page/js/`)"
+        "what": "The dashboard page (page.html, app.js, styles.mjs) and its section modules and CSS files (`page/js/`)"
       },
       {
         "path": "apps/scout/",
