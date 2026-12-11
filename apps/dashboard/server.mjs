@@ -56,9 +56,9 @@ import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
 import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
 import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
-  conductorSettings, needsFresh, batchText, introText, readLines, moveLines,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, openedTickets, changedParents, conductorSkips,
+  CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
+  conductorSettings,
+  ownerDecisions, ownerQuestions, createdTickets, openedTickets, changedParents, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
@@ -5313,7 +5313,7 @@ const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, l
   saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, chats, parkedWorking, pipelineLive, prUpdateHeld,
   text, chatEnd, relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
-  LEAD_SLUGS, LEAD_SLUG, leadState: (...args) => conductor.leadState(...args), conductorSettings, validRounds, validBoard, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), leadSend: (...args) => conductor.leadSend(...args), conductorLaunch: (...args) => conductor.conductorLaunch(...args), conductorPush: (...args) => dashPush.conductorPush(...args), conductorAsk: (...args) => conductor.conductorAsk(...args),
+  LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext, askFile: (...args) => conductor.askFile(...args), chatFile, waitView, waitWhat, ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
   ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel, chatContextRefresh, chatEmitState, chatRestart, gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel, writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow });
 const ctxErrs = [...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
