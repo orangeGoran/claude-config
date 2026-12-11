@@ -141,7 +141,8 @@ test('a project chat: New plan sends /skill-1-plan once, starts in the picked mo
     slug2 = r.slug;
     const startLine = await pcUntil(() => pcCalls().slice(before).find((l) => l.startsWith('-p ') && l.includes('--input-format')), 'the chat to start');
     assert.match(startLine, /--permission-mode default( |$)/, 'an unknown mode starts in "Ask before edits"');
-    const file = JSON.parse(readFileSync(path.join(pcAskDir(), slug2 + '.json'), 'utf8'));
+    // the server can still be writing the ask file: wait until it parses
+    const file = await pcUntil(() => { try { return JSON.parse(readFileSync(path.join(pcAskDir(), slug2 + '.json'), 'utf8')); } catch { return null; } }, 'the ask file');
     assert.equal(file.title, text.slice(0, 80));
     assert.equal(file.title.length, 80);
     await pcUntil(async () => { const c = await pcChat(slug2); return c.waits && c.waits.length; }, 'the plan card');

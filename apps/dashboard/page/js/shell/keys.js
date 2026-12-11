@@ -12,6 +12,8 @@ import { openSettings, settingsDirty } from '../settings/panel.js';
 import { openUrl } from './router.js';
 
 export let nativeMenu = false;
+/** Gives true while an overlay owns the keys: the keysOwned() test of initKeys() (before initKeys(), nothing owns them). */
+export let keysOwnedNow = () => false;
 
 /** Registers the tour and Escape keys. */
 export function initEscapeKeys(ctx) {
@@ -49,7 +51,8 @@ export function initKeys(ctx) {
 const { byId, chatDraft, chatImgs, PAGE_BOOT } = ctx;
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open;
+keysOwnedNow = keysOwned;   // the key / of the checklist search reads it (page/js/checklist/peek.js)
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;

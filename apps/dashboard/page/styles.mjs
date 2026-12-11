@@ -21,6 +21,7 @@ export const CSS_FILES = [
   'js/checklist/sidebar.css',
   'js/chat/new-session.css',
   'js/checklist/cards.css',
+  'js/checklist/peek.css',
   'js/shell/tabs.css',
   'js/shell/palette.css',
   'js/shell/panel-frame.css',

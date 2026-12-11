@@ -1,3 +1,5 @@
+import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
+
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
   ctx.byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
@@ -45,6 +47,10 @@ function showChecklist(group) {
  * A refresh tick paints only a changed answer, never over a text selection.
  */
 async function renderChecklist(byUser) {
+  // a word whose box left the page (a redraw by another view) can get no compositionend: it ends here, else no paint comes again
+  if (ckSearch.composing && ckSearch.box && !ckSearch.box.isConnected) ckSearch.composing = false;
+  // while an input method builds a word in the search box, a tick paints nothing (compositionend paints)
+  if (!byUser && ckSearch.composing) return;
   const drawer = ckDrawer();
   const body = drawer ? ctx.byId('logbody') : ctx.byId('detail');
   const showing = () => (drawer ? ckDrawer()
@@ -53,12 +59,24 @@ async function renderChecklist(byUser) {
   const groups = ctx.ckGroups(ctx.state);
   const pick = ctx.ckPick(groups);
   if (!pick) return;   // renderEmptyDetail shows how to make a group
+  // a query belongs to the group it was typed in: another group opens with no query, in the tab the owner picked
+  if (ckSearch.group !== pick) { if (ckSearch.group != null) { clearTimeout(ckSearch.timer); ckSearch.q = ''; } ckSearch.group = pick; }
   // a tick waits for the request on its way only when that request asks for the same groups and pick;
   // else (a group was removed or added) it starts a newer one, so the old answer can no longer paint
   const want = groups.join(',') + '|' + pick;
   if (!byUser && ctx.ckBusy && ctx.ckPending === want) return;
   const gen = ++ctx.ckGen;
-  const paint = (h) => { const top = body.scrollTop; body.innerHTML = '<div class="ckmain">' + h + '</div>'; body.scrollTop = top; };
+  const paint = (h) => {
+    const top = body.scrollTop;
+    // the cursor stays in the search box at the same place over a paint
+    const box = document.activeElement && document.activeElement.id === 'ckq' ? document.activeElement : null;
+    const sel = box ? [box.selectionStart, box.selectionEnd] : null;
+    body.innerHTML = '<div class="ckmain">' + h + '</div>';
+    body.scrollTop = top;
+    const nb = sel && body.querySelector('#ckq');
+    // preventScroll: a box scrolled out of view keeps the place the owner scrolled to
+    if (nb) { nb.focus({ preventScroll: true }); try { nb.setSelectionRange(sel[0], sel[1]); } catch {} }
+  };
   let text = '', err = '';
   // a counter, not a flag: an older request that ends must not let a tick start over the owner's request
   ctx.ckBusy++;
@@ -70,15 +88,18 @@ async function renderChecklist(byUser) {
   } catch (e) { err = String(e.message || e); } finally { ctx.ckBusy--; }
   if (gen !== ctx.ckGen || !showing()) return;
   if (err) {
+    // an error does not replace the search box while an input method builds a word: compositionend asks again
+    if (ckSearch.composing) return;
     body._ck = null;
     paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + ctx.esc(err) + '</div></div>');
     return;
   }
   const d = JSON.parse(text);
+  peekSyncSteps(d.sprints);   // ‹ › of the peek read the newest sprints; an open peek updates its place and ‹ ›
   // the lead chat shown stays only while the pick is the same group and its slot is one of the group's leads
   if (ctx.ckChat && (ctx.ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
     .some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug))) ctx.ckChat = null;
-  const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + text;
+  const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + ckSearch.q + '|' + text;
   // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
   // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
   // Insights hides the right area
@@ -87,6 +108,8 @@ async function renderChecklist(byUser) {
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
   if (key === body._ck || (!byUser && ctx.selectionIn(body))) return;
+  // an answer that arrives while an input method builds a word is not painted: compositionend paints the newest one
+  if (ckSearch.composing) return;
   body._ck = key;
   paint(ctx.checklistHtml(d, ctx.ckChat));
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
@@ -123,8 +146,19 @@ async function renderChecklist(byUser) {
   }));
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
-  body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => ctx.ckShowView(body, b.dataset.ckview)));
-  body.querySelectorAll('[data-ckspr]').forEach((b) => b.addEventListener('click', () => ctx.ckShowSprint(body, b.dataset.ckspr)));
+  // a view tab or a sprint pill click while a query is set clears the query
+  const dropQuery = () => {
+    if (!ckSearch.q.trim()) return false;
+    clearTimeout(ckSearch.timer);
+    ckSearch.q = ''; body._ck = null;
+    return true;
+  };
+  body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => {
+    const had = dropQuery();
+    ctx.ckShowView(body, b.dataset.ckview);
+    if (had) renderChecklist(true);
+  }));
+  body.querySelectorAll('[data-ckspr]').forEach((b) => b.addEventListener('click', () => { dropQuery(); ctx.ckShowSprint(body, b.dataset.ckspr); }));
   ctx.byId('ckEdit').addEventListener('click', async (e) => {
     e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
@@ -137,11 +171,14 @@ async function renderChecklist(byUser) {
   });
   body.querySelectorAll('[data-sopen]').forEach((a) => a.addEventListener('click', (e) => {
     e.preventDefault(); e.stopPropagation();
-    if (drawer) ctx.closeLog();
-    ctx.selected = a.dataset.sopen; ctx.renderList(); ctx.renderDetail(true);
+    const openFull = (k) => { if (drawer) ctx.closeLog(); ctx.selected = k; ctx.renderList(); ctx.renderDetail(true); };
+    // a plan link of a sprint table row opens the peek; the other plan links open the full page
+    if (a.dataset.peekSprint) openPeek(body, a.dataset.sopen, a.dataset.peekSprint, openFull);
+    else openFull(a.dataset.sopen);
   }));
   ctx.bindJumpCard(body);
   ctx.bindSprintBox(body, pick);
+  bindCkSearch(body, () => { body._ck = null; renderChecklist(true); });
 }
 /**
  * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in

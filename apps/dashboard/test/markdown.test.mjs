@@ -83,14 +83,14 @@ const appFn = (app, head) => {
 };
 
 test('main.js writes only the two mdState fields, and each caller that changes a field puts the old value back', () => {
-  const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../page/js/checklist/view.js', import.meta.url)).replaceAll('ctx.', '');
+  const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../page/js/checklist/view.js', import.meta.url)).replaceAll('ctx.', '') + '\n' + code(new URL('../page/js/checklist/peek.js', import.meta.url)).replaceAll('ctx.', '');
   const fields = [...new Set([...(app + '\n' + code(new URL('../page/js/pr/view.js', import.meta.url))).matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');
   // the open plan sets the issues address of its project
   assert.match(appFn(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8'), 'async function renderDetail('), /\n {2}mdState\.issues = planIssues\(p\.project, p\.issuesUrl\);\n/);
   // each swap keeps the old value and puts it back
   const swaps = { 'function chatItemHtml(': 'chatIssues(c && c.p)', 'function paintLive(': 'chatIssues(c.p)', 'function paintWaits(': 'chatIssues(c && c.p)',
-    'const boardCard = (': 'planIssues(p.project, p.issuesUrl)', 'function checklistHtml(': "''" };
+    'const boardCard = (': 'planIssues(p.project, p.issuesUrl)', 'function checklistHtml(': "''", 'async function paintPeek(': 'planIssues(p.project, p.issuesUrl)' };
   for (const [head, value] of Object.entries(swaps)) {
     const fn = appFn(app, head);
     assert.ok(fn.includes('const keep = mdState.issues; mdState.issues = ' + value + ';'), head + ' sets mdState.issues to ' + value);
