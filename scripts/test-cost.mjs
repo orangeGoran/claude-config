@@ -237,12 +237,15 @@ const parseArgs = (args) => {
   return { json, busy, failLog, files: files.length ? files : defaultFiles(ROOT).map((f) => path.join(ROOT, f)) };
 };
 
+// True when a relative path leaves its base folder (.., ../x or an absolute path); a folder named ..cache stays inside.
+const outside = (rel) => rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+
 // a name for the table: relative to the repo root, or to the current folder, else only the file name (never a home folder)
 const shown = (abs) => {
   const r = path.relative(ROOT, abs);
-  if (!r.startsWith('..') && !path.isAbsolute(r)) return r;
+  if (!outside(r)) return r;
   const c = path.relative(process.cwd(), abs);
-  return !c.startsWith('..') && !path.isAbsolute(c) ? c : path.basename(abs);
+  return !outside(c) ? c : path.basename(abs);
 };
 
 const notePid = (kind, pid) => { if (process.env.TEST_COST_PID_FILE && pid) appendFileSync(process.env.TEST_COST_PID_FILE, `${kind} ${pid}\n`); };

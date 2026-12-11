@@ -1532,7 +1532,7 @@ function setValues(repo, paramsFile, answers, args) {
     else res.mergeByHand.push(p);
   }
   const relParams = path.relative(repo, paramsFile);
-  const inside = relParams && !relParams.startsWith('..') && !path.isAbsolute(relParams);
+  const inside = relParams && relParams !== '..' && !relParams.startsWith('..' + path.sep) && !path.isAbsolute(relParams);
   const linked = symlinkedPath(repo, [...res.written, ...(inside ? [relParams.split(path.sep).join('/')] : [])])
     || (!inside && lstatSync(paramsFile).isSymbolicLink() ? paramsFile : null);
   if (linked) die(`${linked} is a symlink or lies under one: --set does not write through a symlink`);
