@@ -117,6 +117,21 @@ test('queue label counts plans outside the selected project', () => {
   picked.clear(); assert.equal(launch.queuedLabel(), '0 queued');
 });
 
+test('the log keeps its back action live for main.js (the Escape key goes back, not closed)', () => {
+  const { byId } = nodes();
+  log.initLog({ byId, logKey: 'demo-app/plan', selectionIn: () => false });
+  const back = () => 'back';
+  log.setBack(back);
+  assert.equal(log.drawerBackNow(), back, 'setBack changes what main.js reads');
+  assert.equal(byId('backBtn').style.display, '');
+  log.setBack(null);
+  assert.equal(log.drawerBackNow(), null);
+  // main.js reads it through the function: a destructured copy of drawerBack keeps null
+  const main = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /get drawerBack\(\) \{ return drawerBackNow\(\); \}/);
+  assert.match(main, /drawerBackNow = \(\) => null/);
+});
+
 test('log loads escaped rows, requests updates, and reset starts a fresh load', async () => {
   const { byId } = nodes(), urls = [];
   const response = { first: 0, total: 1, items: [{ i: 0, k: 'raw', text: '<Ana>' }] };

@@ -3,6 +3,8 @@ import { chatItemHtml } from './stream.js';
 
 let md, logKind = 'log';
 export let drawerBack = null;
+// main.js reads the back action through this function: a copy of `drawerBack` would keep its first value
+export const drawerBackNow = () => drawerBack;
 export const setBack = (fn) => {
   drawerBack = fn || null;
   byId('backBtn').style.display = drawerBack ? '' : 'none';

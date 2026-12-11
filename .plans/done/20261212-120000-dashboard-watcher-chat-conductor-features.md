@@ -50,6 +50,7 @@ Each piece first lists its exact files with grep (importers, path strings, tests
 - Checks: after each piece `node --check`, the import check and a test dashboard in headless Chromium (no page error, the chat CSS rules are in the page). Scoped tests on the lane tree: 1,105 tests; 2 failed on stale test text (the check now reads `checkCtx`; the notification callers moved to `features/`), both fixed, and the fixed files pass (5 of 5).
 - Codex review round 1: REQUEST CHANGES. Fixed: `checkCtx` let a deferred chat key pass even when `CTX` did not have it; now it passes only when the key exists (no getter runs), and each deferred key is checked for a value after the features are built (the server stops otherwise). Not fixed, listed under Open items: `shell/keys.js`, `shell/palette.js` and `ship/board.js` import chat files directly (on `KNOWN_USES`).
 - Codex review round 2: APPROVE. Its one SHOULD FIX is under Open items. A test dashboard with the full list starts and the page answers 200.
+- Found while fixing the same defect in 17e: `main.js` read `drawerBack` from `FEATURE_PAGES`, which holds a copy of the `export let`, so the Escape key closed the log instead of going back. `log.js` now gives `drawerBackNow()`; a test in `test/page-modules-c.test.mjs` covers it, and a revert check proves that it fails without the fix.
 - The full suite runs once on the combined tree of 17d, 17e and 17f.
 
 ## Open items

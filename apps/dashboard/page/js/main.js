@@ -57,7 +57,7 @@ import { detailSig, detailTyping } from './detail-sig.js';
 
 const emptyFeature = () => '';
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
-const { initLog = emptyFeature, drawerBack = emptyFeature, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatStream = emptyFeature, chatLoad = emptyFeature, chatTime = emptyFeature, runningFor = emptyFeature, minutesText = emptyFeature, ticketUrl = emptyFeature, planIssues = emptyFeature, chatState = emptyFeature, paintLive = emptyFeature, chatSendMsg = emptyFeature } = FEATURE_PAGES.chat || {};
@@ -322,7 +322,7 @@ initLaunchBar({ post, renderList, renderDetail, picked, find, byId, modeLabel, m
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },
   get selected() { return selected; }, set selected(v) { selected = v; }, set logKey(v) { logKey = v; } });
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
-initEscapeKeys({ byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBack; }, get selected() { return selected; } });
+initEscapeKeys({ byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBackNow(); }, get selected() { return selected; } });
 initImageView(escA);
 initHome({ closeLog, applyView, renderList, renderDetail, renderBoard, set selected(v) { selected = v; } });
 initLeftMenu({
