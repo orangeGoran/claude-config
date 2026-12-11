@@ -39,6 +39,8 @@ test('page assets contain the context values and all plain modules', () => {
       .map((file) => `${entry.name}/${file.name}`);
   });
   assert.deepEqual([...PAGE_MODULES.keys()].sort(), files.sort());
+  for (const name of files)
+    assert.equal(PAGE_MODULES.get(name), readFileSync(path.join(JS_DIR, name), 'utf8'), name);
 });
 
 test('sendJs and pageRoute send their content with the correct types', async () => {

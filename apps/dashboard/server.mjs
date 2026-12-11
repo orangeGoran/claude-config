@@ -24,10 +24,10 @@ import { worktreesRoutes, WORKTREES_NEEDS } from './routes/worktrees.mjs';
 // for every project, never in the repo. Logs are always central for generic runs. Localhost only.
 import http from 'node:http';
 import {
-  readFileSync, readdirSync, existsSync, mkdirSync, unlinkSync,
-  writeFileSync, renameSync, statSync, linkSync, rmSync,
+  readFileSync, existsSync, mkdirSync, unlinkSync,
+  writeFileSync, renameSync,
 } from 'node:fs';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
