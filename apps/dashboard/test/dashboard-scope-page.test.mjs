@@ -37,7 +37,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   const page = await pageText();
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
   assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
@@ -70,7 +71,8 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
   const page = await pageText();
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
   assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);
@@ -111,7 +113,8 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(ck, /const g = groups\.includes\(group\) \? group : groups\.includes\(own\) \? own : ckPick\(groups\);/);
   assert.match(ck, /if \(g && projScope && projScope !== 'group:' \+ g\) scopeSet\('group:' \+ g\);/);
   // empty area: a single-project pick shows no checklist, a group pick shows its own
-  const empty = fn('renderEmptyDetail');
+  const guide = readFileSync(new URL('../page/js/setup/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
   assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
   assert.match(empty, /\n\s*if \(checklist\) \{/);
   assert.match(fn('drawHdTabs'), /: '<div class="prtabs off" title="No plan open"><button disabled>Plan<\/button><button disabled>Files<\/button><\/div>';/, 'no plan: the switch shows greyed');

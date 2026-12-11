@@ -339,7 +339,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
   assert.match(page, /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
-  const tour = fn('startTour');
+  const tour = pageBlock(readFileSync(new URL('../page/js/setup/tour.js', import.meta.url), 'utf8'), 'function startTour(', '\n}\n');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
   assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing block comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);

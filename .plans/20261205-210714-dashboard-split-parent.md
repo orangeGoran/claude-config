@@ -43,7 +43,7 @@ The dashboard code moves out of two very large files into small modules, one mod
 7. **Page modules: the Stats page** — not written yet (ticket #135). The shared filter header (`page/js/stats/filters.js`) and one file per panel (`page/js/stats/<panel>.js`); the Insights drawing section of `app.js` (about 480 lines) goes there. Waits for plan 6.
 8. **Page modules: the Ship page, the left menu and the plans view** — not written yet (ticket #136). `page/js/ship/left-menu.js`, `page/js/ship/plans.js`, the plan tree. Waits for plan 6.
 9. **Page modules: the Ship views** — not written yet (ticket #137). One child plan per view of the left menu, in this order: plan chats and the chat panel (about 770 lines, split again), files and the diff views (Monaco about 520, selected lines about 320, not pushed yet about 155), the PR tabs (the PR body sections and the merged card), sprints, conductor chats, the Checklist (about 1,600 lines, split again). Waits for plan 8.
-10. **Page modules: the drawers, settings and the setup guide** — not written yet (ticket #138). The Scout and Fleet drawers, the settings panel (about 570 lines), the setup guide and the tour, the alerts. Waits for plan 6.
+10. **Page modules: the drawers, settings and the setup guide** — `.plans/done/20261211-113742-dashboard-page-drawers-settings.md` (ticket #138). The Scout and Fleet drawers, the settings panel (about 570 lines), the setup guide and the tour, the alerts. Waits for plan 6.
 11. **Page styles** — not written yet (ticket #139). `app.css` (1,765 lines) split into one CSS file per page area, next to its modules. Waits for plans 7 to 10.
 12. **Page modules: the entry rename** — not written yet (ticket #140). A rename of `app.js` to `page/js/main.js`, when most code has left `app.js`. Waits for plans 7 to 11.
 
@@ -58,8 +58,6 @@ The page plans 6 to 12 move the code into this file layout. Each file stays unde
 
 ## Open decisions
 
-- **Left menu: file layout only, or also a new screen?** The Ship page today has no left menu with these views. Plan 8 asks the owner: (A) move the code only, so the screen stays the same, or (B) also build the left menu as a new screen.
-
 - **UI library.** Ask again after the page split (plans 5 to 10): the owner looks at the bugs of the kind "scroll jumped", "lost my typing" or "text not escaped" since the split. If there are many, a library (for example Preact with htm) can come for one drawer first. Then a second question follows: a copy of the library in the repo (works offline) or a CDN (as Monaco and Mermaid).
 
 ## Answered decisions
@@ -67,3 +65,5 @@ The page plans 6 to 12 move the code into this file layout. Each file stays unde
 - **Plan 2: where the route modules live.** Taken for the owner in plan 2 (`.plans/20261206-155243-dashboard-server-context.md`, Decisions taken for the owner): a new folder `apps/dashboard/routes/`, because `apps/dashboard/fleet.mjs` (the pure wave helpers) already has the area name.
 - **Plan 4: one request or several.** Answered: the owner chose A, serve the module files (recorded in `.plans/20261206-153220-dashboard-page-modules.md`).
 - **Plans 3e-1 to 10: how they run (owner, 2026-12-11).** Two lanes run at the same time, each on its own branch, one commit per ticket and one draft PR per lane that closes all its tickets. Server lane: #131 (3e-1), #132 (3e-2), #133 (3f) on `split/server-lane`. Page lane: #134 (6), #135 (7), #136 (8), #137 (9), #138 (10) on `split/page-lane`. #139 (11) and #140 (12) come after both lanes are merged.
+- **Plan 8: left menu, file layout only or also a new screen.** Answered (owner, 2026-12-11): A, move the code only. The files follow the target layout below `page/js/ship/`; the screen stays the same. A new left menu screen, if wanted, is its own plan later.
+- **Plan 10: a third lane (owner, 2026-12-11, 2A).** Plan 10 (#138) needs nothing from plans 7 to 9, so it runs at the same time on its own branch `split/page-lane-b` (worktree from the #134 commit, because it needs the folder serving of plan 6), with its own draft PR. The page PR that merges second merges `main` first and keeps both sides of `app.js`.
