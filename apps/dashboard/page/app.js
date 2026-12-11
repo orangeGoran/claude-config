@@ -1,4 +1,4 @@
-import { scopeHas, scopeFor, scopeRecentAdd, scopeRecentShown, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch, muteNames, scopeMuted, alertMuted, applyMuteLocal } from './js/shell/scope.js';
+import { scopeHas, scopeFor, scopeRecentShown, scopeValid, scopeFromUrl, scopeToUrl, scopeOpenSwitch, alertMuted, applyMuteLocal } from './js/shell/scope.js';
 import { initScopeMenu, scopeRecent, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu } from './js/shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './js/shell/top-menu.js';
 import { routerState, initRouter, applyPage, setPage } from './js/shell/router.js';
