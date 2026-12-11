@@ -5668,6 +5668,8 @@ test('the launcher text: --fast parse, the Lane line, the fast arg on launch and
     const h = spawnSync('bash', [script, '-h'], { encoding: 'utf8' });
     assert.match(h.stdout, /--fast/);
     assert.doesNotMatch(h.stdout, /set -euo/);
+    // the usage range ends at the last header line: a shorter range loses it
+    assert.match(h.stdout, /A failure stops the launch with the reason, before the headless session starts\.\n$/);
     assert.equal(spawnSync('bash', ['-n', script]).status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
