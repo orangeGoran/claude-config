@@ -198,14 +198,14 @@ test('the build endpoints refuse other websites, and the server refuses a build 
   await sleep(300);
   assert.equal(buildCalls(), calls, 'no build started');
   // the test servers always have DASH_BUILD_APP, so the off-macOS refusal is read from the source
-  const src = readFileSync(SCRIPT, 'utf8');
+  const src = readFileSync(new URL('../routes/shipyard.mjs', import.meta.url), 'utf8');
   assert.match(src, /const appBuildStart = \(\) => \{\s*if \(process\.platform !== 'darwin' && !process\.env\.DASH_BUILD_APP\) return \{ ok: false, output: 'Shipyard builds only on macOS\.' \};/);
 });
 
 test('moveStaleBuildLock: moves the stale lock away, and puts back a lock that another server made in between', () => {
-  const src = readFileSync(SCRIPT, 'utf8');
-  const m = src.match(/^const moveStaleBuildLock = \(old\) => \{[\s\S]*?\n\};$/m);
-  assert.ok(m, 'server.mjs has moveStaleBuildLock');
+  const src = readFileSync(new URL('../routes/shipyard.mjs', import.meta.url), 'utf8');
+  const m = src.match(/^  const moveStaleBuildLock = \(old\) => \{[\s\S]*?\n  \};$/m);
+  assert.ok(m, 'shipyard.mjs has moveStaleBuildLock');
   const dir = mkdtempSync(path.join(tmp, 'lock-'));
   const APP_BUILD = { lock: path.join(dir, 'app-build.lock') };
   const fs = { renameSync, readFileSync, statSync, linkSync, unlinkSync };

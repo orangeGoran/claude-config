@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the plan chats (the chat state, the live session, the chat routes and the
+  project chats of the new session sheet) moved out of the big dashboard server file into small
+  route modules. No endpoint changes; nothing changes for the user.
+internal: |
+  New route modules: `routes/chat.mjs` (the chat state and the chat file check),
+  `routes/chat-session.mjs` (the first half of the live session), `routes/chat-actions.mjs`
+  (the second half, `chatGet`, `chatPost` and the `/api/chat*` rows) and `routes/project-chat.mjs`
+  (`/api/project-chat*`, `/api/clipboard-image`). `CTX` reaches the chat values through getters.
+  `server.mjs` went from 5,706 to 4,387 lines. New unit test files: `routes-chat*.test.mjs`,
+  `routes-project-chat.test.mjs`.

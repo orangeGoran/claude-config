@@ -287,10 +287,10 @@ test('a project chat: Archive waits for the agent (a turn or a background task),
 });
 
 test('the server: a project chat start that throws answers with the error code only and logs through redact()', async () => {
-  const src = readFileSync(SCRIPT, 'utf8');
+  const src = readFileSync(new URL('../routes/project-chat.mjs', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('const projectChatStart = '), src.indexOf('const projectChatArchive = '));
-  const c = fn.slice(fn.indexOf('} catch (e) {', fn.indexOf('await chatMessage(')));
-  const body = c.slice(0, c.indexOf('\n  }\n'));
+  const c = fn.slice(fn.indexOf('} catch (e) {', fn.indexOf('await ctx.chatMessage(')));
+  const body = c.slice(0, c.indexOf('\n    }\n'));
   assert.match(body, /redact\(String\(e\.message \|\| e\)\)/);
   assert.match(body, /output: 'The chat could not start \(' \+ \(\(e && e\.code\) \|\| 'error'\) \+ '\)\. The server log has the details\.'/);
   assert.doesNotMatch(body.replace(/console\.log\([^\n]*\n/g, ''), /e\.message/, 'no message text goes to the page');

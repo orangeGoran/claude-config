@@ -218,9 +218,9 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
   assert.ok(js.includes('window.dashboard = {'));
   for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
-  // the chat modes are the list of server.mjs, not an empty or other list
-  const src = /^const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(SCRIPT, 'utf8'));
-  assert.ok(src, 'server.mjs has CHAT_MODES');
+  // the chat modes are the list of routes/chat.mjs, not an empty or other list
+  const src = /^\s*const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(path.join(path.dirname(SCRIPT), 'routes/chat.mjs'), 'utf8'));
+  assert.ok(src, 'routes/chat.mjs has CHAT_MODES');
   const modes = JSON.parse(src[1].replace(/'/g, '"'));
   assert.ok(modes.length > 0);
   assert.ok(js.includes('const CHAT_MODES = ' + JSON.stringify(modes) + '.map('), 'app.js gets the chat modes of the server');

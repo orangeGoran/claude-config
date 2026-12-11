@@ -1,0 +1,78 @@
+// Unit tests of history readers with a temporary transcript and fake context.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { historyRoutes, HISTORY_NEEDS } from '../routes/history.mjs';
+import { contextProblems, routeProblems } from '../router.mjs';
+
+const SRC = readFileSync(new URL('../routes/history.mjs', import.meta.url), 'utf8');
+const dirs = [];
+after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+const fakeCtx = () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'routes-history-'));
+  dirs.push(dir);
+  return {
+    dir, planSessions: () => ({ wtPath: dir, transcriptDir: dir }),
+    followVscodeCopy: (_proj, _slug, chat) => chat, loadChat: () => ({ current: { id: 'session' } }),
+    chats: new Map(), defaultSession: () => null, chatLandSeq: () => 7,
+    chatLanded: (chat, items) => { chat.landed = items.length; }, CHAT_IMG_TYPES: new Set(['image/png']),
+  };
+};
+const line = (value) => JSON.stringify(value) + '\n';
+
+test('HISTORY_NEEDS matches the context destructured by the module', () => {
+  const keys = SRC.match(/const \{([^}]+)\} = ctx;/)[1].split(',').map((s) => s.trim());
+  assert.deepEqual([...HISTORY_NEEDS].sort(), keys.sort());
+  const ctx = fakeCtx();
+  assert.deepEqual(contextProblems(ctx, HISTORY_NEEDS, 'history'), []);
+  const { chats, ...rest } = ctx;
+  assert.deepEqual(contextProblems(rest, HISTORY_NEEDS, 'history'), ['history needs chats']);
+});
+
+test('history exposes no route rows', () => {
+  const { routes } = historyRoutes(fakeCtx());
+  assert.deepEqual(routes.map((r) => [r.method, r.path]), []);
+  assert.deepEqual(routeProblems(routes), []);
+});
+
+test('history reads and updates transcript items and pages', () => {
+  const ctx = fakeCtx(), file = path.join(ctx.dir, 'session.jsonl'), history = historyRoutes(ctx);
+  const proj = { name: 'example' };
+  ctx.chats.set('example/demo', { session: 'session' });
+  writeFileSync(file, line({ type: 'user', message: { content: 'Hello from Ana Example' }, timestamp: 't1' }));
+  assert.equal(history.chatTranscript(proj, 'demo').file, file);
+  assert.equal(history.chatHistory(proj, 'demo', {}).items[0].text, 'Hello from Ana Example');
+  appendFileSync(file, line({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Hello Ana' }] }, timestamp: 't2' }));
+  const page = history.chatHistory(proj, 'demo', { limit: 1 });
+  assert.equal(page.total, 2);
+  assert.equal(page.first, 1);
+  assert.equal(page.landed, 2);
+  assert.equal(page.items[0].text, 'Hello Ana');
+  assert.deepEqual(history.itemsPage(page.items, { from: 1 }).items, []);
+});
+
+test('history joins a tool result and extracts a transcript image', () => {
+  const ctx = fakeCtx(), file = path.join(ctx.dir, 'session.jsonl'), history = historyRoutes(ctx);
+  const uuid = '01234567-89ab-cdef-0123-456789abcdef';
+  writeFileSync(file, line({ type: 'assistant', message: { id: 'm1', content: [
+    { type: 'tool_use', id: 'tool1', name: 'Bash', input: { command: 'echo example' } },
+  ] } }) + line({ type: 'user', uuid, message: { content: [
+    { type: 'tool_result', tool_use_id: 'tool1', content: 'done' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YWJj' } },
+  ] } }));
+  const proj = { name: 'example' }, items = history.chatHistory(proj, 'demo', {}).items;
+  assert.equal(items[0].sum, 'echo example');
+  assert.equal(items[0].out, 'done');
+  assert.equal(items[0].done, true);
+  assert.deepEqual(history.chatImage(proj, 'demo', uuid, '0'), { type: 'image/png', data: Buffer.from('abc') });
+  assert.equal(history.chatImage(proj, 'demo', 'bad', '0'), null);
+});
+
+test('missing transcript gives empty history and no image', () => {
+  const ctx = fakeCtx(), history = historyRoutes(ctx), proj = { name: 'example' };
+  assert.deepEqual(history.readTranscript(path.join(ctx.dir, 'missing'), ctx.dir), { items: [] });
+  assert.deepEqual(history.chatHistory(proj, 'demo', {}), { session: null, total: 0, first: 0, items: [], landed: 7 });
+  assert.equal(history.chatImage(proj, 'demo', '01234567-89ab-cdef-0123-456789abcdef', '0'), null);
+});

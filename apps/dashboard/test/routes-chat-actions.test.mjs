@@ -1,0 +1,65 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { contextProblems, routeProblems } from '../router.mjs';
+import { chatActionsRoutes, CHAT_ACTIONS_NEEDS } from '../routes/chat-actions.mjs';
+
+const src = readFileSync(new URL('../routes/chat-actions.mjs', import.meta.url), 'utf8');
+const dirs = [];
+after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+const temp = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'route-unit-')); dirs.push(dir); return dir; };
+const never = (key) => () => { throw new Error('unexpected context call: ' + key); };
+const base = (needs, over = {}) => ({ ...Object.fromEntries(needs.map((key) => [key, never(key)])), ...over });
+
+test('CHAT_ACTIONS_NEEDS names every context key and detects a missing key', () => {
+  const destructured = src.match(/const \{([^}]+)\} = ctx;/)?.[1].split(',').map((s) => s.trim()) || [];
+  const read = new Set([...destructured, ...[...src.matchAll(/\bctx\.(\w+)/g)].map((m) => m[1])]);
+  assert.deepEqual([...read].sort(), [...CHAT_ACTIONS_NEEDS].sort());
+  const ctx = base(CHAT_ACTIONS_NEEDS);
+  assert.deepEqual(contextProblems(ctx, CHAT_ACTIONS_NEEDS, 'route'), []);
+  delete ctx[CHAT_ACTIONS_NEEDS[0]];
+  assert.deepEqual(contextProblems(ctx, CHAT_ACTIONS_NEEDS, 'route'), ['route needs ' + CHAT_ACTIONS_NEEDS[0]]);
+});
+
+const setup = () => {
+  const dir = temp(), replies = [];
+  const chat = { chats: new Map(), parkedOf: () => [], runSessions: (ps) => ps.sessions, defaultSession: () => null, planPathOf: () => path.join(dir, 'plan.md') };
+  const ctx = base(CHAT_ACTIONS_NEEDS, { chatNow: () => chat, ledgerNow: () => ({ chatKind: () => null }),
+    safeName: (s) => /^[a-z-]+$/.test(s || ''), json: (res, code, body) => replies.push({ res, code, body }) });
+  return { dir, replies, actions: chatActionsRoutes(ctx) };
+};
+test('chat route rows have the expected methods and paths', () => {
+  const { actions } = setup();
+  assert.deepEqual(actions.routes.map((r) => r.method + ' ' + r.path), [
+    'GET /api/chat', 'GET /api/chat/history', 'GET /api/chat/meta', 'GET /api/chat/image', 'GET /api/chat/events',
+    'POST /api/chat/send', 'POST /api/chat/answer', 'POST /api/chat/stop', 'POST /api/chat/background', 'POST /api/chat/mode',
+    'POST /api/chat/fork', 'POST /api/chat/new', 'POST /api/chat/switch', 'POST /api/chat/close-tab']);
+  assert.deepEqual(routeProblems(actions.routes), []);
+});
+test('image and selection helpers validate input', () => {
+  const { dir, actions } = setup();
+  assert.deepEqual(actions.chatImages([]), []);
+  assert.deepEqual(actions.chatImages([{ media_type: 'image/png', data: 'YWJj' }]), [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YWJj' } }]);
+  assert.ok(actions.chatImages([{ media_type: 'text/plain', data: 'YWJj' }]).error);
+  assert.equal(actions.selectionTag({}, 'demo', dir, { file: '../secret', text: 'Ana Example' }), '');
+  assert.match(actions.selectionTag({}, 'demo', dir, { file: 'demo.txt', text: 'Ana Example', start: 1, end: 2 }), /lines 1 to 2.*Ana Example/s);
+  assert.deepEqual(actions.chatTabs({}, { sessions: [{ id: 'missing' }], transcriptDir: dir }), []);
+});
+test('route handlers reject a missing project and bad slug', async () => {
+  const { actions, replies } = setup();
+  await actions.routes.find((r) => r.path === '/api/chat/send').handler({ res: 'R', b: { slug: 'demo' }, proj: null });
+  await actions.routes.find((r) => r.path === '/api/chat/history').handler({ res: 'R', slug: '../bad', url: new URL('http://example.test/'), getProj: () => ({}) });
+  assert.deepEqual(replies.map((r) => [r.code, r.body]), [[400, { error: 'bad request' }], [400, { error: 'bad request' }]]);
+});
+test('switch and close-tab answer the exact text for a session that is not a tab', () => {
+  const { dir, actions } = setup();
+  const chat = { chats: new Map(), parkedOf: () => [], runSessions: (ps) => ps.sessions, defaultSession: () => null, followVscodeCopy: (p, s, a) => a, loadChat: () => ({}), planSessions: () => ({ sessions: [], transcriptDir: dir }) };
+  const ctx = base(CHAT_ACTIONS_NEEDS, { chatNow: () => chat, ledgerNow: () => ({ chatKind: () => null }) });
+  const own = chatActionsRoutes(ctx), proj = { name: 'example-app' };
+  const want = { ok: false, output: 'This session is not a tab of this chat.' };
+  assert.deepEqual(own.chatSwitch(proj, 'demo', 'missing'), want);
+  assert.deepEqual(own.chatCloseTab(proj, 'demo', 'missing'), want);
+  assert.ok(actions);
+});
