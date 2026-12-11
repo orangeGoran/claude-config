@@ -222,3 +222,19 @@ test('the Pull request tab renders its tabs row through prTabs', async () => {
     assert.deepEqual(drawn, ['pr 900']);
   } finally { globalThis.document = before; }
 });
+
+// A getter `get x() { return x; }` in app.js hands a page value to a module. When x moved to a module and app.js
+// neither declares nor imports it, the getter throws "x is not defined" only when the module reads it: the left
+// list's guide link once failed this way (onbOpenCards).
+test('every getter in app.js returns a name that app.js declares or imports', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const known = new Set(['Boolean']);   // browser built-ins that a getter may return
+  for (const m of app.matchAll(/^import \{([^}]*)\}/gm)) for (const n of m[1].split(',')) if (n.trim()) known.add(n.trim().split(' as ').pop().trim());
+  for (const m of app.matchAll(/^(?:async )?(?:function\*?|const|let|var|class) ([A-Za-z_$][\w$]*)/gm)) known.add(m[1]);
+  // `let a = null, b = 0;` and `let a, b;` declare every name of the line
+  for (const line of app.split('\n').filter((l) => /^(?:let|const) /.test(l))) for (const m of line.matchAll(/(?:^(?:let|const)\s+|,\s*)([A-Za-z_$][\w$]*)\s*(?=[=,;])/g)) known.add(m[1]);
+  const returned = [...app.matchAll(/\bget ([A-Za-z_$][\w$]*)\(\) \{ return ([A-Za-z_$][\w$]*); \}/g)].map((m) => m[2]);
+  assert.ok(returned.length > 50, 'the getters are found');
+  assert.deepEqual([...new Set(returned.filter((n) => !known.has(n)))], []);
+});

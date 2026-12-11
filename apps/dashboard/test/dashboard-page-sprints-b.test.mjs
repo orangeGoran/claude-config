@@ -335,8 +335,9 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
   assert.match(src, /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
   assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
   // ⚙ Settings suggests the existing groups
-  assert.match(src, /list="grplist"/);
-  assert.match(src, /'<datalist id="grplist">'/);
+  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  assert.match(settings, /list="grplist"/);
+  assert.match(settings, /'<datalist id="grplist">'/);
 });
 
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {

@@ -33,10 +33,10 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
-  const page = await pageText();
-  const m = /^function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
+  const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const m = /^export function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
   assert.ok(m, 'the page has upgradeStripOf');
-  const of = new Function(m[0] + '\nreturn upgradeStripOf;')();
+  const of = new Function(m[0].replace(/^export /, '') + '\nreturn upgradeStripOf;')();
   const h = 'aaaaaaaaaaaaaaaa', pr = { number: 7, url: 'https://github.test/x/pull/7' };
   assert.equal(of({ bootstrap: 'outdated' }), null);
   assert.equal(of({ bootstrapRun: { state: 'running', step: 'render' } }).group, 'live', 'running shows also when up to date');

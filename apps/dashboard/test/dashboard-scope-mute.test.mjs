@@ -117,7 +117,7 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.equal(m.alertMuted(null, 'demo/p2', projects), false);
   assert.equal(m.alertMuted(null, 'nokey', projects), false);
   // the alertUser() guard comes right after the await, so a mute that lands while it waits counts
-  assert.match(pageBlock(page, 'async function alertUser(', '\n}\n'),
+  assert.match(pageBlock(readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function alertUser(', '\n}\n'),
     /if \(!await ringsHere\(key\)\) return;\n\s*(\/\/[^\n]*\n\s*)*if \(alertMuted\(find\(key\), key, state\)\) return;/);
 
   // a state answer that started before a bell save does not bring back the old value, for 15 s at most
