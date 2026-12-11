@@ -34,32 +34,33 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
-  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
   assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
   assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\) && !boardOn && routerState\.pageNow !== 'insights'\) return showChecklist/, 'a group pick on Stats stays on Stats');
   assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*if \(look\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced');
   // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan
-  assert.match(pageBlock(page, 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
+  assert.match(pageBlock(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
   // the narrow checklist (the drawer) also clears the closed plan's view, chat and header switch
   assert.match(fn('showChecklist'), /renderChecklist\(true\);\n[^\n]*\n\s*markDetailProject\(null\); syncChat\(null\); drawHdTabs\(null\);[\s\S]*byId\('detail'\)\.innerHTML = '<span class="dim">Select a plan on the left\.<\/span>';\n\s*syncUrl\(\);\n\s*return;/);
   // the queue count: run queuedLabel with made-up plans
-  const queuedLabel = new Function('picked', 'find', 'scopeHas', 'projScope', 'state', fn('queuedLabel') + '\n}\nreturn queuedLabel();');
+  const queuedLabel = new Function('picked', 'find', 'scopeHas', 'projScope', 'state', 'const ctx = { projScope, state };\n' + pageBlock(readFileSync(new URL('../page/js/ship/launch-bar.js', import.meta.url), 'utf8'), 'function queuedLabel(', '\n}\n') + '\n}\nreturn queuedLabel();');
   const projects = [{ name: 'acme-web' }, { name: 'demo' }];
   const find = (k) => ({ project: k.split('/')[0] });
   assert.equal(queuedLabel(new Set(['acme-web/a', 'acme-web/b', 'demo/c']), find, scope, 'demo', projects), '3 queued (2 in other projects)');
   assert.equal(queuedLabel(new Set(['demo/c']), find, scope, 'demo', projects), '1 queued');
   assert.equal(queuedLabel(new Set(['acme-web/a']), find, scope, '', projects), '1 queued', 'all projects hide nothing');
-  assert.match(page, /<span class="dim" id="bqcount">' \+ esc\(queuedLabel\(\)\) \+ '<\/span>/, 'the Board toolbar uses the same count');
+  assert.match(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), /<span class="dim" id="bqcount">' \+ esc\(queuedLabel\(\)\) \+ '<\/span>/, 'the Board toolbar uses the same count');
   // the picker label names the project, not only its short tag
   assert.match(fn('drawScopeBtn'), /: projPill\(s\) \+ ' ' \+ esc\(s\);/);
   // an open picker list follows the state, and its redraw keeps the focused row
-  assert.match(page, /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) drawScopeMenu\(\);/);
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) drawScopeMenu\(\);/);
   assert.match(fn('drawScopeMenu'), /const had = [^\n]*\n[^\n]*list\.innerHTML = [^\n]*\n\s*if \(had != null\)[^\n]*\.focus\(\);/);
   // a ?checklist= link acts once: it leaves the URL before the pick is set, so a reload keeps a later pick
   const ck = pageBlock(page, 'const checkWhenPainted = () => {', '\n    };');
@@ -69,14 +70,17 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
-  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const prTabsSrc = readFileSync(new URL('../page/js/pr/tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(name === 'drawHdTabs' ? prTabsSrc : name === 'revealInSide' ? leftMenu : name === 'boardWithTag' ? scout : ['visiblePlans', 'archivedMatches'].includes(name) ? rows : ['visibleWts', 'renderList'].includes(name) ? listSrc : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const lanes = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const board = readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8');
+  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'renderBoard' ? board : name === 'drawHdTabs' ? prTabsSrc : name === 'revealInSide' ? leftMenu : name === 'boardWithTag' ? scout : name === 'openLanes' ? lanes : ['visiblePlans', 'archivedMatches'].includes(name) ? rows : ['visibleWts', 'renderList'].includes(name) ? listSrc : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
   assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);
@@ -107,7 +111,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(sync, /push && !replaceAll \? history\.pushState/);
   assert.match(fn('readUrl'), /projScope = scopeFromUrl\(q\.get\('proj'\), projScope, atStart\);/);
   // a state load drops a pick that is gone
-  assert.match(pageBlock(page, 'async function refreshOnce(', '\n}\n'), /const sv = scopeValid\(projScope, state\);\n\s*if \(sv !== projScope\) \{ projScope = sv; saveScope\(\); \}/);
+  assert.match(pageBlock(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function refreshOnce(', '\n}\n'), /const sv = scopeValid\(projScope, state\);\n\s*if \(sv !== projScope\) \{ projScope = sv; saveScope\(\); \}/);
   // owner pick: a history entry; an open plan outside the pick closes (Board: the panel; else the first tab of the pick)
   const set = fn('setProjScope');
   assert.match(set, /^function setProjScope\(v\) \{\n  scopePush = true;/);
@@ -125,16 +129,16 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);
   // ⚡: a project pick asks for its own batch; ⚡ All stays busy until its own request ends
-  assert.match(page, /if \(projScope && !projScope\.startsWith\('group:'\)\) openLanes\(projScope\);\n\s*else if \(!lanesAllBusy\) openLanes\('\*'\);/);
+  assert.match(lanes, /if \(projScope && !projScope\.startsWith\('group:'\)\) openLanes\(projScope\);\n\s*else if \(!lanesAllBusy\) openLanes\('\*'\);/);
   assert.match(fn('openLanes'), /if \(scope === '\*'\) \{ lanesAllBusy = true; drawScopeBtn\(\); \}/);
   assert.match(fn('openLanes'), /finally \{ if \(scope === '\*'\) lanesAllBusy = false; drawScopeBtn\(\); \}/);
   // Esc with the picker open closes only the picker
-  assert.match(page, /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) return;/);
+  assert.match(readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8'), /if \(byId\('scopemenu'\)\.matches\(':popover-open'\)\) return;/);
 });
 
 test('the Board filters load drops the old project filter', async () => {
-  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const m = /^function boardFLoad\(text\) \{[\s\S]*?\n\}$/m.exec(page);
+  const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const m = /^function boardFLoad\(text\) \{[\s\S]*?\n\}$/m.exec(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'));
   assert.ok(m, 'the page has boardFLoad');
   const boardFLoad = new Function(m[0] + '\nreturn boardFLoad;')();
   assert.deepEqual(boardFLoad('{"project":"p:demo","tag":"security","archived":true}'), { tag: 'security', archived: true });

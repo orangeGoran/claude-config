@@ -111,7 +111,7 @@ test('the header switch starts at the plan list\'s right edge and keeps its x in
   // Files changed keeps the main header (switch, usage) and its bar has no second switch
   assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
   assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
-  assert.match(js, /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
+  assert.match(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
   assert.match(readFileSync(path.join(dir, 'js/pr/tabs.js'), 'utf8').replaceAll('ctx.', ''), /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
   // the branch status line sits right above the chat box, under the waits
   const bind = pageBlock(readFileSync(path.join(dir, 'js/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
@@ -127,6 +127,6 @@ test('the header has the project picker between Code and the switch, the title i
   assert.match(page, /<div id="scopemenu" class="hdmenu scopemenu" popover/);
   assert.match(page, /<h1 id="onbtitle"[^>]*>Shipyard<\/h1>/);
   assert.doesNotMatch(page, /id="bfProj"/, 'the Board has no Project dropdown');
-  assert.match(page, /baseTitle = 'Shipyard'/);
+  assert.match(readFileSync(new URL('../page/js/shell/favicon-ring.js', import.meta.url), 'utf8'), /baseTitle = 'Shipyard'/);
 });
 

@@ -2,10 +2,56 @@ import { routerState } from './router.js';
 import { esc } from '../text.js';
 import { scopeHas, scopeRecentAdd, scopeRecentShown, scopeToUrl, scopeMenu, scopeMuted, muteNames } from './scope.js';
 
-let ctx;
+let ctx, answer, selectionLive, renderList, byId, refresh;
 // the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
 export let scopeRecent = [];
 try { const r = JSON.parse(localStorage.getItem('dash-scope-recent') || '[]'); if (Array.isArray(r)) scopeRecent = r.filter((x) => typeof x === 'string'); } catch {}
+const MUTE_MAX = 100;   // the most names that one POST /api/mute takes (MUTE_MAX in server.mjs; a test keeps them equal)
+let muteBusy = false;   // one bell save at a time from this page
+let muteLocal = {};     // name → { on, at }: the bell saves of the last 15 s, which refreshOnce() keeps over an older answer
+/**
+ * Mutes (`on`) or unmutes the registered projects `names` through POST /api/mute. While the save is on its way,
+ * every bell and every sidebar 🔕 is disabled. On success the page state and the open picker change at once.
+ */
+async function muteSave(names, on) {
+  const { state } = ctx;
+  if (muteBusy || !names.length) return;
+  muteBusy = true;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.mute : undefined;
+  const btns = () => document.querySelectorAll('[data-mute], [data-unmute]');
+  btns().forEach((b) => { b.disabled = true; });
+  try {
+    // POST /api/mute takes at most MUTE_MAX names: a larger group goes in parts; `done` holds the saved names
+    let r = { ok: true };
+    const done = [];
+    for (let i = 0; r.ok && i < names.length; i += MUTE_MAX) {
+      const part = names.slice(i, i + MUTE_MAX);
+      try {
+        r = await answer(await fetch('/api/mute', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: part, mute: on }) }));
+      } catch (e) { r = { ok: false, output: 'Cannot save the mute: ' + String((e && e.message) || e) }; }
+      if (r.ok) done.push(...part);
+    }
+    if (done.length) {
+      for (const s of state) {
+        if (!done.includes(s.name)) continue;
+        if (on) s.mute = true; else delete s.mute;
+        muteLocal[s.name] = { on, at: Date.now() };
+      }
+      if (!selectionLive()) renderList();
+      if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();
+    }
+    if (!r.ok) alert('⚠️ ' + (r.error || r.output || 'Cannot save the mute.'));
+  } finally {
+    muteBusy = false;
+    btns().forEach((b) => { b.disabled = false; });
+    // a disabled button loses the focus: give it back to the bell that had it
+    if (focused != null) [...document.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === focused)?.focus();
+    setTimeout(refresh, 1200);
+  }
+}
+
+export { muteSave, muteLocal, muteBusy };
 /**
  * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
  * On Insights, the pick also goes into the waiting Dashboard query (routerState.dashSearch), so Ship does not bring back the old pick;
@@ -118,6 +164,7 @@ export function drawScopeMenu() {
 /** Wires the project picker to the page operations. */
 export function initScopeMenu(operations) {
   ctx = operations;
+  ({ answer, selectionLive, renderList, byId, refresh } = ctx);
 // the project picker opens under its box (popovertarget on #scopeBtn), with an empty filter and the focus in it
 ctx.byId('scopemenu').addEventListener('toggle', (e) => {
   if (e.newState !== 'open') return;

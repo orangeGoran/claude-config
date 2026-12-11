@@ -1,0 +1,128 @@
+import { tourState, endTour, tourGo } from '../setup/tour.js';
+import { guideState } from '../setup/guide.js';
+import { tabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } from './palette.js';
+import { switchSession, nextSession, closeSession, reopenSession, IS_MAC } from './session-tabs.js';
+import { scopeRecentShown } from './scope.js';
+import { scopeRecent, setProjScope } from './scope-menu.js';
+import { newKeyOf, openNewSession } from '../chat/new-session.js';
+import { focusChat } from '../chat/panel.js';
+import { boardCol } from '../ship/board.js';
+import { starting } from '../ship/plan-rows.js';
+import { openSettings, settingsDirty } from '../settings/panel.js';
+import { openUrl } from './router.js';
+
+export let nativeMenu = false;
+
+/** Registers the tour and Escape keys. */
+export function initEscapeKeys(ctx) {
+const { byId, closeGuide, paintDemo, closeLog, goHome } = ctx;
+document.addEventListener('keydown', (e) => {
+  if (tourState.tourStep >= 0) {
+    if (e.key === 'Escape') endTour();
+    else if (e.key === 'ArrowRight') tourGo(1);
+    else if (e.key === 'ArrowLeft') tourGo(-1);
+    return;
+  }
+  if (byId('demohost') && byId('onb').classList.contains('open') && /^Arrow(Left|Right)$/.test(e.key)) {
+    guideState.demoScene = Math.min(2, Math.max(0, guideState.demoScene + (e.key === 'ArrowRight' ? 1 : -1)));
+    return paintDemo();
+  }
+  if (e.key !== 'Escape') return;
+  if (byId('hdmenu').matches(':popover-open')) return;   // Esc closes only the ⋯ menu (the browser closes it)
+  if (byId('scopemenu').matches(':popover-open')) return;   // the same for the project picker
+  if (byId('insperpop').matches(':popover-open')) return;   // the same for the period popover of Insights
+  if (document.querySelector('dialog[open]')) return;   // Esc closes only the open dialog (the browser closes it), not the plan, the log or Files changed behind it
+  if (e.target.closest && e.target.closest('.monaco-editor') && document.querySelector('.monaco-editor .find-widget.visible')) return;
+  if (byId('onb').classList.contains('open')) return closeGuide();
+  if (e.target.closest && e.target.closest('#chat')) return;   // Esc in the chat closes only its menu
+  // Files changed fills the window; Esc goes back to the plan, as ‹ Plan does
+  if (document.body.classList.contains('review') && !byId('logpane').classList.contains('open'))
+    return byId('rback')?.click();
+  if (byId('logpane').classList.contains('open')) return ctx.drawerBack ? ctx.drawerBack() : closeLog();
+  // nothing else is open: Esc closes the open plan (not while typing in a box)
+  if (ctx.selected && !(e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]'))) goHome();
+});
+}
+
+/** Registers global keys and the Mac app hooks. */
+export function initKeys(ctx) {
+const { byId, chatDraft, chatImgs, PAGE_BOOT } = ctx;
+// an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
+const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
+// the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
+document.addEventListener('keydown', (e) => {
+  if (keysOwned()) return;
+  // the Ctrl+Tab switcher owns the keys while Ctrl is held
+  if (tabSw) {
+    if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.shiftKey); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.key === 'ArrowUp'); }
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); return tabSwEnd(true); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return tabSwEnd(false); }
+    if (e.key !== 'Control' && e.key !== 'Shift') tabSwEnd(false);
+  }
+  const open = paletteOpen();
+  // Esc while an input method builds a word only stops the word
+  if (open && e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); return closeSearch(true); }
+  if ((IS_MAC ? e.metaKey : e.ctrlKey) && e.code === 'KeyK' && !e.altKey && !e.shiftKey) { e.preventDefault(); return openSearch(); }
+  // ⌃N on macOS, Alt+N elsewhere (the browsers keep Ctrl+N there): the new-session sheet, also over the palette
+  if (newKeyOf(e, IS_MAC)) { e.preventDefault(); return openNewSession(); }
+  if (open) return;
+  const ctrlOnly = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+  const digit = /^Digit([1-9])$/.exec(e.code);
+  if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
+  if (ctrlOnly && e.code === 'KeyW') { e.preventDefault(); return closeSession(); }
+  // Ctrl+`: back to the previous project or group pick, as Alt+Tab; a second press comes back
+  if (ctrlOnly && e.code === 'Backquote') {
+    const prev = scopeRecentShown(scopeRecent, ctx.projScope, ctx.state, 1)[0];
+    e.preventDefault();
+    if (prev) setProjScope(prev);
+    return;
+  }
+  // Ctrl+Tab and Ctrl+Shift+Tab: the recently used tabs, as in VS Code (most browsers keep these keys; Shipyard gives them
+  // to the page). ⌘⇧[ and ⌘⇧] in Shipyard still step along the strip (nextSession).
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return tabSwStep(e.shiftKey); }
+  if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyT') { e.preventDefault(); return reopenSession(); }
+}, true);
+/** Opens the board, or closes it when it is open. */
+function toggleBoard() { byId('boardBtn').click(); }
+// the hooks the Mac app (apps/plans-mac) calls from its menu shortcuts. They obey the same gates as the keys:
+// nothing while an overlay owns the keys, and no tab hook while the palette is open
+const tabHook = (f) => (...a) => { if (!keysOwned() && !paletteOpen()) f(...a); };
+const searchHook = () => { if (!keysOwned()) openSearch(); };
+// ⌘N in Shipyard: works while the palette is open (openNewSession closes it), as ⌘K does
+const newHook = () => { if (!keysOwned()) openNewSession(); };
+// Shipyard shows the ⋯ menu items in the macOS menu bar: useNativeMenu hides the ⋯ button, and each item has its hook
+// (openQaReports loads the other origin in the main frame: Shipyard opens that in the default browser, and a script
+// click on a target=_blank link is a pop-up that WebKit can block)
+function openQaReports() { location.href = byId('qaLink').href; }
+function useNativeMenu() { nativeMenu = true; document.documentElement.classList.add('nativemenu'); }
+/**
+ * Gives what Shipyard reads every 5 s, also while its window is hidden; it only reads and changes nothing.
+ * needs: the plans in the Board column "Needs you", plus the plans whose chat asks (in another column), plus the
+ * project chats (⌘N) that ask; working: live or starting runs, busy plan chats and busy project chats; typing: true when the page holds unsent work (a text field, on screen
+ * or not, that is not read-only or disabled and differs from the value the page drew it with, except the sticky note
+ * #notetext and the search filters (#q, #palq, the project picker's filter: type=search), which are not work; a chat
+ * draft or pasted image of any plan; open Settings with unsaved rows); boot: the boot id of the server that served this page.
+ */
+function appStatus() {
+  const needs = ctx.plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length + ctx.pcs.filter((c) => c.chatWaits > 0).length;
+  const working = ctx.plans.filter((p) => p.live || starting(p) || p.chatting).length + ctx.pcs.filter((c) => c.chatting).length;
+  const skip = new Set(['q', 'palq', 'notetext']);
+  const fields = [...document.querySelectorAll('textarea, input:not([type]), input[type=text]')];
+  // a field off screen counts too (a closed form can hold unsent text); a filter keeps its old value in a closed
+  // popover and is no work, so the search inputs are not in the list
+  const typing = fields.some((f) => !f.readOnly && !f.disabled && !skip.has(f.id) && f.value !== f.defaultValue)
+    || Object.values(chatDraft).some((t) => typeof t === 'string' && t.trim() !== '')
+    || Object.values(chatImgs).some((l) => Array.isArray(l) && l.length > 0)
+    || (byId('logpane').classList.contains('open') && !!byId('saveReg') && settingsDirty());
+  return { needs, working, typing, boot: PAGE_BOOT };
+}
+const menuHook = (id) => tabHook(() => byId(id).click());
+window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook(nextSession),
+  closeSession: tabHook(() => closeSession()), reopenSession: tabHook(reopenSession), openSearch: searchHook,
+  focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
+  toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
+  addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
+  newSession: newHook, appStatus, openUrl };
+}

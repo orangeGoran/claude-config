@@ -13,7 +13,21 @@ import { insRoundPanel, insFindPanel, insRevertPanel } from './quality.js';
 
 let ctx;
 /** Wires the Insights page to its shared page values. */
-export function initInsightsPage(operations) { ctx = operations; }
+export function initInsightsPage(operations) {
+  ctx = operations;
+// the week tooltip: the week, its runs and the spend per project
+ctx.byId('insights').addEventListener('pointermove', (e) => {
+  const tip = ctx.byId('insights').querySelector('.instip');
+  if (!tip) return;
+  const g = e.target.closest && e.target.closest('[data-tip]');
+  if (!g) { tip.hidden = true; return; }
+  tip.textContent = g.dataset.tip;
+  tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (e.clientY + 14) + 'px';
+});
+ctx.byId('insights').addEventListener('pointerleave', () => { const tip = ctx.byId('insights').querySelector('.instip'); if (tip) tip.hidden = true; });
+}
 
 /**
  * Draws the Insights page from insState.insData and insState.insF: the period and the chips, the KPI row and the panels. Before the first

@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The rest of the dashboard page script moved out of the big app.js file into small page modules:
+  the favicon, Mermaid, the run log, the session tabs, the command palette, the board, the new
+  session sheet, the sticky note, the address bar, the plan and PR views, Files changed, the keys
+  and the Shipyard hooks. No endpoint changes; nothing changes for the user.
+internal: |
+  21 new browser modules below `page/js/` (`shell/`, `ship/`, `chat/`, `pr/`, `files/`, `drawers/`
+  and `mermaid.js`); `shell/router.js`, `shell/scope-menu.js` and `ship/left-menu.js` got the address
+  bar, the mute code and the sidebar groups. `app.js` went from 3,896 to 772 lines. New unit test
+  file `page-modules-c.test.mjs`; the source tests read the new module paths.
