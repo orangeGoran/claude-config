@@ -137,7 +137,8 @@ test('tick on demand: the file asks for ticks and has no timer sleeps left', () 
   const text = readdirSync(dir).filter((f) => /^watcher-.*\.test\.mjs$/.test(f) || f === 'watcher-helpers.mjs').map((f) => readFileSync(path.join(dir, f), 'utf8')).join('\n');
   assert.ok(!text.includes('sleep(' + 'n * TICK'), 'the old ticks() sleep is gone');
   assert.ok(!text.includes('sleep(' + 'TICK'), 'no sleep of a few ticks');
-  const env = text.slice(text.indexOf('const envFor = '), text.indexOf('const startServer = '));
+  const helper = readFileSync(path.join(dir, 'watcher-helpers.mjs'), 'utf8');
+  const env = helper.slice(helper.indexOf('const envFor = '), helper.indexOf('const startServer = '));
   assert.match(env, /DASH_TEST_TICK: '1'/, 'envFor() sets the hook');
 });
 

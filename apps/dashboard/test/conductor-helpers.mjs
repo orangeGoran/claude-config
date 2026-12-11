@@ -191,7 +191,7 @@ const homes = [];     // every HOME this file used, for after(): the relays of i
 const testProjects = [];   // the projects the running test registered: { h, name, group }, for afterEach()
 const killedSocks = new Set();   // every relay socket that cleanupTest() saw, for the last test
 
-let envFor = (h, p, extra = {}) => ({
+const envFor = (h, p, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, FAKE_CLAUDE_DIR: claudeDir, DASH_WATCH_MS: String(TICK),
@@ -584,4 +584,3 @@ const boardLines = (w, alsoIn41 = '') => [
 ];
 
 export { assert, spawn, execFile, execFileSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch, renameSync, utimesSync, statSync, chmodSync, net, http, os, path, fileURLToPath, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover, conductorSkips, upgradeLine, contractsLine, at, merged, memIo, jl, APP, SCRIPT, DASH, DASH_REPO, DASH_RULE, sleep, WAIT_MS, TICK, freePort, tmp, bin, ghDir, claudeDir, home, port, server, servers, homes, testProjects, killedSocks, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, restartMain, newHome, register, prRow, setPrs, call, groupDir, readJson, lineCount, relaySocks, killRelay, ownerMetas, cleanupTest, world, leadOf, dashAt, dash, slotsOf, endSlots, REFRESH, dropHash, GIT_ENV, mpRepo, two, fmt, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus, BOARD_FIELDS, boardIssue, boardFixtures, boardLog, itemCalls, boardLines };
-export const setEnvFor = (fn) => { envFor = fn; };
