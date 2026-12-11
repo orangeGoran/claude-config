@@ -30,7 +30,7 @@
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
 // `dash: <status> <error>` or `dash: <output>` to stderr and exits 1; bad arguments print the usage and exit 2.
 // It uses only fetch and Node built-ins.
-import { eventLine, hhmm, runTimesText, openedText, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from '../conductor.mjs';
+import { eventLine, hhmm, runTimesText, openedText, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from '../features/conductor/conductor.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from '../board.mjs';
 
 const USAGE = `usage:
