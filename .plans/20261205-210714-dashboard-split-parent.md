@@ -50,6 +50,7 @@ The dashboard code moves out of two very large files into small modules, one mod
 14. **The per-project data out** — not written yet (ticket #160). The `// ---------- per-project data` section and the background summarizer of `server.mjs` (about 640 lines) move to route modules.
 15. **The GitHub actions and worktrees out** — not written yet (ticket #161). The sections contracts jump, pull requests, needs-triage issues, PO questions and worktrees outside the plan pipeline of `server.mjs` (about 530 lines) move to route modules. After plans 13 to 15, `server.mjs` keeps the context, the route table, http and the page (about 800 lines).
 16. **Page modules: the rest of app.js** — not written yet (ticket #162). The favicon mood ring, Mermaid, the run log as chat rows, the session tabs, the Ctrl+Tab switcher, the command palette, the board, the new session sheet and the sticky note of `app.js` (about 2,700 lines) move to modules below `page/js/`, per the target page layout.
+17. **Feature folders** — not written yet (ticket #163). Each feature gets one folder `apps/dashboard/features/<name>/` with its server module, its pure helpers, its page module and CSS, and its tests; one list file `features/index.mjs` names the features for the server, the page and the CSS list. Shared code goes to `apps/dashboard/core/`, the hand-run commands to `apps/dashboard/bin/`. To remove a feature: delete its folder and its line in the list. Waits for plans 12 to 16.
 
 ## Target page layout (owner, 2026-12-10, chat)
 
@@ -66,6 +67,7 @@ The page plans 6 to 12 move the code into this file layout. Each file stays unde
 
 ## Answered decisions
 
+- **Plan 17: feature folders (owner, 2026-12-11, 1A and 2A).** The owner wants to remove a whole feature by deleting one folder. 1A: one folder per feature with a feature list, not folders per kind of code. 2A: it runs after plans 12 to 16, as file moves of the finished modules.
 - **Plans 13 to 16: the code that no plan moved (owner, 2026-12-11, 1A).** After the lanes, `server.mjs` (3,486 lines) and `app.js` (3,896 lines) still held the sections that no plan named. The owner chose to add plans 13 to 16 for them and to run plan 12 (the entry rename) last.
 - **Plan 2: where the route modules live.** Taken for the owner in plan 2 (`.plans/20261206-155243-dashboard-server-context.md`, Decisions taken for the owner): a new folder `apps/dashboard/routes/`, because `apps/dashboard/fleet.mjs` (the pure wave helpers) already has the area name.
 - **Plan 4: one request or several.** Answered: the owner chose A, serve the module files (recorded in `.plans/20261206-153220-dashboard-page-modules.md`).
