@@ -27,7 +27,7 @@ const ONB_STEPS = ['How it works', 'Pick a project'];
 let onbStep = 0, onbData = null, onbScan = null, onbScanDir = '', onbScanErr = '', onbCopies = [];
 export const guideState = { demoScene: 0 };
 let onbPaintedStep = -1;
-const onbOpenCards = new Set();   // project roots whose row is expanded
+export const onbOpenCards = new Set();   // project roots whose row is expanded (the left list opens one with its guide link)
 const CHECK_SVG = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.5" fill="none" stroke="currentColor" ' +
   'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const mark = (c) => '<span class="mk ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') + '">' + (c.ok ? CHECK_SVG : '') + '</span>';

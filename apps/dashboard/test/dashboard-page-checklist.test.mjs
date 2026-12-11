@@ -35,7 +35,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.mjs';
 
 test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat beside the checklist', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = `
     let state = [{ name: 'acme-api', group: 'acme' }], checkGroup = 'acme', ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false;
@@ -167,7 +167,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
 });
 
 test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const t = new Function([pick(/^const chatWho = .*$/m), pick(/^const chatQs = .*$/m), pick(/^const chatMetaKey = .*$/m), pick(/^const hasChat = .*$/m)].join('\n') +
     '\nreturn { chatWho, chatQs, chatMetaKey, hasChat };')();
@@ -185,7 +185,7 @@ test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and 
 });
 
 test('the page: chatWho, chatQs, chatMetaKey, chatNoPlan and hasChat name a lead chat by its project', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const t = new Function([pick(/^const chatWho = .*$/m), pick(/^const chatQs = .*$/m), pick(/^const chatMetaKey = .*$/m),
     pick(/^const hasChat = .*$/m), pick(/^const chatNoPlan = .*$/m)].join('\n') + '\nreturn { chatWho, chatQs, chatMetaKey, hasChat, chatNoPlan };')();
@@ -202,7 +202,7 @@ test('the page: chatWho, chatQs, chatMetaKey, chatNoPlan and hasChat name a lead
 });
 
 test('the page: checklistHtml shows the owner ask, the lead chats, the rounds picker and the go list', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
@@ -287,7 +287,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
 });
 
 test('the page: every chat request names its chat through chatWho, chatQs or chatMetaKey', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   // the three helpers themselves are the only place that builds the project form
   const rest = src.replace(/^const (chatWho|chatQs|chatMetaKey) = .*$/gm, '');
   assert.doesNotMatch(rest, /\/api\/chat[\w/]*\?project=/, 'a /api/chat URL builds project= by hand');
@@ -296,7 +296,7 @@ test('the page: every chat request names its chat through chatWho, chatQs or cha
 });
 
 test('the page: ckCondBarHtml shows the conductor bar with its state, its switch, its counts and its fold; the checklist has no conductor box', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
@@ -330,7 +330,7 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
 });
 
 test('the page: checklistHtml shows what needs you first, escapes every value, links tickets and PRs, and keeps mdState.issues', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
@@ -448,7 +448,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
 });
 
 test('the page: jumpCardHtml shows each state, keeps the unticked boxes and escapes every value', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = [TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m)].join('\n');

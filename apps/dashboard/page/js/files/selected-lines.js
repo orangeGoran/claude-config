@@ -1,0 +1,308 @@
+let ctx;
+let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
+
+export function initSelectedLines(operations) {
+  ctx = operations;
+  ({ prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr } = operations);
+  document.addEventListener('mouseup', (e) => {
+    // a conductor chat takes no selected lines (D10): no chip that the send then drops
+    if (!ctx.ch || chatNoPlan(ctx.ch.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
+    setTimeout(() => {
+      const s = window.getSelection(), t = s ? String(s) : '';
+      if (!t.trim()) { if (ctx.chatSel && ctx.chatSel.from === 'dom') setChatSel(null); return; }
+      const n = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement);
+      const inPlan = n && n.closest('#planmd'), inDiff = n && n.closest('.pdbody');
+      setChatSel({ from: 'dom', side: inPlan ? 'plan' : inDiff ? 'new' : 'text',
+        file: inPlan ? ctx.ch.p.file : inDiff ? prFile[ctx.ch.key] || '' : '', text: t.slice(0, 20000) });
+    });
+  });
+  byId('csplit').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const bar = e.currentTarget;
+    const move = (ev) => setChatWidth(window.innerWidth - ev.clientX);
+    document.body.classList.add('dragging'); bar.classList.add('on');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', () => {
+      document.removeEventListener('pointermove', move);
+      document.body.classList.remove('dragging'); bar.classList.remove('on');
+      setChatWidth(ctx.chatW, true);
+    }, { once: true });
+  });
+  byId('csplit').addEventListener('dblclick', () => setChatWidth(0, true));
+  byId('csplit').addEventListener('keydown', (e) => {
+    if (!/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault();
+    setChatWidth(byId('chat').offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
+  });
+  try { setLogWidth(+localStorage.getItem('dash-log-w') || 0); } catch {}
+  byId('lsplit').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const bar = e.currentTarget;
+    const move = (ev) => setLogWidth(window.innerWidth - ev.clientX);
+    document.body.classList.add('dragging'); bar.classList.add('on');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', () => {
+      document.removeEventListener('pointermove', move);
+      document.body.classList.remove('dragging'); bar.classList.remove('on');
+      setLogWidth(byId('logpane').offsetWidth, true);
+    }, { once: true });
+  });
+  byId('lsplit').addEventListener('dblclick', () => setLogWidth(0, true));
+  byId('lsplit').addEventListener('keydown', (e) => {
+    if (!/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault();
+    setLogWidth(byId('logpane').offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
+  });
+  try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
+  byId('asplit').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const bar = e.currentTarget;
+    const move = (ev) => setSideWidth(ev.clientX);
+    document.body.classList.add('dragging'); bar.classList.add('on');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', () => {
+      document.removeEventListener('pointermove', move);
+      document.body.classList.remove('dragging'); bar.classList.remove('on');
+      setSideWidth(document.querySelector('aside').offsetWidth, true);
+    }, { once: true });
+  });
+  byId('asplit').addEventListener('dblclick', () => setSideWidth(0, true));
+  byId('asplit').addEventListener('keydown', (e) => {
+    if (!/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault();
+    setSideWidth(document.querySelector('aside').offsetWidth + (e.key === 'ArrowLeft' ? -40 : 40), true);
+  });
+}
+
+// --- selected lines: from VS Code's diff view, the table diff or the plan text ---
+function setChatSel(s) { ctx.chatSel = s; paintSel(); }
+function paintSel() {
+  const S = byId('csel');
+  if (!S) return;
+  const s = ctx.chatSel;
+  if (!s) { S.innerHTML = ''; return; }
+  const name = s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text';
+  const n = s.start ? s.end - s.start + 1 : s.text.split('\n').length;
+  S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">⧉ <b>' + esc(name) +
+    (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + '</b>' + (s.side === 'old' ? ' (before)' : '') +
+    '<span class="dim">' + n + ' line' + (n === 1 ? '' : 's') + ' selected</span>' +
+    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">✕</button></span>';
+  byId('cselx').addEventListener('click', (e) => { e.stopPropagation(); setChatSel(null); });
+}
+function chatPickFromEditor(e, side, file, s) {
+  if (s.isEmpty()) { if (ctx.chatSel && ctx.chatSel.from === 'mono') setChatSel(null); return; }
+  let end = s.endLineNumber;
+  if (s.endColumn === 1 && end > s.startLineNumber) end--;
+  setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) });
+}
+// the side pane's width (logs, reports): dragged at its left edge and remembered, like the chat
+/** Sets the width of the side pane to px (320 px to 90% of the window); 0 gives the default width. save: true remembers it in this browser. */
+function setLogWidth(px, save) {
+  const L = byId('logpane');
+  const w = px ? Math.round(Math.max(320, Math.min(px, window.innerWidth * 0.9))) : 0;
+  L.style.width = w ? w + 'px' : ''; L.style.minWidth = w ? '0' : '';
+  if (save) try { w ? localStorage.setItem('dash-log-w', w) : localStorage.removeItem('dash-log-w'); } catch {}
+}
+// the plan list's width: --asw on the root, so the header's Plan / Files slot follows it. Dragged and remembered.
+function setSideWidth(px, save) {
+  const R = document.documentElement.style;
+  const w = px ? Math.round(Math.max(280, Math.min(px, window.innerWidth * 0.5))) : 0;
+  if (w) R.setProperty('--asw', w + 'px'); else R.removeProperty('--asw');
+  if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
+}
+async function loadPr(p) {
+  const r = await answer(await fetch('/api/pr?project=' + p.project + '&number=' + p.pr.number));
+  prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
+  if (ctx.selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
+  paintSync();
+}
+// Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
+// (its commits and edits against the base). Read only: Push and Discard need a PR.
+async function renderLocalTab(p) {
+  const sig = p.key + 'files#local';
+  document.body.classList.add('review');
+  if (ctx.lastPrDraw === sig && byId('prview')) return;   // a state refresh: the 3-second tick redraws the files
+  ctx.lastPrDraw = sig;
+  prDiff[p.key] = { files: [], from: 'local' };
+  byId('detail').innerHTML = `
+    <div class="rbar">
+      <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
+      <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>
+    <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the worktree…</div>`;
+  byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });
+  const vs = document.createElement('button');
+  vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = 'Open the plan’s worktree in VS Code';
+  vs.setAttribute('aria-label', 'Open the plan’s worktree in VS Code');
+  vs.addEventListener('click', () => post('/api/vscode', { project: p.project, slug: p.slug }));
+  byId('ract').appendChild(vs);
+  delete prLocal[p.key];   // read it again: the run changes it all the time
+  busy(true);
+  try {
+    await loadLocal(p);
+    if (ctx.lastPrDraw === sig) { drawHdTabs(p, 'files'); drawFilesView(p); }
+  } finally { busy(false); }
+}
+async function renderPrTab(p, tab, force) {
+  // a new PR or a new commit redraws the tab; a state change (draft, ready, merged) only the bar
+  // and the PR text, so Ready for review does not reload the diff
+  const sig = p.key + tab + p.pr.number + p.pr.head;
+  if (!force && ctx.lastPrDraw === sig && byId('prview')) {
+    if (prData[p.key] && prData[p.key].from !== JSON.stringify(p.pr)) {
+      // after an action here the tab already shows the new state: draw only what GitHub changed since
+      const was = JSON.stringify({ ...prData[p.key], from: 0 });
+      await loadPr(p);
+      if (ctx.lastPrDraw !== sig || JSON.stringify({ ...prData[p.key], from: 0 }) === was) return;
+      drawBarAction(p, tab);
+      if (tab === 'pr' && byId('prbody')) drawPr(p);
+    }
+    return;
+  }
+  ctx.lastPrDraw = sig;
+  // the same tab of the same PR already open (⟳, or a new commit after a push or a pull): keep it
+  // on screen while GitHub answers and redraw it in place, instead of a blank "loading" that flickers
+  const pv = byId('prview'), again = pv && pv.dataset.of === p.key + tab + '#' + p.pr.number;
+  // only Files changed needs the whole window; the Pull request tab keeps the normal layout
+  const review = tab === 'files';
+  document.body.classList.toggle('review', review);
+  if (!again) byId('detail').innerHTML = (review ? `
+    <div class="rbar">
+      <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
+      <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>` : `
+    <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>
+    <h2 class="fname">${p.file}</h2>
+    <div class="subtitle">${inline(p.title)}</div>
+    <div class="prtabsrow">${prTabs(p, tab)}<span class="btns" id="ract"></span></div>
+    ${p.summary ? '<div class="summary prsum">💡 ' + esc(p.summary) + '</div>' : ''}`) + `
+    <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(p.key + tab + '#' + p.pr.number)}">loading PR #${p.pr.number}…</div>`;
+  if (!again) {
+    if (review) byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });
+    bindPrTabs(p);
+  }
+  const d = prData[p.key];
+  busy(true);
+  try {
+    if (force || !d || d.from !== JSON.stringify(p.pr)) await loadPr(p);
+    if (ctx.lastPrDraw !== sig) return;   // another plan or tab was opened meanwhile
+    drawBarAction(p, tab);
+    if (tab === 'pr') drawPr(p);
+    else await drawFiles(p, force);
+  } finally { busy(false); }
+}
+// the one next step, always on the right of the bar: Ready for review, then Merge
+function drawBarAction(p, tab) {
+  const d = prData[p.key], R = byId('ract');
+  if (!R || !d || d.error) return;
+  // the PR's state when it is not simply open, then GitHub, then the one next step. In the Files changed bar the
+  // switch beside it shows the PR number already: the state is one word and GitHub is its logo, so the bar fits
+  const inBar = tab === 'files';
+  R.innerHTML = (d.state === 'OPEN' && !d.isDraft ? '' : inBar ? '<span class="chip ' + (prStateWord(d) === 'draft' ? '' : PR_CHIP[d.state] || '') + '">' + prStateWord(d) + '</span>' : prChip(d)) +
+    '<a class="ghbtn" href="' + escA(d.url) + '" target="_blank" rel="noopener" ' +
+    'title="Open PR #' + d.number + ' on GitHub" aria-label="Open PR #' + d.number + ' on GitHub">' + GITHUB_SVG + (inBar ? '' : '&nbsp;#' + d.number) + '</a>';
+  // Files changed has no header with the plan's actions: the worktree in VS Code is here
+  if (tab === 'files') {
+    const vs = document.createElement('button');
+    vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = 'Open the plan’s worktree in VS Code';
+    vs.setAttribute('aria-label', 'Open the plan’s worktree in VS Code');
+    vs.addEventListener('click', () => post('/api/vscode', { project: p.project, slug: p.slug }));
+    R.insertBefore(vs, R.querySelector('.ghbtn'));
+  }
+  // the PR list is read once a minute; after a push this reads it, the PR and the diff now
+  const rf = document.createElement('button');
+  rf.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>';
+  rf.className = 'rfbtn'; rf.title = 'Reload the PR from GitHub, for example after a push';
+  rf.setAttribute('aria-label', 'Reload the PR from GitHub');
+  rf.addEventListener('click', async () => {
+    rf.disabled = true; busy(true);
+    await fetch('/api/pr-refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: p.project, slug: p.slug }) }).catch(() => {});
+    while (ctx.ticking) await new Promise((r) => setTimeout(r, 100));
+    const before = ctx.lastPrDraw;
+    await refresh();   // a new head commit redraws the tab from here already
+    if (ctx.lastPrDraw === before) { ctx.lastPrDraw = null; await renderDetail(true); }
+    busy(false);
+  });
+  R.appendChild(rf);
+  if (d.state !== 'OPEN') return;
+  const b = document.createElement('button');
+  if (d.isDraft) {
+    b.textContent = 'Ready for review'; b.className = 'primary';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      const ok = await prAct(p, { action: 'ready' });
+      // in Files changed a PR marked ready sends you back to the plan, like ‹ Plan (only when you still look at this PR's files)
+      if (ok && tab === 'files' && byId('prview')?.dataset.of === p.key + 'files#' + p.pr.number) byId('rback')?.click();
+    });
+  } else {
+    b.textContent = 'Merge…'; b.className = 'merge';
+    b.addEventListener('click', () => {
+      const go = () => { const m = byId('mbox'); if (m) { if (!byId('mgo')) byId('mstat').open = true; m.scrollIntoView({ block: 'center' }); m.classList.add('flash'); byId('mmethod')?.focus(); } };
+      if (tab === 'plan') return go();
+      prTab[p.key] = 'plan'; ctx.lastPrDraw = null;
+      renderDetail(false).then(go);
+    });
+  }
+  R.appendChild(b);
+}
+// what GitHub said when it refused, shown in the PR tab until the next action
+
+// a PR never goes away (closed ones stay listed), so a poll without it is a gap in the list,
+// not news: the plan keeps the last PR it had instead of falling back to the plan tab
+
+// a thin bar under the header while the page waits for GitHub or the server
+let busyN = 0;
+const busy = (on) => { busyN = Math.max(0, busyN + (on ? 1 : -1)); document.body.classList.toggle('busy', busyN > 0); };
+const LABEL_BUSY = { ready: 'Marking ready…', draft: 'Back to draft…', close: 'Closing…', merge: 'Merging…', task: 'Saving…' };
+/** Runs one PR action (ready, draft, close, merge, task) through the server and redraws the PR. Returns true when GitHub did it. */
+async function prAct(p, data) {
+  busy(true);
+  const label = LABEL_BUSY[data.action];
+  document.querySelectorAll('#ract button:not(.rfbtn)').forEach((b) => { b.disabled = true; if (label) b.textContent = label; });
+  let r;
+  try {
+    r = await answer(await fetch('/api/pr-action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: p.project, slug: p.slug, number: p.pr.number, ...data }) }));
+  } catch (e) { r = { output: String((e && e.message) || e) }; }
+  prErr[p.key] = r.ok ? null : { action: data.action, text: r.output || r.error || 'no message from gh' };
+  if (!r.ok && !byId('prbody')) alert('⚠️ GitHub refused: ' + prErr[p.key].text);
+  if (r.notes) prNotes[p.key] = r.notes;
+  await loadPr(p);
+  drawBarAction(p, prTab[p.key] || 'plan');
+  if (byId('prbody')) drawPr(p);
+  busy(false);
+  refresh();
+  // the merge worked but the main checkout did not move: say so wherever you are now
+  const notPulled = (r.notes || []).find((n) => n.startsWith('Not pulled'));
+  if (notPulled) {
+    await alertUser('Merged, but not pulled', alertBody(p), p.key, 'pr');
+    setTimeout(() => alert('⚠️ PR #' + p.pr.number + ' is merged. ' + notPulled), 100);   // after the merged page has painted
+  }
+  return !!r.ok;
+}
+async function closePr(p) {
+  const d = prData[p.key];
+  if (!confirm('Close PR #' + d.number + ' without merging?\n\n' + d.title)) return;
+  const deleteBranch = p.worktree
+    ? (alert('The branch ' + d.headRefName + ' stays: ' + (p.kind === 'wt' ? 'the worktree ' + p.name + ' still uses it.'
+      : 'the run\u2019s worktree still uses it. Clean up run removes both.')), false)
+    : confirm('Also delete the branch ' + d.headRefName + ' on GitHub and on this Mac?\n\nOK = delete · Cancel = keep the branch');
+  await prAct(p, { action: 'close', deleteBranch });
+}
+// the PR description in three parts, by the decision sheet's markers (the sheet's contract, not
+// its headings): the first ## section of the sheet (your decisions), and what came before and after
+// it. No sheet: all of it is "rest", and the fold opens by itself.
+function splitPrBody(body) {
+  const s = body.indexOf('<!-' + '- decision-sheet:start');
+  if (s < 0) return { pre: body, dec: '', post: '' };
+  const e = body.indexOf('<!-' + '- decision-sheet:end', s);
+  const sheet = e < 0 ? body.slice(s) : body.slice(s, e), after = e < 0 ? '' : body.slice(e);
+  const h = sheet.search(/^## /m);
+  if (h < 0) return { pre: body, dec: '', post: '' };
+  const next = sheet.slice(h + 3).search(/^## /m);
+  const cut = next < 0 ? sheet.length : h + 3 + next;
+  return { pre: body.slice(0, s), dec: sheet.slice(0, cut), post: sheet.slice(cut) + after };
+}
+
+export { setChatSel, paintSel, chatPickFromEditor, loadPr, renderLocalTab, renderPrTab, drawBarAction, busy, prAct, closePr, splitPrBody };

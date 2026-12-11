@@ -1,0 +1,104 @@
+import { esc } from '../text.js';
+import { slotReason } from '../slot-wait.js';
+import { fastLaneChip } from '../fast-lane.js';
+import { scopeHas } from '../shell/scope.js';
+
+let ctx;
+/** Sets the page operations and state used by the plan rows. */
+export function initPlanRows(operations) { ctx = operations; }
+
+export const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
+export const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
+// in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
+export const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
+// the reason a plan in line waits: held, start order, its chat, the last gate check (page/js/slot-wait.js)
+export const lineWhy = (p) => slotReason(p);
+// a dash launch of the conductor (a go record) that the watcher has not started yet
+export const goWaits = (p) => !p.live && !p.launch && !p.run && !!p.go;
+export const goWhy = (p) => slotReason(p);
+// a plan that waits to start (in the launch line, or a go of the conductor): the rows that ↑ ↓ can move
+export const waitsStart = (p) => inLine(p) || goWaits(p);
+export const startRank = (p) => (p.startRank == null ? Infinity : p.startRank);
+// the keys of the waiting rows on the screen (🚦 Ready, waiting for a run slot): a move under a project pick or a search changes only their places
+export const shownStartKeys = () => [...ctx.byId('runstrip').querySelectorAll('[data-drag-start]')].map((el) => el.dataset.dragStart);
+// the waiting plans of all projects in start order: the owner's order, then the place in the line
+export const startKeys = () => ctx.plans.filter(waitsStart)
+  .sort((a, b) => startRank(a) - startRank(b) || (a.launch?.position || 0) - (b.launch?.position || 0)).map((p) => p.key);
+export const dotClass = (p) => p.live ? 'live'
+  : starting(p) || inLine(p) || goWaits(p) ? 'warn' : notStarted(p) ? 'bad'
+  : !p.run ? '' : ctx.OUT_CLASS[ctx.outOf(p)];
+
+// chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
+export const chatAnswered = new Set();
+try { for (const k of JSON.parse(localStorage.getItem('dash-chat-answered') || '[]')) chatAnswered.add(k); } catch {}
+export function markAnswered(key, on) {
+  if (chatAnswered.has(key) === on) return;
+  on ? chatAnswered.add(key) : chatAnswered.delete(key);
+  try { localStorage.setItem('dash-chat-answered', JSON.stringify([...chatAnswered])); } catch {}
+}
+// what the plan's chat is doing, for the sidebar rows: asking beats working beats answered
+export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The agent waits for your permission">🔐 asks you</span>'
+  : p.chatting ? '<span class="chip live cwk" title="The agent is working on your message">💬 working…</span>'
+  : chatAnswered.has(p.key) ? '<span class="chip ok" title="The agent answered. Open the chat to read it.">💬 answered</span>' : '';
+
+export const autoChips = (p) => {
+  let c = chatChip(p);
+  if (p.live) c += '<span class="chip live">● running</span>';
+  else if (starting(p)) c += '<span class="chip warn">⏳ starting…</span>';
+  else if (inLine(p)) c += '<span class="chip warn" title="' + ctx.escA(lineWhy(p)) + '">🚦 in line #' + esc(String(p.launch.position || '?')) + '</span>';
+  else if (goWaits(p)) c += '<span class="chip warn" title="' + ctx.escA('Launched by the conductor: ' + goWhy(p)) + '">🚦 queued</span>';
+  else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
+  else if (p.run) c += '<span class="chip ' + ctx.OUT_CLASS[ctx.outOf(p)] +
+    '">' + esc(String(p.run.status || ctx.outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
+  if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held</span>';
+  c += fastLaneChip(p);
+  // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
+  if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
+    c += '<span class="chip warn" title="' + ctx.escA('Starts by itself when: ' + p.waits.map((w) =>
+      w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">⏳ waits</span>';
+  if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
+  if (p.worktree) c += '<span class="chip">worktree</span>';
+  if (p.archived) c += '<span class="chip">📦 archived</span>';
+  if (p.pr) c += ctx.prChip(p.pr);
+  return c;
+};
+
+// Search: every typed word must be in one of the fields. Dashes, dots, underscores and spaces
+// don't count, so "casenotfound" finds "20261111-195633-security-case-not-found.md".
+export const squash = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+export const matchesFields = (fields, q) => {
+  const hay = fields.map(squash);
+  return q.split(/\s+/).map(squash).filter(Boolean).every((w) => hay.some((h) => h.includes(w)));
+};
+/** Gives { repo, number } of a GitHub PR link in q ("github.com/<owner>/<repo>/pull/<n>", with or without /files), or null. */
+export const prLinkOf = (q) => { const m = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i.exec(String(q || '')); return m ? { repo: m[1].toLowerCase(), number: +m[2] } : null; };
+/** Gives the key of the plan (else the worktree item) whose PR the GitHub link href names
+ *  (".../<owner>/<repo>/pull/<n>" or ".../issues/<n>", which GitHub sends on to the PR), or null. */
+export const keyOfPrLink = (href) => {
+  const m = /github\.com\/([^/\s]+\/[^/\s]+)\/(?:pull|issues)\/(\d+)/i.exec(String(href || ''));
+  if (!m) return null;
+  const repo = m[1].toLowerCase(), n = +m[2];
+  const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
+  return (ctx.plans.find(hit) || ctx.wts.find(hit) || {}).key || null;
+};
+// the short project tag ("gal-api") and the PR ("#213", its title) count too: they are what the row shows.
+// A pasted PR link finds the plan or worktree of exactly that PR.
+export const matchesQ = (p, q) => {
+  const link = prLinkOf(q);
+  if (link) return !!p.pr && +p.pr.number === link.number && String(p.pr.url || '').toLowerCase().includes('/' + link.repo + '/pull/');
+  return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
+    ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
+};
+export function visiblePlans() {
+  const q = ctx.byId('q').value.toLowerCase();
+  return ctx.plans.filter((p) => !p.archived && (!q || matchesQ(p, q)) && scopeHas(ctx.projScope, p.project, ctx.state));
+}
+// Archived plans stay out of the list until a search asks for them — nobody browses
+// hundreds of finished plans, they look one up. An open one stays listed.
+export function archivedMatches() {
+  const q = ctx.byId('q').value.toLowerCase();
+  // an upgrade chat whose PR is merged or closed is archived too
+  // archived project chats are only in the 💬 list: the sidebar holds plans and worktrees
+  return [...ctx.plans, ...ctx.ups].filter((p) => p.archived && (q ? matchesQ(p, q) : ctx.selected === p.key) && scopeHas(ctx.projScope, p.project, ctx.state))
+    .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
+}

@@ -33,7 +33,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the page has the tab strip, the palette and the window.dashboard hooks', async () => {
-  const page = await pageText();
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
   assert.match(page, /id="palette"[^>]* hidden/);
   assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
@@ -73,7 +73,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
 });
 
 test('the page: an event message of a conductor chat gets its own colour (isEventMsg)', async () => {
-  const page = await pageText();
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = page.match(re); assert.ok(m, 'found ' + re); return m[0]; };
   const t = new Function(pick(/^const EVENTS_HEAD = .*$/m) + '\n' + pick(/^const isEventMsg = .*$/m) + '\nreturn { isEventMsg };')();
   const ev = batchText([{ at: Date.UTC(2026, 11, 7, 14), type: 'pr-merged', project: 'acme-api', pr: 7, title: 'Title 7' }]).text;
@@ -90,7 +90,7 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
 });
 
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
-  const page = await pageText();
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
     '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
   // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
@@ -133,7 +133,7 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
 });
 
 test('the page: the new-session sheet wiring (keys, hook, palette, project chat items and start)', async () => {
-  const page = await pageText();
+  const page = await pageText() + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const hooks = /window\.dashboard = \{([^}]*)\}/.exec(page)[1].replace(/\s+/g, ' ');
   assert.ok(hooks.includes('newSession: newHook'), 'window.dashboard.newSession');
   assert.match(page, /const newHook = \(\) => \{ if \(!keysOwned\(\)\) openNewSession\(\); \};/);
@@ -156,7 +156,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
   assert.match(readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
   // archived project chats are only in the 💬 list, not in the sidebar's 📦 Archived
-  assert.match(page, /return \[\.\.\.plans, \.\.\.ups\]\.filter\(\(p\) => p\.archived/);
+  assert.match(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8'), /return \[\.\.\.ctx\.plans, \.\.\.ctx\.ups\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
   assert.match(start, /if \(sheetBusy\) return;/);
@@ -182,8 +182,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(readFileSync(new URL('../page/app.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
-  assert.match(page, /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
   assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
@@ -220,7 +220,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
 });
 
 test('the page: a sent slash command with args on new lines leaves the live area when the log has it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function sentLanded\(s, it\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has sentLanded');
   const sentLanded = new Function(m[0] + '\nreturn sentLanded;')();
@@ -233,7 +233,7 @@ test('the page: a sent slash command with args on new lines leaves the live area
 });
 
 test("the page: the chat's session tabs", () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const ea = src.match(/^const escA = .*$/m);
   assert.ok(m && ea, 'app.js has chatTabsHtml and escA');
@@ -286,8 +286,9 @@ test("the page: the chat's session tabs", () => {
 });
 
 test('the page: a PR link in a chat opens the local plan of that PR; another link stays a link', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const m = src.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const m = rows.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
   assert.ok(m, 'app.js has keyOfPrLink');
   const plan = { key: 'acme/20260101-000000-demo', pr: { number: 331, url: 'https://github.com/example/acme-api/pull/331' } };
   const wt = { key: 'acme/wt.fix', kind: 'wt', pr: { number: 40, url: 'https://github.com/example/acme-api/pull/40' } };

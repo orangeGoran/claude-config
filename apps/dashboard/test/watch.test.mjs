@@ -283,7 +283,8 @@ test('upgradeStale: a confirmed non-stale state clears the key', () => {
 // the page's autoChips() from app.js, with its helpers: the sidebar rows and the board cards use it
 const autoChips = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', '');
+  const pick = (re) => { const m = (src + '\n' + rows).match(re); assert.ok(m, 'page has ' + re); return m[0]; };
   const body = [
     'const esc = ' + textM.esc + ';', pick(/^const outOf = .*$/m), pick(/^const OUT_CLASS = .*$/m),
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
@@ -322,7 +323,8 @@ test('the page: a fast plan of a project with a --fast launcher shows the ⚡ fa
 // the drawer's laneRowHtml() and laneCardHtml() from app.js, with the real esc and escA and stub helpers
 const drawer = (() => {
   const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', '');
+  const pick = (re) => { const m = (src + '\n' + rows).match(re); assert.ok(m, 'page has ' + re); return m[0]; };
   const body = [
     'const esc = ' + textM.esc + ';', pick(/^const escA = .*$/m),
     pick(/^function laneRowHtml\([\s\S]*?\n\}$/m), pick(/^function laneCardHtml\([\s\S]*?\n\}$/m),

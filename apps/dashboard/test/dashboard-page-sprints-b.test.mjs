@@ -144,7 +144,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
 });
 
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
     pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
@@ -179,12 +179,14 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
 });
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
+  const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
-    pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pick(/^const groupFold = [\s\S]*?;$/m),
-    pick(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pick(/^const FOLD_SVG = [\s\S]*?;$/m), pick(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
-    pick(/^function groupBarHtml\(group, info, on, fold = 'open', repos = 0\) \{[\s\S]*?\n\}$/m),
+    pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pickMenu(/^const groupFold = [\s\S]*?;$/m),
+    pickMenu(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pickMenu(/^const FOLD_SVG = [\s\S]*?;$/m), pickMenu(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
+    pickMenu(/^function groupBarHtml\(group, info, on, fold = 'open', repos = 0\) \{[\s\S]*?\n\}$/m),
     'return { ledgerBody, groupNameFor, groupBarHtml, groupFold, groupFoldNext };'].join('\n'))();
   assert.equal(t.ledgerBody(''), '');
   assert.equal(t.ledgerBody('# Ledger: g\n\nGoals, holds and notes of this group. The dashboard computes the tickets, plans and PRs by itself.\n\n## Goals\n\n## Holds\n\n## Notes\n'), '');
@@ -227,7 +229,7 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
 });
 
 test('the page: the board form shows the board, saves the trimmed text or null, and shows a refused save', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<dialog id="boarddlg" aria-labelledby="boarddlgt"><\/dialog>/);
   const m = src.match(/^function openBoardForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
@@ -274,7 +276,7 @@ test('the page: the board form shows the board, saves the trimmed text or null, 
 });
 
 test('the page: the PO logins form splits the logins, saves an empty list, and shows a refused save', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function openTrustedForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has openTrustedForm');
   const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
@@ -318,17 +320,17 @@ test('the page: the PO logins form splits the logins, saves an empty list, and s
 });
 
 test('the page: the group form, the group bar and the ⋯ Checklist all show the checklist in the right area', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<dialog id="grpdlg" aria-labelledby="grpdlgt"><\/dialog>/);
-  assert.match(src, /querySelectorAll\('\[data-ckgroup\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(\) => showChecklist\(el\.dataset\.ckgroup\)\)\);/);
-  assert.match(src, /querySelectorAll\('\[data-grpadd\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(e\) => \{ e\.stopPropagation\(\); openGroupForm\(el\.dataset\.grpadd\); \}\)\);/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-ckgroup\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(\) => showChecklist\(el\.dataset\.ckgroup\)\)\);/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-grpadd\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('click', \(e\) => \{ e\.stopPropagation\(\); openGroupForm\(el\.dataset\.grpadd\); \}\)\);/);
   assert.match(src, /byId\('checkBtn'\)\.addEventListener\('click', \(\) => showChecklist\(\)\);/);
   // the fold button moves the group one fold on and keeps it in the folds the page remembers
-  assert.match(src, /groupFoldNext\(g, state\.filter\(\(s\) => s\.group === g\)\.map\(\(s\) => s\.name\), collapsedProjects\);\s*saveCollapsed\(\); renderList\(\);/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /groupFoldNext\(g, state\.filter\(\(s\) => s\.group === g\)\.map\(\(s\) => s\.name\), collapsedProjects\);\s*saveCollapsed\(\); renderList\(\);/);
   // a hidden group shows its cards for a search, and a plan opened from a tab or the palette shows the group again
-  assert.match(src, /const cards = fold === 'hide' && !filtering \? '' :/);
-  assert.match(readFileSync(new URL('../page/app.js', import.meta.url), 'utf8'), /if \(g\) folds\.push\('grp:' \+ g\);/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const cards = fold === 'hide' && !filtering \? '' :/);
+  assert.match(readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /if \(g\) folds\.push\('grp:' \+ g\);/);
   // the form saves through the Settings save, and a shortcut does nothing while it is open
   assert.match(src, /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
   assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
@@ -339,11 +341,13 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
 });
 
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
+  const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8');
+  const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const t = new Function([pick(/^const groupOffer = .*$/m), pick(/^function projDropGroup\(el, proj\) \{[\s\S]*?\n\}$/m),
-    pick(/^const FOLD_SVG = [\s\S]*?;$/m), pick(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
+    pickMenu(/^const FOLD_SVG = [\s\S]*?;$/m), pickMenu(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
     'return { groupOffer, projDropGroup, GROUP_FOLD };'].join('\n'))();
   // a fake element: closest() finds the first ancestor that the selector names
   const node = (chain) => ({ closest: (sel) => chain.find((n) => sel.split(',').some((s) => n.is(s.trim()))) || null });
@@ -369,14 +373,14 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
   assert.match(css, /\.grpfold \{[^}]*display:inline-flex; align-items:center; justify-content:center;[^}]*padding:0;/);
 
   // the project header is the handle; the form and the drop save the same way
-  assert.match(src, /data-toggle="' \+ escA\(pr\) \+ '" draggable="true" data-drag-proj="'/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /data-toggle="' \+ escA\(pr\) \+ '" draggable="true" data-drag-proj="'/);
   assert.match(src, /const r = await saveGroups\(picked, name\);/);
   assert.match(src, /const r = await saveGroups\(\[proj\.name\], g\);/);
-  assert.match(src, /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /'<div class="grpbox' \+ \(cards \? '' : ' folded'\) \+ '" data-grp="' \+ escA\(g\) \+ '">'/);
 });
 
 test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has trackButtonFetches');
   assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');

@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page code of the Stats page (the filters and each panel) moved out of the big dashboard page
+  file into small browser modules. Nothing changes on the screen.
+internal: |
+  `apps/dashboard/page/js/stats/filters.js` holds the shared filter header and the Insights state
+  (`insState`), `stats/page.js` draws the page (`renderInsights`), and each panel is its own pure
+  module (`weeks.js`, `chat-kinds.js`, `phases.js`, `projects.js`, `pull-requests.js`, `top.js`,
+  `speed.js`, `quality.js`, with `panel-kit.js` for shared helpers). `app.js` went from 9,406 to
+  8,997 lines. New unit test file: `stats-panels.test.mjs`.

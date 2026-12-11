@@ -101,10 +101,7 @@ test('/api/state gives each plan its parent and each parent its done/total count
 
 test('plan tree: children nest under a folded parent, the open plan and what a fold hides show', async () => {
   const page = await pageText();
-  const { planRows, kidChips, treeGuides } = new Function(
-    'const esc = (x) => String(x || "").replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));\n' +
-    'const escA = (x) => esc(x).replace(/"/g, "&quot;");\n' +
-    pageBlock(page, '// --- plan tree ---', '// --- end plan tree ---') + '\nreturn { planRows, kidChips, treeGuides };')();
+  const { planRows, kidChips, treeGuides } = await import('../page/js/ship/plan-tree.js');
   const it = (slug, parent, more = {}) => ({ slug, key: 'demo/' + slug, parent: parent || null, ...more });
   const items = [it('top'), it('mid', 'top'), it('c2', 'mid', { live: true }), it('c1', 'mid', { chatWaits: 1 }),
     it('d', 'top'), it('orphan', 'gone'), it('x', 'y'), it('y', 'x'), it('self', 'self')];
@@ -155,9 +152,9 @@ test('plan tree: children nest under a folded parent, the open plan and what a f
   assert.doesNotMatch(allDone, /kidfold/);
   assert.equal(kidChips({ key: 'demo/a' }, { shown: 0, hidden: null }, false), '');
   // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
-  assert.match(page, /localStorage\.getItem\('dash-folded-parents'/);
-  assert.match(page, /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
-  assert.match(page, /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /localStorage\.getItem\('dash-folded-parents'/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
 });
 
 test('an archived plan counts its validation rounds from the same index', async () => {
@@ -275,9 +272,9 @@ test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch
 
 test('the page: a held plan has no queue box (sidebar, board, lanes), and a Hold takes it out of the pick', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  assert.match(src, /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');
   assert.match(src, /const noQueue = p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.hold;/, 'board queue box');
   assert.match(src, /if \(pl && !pl\.live && !pl\.worktree && !starting\(pl\) && !inLine\(pl\) && !pl\.hold\) picked\.add\(pl\.key\);/, 'lanes queue');
-  assert.match(src, /if \(el\.dataset\.on === '1' && picked\.delete\(p\.key\)\) renderBar\(\);/, 'the run-strip Hold');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /if \(el\.dataset\.on === '1' && picked\.delete\(p\.key\)\) renderBar\(\);/, 'the run-strip Hold');
 });
 

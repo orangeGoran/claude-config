@@ -169,6 +169,8 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
   }
 });
 
+const statsSource = () => ['page', 'panel-kit', 'weeks', 'phases', 'projects'].map((name) => readFileSync(new URL('../page/js/stats/' + name + '.js', import.meta.url), 'utf8')).join('\n');
+
 // a fixed local "now" and made-up runs for the insights tests that also read the page (the others are in test/insights-math.test.mjs)
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const insRun = (o) => ({ project: 'demo-api', slug: 'run', launched: null, ended: null, mode: 'pr', outcome: 'needs-you',
@@ -176,7 +178,7 @@ const insRun = (o) => ({ project: 'demo-api', slug: 'run', launched: null, ended
 
 test('the page: insWeekStart and insBuckets give local days, Monday weeks and months, empty ones too', async () => {
   const m = insM;
-  const page = await pageText();
+  const page = statsSource();
   assert.equal(m.insWeekStart(new Date(2026, 10, 22, 18, 0).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Sunday');
   assert.equal(m.insWeekStart(new Date(2026, 10, 16, 0, 30).getTime()), new Date(2026, 10, 16, 0, 0).getTime(), 'a Monday 00:30');
   // across the daylight-saving change of late October (in time zones that have one)
@@ -236,13 +238,13 @@ test('the page: a project that is only in the run log gets a hue that no registe
   // every hue in use: it starts the list again
   assert.equal(m.insFreeHue(m.INS_EXTRA_HUES, 0), 205);
   // the page uses it for the run-log-only projects
-  const look = pageBlock(page, 'function insLook(', '\n}\n');
+  const look = pageBlock(readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8'), 'function insLook(', '\n}\n');
   assert.match(look, /insFreeHue\(used, i - reg\)/);
   assert.doesNotMatch(look, /PROJ_HUES\[i %/);
 });
 
 test('the page: the quality panels draw their bars, the note and the empty texts', async () => {
-  const page = await pageText();
+  const page = readFileSync(new URL('../page/js/stats/quality.js', import.meta.url), 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n') + '\n}\n';
   // the panel functions read the math of page/js/insights-math.js: it comes in as parameters
   const p = new Function('insRounds', 'insFindings', 'insReverts', 'insHave',
@@ -273,7 +275,8 @@ test('the page: the quality panels draw their bars, the note and the empty texts
 });
 
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
-  const page = await pageText();
+  const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   // one click switches the page: two links side by side in the header, no dropdown
@@ -341,7 +344,8 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
   const tour = pageBlock(readFileSync(new URL('../page/js/setup/tour.js', import.meta.url), 'utf8'), 'function startTour(', '\n}\n');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
-  assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing block comes before the init lines');
+  assert.ok(page.indexOf('initInsightsPage(') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing setup comes before the init lines');
+  assert.ok(page.includes('\ninitInsightsFilters(') && page.indexOf('\ninitInsightsFilters(') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the filter setup comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
   assert.match(page, /body\.insightsview #note, body\.insightsview #notefab \{ display:none; \}/, 'Stats hides the sticky note');
   assert.match(page, /try \{ insF = insFilter\(localStorage\.getItem\('dash-insights'\)\); \} catch \{\}/);
@@ -370,7 +374,8 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
 });
 
 test('the page: the run panels of Insights, the project picker on Insights and the PR open time', async () => {
-  const page = await pageText();
+  const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   const render = fn('renderInsights');

@@ -34,7 +34,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('project scope on the page: Stats keeps a pick, a hidden preview tab stays, the queue names hidden plans', async () => {
-  const page = await pageText();
+  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
@@ -69,10 +69,14 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 });
 
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
-  const page = await pageText();
+  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const prTabsSrc = readFileSync(new URL('../page/js/pr/tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const fn = (name) => pageBlock(name === 'drawHdTabs' ? prTabsSrc : name === 'revealInSide' ? leftMenu : name === 'boardWithTag' ? scout : ['visiblePlans', 'archivedMatches'].includes(name) ? rows : ['visibleWts', 'renderList'].includes(name) ? listSrc : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
   assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);
@@ -129,7 +133,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
 });
 
 test('the Board filters load drops the old project filter', async () => {
-  const page = await pageText();
+  const page = (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = /^function boardFLoad\(text\) \{[\s\S]*?\n\}$/m.exec(page);
   assert.ok(m, 'the page has boardFLoad');
   const boardFLoad = new Function(m[0] + '\nreturn boardFLoad;')();

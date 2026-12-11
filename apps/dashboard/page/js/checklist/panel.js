@@ -1,0 +1,310 @@
+let ctx;
+export function initChecklistPanel(operations) { ctx = operations;
+  ctx.byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
+ }
+
+// a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
+const CK_DRAWER = '☑ checklist';
+const ckDrawer = () => ctx.byId('logpane').classList.contains('open') && ctx.byId('logtitle').textContent === CK_DRAWER;
+/**
+ * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
+ * the drawer and the board. With no group, the area shows how to make one. On a narrow screen it opens in the drawer.
+ */
+function showChecklist(group) {
+  ctx.scopeKey = null;   // the narrow branch returns before renderEmptyDetail
+  // the group shown: `group`, else the group of the pick, else the group picked last (only groups that exist)
+  const groups = ctx.ckGroups(ctx.state);
+  const own = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? (ctx.state.find((s) => s.name === ctx.projScope) || {}).group : null;
+  const g = groups.includes(group) ? group : groups.includes(own) ? own : ctx.ckPick(groups);
+  if (g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
+  ctx.closeLog(); ctx.selected = null; ctx.boardOn = false;
+  ctx.applyView();
+  // a single-project pick or another group's pick becomes this group, so the picker, the sidebar and the checklist agree
+  if (g && ctx.projScope && ctx.projScope !== 'group:' + g) ctx.scopeSet('group:' + g);
+  else ctx.renderList();
+  if (window.matchMedia && matchMedia('(max-width: 600px)').matches && groups.length) {
+    ctx.byId('logtitle').textContent = CK_DRAWER;
+    ctx.byId('logpane').classList.add('open');
+    ctx.byId('logbody').innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
+    ctx.byId('logbody')._ck = null;
+    renderChecklist(true);
+    // the plan is closed: its view, its chat and the header switch go too, so closing the drawer shows no old plan
+    ctx.markDetailProject(null); ctx.syncChat(null); ctx.drawHdTabs(null); ctx.drawSessionTabs(); ctx.paintMergedCard(null);
+    document.body.classList.remove('review');
+    ctx.byId('detail')._ck = null; ctx.byId('detail').innerHTML = '<span class="dim">Select a plan on the left.</span>';
+    ctx.syncUrl();
+    return;
+  }
+  ctx.setPage('dashboard');   // the big right area is a part of the Dashboard: from Insights it switches back
+  ctx.byId('detail')._ck = null;
+  ctx.renderEmptyDetail(true);
+}
+/**
+ * Paints the checklist when the big right area shows it (no plan open, no board), or the drawer on a narrow screen.
+ * `byUser` is true for a call the owner caused (a group bar click, an edit): it always paints a new answer.
+ * A refresh tick paints only a changed answer, never over a text selection.
+ */
+async function renderChecklist(byUser) {
+  const drawer = ckDrawer();
+  const body = drawer ? ctx.byId('logbody') : ctx.byId('detail');
+  const showing = () => (drawer ? ckDrawer()
+    : !ctx.selected && !ctx.boardOn && !!body.firstElementChild && body.firstElementChild.classList.contains('ckmain'));
+  if (!showing()) return;
+  const groups = ctx.ckGroups(ctx.state);
+  const pick = ctx.ckPick(groups);
+  if (!pick) return;   // renderEmptyDetail shows how to make a group
+  // a tick waits for the request on its way only when that request asks for the same groups and pick;
+  // else (a group was removed or added) it starts a newer one, so the old answer can no longer paint
+  const want = groups.join(',') + '|' + pick;
+  if (!byUser && ctx.ckBusy && ctx.ckPending === want) return;
+  const gen = ++ctx.ckGen;
+  const paint = (h) => { const top = body.scrollTop; body.innerHTML = '<div class="ckmain">' + h + '</div>'; body.scrollTop = top; };
+  let text = '', err = '';
+  // a counter, not a flag: an older request that ends must not let a tick start over the owner's request
+  ctx.ckBusy++;
+  ctx.ckPending = want;
+  try {
+    const r = await fetch('/api/ledger?group=' + encodeURIComponent(pick));
+    text = await r.text();
+    if (!r.ok) { try { err = JSON.parse(text).error || ''; } catch {} err = err || 'HTTP ' + r.status; }
+  } catch (e) { err = String(e.message || e); } finally { ctx.ckBusy--; }
+  if (gen !== ctx.ckGen || !showing()) return;
+  if (err) {
+    body._ck = null;
+    paint('<div class="ckv"><div class="bad">Cannot read the checklist: ' + ctx.esc(err) + '</div></div>');
+    return;
+  }
+  const d = JSON.parse(text);
+  // the lead chat shown stays only while the pick is the same group and its slot is one of the group's leads
+  if (ctx.ckChat && (ctx.ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
+    .some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug))) ctx.ckChat = null;
+  const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + text;
+  // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
+  // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
+  // Insights hides the right area
+  if (!drawer) ctx.syncChat(ctx.routerState.pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
+    : ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
+      : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+  if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
+  if (key === body._ck || (!byUser && ctx.selectionIn(body))) return;
+  body._ck = key;
+  paint(ctx.checklistHtml(d, ctx.ckChat));
+  body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
+    // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
+    ctx.ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || ctx.LEAD_SLUG } : null;
+    ctx.ckChatGroup = pick;
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // Allow / Deny of a lead chat's permission card, from its "asks you" card (the same answer as in the lead chat)
+  body.querySelectorAll('[data-ck-perm]').forEach((btn) => btn.addEventListener('click', async () => {
+    const d = btn.dataset;
+    btn.disabled = true;
+    try {
+      const r = await ctx.post('/api/chat/answer', { lead: d.p, slug: d.s, id: d.id, allow: d.ckPerm === '1' });
+      if (r && r.ok === false && r.output) alert('⚠️ ' + r.output);
+    } catch (e) { alert('⚠️ Cannot send the answer: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // a pill of "Needs you now" shows one kind of item (or all of them)
+  body.querySelectorAll('[data-ck-you-tab]').forEach((btn) => btn.addEventListener('click', () => {
+    ctx.ckYouTab = btn.dataset.ckYouTab;
+    body._ck = null;
+    renderChecklist(true);
+  }));
+  // "Reply in chat" of the conductor's message: the conductor chat shows beside the checklist, with the cursor in its box
+  body.querySelectorAll('[data-ck-reply]').forEach((btn) => btn.addEventListener('click', async () => {
+    ctx.ckChat = null;
+    body._ck = null;
+    await renderChecklist(true);
+    const inp = ctx.byId('cin');
+    if (inp) inp.focus();
+  }));
+  // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
+  body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
+  body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => ctx.ckShowView(body, b.dataset.ckview)));
+  body.querySelectorAll('[data-ckspr]').forEach((b) => b.addEventListener('click', () => ctx.ckShowSprint(body, b.dataset.ckspr)));
+  ctx.byId('ckEdit').addEventListener('click', async (e) => {
+    e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
+    // post() shows only `output`: a 400 { error } or a failed request must not end without a word
+    try {
+      const r = await ctx.post('/api/ledger/open', { group: pick });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot open the ledger: ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  });
+  body.querySelectorAll('[data-sopen]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (drawer) ctx.closeLog();
+    ctx.selected = a.dataset.sopen; ctx.renderList(); ctx.renderDetail(true);
+  }));
+  ctx.bindJumpCard(body);
+  ctx.bindSprintBox(body, pick);
+}
+/**
+ * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in
+ * `#ckchats` of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
+ * only a changed tab row.
+ */
+function paintCkChats(K, pick, body) {
+  const el = ctx.byId('ckchats');
+  const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
+  if (el && el._h !== h) {
+    el._h = h;
+    el.innerHTML = h;
+    el.hidden = !h;
+    el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
+      ctx.ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || ctx.LEAD_SLUG } : null;
+      ctx.ckChatGroup = pick;
+      body._ck = null;
+      renderChecklist(true);
+    }));
+  }
+  // the conductor bar is only in the conductor chat (a lead chat has no #ckcond)
+  const bar = ctx.byId('ckcond');
+  const b = bar ? ctx.ckCondBarHtml(K) : '';
+  if (!bar || bar._h === b) return;
+  bar._h = b;
+  bar.innerHTML = b;
+  bar.hidden = !b;
+  bindCkCond(bar, pick, body);
+}
+/**
+ * Binds the conductor bar `bar` of group `pick`: the on/off switch and the validation rounds post to /api/conductor and
+ * paint the checklist `body` again; the fold keeps its state over a new paint.
+ */
+function bindCkCond(bar, pick, body) {
+  const save = async (data, what) => {
+    try {
+      const r = await ctx.post('/api/conductor', { group: pick, ...data });
+      if (r && r.error) alert('⚠️ ' + r.error);
+    } catch (e) { alert('⚠️ Cannot save the ' + what + ': ' + String((e && e.message) || e)); }
+    body._ck = null;
+    renderChecklist(true);
+  };
+  const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
+  if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
+  if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  const leadAuto = bar.querySelector('#ckLeadAuto');
+  if (leadAuto) leadAuto.addEventListener('change', () => save({ leadAuto: leadAuto.checked }, 'lead chat mode'));
+  // the token limit: thousands in the field, tokens in the post; the server refuses a value out of its range
+  const fresh = bar.querySelector('#ckFresh');
+  if (fresh) fresh.addEventListener('change', () => {
+    const k = Number(fresh.value);
+    if (fresh.value === '' || !Number.isFinite(k)) return;
+    return save({ freshAtTokens: Math.round(k * 1000) }, 'token limit');
+  });
+  const boardBtn = bar.querySelector('#ckBoard');
+  // the board form: Cancel changes nothing, an empty answer removes the board; a refused save shows in the form
+  if (boardBtn) boardBtn.addEventListener('click', () => openBoardForm(pick, boardBtn.dataset.board || '', async (board) => {
+    try {
+      const r = await ctx.post('/api/conductor', { group: pick, board });
+      if (r && r.error) return r.error;
+    } catch (e) { return 'Cannot save the board: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
+  // the PO logins form: Cancel changes nothing, an empty answer removes them all; a refused save shows in the form
+  const trustBtn = bar.querySelector('#ckTrusted');
+  if (trustBtn) trustBtn.addEventListener('click', () => openTrustedForm(pick, trustBtn.dataset.trusted || '', async (logins) => {
+    try {
+      const r = await ctx.post('/api/questions/trusted', { group: pick, trustedLogins: logins });
+      if (!r || !r.ok) return (r && (r.error || r.output)) || 'Cannot save the PO logins.';
+    } catch (e) { return 'Cannot save the PO logins: ' + String((e && e.message) || e); }
+    body._ck = null;
+    renderChecklist(true);
+    return '';
+  }));
+  bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
+}
+/**
+ * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.
+ * Save gives the trimmed text, or null for an empty field, to `save`, which gives '' when it saved or the error text to
+ * show in the form. Cancel and Esc close it and save nothing. The group and the board are escaped.
+ */
+function openBoardForm(group, current, save) {
+  const D = ctx.byId('boarddlg');
+  D.innerHTML = '<form id="boardform" class="grpform"><h3 id="boarddlgt">GitHub board of ' + ctx.esc(group) + '</h3>' +
+    '<label class="grpf-name">Board <input id="boardval" maxlength="60" placeholder="owner/number" autocomplete="off" spellcheck="false" value="' +
+      ctx.escA(current) + '" aria-describedby="boardhint"></label>' +
+    '<p class="hint" id="boardhint">The owner and the number of a GitHub Projects board, for example example/1. Empty: no board.</p>' +
+    '<p class="bad" id="boarderr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="boardcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  ctx.byId('boardcancel').addEventListener('click', () => D.close());
+  ctx.byId('boardform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(ctx.byId('boardval').value.trim() || null);
+    const errEl = ctx.byId('boarderr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  ctx.byId('boardval').select();
+}
+/**
+ * Opens the PO logins form of `group` in #boarddlg (built like openBoardForm()): one field with the logins `current`
+ * (comma separated). Save gives the list of logins (split at spaces, commas and semicolons) to `save`, which gives ''
+ * when it saved or the error text to show in the form. Cancel and Esc close it and save nothing. All text is escaped.
+ */
+function openTrustedForm(group, current, save) {
+  const D = ctx.byId('boarddlg');
+  D.innerHTML = '<form id="trustform" class="grpform"><h3 id="boarddlgt">PO logins of ' + ctx.esc(group) + '</h3>' +
+    '<label class="grpf-name">Logins <input id="trustval" maxlength="400" placeholder="ana-po, ben-po" autocomplete="off" spellcheck="false" value="' +
+      ctx.escA(current) + '" aria-describedby="trusthint"></label>' +
+    '<p class="hint" id="trusthint">GitHub logins, comma separated. Their 1A / 1B answers on a ticket count and go to the conductor, also when GitHub does not show them as members of the repo. Empty: none.</p>' +
+    '<p class="bad" id="trusterr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="trustcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  ctx.byId('trustcancel').addEventListener('click', () => D.close());
+  ctx.byId('trustform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = await save(ctx.byId('trustval').value.split(/[\s,;]+/).filter(Boolean));
+    const errEl = ctx.byId('trusterr');
+    if (err) { errEl.textContent = err; errEl.hidden = false; return; }
+    D.close();
+  });
+  D.showModal();
+  ctx.byId('trustval').select();
+}
+/**
+ * Opens the "Group these repos" form for the projects of `client` that have no group: a name and one ticked box per project.
+ * Create saves the group through POST /api/registry (the save of ⚙ Settings) and shows the new checklist.
+ */
+function openGroupForm(client) {
+  const names = ctx.state.filter((s) => s.client === client && !s.group).map((s) => s.name);
+  const D = ctx.byId('grpdlg');
+  D.innerHTML = '<form id="grpform" class="grpform"><h3 id="grpdlgt">Group these repos</h3>' +
+    '<p class="dim">They get one checklist together: what needs you, each ticket across the repos, and the goals.</p>' +
+    '<label class="grpf-name">Name <input id="grpname" required maxlength="40" pattern="[A-Za-z0-9._\\-]{1,40}" value="' +
+      ctx.escA(ctx.groupNameFor(client)) + '" aria-describedby="grpnamehint"></label>' +
+    '<p class="hint" id="grpnamehint">1 to 40 letters, digits, dots, dashes or underscores.</p>' +
+    names.map((n) => '<label class="grpf-pick"><input type="checkbox" value="' + ctx.escA(n) + '" checked> ' + ctx.esc(n) + '</label>').join('') +
+    '<p class="bad" id="grperr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="grpcancel">Cancel</button><button class="primary" type="submit">Create group</button></div></form>';
+  ctx.byId('grpcancel').addEventListener('click', () => D.close());
+  ctx.byId('grpform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = ctx.byId('grpname').value.trim().toLowerCase();
+    const picked = [...D.querySelectorAll('.grpf-pick input:checked')].map((b) => b.value);
+    const errEl = ctx.byId('grperr');
+    if (!picked.length) { errEl.textContent = 'Tick at least one repo.'; errEl.hidden = false; return; }
+    try {
+      const r = await ctx.saveGroups(picked, name);
+      if (!r.ok) { errEl.textContent = r.error || r.output || 'Cannot save the group.'; errEl.hidden = false; return; }
+      // a warning of another project (for example a root that is gone) is shown, but the group is saved
+      if (r.warnings && r.warnings.length) alert('⚠️ ' + r.warnings.join('\n'));
+    } catch (err) { errEl.textContent = 'Cannot save the group: ' + String((err && err.message) || err); errEl.hidden = false; return; }
+    D.close();
+    ctx.checkGroup = name;
+    try { localStorage.setItem('dash-check-group', name); } catch {}
+    await ctx.refresh();
+    showChecklist(name);
+  });
+  D.showModal();
+  ctx.byId('grpname').select();
+}
+
+
+export { CK_DRAWER, ckDrawer, showChecklist, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };

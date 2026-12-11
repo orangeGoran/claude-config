@@ -35,7 +35,7 @@ after(async () => { await cleanup(server); });
 test('the palette finds actions and plans, open tabs first, archived last, at most 50 plans', async () => {
   const page = await pageText();
   const match = new Function('const projLook = () => ({ short: "" });\n' +
-    pageBlock(page, 'const squash =', 'function visiblePlans() {') +
+    pageBlock(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', ''), 'const squash =', 'function visiblePlans() {') +
     pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return paletteMatch;')();
   const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
     client: 'Example Co', slug, tags: [], archived: false, ...more });
@@ -90,7 +90,7 @@ test('the palette finds actions and plans, open tabs first, archived last, at mo
 test('the palette tells chats from plans: chat words, the 💬 Chats list and the sections', async () => {
   const page = await pageText();
   const [match, sections] = new Function('const projLook = () => ({ short: "" });\n' +
-    pageBlock(page, 'const squash =', 'function visiblePlans() {') +
+    pageBlock(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', ''), 'const squash =', 'function visiblePlans() {') +
     pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return [paletteMatch, paletteSections];')();
   const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
     client: 'Example Co', slug, tags: [], archived: false, ...more });

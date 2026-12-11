@@ -35,7 +35,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.mjs';
 
 test('the page: appStatus() counts what needs you and what works, and sees unsent work', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function appStatus\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has appStatus()');
   // a stand-in field: value and defaultValue as the page drew it
@@ -78,7 +78,7 @@ test('the page: appStatus() counts what needs you and what works, and sees unsen
 });
 
 test('the page: a saved Settings or launcher form leaves no fields that appStatus() counts as unsent work', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const drop = src.match(/^function dropLogForm\(\) \{.*\}$/m);
   assert.ok(drop, 'app.js has dropLogForm()');
   const el = { innerHTML: '<input type="text" value="x">', _raw: 'old' };
@@ -91,9 +91,10 @@ test('the page: a saved Settings or launcher form leaves no fields that appStatu
 });
 
 test('the page: ⏳ Starting shows only starting plans; the waiting group shows the owner\'s start order, then the line by place', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const startRank = .*$/m), pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '');
+  const body = [rows.match(/^const startRank = .*$/m)[0], pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
     pick(/^ {2}const launching = .*$/m), pick(/^ {2}const waiting = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
@@ -114,7 +115,7 @@ test('the page: ⏳ Starting shows only starting plans; the waiting group shows 
 });
 
 test('the page: the run strip has the 🚦 Ready, waiting for a run slot group with slotLabel rows and the Hold / Release button', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = src.match(/^function renderList\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has renderList');
   const fn = m[0];
@@ -127,7 +128,8 @@ test('the page: the run strip has the 🚦 Ready, waiting for a run slot group w
 });
 
 test('the page: an alert names the plan like its tab, not by its file name', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const selectedSrc = readFileSync(new URL('../page/js/files/selected-lines.js', import.meta.url), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const alerts = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8');
   const body = [pick(/^const tabTitle = .*$/m), alerts.replaceAll('ctx.', '').replace('export function alertBody', 'function alertBody').match(/^function alertBody.*$/m)[0]].join('\n');
@@ -135,13 +137,14 @@ test('the page: an alert names the plan like its tab, not by its file name', () 
   assert.equal(alertBody({ project: 'acme-web', title: 'Claim type: empty and clear fields', slug: '20261123-204723-claim', pr: { number: 903 } }),
     'acme-web · PR #903 / Claim type: empty and clear fields');
   assert.equal(alertBody({ project: 'acme-web', title: '20261123-204723-claim', slug: '20261123-204723-claim' }), 'acme-web / claim');
-  const calls = (src + '\n' + alerts).split('\n').filter((l) => /alertUser\('/.test(l) || /^\s+alertBody\(p\)|p\.project \+ ' \/ ' \+ p\.file, p\.key/.test(l));
+  const calls = (src + '\n' + selectedSrc + '\n' + alerts).split('\n').filter((l) => /alertUser\('/.test(l) || /^\s+alertBody\(p\)|p\.project \+ ' \/ ' \+ p\.file, p\.key/.test(l));
   assert.ok(calls.length >= 4 && calls.every((l) => !/p\.file/.test(l)), 'no alert uses the file name');
 });
 
 test('the page: the merged card shows for a fresh merge or a worktree left on disk, until you close it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const moduleSrc = readFileSync(new URL('../page/js/pr/merged-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const pick = (re) => { const m = (src + moduleSrc).match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const shows = new Function(pick(/^const MERGED_CARD_DAYS = .*$/m) + '\n' +
     pick(/^function mergedCardShows\(p, closed, now\) \{[\s\S]*?\n\}$/m) + '\nreturn mergedCardShows;')();
   const now = Date.parse('2026-11-25T12:00:00Z'), day = 86400000;
@@ -155,17 +158,17 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   assert.equal(shows({ key: 'acme/a' }, none, now), false);
   assert.equal(shows(null, none, now), false);
   // – hides the card without closing the plan; the merged line has a button that shows it again
-  assert.match(src, /if \(small\) \{ M\.hidden = true; return; \}/);
-  assert.match(src, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
+  assert.match(src + moduleSrc, /if \(small\) \{ M\.hidden = true; return; \}/);
+  assert.match(src + moduleSrc, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
   assert.equal(shows(merged(1, { kind: 'upgrade' }), none, now), true, 'a merged bootstrap upgrade run shows the card too');
   // one merged line for every detail view (plan, worktree, upgrade run), with the button
-  assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
-  assert.equal((src.match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
-  assert.equal(((src + readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8')).match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
+  assert.equal(((src + moduleSrc).match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
+  assert.equal(((src + moduleSrc).match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
+  assert.equal(((src + moduleSrc + readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8')).match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
 });
 
 test('the page: the sticky note stays inside the window, and the page has its menu button and note', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function noteClamp\([\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has noteClamp');
   const noteClamp = new Function(m[0] + '\nreturn noteClamp;')();
@@ -289,10 +292,11 @@ test('the page: a viewport tag, so a phone uses its own width and the 600 px lay
 });
 
 test('the page: the side pane (logs, reports) is resizable like the chat, and remembers its width', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<div id="logpane">\n\s*<div class="csplit" id="lsplit" role="separator"/, 'the pane has a divider at its left edge');
-  const f = src.match(/^function setLogWidth\([\s\S]*?\n\}$/m);
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const f = selectedSrc.match(/^function setLogWidth\([\s\S]*?\n\}$/m);
   assert.ok(f, 'app.js has setLogWidth');
   const L = { style: {} }, store = {};
   const ls = { setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
@@ -305,39 +309,41 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
   assert.equal(L.style.width, '900px', 'never wider than 90% of the window');
   setLogWidth(0, true);
   assert.equal(L.style.width, '', 'double-click: the default width'); assert.equal(store['dash-log-w'], undefined);
-  assert.match(src, /try \{ setLogWidth\(\+localStorage\.getItem\('dash-log-w'\) \|\| 0\); \} catch \{\}/, 'the saved width comes back on load');
-  assert.match(src, /byId\('lsplit'\)\.addEventListener\('dblclick', \(\) => setLogWidth\(0, true\)\);/);
+  assert.match(selectedSrc, /try \{ setLogWidth\(\+localStorage\.getItem\('dash-log-w'\) \|\| 0\); \} catch \{\}/, 'the saved width comes back on load');
+  assert.match(selectedSrc, /byId\('lsplit'\)\.addEventListener\('dblclick', \(\) => setLogWidth\(0, true\)\);/);
 });
 
 test('the page: Ready for review in Files changed goes back to the plan when GitHub did it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const pa = src.match(/^async function prAct\([\s\S]*?\n\}$/m);
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const pa = selectedSrc.match(/^async function prAct\([\s\S]*?\n\}$/m);
   assert.ok(pa, 'app.js has prAct');
   assert.match(pa[0], /\n  return !!r\.ok;\n\}$/, 'prAct says if GitHub did the action');
-  assert.match(src, /const ok = await prAct\(p, \{ action: 'ready' \}\);\n\s*\/\/[^\n]*\n\s*if \(ok && tab === 'files' && byId\('prview'\)\?\.dataset\.of === p\.key \+ 'files#' \+ p\.pr\.number\) byId\('rback'\)\?\.click\(\);/,
+  assert.match(selectedSrc, /const ok = await prAct\(p, \{ action: 'ready' \}\);\n\s*\/\/[^\n]*\n\s*if \(ok && tab === 'files' && byId\('prview'\)\?\.dataset\.of === p\.key \+ 'files#' \+ p\.pr\.number\) byId\('rback'\)\?\.click\(\);/,
     'only a ready PR, only from the Files changed of the same PR, and the same way as ‹ Plan');
 });
 
 test('the page: the first paint and Back reveal and scroll to the open plan', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /const reveal = !firstPaint && selected;\n\s*if \(reveal\) revealInSide\(selected\);\n\s*renderList\(\);\n\s*if \(reveal\) scrollToSelected\(\);/);
+  const menu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
-  assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
+  assert.match(menu, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
-  assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
-  assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
+  assert.match(menu, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
   assert.match(src, /addEventListener\('popstate', \(\) => \{\n\s*readUrl\(false\); if \(selected\) revealInSide\(selected\);[^\n]*\n[^\n]*scrollToSelected\(\);/);
 });
 
 test('the page: an outdated project with no GitHub origin keeps the copy-prompt chip', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  assert.match(src, /sp\.bootstrap === 'outdated' && sp\.issuesUrl \? bootstrapUpgradeChip\(pr, sp\)/);
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /sp\.bootstrap === 'outdated' && sp\.issuesUrl \? bootstrapUpgradeChip\(pr, sp\)/);
 });
 
 test('the page: renderChecklist paints only the newest answer and never a removed group, in the right area or the drawer', async () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const body = `
     let state = [], checkGroup = null, sel = false, ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false, drawerOpen = false;
@@ -474,7 +480,7 @@ test('the page: a value in an attribute is escaped with escA(), so a quote in a 
 });
 
 test('the page: a bare #123 in the conductor chat links to the repo named before it, and a lead chat to its project', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const WEB = 'https://github.com/example/acme-web/issues/', API = 'https://github.com/example/acme-api/issues/';
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
@@ -508,7 +514,7 @@ test('the page: a bare #123 in the conductor chat links to the repo named before
 });
 
 test('the page: a bare #123 in a plan links to the sibling repo named directly before it, else to the plan\'s own repo', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
   const WEB = 'https://github.com/example/acme-solver-web/issues/', API = 'https://github.com/example/acme-solver-api/issues/';
   const SOLO = 'https://github.com/example/solo/issues/';
