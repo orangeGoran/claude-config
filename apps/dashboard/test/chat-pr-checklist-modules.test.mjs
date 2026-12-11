@@ -232,6 +232,7 @@ test('every getter in main.js returns a name that main.js declares or imports', 
   const known = new Set(['Boolean']);   // browser built-ins that a getter may return
   for (const m of app.matchAll(/^import \{([^}]*)\}/gm)) for (const n of m[1].split(',')) if (n.trim()) known.add(n.trim().split(' as ').pop().trim());
   for (const m of app.matchAll(/^(?:async )?(?:function\*?|const|let|var|class) ([A-Za-z_$][\w$]*)/gm)) known.add(m[1]);
+  for (const m of app.matchAll(/^const \{([^}]*)\} = FEATURE_PAGES/gm)) for (const n of m[1].split(',')) known.add(n.trim().split(/\s*[=:]\s*/)[0]);
   // `let a = null, b = 0;` and `let a, b;` declare every name of the line
   for (const line of app.split('\n').filter((l) => /^(?:let|const) /.test(l))) for (const m of line.matchAll(/(?:^(?:let|const)\s+|,\s*)([A-Za-z_$][\w$]*)\s*(?=[=,;])/g)) known.add(m[1]);
   const returned = [...app.matchAll(/\bget ([A-Za-z_$][\w$]*)\(\) \{ return ([A-Za-z_$][\w$]*); \}/g)].map((m) => m[2]);
