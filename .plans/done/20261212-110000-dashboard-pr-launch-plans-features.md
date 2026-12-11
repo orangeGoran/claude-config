@@ -52,9 +52,11 @@ Each piece first lists its exact files with grep (importers, path strings, tests
 - Defect found by the scoped run and fixed at the root: `features/plans/routes.mjs` returned `{ ...projectPlansRoutes(ctx) }`, and the spread copied the value of the `indexPass` getter and dropped its setter. The plan list then never moved the pass counter, and a new validation report in the same folder mtime did not count. It now keeps the property descriptors; the `dashboard-plans` cache test failed before the fix and passes after it.
 - Checks: after each piece `node --check`, the import check and a test dashboard in headless Chromium (no page error; the moved CSS rules are in the page; the moved POST routes answer). Scoped tests on the lane tree: pr 1,252 of 1,253 (one load timeout, passes alone), launch 133 of 133, plans 1,148 of 1,151; the 3 failures (two stale tests and the `indexPass` defect) are fixed and their files pass.
 - Codex review round 1: REQUEST CHANGES, 3 findings, all fixed. `main.js` read `fastUntil` from `FEATURE_PAGES`, which holds a copy of the `export let`, so the fast refresh after a launch never started; `launch-bar.js` now gives `fastUntilNow()`. The fallbacks of `fastLaneSaves` (an object with `set` and `ready`) and of `collapsedProjects` and `foldedParents` (empty sets) now have the shapes their callers use. A test in `test/page-modules-c.test.mjs` covers them; a revert check proves that it fails without the fix.
+- Codex review round 2: APPROVE. Its one SHOULD FIX is under Open items.
 - The full suite runs once on the combined tree of 17d, 17e and 17f.
 
 ## Open items
 
 - After merge: `git pull` and `npm run restart` in the main checkout.
+- The fallback checks of `main.js` in `test/page-modules-c.test.mjs` read the source text. A test that loads the page with launch, fast-lane or plans not listed would prove the fallbacks in use.
 - `plan-list.css` and the rest of `page/js/ship/` stay in the core until the shell gets their functions through the page context.
