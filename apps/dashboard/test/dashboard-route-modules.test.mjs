@@ -21,6 +21,7 @@ import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
 import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
 import { LAUNCH_NEEDS } from '../routes/launch.mjs';
 import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
+import { PAGE_NEEDS } from '../routes/page.mjs';
 import * as insM from '../page/js/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
@@ -60,13 +61,14 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.ok(m, 'server.mjs builds CTX with Object.freeze({ … })');
   // a key with a value (`sprintsLoad: (group) => …`) counts by its name
   const keys = m[1].split(',').map((k) => k.split(':')[0].trim().replace(/^get (\w+)\(\).*$/, '$1')).filter(Boolean);
-  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS].filter((k) => !keys.includes(k)), []);
+  assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS, ...PAGE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, SPRINTS_NEEDS, 'sprints')"), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
+  assert.ok(server.includes("contextProblems(CTX, PAGE_NEEDS, 'page')"), 'the check reads PAGE_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane')"), 'the check reads FAST_LANE_NEEDS');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const fastLane = fastLaneRoutes(CTX);'));
   assert.ok(server.includes('...fastLane.routes,'), 'the fast-lane row is in ROUTES');
