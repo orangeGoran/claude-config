@@ -379,7 +379,7 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   assert.deepEqual([...at].sort((a, b) => a - b), at, 'in order');
   // the quality panels: their sub line is the insHave() text, and the bar colours exist
   assert.ok(render.includes('const qr = insRounds(rs), qf = insFindings(rs), qv = insReverts(rs);'), 'the quality sums count rs: the period, the chips and the picker');
-  assert.match(readFileSync(new URL('../../routes/watcher.mjs', import.meta.url), 'utf8'), /if \(r\.upgraded > 0\) console\.log\(`watcher: insights: \$\{r\.upgraded\} runs upgraded to the new line format`\);/);
+  assert.match(readFileSync(new URL('../../features/watcher/watcher.mjs', import.meta.url), 'utf8'), /if \(r\.upgraded > 0\) console\.log\(`watcher: insights: \$\{r\.upgraded\} runs upgraded to the new line format`\);/);
   assert.match(render, /const sub = \(q\) => '<span class="dim">' \+ esc\(insHave\(q\.have, q\.of\)\) \+ '<\/span>';/);
   for (const [t, f, q] of [['Review rounds', 'insRoundPanel', 'qr'], ['Findings', 'insFindPanel', 'qf'], ['Revert checks', 'insRevertPanel', 'qv']])
     assert.ok(render.includes("panel('w4', '" + t + "', " + f + '(' + q + '), sub(' + q + '))'), t);
@@ -408,6 +408,6 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   const ghLists = readFileSync(new URL('../../routes/gh-lists.mjs', import.meta.url), 'utf8');
   assert.match(pageBlock(ghLists, 'const PR_JQ', 'const listPrs'), /createdAt: \.created_at/);
   assert.match(pageBlock(ghLists, 'const refreshPrList', 'const prsFor'), /createdAt: p\.createdAt \|\| null \};/);
-  assert.doesNotMatch(/^const WATCH_PR_JQ = .*$/m.exec(readFileSync(new URL('../../routes/watcher-conditions.mjs', import.meta.url), 'utf8'))[0], /createdAt/);
+  assert.doesNotMatch(/^const WATCH_PR_JQ = .*$/m.exec(readFileSync(new URL('../../features/watcher/watcher-conditions.mjs', import.meta.url), 'utf8'))[0], /createdAt/);
 });
 

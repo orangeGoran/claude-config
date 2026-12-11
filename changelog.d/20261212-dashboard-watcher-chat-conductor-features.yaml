@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The watcher, the chat and the conductor of the dashboard now each live in their own feature folder. Nothing changes for the user.
+internal: |
+  `routes/watcher*.mjs`, `routes/chat*.mjs`, `project-chat.mjs`, `conductor.mjs`, `routes/conductor.mjs`, `routes/dash-push.mjs`, the chat page files and CSS, and their tests moved to `apps/dashboard/features/{watcher,chat,conductor}/`. The startup context check reads chat keys late through `checkCtx`, and the shipyard rings are read lazily. Old page URLs keep working.

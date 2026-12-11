@@ -2,9 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { esc } from '../page/js/text.js';
-import * as chat from '../page/js/chat/panel.js';
-import * as stream from '../page/js/chat/stream.js';
-import * as composer from '../page/js/chat/composer.js';
+import * as chat from '../features/chat/panel.js';
+import * as stream from '../features/chat/stream.js';
+import * as composer from '../features/chat/composer.js';
 import * as selected from '../features/pr/selected-lines.js';
 import * as local from '../features/pr/not-pushed.js';
 import * as tabs from '../page/js/pr/tabs.js';
@@ -184,7 +184,7 @@ test('every operations object gives each name its modules read', async () => {
     'pr/tabs.js': 'prOperations', '../features/pr/body-sections.js': 'prOperations', '../features/pr/merged-card.js': 'prOperations',
     '../features/pr/monaco.js': 'monacoOperations', '../features/pr/not-pushed.js': 'notPushedOperations',
     '../features/pr/selected-lines.js': 'selectedLinesOperations',
-    'chat/composer.js': 'chatOperations', 'chat/panel.js': 'chatOperations', 'chat/stream.js': 'chatOperations',
+    '../features/chat/composer.js': 'chatOperations', '../features/chat/panel.js': 'chatOperations', '../features/chat/stream.js': 'chatOperations',
     '../features/contracts-jump/jump-card.js': 'checklistOperations', '../features/checklist/view.js': 'checklistOperations',
     '../features/checklist/panel.js': 'checklistOperations',
      '../../features/sprints/sprints.js': 'checklistOperations',

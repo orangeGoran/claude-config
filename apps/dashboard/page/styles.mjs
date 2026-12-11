@@ -9,13 +9,11 @@ export const CSS_FILES = [
   'js/shell/buttons.css',
   'js/drawers/lanes.css',
   'js/pr/review.css',
-  'js/chat/panel.css',
   'js/shell/status.css',
   'js/alerts/toasts.css',
   'js/shell/sticky-note.css',
   'js/pr/merged.css',
   'js/ship/board.css',
-  'js/chat/new-session.css',
   'js/shell/panel-frame.css',
 ];
 

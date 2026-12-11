@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contextProblems } from '../core/router.mjs';
-import { watcherRoutes, WATCHER_NEEDS } from '../routes/watcher.mjs';
+import { watcherRoutes, WATCHER_NEEDS } from '../features/watcher/watcher.mjs';
 
-const src = readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8');
+const src = readFileSync(new URL('../features/watcher/watcher.mjs', import.meta.url), 'utf8');
 const dirs = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 const temp = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'watcher-unit-')); dirs.push(dir); return dir; };

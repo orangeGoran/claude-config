@@ -22,7 +22,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('a conductor or lead chat ask rings without Allow / Deny and opens its group checklist (source check: the conductor harness has no notifier)', () => {
-  const src = readFileSync(new URL('../routes/watcher-notify.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../features/watcher/watcher-notify.mjs', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('const noteAsk = '), src.indexOf('\n};\n', src.indexOf('const noteAsk = ')));
   assert.ok(fn.length > 0, 'watcher-notify.mjs has noteAsk');
   // POST /api/chat/answer takes a conductor answer only with `group` and a lead answer only with `lead`, so the buttons would always fail
@@ -39,7 +39,7 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
 });
 
 test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flags, never terminal-notifier', () => {
-  const src = readFileSync(new URL('../routes/watcher-notify.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../features/watcher/watcher-notify.mjs', import.meta.url), 'utf8');
   const m = src.match(/^const notifierArgsFor = .*;$/m);
   assert.ok(m, 'watcher-notify.mjs has notifierArgsFor');
   const SHIP = '/home-x/Applications/Shipyard.app/Contents/MacOS/Shipyard';

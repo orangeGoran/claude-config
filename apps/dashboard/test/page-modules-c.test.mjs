@@ -9,7 +9,7 @@ import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
 import * as launch from '../features/launch/launch-bar.js';
-import * as log from '../page/js/chat/log.js';
+import * as log from '../features/chat/log.js';
 import { noteClamp } from '../page/js/shell/sticky-note.js';
 import { groupOffer } from '../features/plans/left-menu.js';
 import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';
@@ -133,6 +133,21 @@ test('the launch bar keeps the fast refresh time live for main.js, and main.js h
   assert.match(main, /fastLaneSaves = \(\) => \(\{ set: async \(\) => true, ready: async \(\) => true \}\)/);
   assert.match(main, /collapsedProjects = new Set\(\)/);
   assert.match(main, /foldedParents = new Set\(\)/);
+});
+
+test('the log keeps its back action live for main.js (the Escape key goes back, not closed)', () => {
+  const { byId } = nodes();
+  log.initLog({ byId, logKey: 'demo-app/plan', selectionIn: () => false });
+  const back = () => 'back';
+  log.setBack(back);
+  assert.equal(log.drawerBackNow(), back, 'setBack changes what main.js reads');
+  assert.equal(byId('backBtn').style.display, '');
+  log.setBack(null);
+  assert.equal(log.drawerBackNow(), null);
+  // main.js reads it through the function: a destructured copy of drawerBack keeps null
+  const main = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /get drawerBack\(\) \{ return drawerBackNow\(\); \}/);
+  assert.match(main, /drawerBackNow = \(\) => null/);
 });
 
 test('log loads escaped rows, requests updates, and reset starts a fresh load', async () => {

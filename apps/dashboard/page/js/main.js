@@ -5,16 +5,12 @@ import { initStatePoll, refresh } from './shell/state-poll.js';
 import { initEscapeKeys, initKeys, nativeMenu } from './shell/keys.js';
 import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/lanes.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
-import { initNewSession, openNewSession } from './chat/new-session.js';
+
 import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './ship/board.js';
-import { initLog, drawerBack, setBack, openLog, closeLog, dropLogForm, loadLog } from './chat/log.js';
 import { initHome, goHome } from './shell/home.js';
 import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
-import { initChatComposer, chatMenu, chatKey, chatImgLoad, chatAddImgs, paintImgs } from './chat/composer.js';
-import { initChatPanel, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode } from './chat/panel.js';
-import { initChatStream, chatLoad, chatTime, runningFor, minutesText, ticketUrl, planIssues, chatState, paintLive, chatSendMsg } from './chat/stream.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
 import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
 import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.js';
@@ -36,6 +32,11 @@ const { initGuide = emptyFeature, onbOpenCards = emptyFeature, markDetailProject
 const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature } = FEATURE_PAGES.insights || {};
 const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeature, insTok = emptyFeature, pageFromUrl = () => 'dashboard' } = FEATURE_PAGES.insights || {};
 const { initChecklistPanel = emptyFeature, showChecklist = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowView = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature } = FEATURE_PAGES.checklist || {};
+const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatStream = emptyFeature, chatLoad = emptyFeature, chatTime = emptyFeature, runningFor = emptyFeature, minutesText = emptyFeature, ticketUrl = emptyFeature, planIssues = emptyFeature, chatState = emptyFeature, paintLive = emptyFeature, chatSendMsg = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
 const {  initDividers  = emptyFeature,  initDiff = emptyFeature, parseDiff = emptyFeature, fullHunks = emptyFeature, diffHtml = emptyFeature, drawFiles  = emptyFeature,  initPrView = emptyFeature, drawPr  = emptyFeature,  initWorktreeView = emptyFeature, renderWtDetail  = emptyFeature,  initImageView  = emptyFeature,  initPrBodySections = emptyFeature, savePrSec = emptyFeature, prSecIsOpen = emptyFeature, prSections = emptyFeature, prTaskRender = emptyFeature, prBodyHtml  = emptyFeature,  initMergedCard = emptyFeature, mergedLine = emptyFeature, paintMergedCard  = emptyFeature,  initMonaco = emptyFeature, monoTheme = emptyFeature, drawFilesView  = emptyFeature,  initNotPushed = emptyFeature, loadLocal = emptyFeature, localOn = emptyFeature, viewFiles = emptyFeature, localStrip = emptyFeature, bindStrip = emptyFeature, localSoon = emptyFeature, chatJump  = emptyFeature,  initSelectedLines = emptyFeature, setChatSel = emptyFeature, paintSel = emptyFeature, chatPickFromEditor = emptyFeature, loadPr = emptyFeature, renderLocalTab = emptyFeature, renderPrTab = emptyFeature, drawBarAction = emptyFeature, busy = emptyFeature, prAct = emptyFeature, closePr = emptyFeature, splitPrBody  = emptyFeature } = FEATURE_PAGES.pr || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
@@ -300,7 +301,7 @@ const laneSaves = initLaunchBar({ fastLaneSaves, post, renderList, renderDetail,
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },
   get selected() { return selected; }, set selected(v) { selected = v; }, set logKey(v) { logKey = v; } });
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
-initEscapeKeys({ byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBack; }, get selected() { return selected; } });
+initEscapeKeys({ byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBackNow(); }, get selected() { return selected; } });
 initImageView(escA);
 initHome({ closeLog, applyView, renderList, renderDetail, renderBoard, set selected(v) { selected = v; } });
 initLeftMenu({
