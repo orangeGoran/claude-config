@@ -286,12 +286,13 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   for (const id of ['boardBtn', 'scoutBtn', 'noteBtn', 'qaLink', 'guidebtn', 'settingsbtn', 'alertBtn', 'themeBtn'])
     assert.match(tools, new RegExp('id="' + id + '"'), id + ' stays in the ⋯ menu');
 
-  const applyPage = fn('applyPage');
-  assert.match(applyPage, /try \{ localStorage\.setItem\('dash-page', pageNow\); \} catch \{\}/);
-  assert.match(applyPage, /if \(ins\) loadInsights\(\)/);
+  const router = readFileSync(path.join(path.dirname(SCRIPT), 'page/js/shell/router.js'), 'utf8');
+  const applyPage = pageBlock(router, 'function applyPage(', '\n}\n');
+  assert.match(applyPage, /try \{ localStorage\.setItem\('dash-page', routerState\.pageNow\); \} catch \{\}/);
+  assert.match(applyPage, /if \(ins\) ctx\.loadInsights\(\)/);
   const readUrl = fn('readUrl');
   assert.match(readUrl, /try \{ stored = localStorage\.getItem\('dash-page'\); \} catch \{\}/);
-  assert.match(readUrl, /dashSearch = location\.search;\n  const q/, 'a Dashboard path sets dashSearch');
+  assert.match(readUrl, /routerState\.dashSearch = location\.search;\n  const q/, 'a Dashboard path sets routerState\.dashSearch');
   const api = pageBlock(server, "path: '/api/insights'", 'return res.end(body)');
   assert.ok(api.indexOf('insightsBody()') >= 0 && api.indexOf('insightsBody()') < api.indexOf('res.writeHead'), 'the body is built before the headers');
   // the read error: the end-to-end test cannot force a throw (readLedger and planCounts catch their own), so the branch is checked here
@@ -301,7 +302,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(render, /if \(!insData\) \{\n    el\.innerHTML = insErr \? '<div class="insmsg">Cannot load Insights: ' \+ esc\(insErr\) \+ '<\/div>' : '<div class="insmsg dim">loading…<\/div>';/);
   assert.match(render, /if \(focusSel\) el\.querySelector\(focusSel\)\?\.focus\(/, 'a redraw keeps the focus on the period, chip or Table button');
   const load = pageBlock(page, 'async function loadInsights(', '\n}\n');
-  assert.match(load, /if \(pageNow === 'insights' && !insData\) renderInsights\(\);/, 'a failed reload keeps the numbers that are on the page');
+  assert.match(load, /if \(routerState\.pageNow === 'insights' && !insData\) renderInsights\(\);/, 'a failed reload keeps the numbers that are on the page');
   assert.doesNotMatch(load, /byId\('insights'\)\.innerHTML/);
   assert.equal(load.split('if (n !== insReq) return;').length - 1, 2, 'an answer of an older request is dropped, on success and on error');
   assert.match(fn('insWeekPanel'), /for \(const f of top \? \[0, 0\.5, 1\] : \[0\]\)/, 'no spend: only the $0.00 line');
@@ -320,14 +321,14 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
 
   const detail = pageBlock(page, 'async function renderDetail(', 'syncUrl();');
   // the page switches before syncUrl(); the project scope check sits between them, so the URL holds the new pick
-  assert.match(detail, /if \(selected && pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
-  const show = fn('showInsights');
-  assert.ok(show.indexOf('dashSearch = location.search') < show.indexOf('selected = null; boardOn = false'));
-  assert.match(show, /if \(logKey\) closeLog\(\);/, 'the run log of the open plan closes with the plan');
+  assert.match(detail, /if \(selected && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
+  const show = pageBlock(router, 'function showInsights(', '\n}\n');
+  assert.ok(show.indexOf('routerState.dashSearch = location.search') < show.indexOf('ctx.selected = null; ctx.boardOn = false'));
+  assert.match(show, /if \(ctx\.logKey\) ctx\.closeLog\(\);/, 'the run log of the open plan closes with the plan');
   assert.match(readUrl, /selected = null; boardOn = false;\n    if \(logKey\) closeLog\(\);/, 'Back to /insights closes the run log too');
   assert.ok(show.indexOf("setPage('insights')") < show.indexOf('renderEmptyDetail()'));
   const sync = fn('syncUrl');
-  assert.match(sync, /^function syncUrl\(\) \{\n  if \(pageNow === 'insights'\) return;/);
+  assert.match(sync, /^function syncUrl\(\) \{\n  if \(routerState\.pageNow === 'insights'\) return;/);
   assert.match(sync, /location\.pathname === '\/dashboard'/);
   assert.match(sync, /const push = !here \|\|/, 'a new path (/insights?sel=x → /dashboard?sel=x) is a new history entry');
   assert.match(sync, /const url = '\/dashboard' \+/);
@@ -336,9 +337,9 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   // the checklist paints in the big right area of the Dashboard, which Insights hides
   assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  renderEmptyDetail\(true\);/);
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
-  assert.match(page, /if \(pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
+  assert.match(page, /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
-  const tour = fn('startTour');
+  const tour = pageBlock(readFileSync(new URL('../page/js/setup/tour.js', import.meta.url), 'utf8'), 'function startTour(', '\n}\n');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
   assert.ok(page.indexOf('// --- Insights drawing') < page.indexOf('\nreadUrl(true);\ndrawScopeBtn();'), 'the drawing block comes before the init lines');
   assert.match(pageBlock(page, "window.addEventListener('popstate'", '});'), /applyView\(\); applyPage\(\);/);
@@ -359,11 +360,12 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(page, /const insEmpty = '<p class="dim insnone">No runs in this period\.<\/p>';/);
   for (const panel of ['insWeekPanel', 'insPhasePanel', 'insProjPanel']) assert.match(fn(panel), /return insEmpty;/, panel + ' says "No runs in this period."');
   // one click on either label goes to the other page
-  const sw2 = pageBlock(page, "byId('home').addEventListener('click'", '});');
+  const topMenu = readFileSync(path.join(path.dirname(SCRIPT), 'page/js/shell/top-menu.js'), 'utf8');
+  const sw2 = pageBlock(topMenu, "byId('home').addEventListener('click'", '});');
   assert.doesNotMatch(sw2, /if \(!e\.target\.closest\('a'\) \|\| !plainClick/, 'a click on the box (the label behind lies behind it in 3D) switches too');
-  assert.match(sw2, /open\(pageNow === 'insights' \? '\/dashboard' : '\/insights', '_blank'\)/);
-  assert.match(sw2, /byId\('home'\)\.classList\.add\('anim'\);\n  pageNow === 'insights' \? showDashboard\(\) : showInsights\(\);/);
-  assert.match(page, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
+  assert.match(sw2, /open\(routerState\.pageNow === 'insights' \? '\/dashboard' : '\/insights', '_blank'\)/);
+  assert.match(sw2, /byId\('home'\)\.classList\.add\('anim'\);\n\s+routerState\.pageNow === 'insights' \? showDashboard\(\) : showInsights\(\);/);
+  assert.match(topMenu, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
   assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
 });
 
@@ -401,7 +403,7 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   const click = pageBlock(page, "byId('insights').addEventListener('click'", '\n});');
   assert.equal(click.split('insChipNames()').length - 1, 2, 'both chip branches use the chips that show');
   assert.doesNotMatch(click, /insNames\(\)/);
-  assert.match(fn('scopeSet'), /if \(pageNow === 'insights' && insData\) renderInsights\(\);/);
+  assert.match(readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8'), /if \(routerState\.pageNow === 'insights' && ctx\.insData\) ctx\.renderInsights\(\);/);
   // a PR that opens or merges, or a new pick, draws Insights again
   const key = pageBlock(page, 'const insPrKey = () =>', ';\n');
   for (const k of ['projScope', 'archived', 'isDraft', 'createdAt', 'mergedAt']) assert.match(key, new RegExp(k), 'insPrKey holds ' + k);

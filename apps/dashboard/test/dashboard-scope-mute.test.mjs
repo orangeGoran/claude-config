@@ -1,3 +1,4 @@
+import * as scopeModule from '../page/js/shell/scope.js';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -34,8 +35,7 @@ after(async () => { await cleanup(server); });
 
 test('project scope: the pick holds projects and groups, follows the URL and switches to an opened plan', async () => {
   const page = await pageText();
-  const s = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
-    'return { scopeHas, scopeFor, scopeValid, scopeMenu, scopeFromUrl, scopeToUrl, scopeOpenSwitch, scopeRecentAdd, scopeRecentShown };')();
+  const s = scopeModule;
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co' }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
 
@@ -95,8 +95,7 @@ test('project scope: the pick holds projects and groups, follows the URL and swi
 
 test('mute: the picker bell, the alert guard and the server callers', async () => {
   const page = await pageText();
-  const m = new Function(pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
-    'return { muteNames, scopeMuted, alertMuted, applyMuteLocal };')();
+  const m = scopeModule;
   const projects = [{ name: 'acme-web', group: 'acme-product', client: 'Example Co', mute: true }, { name: 'demo', client: 'Example Co' },
     { name: 'acme-api', group: 'acme-product', client: 'Example Co' }];
   assert.deepEqual(m.muteNames('', projects), [], 'All projects has no bell');
@@ -118,7 +117,7 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.equal(m.alertMuted(null, 'demo/p2', projects), false);
   assert.equal(m.alertMuted(null, 'nokey', projects), false);
   // the alertUser() guard comes right after the await, so a mute that lands while it waits counts
-  assert.match(pageBlock(page, 'async function alertUser(', '\n}\n'),
+  assert.match(pageBlock(readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function alertUser(', '\n}\n'),
     /if \(!await ringsHere\(key\)\) return;\n\s*(\/\/[^\n]*\n\s*)*if \(alertMuted\(find\(key\), key, state\)\) return;/);
 
   // a state answer that started before a bell save does not bring back the old value, for 15 s at most
@@ -183,13 +182,14 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.deepEqual(refused.calls.alerts, ['⚠️ bad mute']);
   assert.equal(refused.st[0].mute, undefined, 'a refused save changes nothing');
   // the bell of each row, and its click branch before the row pick
-  const dm = pageBlock(page, 'function drawScopeMenu(', '\n}\n');
+  const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const dm = pageBlock(menu, 'function drawScopeMenu(', '\n}\n');
   assert.ok(dm.includes('data-mute=') && dm.includes('scopeMuted(r.value, state)'));
-  const click = pageBlock(page, "byId('scopemenu').addEventListener('click'", '\n});');
+  const click = pageBlock(menu, "byId('scopemenu').addEventListener('click'", '\n});');
   const bell = click.indexOf("closest('[data-mute]')"), row = click.indexOf("closest('[data-scope]')");
   assert.ok(bell >= 0 && row > bell, 'the bell branch comes first');
   // the arrow keys from a focused bell start at the bell's own row, not at the top of the list
-  const keys = pageBlock(page, "byId('scopemenu').addEventListener('keydown'", '\n});');
+  const keys = pageBlock(menu, "byId('scopemenu').addEventListener('keydown'", '\n});');
   assert.match(keys, /rows\.indexOf\(act && act\.matches\('\[data-mute\]'\) \? act\.closest\('\.scopeline'\)\?\.querySelector\('\[data-scope\]'\) : act\)/);
 
   // every server notification passes the project, so the mute guard sees it

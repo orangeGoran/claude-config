@@ -128,7 +128,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
 });
 
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
   const m = src.match(/^function revealInSide\(key\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has revealInSide');
   const plan = { key: 'acme/20260101-000000-demo', project: 'acme', title: 'Demo' };

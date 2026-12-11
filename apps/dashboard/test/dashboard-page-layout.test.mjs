@@ -86,8 +86,8 @@ test('the page: a saved Settings or launcher form leaves no fields that appStatu
   assert.equal(el.innerHTML, '', 'the form fields are gone');
   assert.equal(el._raw, null, 'the next report view draws again');
   // closeLog() only hides the pane, so each save path empties it first
-  assert.ok(src.includes("if (r.ok) { dropLogForm(); closeLog(); refresh(); }"), 'Save changes in Settings');
-  assert.ok(src.includes('else { dropLogForm(); closeLog(); renderDetail(false); }'), 'Save launcher');
+  assert.ok(readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8').includes("if (r.ok) { dropLogForm(); closeLog(); refresh(); }"), 'Save changes in Settings');
+  assert.ok(readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/launcher.js'), 'utf8').includes('else { dropLogForm(); closeLog(); renderDetail(false); }'), 'Save launcher');
 });
 
 test('the page: ⏳ Starting shows only starting plans; the waiting group shows the owner\'s start order, then the line by place', () => {
@@ -129,12 +129,13 @@ test('the page: the run strip has the 🚦 Ready, waiting for a run slot group w
 test('the page: an alert names the plan like its tab, not by its file name', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const tabTitle = .*$/m), pick(/^const alertBody = .*$/m)].join('\n');
+  const alerts = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8');
+  const body = [pick(/^const tabTitle = .*$/m), alerts.replaceAll('ctx.', '').replace('export function alertBody', 'function alertBody').match(/^function alertBody.*$/m)[0]].join('\n');
   const alertBody = new Function('projLook', body + '\nreturn alertBody;')(() => ({ short: 'acme-web' }));
   assert.equal(alertBody({ project: 'acme-web', title: 'Claim type: empty and clear fields', slug: '20261123-204723-claim', pr: { number: 903 } }),
     'acme-web · PR #903 / Claim type: empty and clear fields');
   assert.equal(alertBody({ project: 'acme-web', title: '20261123-204723-claim', slug: '20261123-204723-claim' }), 'acme-web / claim');
-  const calls = src.split('\n').filter((l) => /alertUser\('/.test(l) || /^\s+alertBody\(p\)|p\.project \+ ' \/ ' \+ p\.file, p\.key/.test(l));
+  const calls = (src + '\n' + alerts).split('\n').filter((l) => /alertUser\('/.test(l) || /^\s+alertBody\(p\)|p\.project \+ ' \/ ' \+ p\.file, p\.key/.test(l));
   assert.ok(calls.length >= 4 && calls.every((l) => !/p\.file/.test(l)), 'no alert uses the file name');
 });
 
@@ -160,7 +161,7 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // one merged line for every detail view (plan, worktree, upgrade run), with the button
   assert.equal((src.match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
   assert.equal((src.match(/class="mergedline"/g) || []).length, 1, 'no copy of the merged line');
-  assert.equal((src.match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
+  assert.equal(((src + readFileSync(path.join(path.dirname(SCRIPT), 'page/js/settings/panel.js'), 'utf8')).match(/\$\{mergedLine\(p\)\}/g) || []).length, 3, 'the plan, worktree and upgrade views use it');
 });
 
 test('the page: the sticky note stays inside the window, and the page has its menu button and note', async () => {
@@ -181,7 +182,7 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteSize(900, 900, 1000, 500, 1440, 900), { w: 440, h: 400 }, 'too big: it stops at the right and bottom edges');
   assert.match(src, /byId\('notegrip'\)\.addEventListener\('pointerdown'/, 'the grip resizes the note');
   // the alert lock: a request that the browser always rejects must not loop (it froze the Mac app's page)
-  const cl = src.match(/^function claimAlertLead\([\s\S]*?\n\}$/m);
+  const cl = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').match(/^function claimAlertLead\([\s\S]*?\n\}$/m);
   assert.ok(cl, 'app.js has claimAlertLead');
   const lockRun = (err) => new Function('navigator', 'setTimeout', 'let alertLead = false, alertLeadWait = null;\n' + cl[0] +
     '\nreturn { claim: claimAlertLead, lead: () => alertLead };');
@@ -366,7 +367,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     let narrow = false;
     const window = { matchMedia: () => ({ matches: narrow }) };
     const matchMedia = window.matchMedia;
-    let pageNow = 'dashboard';
+    const routerState = { pageNow: 'dashboard' };
     const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
@@ -377,7 +378,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     return { renderChecklist, calls, els, synced,
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
-        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) pageNow = o.page;
+        if ('drawer' in o) drawerOpen = o.drawer; if ('narrow' in o) narrow = o.narrow; if ('page' in o) routerState.pageNow = o.page;
         } };`;
   const t = new Function(body)();
   const shown = (el = t.els.detail) => el.innerHTML.replace(/^<div class="ckmain">|<\/div>$/g, '');

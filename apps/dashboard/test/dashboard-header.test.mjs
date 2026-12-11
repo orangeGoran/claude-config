@@ -33,10 +33,10 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
-  const page = await pageText();
-  const m = /^function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
+  const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const m = /^export function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
   assert.ok(m, 'the page has upgradeStripOf');
-  const of = new Function(m[0] + '\nreturn upgradeStripOf;')();
+  const of = new Function(m[0].replace(/^export /, '') + '\nreturn upgradeStripOf;')();
   const h = 'aaaaaaaaaaaaaaaa', pr = { number: 7, url: 'https://github.test/x/pull/7' };
   assert.equal(of({ bootstrap: 'outdated' }), null);
   assert.equal(of({ bootstrapRun: { state: 'running', step: 'render' } }).group, 'live', 'running shows also when up to date');
@@ -58,20 +58,21 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   assert.equal(of({ bootstrap: 'outdated', bootstrapHash: nh, bootstrapRun: { state: 'pr', pr, prState: 'OPEN' } }), null,
     'a run with no hash is never STALE');
   // the stale row shows its PR chip, like an ok row
-  assert.match(page, /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
+  const app = await pageText();
+  assert.match(app, /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
   // renderList adds the upgrade rows to the groups of the pick
-  assert.match(page, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
-  assert.match(page, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
-  assert.match(page, /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
-  assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
+  assert.match(app, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(app, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(app, /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(app, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 
 test('the header switch starts at the plan list\'s right edge and keeps its x in Files changed', () => {
   const dir = path.join(path.dirname(SCRIPT), 'page');
-  const css = readFileSync(path.join(dir, 'app.css'), 'utf8'), js = readFileSync(path.join(dir, 'app.js'), 'utf8');
+  const css = readFileSync(path.join(dir, 'app.css'), 'utf8'), js = readFileSync(path.join(dir, 'app.js'), 'utf8'), topMenu = readFileSync(path.join(dir, 'js/shell/top-menu.js'), 'utf8');
   assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
   // alignHeaderSwitch with made-up boxes: the switch (group right edge + gap) lands on the plan list's right edge
-  const src = pageBlock(js, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
+  const src = pageBlock(topMenu, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
   const run = (hdlLeft, sideRight, sideW, winW, review = false) => {
     const hdl = { style: { minWidth: review ? '382px' : '' }, parentElement: {}, getBoundingClientRect: () => ({ left: hdlLeft }) };
     const side = { offsetWidth: sideW, getBoundingClientRect: () => ({ right: sideRight }) };

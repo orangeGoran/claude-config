@@ -328,13 +328,14 @@ test('the page: the group form, the group bar and the ⋯ Checklist all show the
   assert.match(src, /groupFoldNext\(g, state\.filter\(\(s\) => s\.group === g\)\.map\(\(s\) => s\.name\), collapsedProjects\);\s*saveCollapsed\(\); renderList\(\);/);
   // a hidden group shows its cards for a search, and a plan opened from a tab or the palette shows the group again
   assert.match(src, /const cards = fold === 'hide' && !filtering \? '' :/);
-  assert.match(src, /if \(g\) folds\.push\('grp:' \+ g\);/);
+  assert.match(readFileSync(new URL('../page/app.js', import.meta.url), 'utf8'), /if \(g\) folds\.push\('grp:' \+ g\);/);
   // the form saves through the Settings save, and a shortcut does nothing while it is open
   assert.match(src, /for \(const entry of reg\) if \(names\.includes\(entry\.name\)\) entry\.group = group;/);
   assert.match(src, /byId\('seldlg'\)\.open \|\| byId\('grpdlg'\)\.open[ ;]/);
   // ⚙ Settings suggests the existing groups
-  assert.match(src, /list="grplist"/);
-  assert.match(src, /'<datalist id="grplist">'/);
+  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  assert.match(settings, /list="grplist"/);
+  assert.match(settings, /'<datalist id="grplist">'/);
 });
 
 test('the page: drag a project onto a group box to join it, or onto a client name to leave its group', () => {

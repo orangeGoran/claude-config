@@ -72,17 +72,17 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   const page = await pageText();
   // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
   const code = TEXT_SRC.esc + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
-    pageBlock(page, '// --- project scope ---', '// --- end project scope ---') +
-    pageBlock(page, "const FLEET_TITLE = '", "byId('fleetBtn').addEventListener") + 'return renderFleet;';
+    readFileSync(new URL('../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
+    readFileSync(new URL('../page/js/drawers/fleet.js', import.meta.url), 'utf8').split("const FLEET_TITLE = '")[1].replace(/^/, "const FLEET_TITLE = '").replace('export function openFleet', 'function openFleet') + 'return renderFleet;';
   const drawer = (answer, projScope) => {
     const body = { innerHTML: '', querySelectorAll: () => [] };
     const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: '🚢 fleet' }, logbody: body };
     const live = new Set();
     let next = 1;
-    const render = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state', 'closeLog', 'setBack', 'post', 'alert', code)(
+    const render = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state', 'closeLog', 'setBack', 'post', 'alert', 'ctx', code)(
       (id) => els[id], async () => ({ json: async () => answer }),
       () => { const t = next++; live.add(t); return t; }, (t) => live.delete(t),
-      projScope, [{ name: 'api' }, { name: 'web' }], () => {}, () => {}, async () => ({}), () => {});
+      projScope, [{ name: 'api' }, { name: 'web' }], () => {}, () => {}, async () => ({}), () => {}, { projScope, state: [{ name: 'api' }, { name: 'web' }] });
     return { render, body, live };
   };
   const blocked = { templatesHash: '3f9c0a11d2e4b876', ready: true, why: null, paused: false, baseline: '0000000000000000',

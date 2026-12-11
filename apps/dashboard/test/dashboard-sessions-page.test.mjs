@@ -55,11 +55,12 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.equal((page.match(/function focusChat\(/g) || []).length, 1, 'one focusChat()');
   assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*if \(byId\('cin'\)\) byId\('cin'\)\.focus\(\);\s*\}/);
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
+  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
-  assert.match(page, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
+  assert.match(settings, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
   // the launch queue's "Runs at the same time" field counts as an edit too
-  assert.match(page, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved;/);
-  assert.match(page, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
+  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved;/);
+  assert.match(settings, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
   assert.match(page, /const searchHook = \(\) => \{ if \(!keysOwned\(\)\) openSearch\(\); \};/);
@@ -147,12 +148,13 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the 💬 Chats header button opens the palette with only the chats
   assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
-  assert.match(page, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
+  const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');
+  assert.match(topMenu, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
   assert.match(page, /const acts = onlyChats \? \[\] :/);
   // every palette row starts with its kind
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
-  assert.match(page, /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
+  assert.match(readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
   // archived project chats are only in the 💬 list, not in the sidebar's 📦 Archived
   assert.match(page, /return \[\.\.\.plans, \.\.\.ups\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
@@ -172,14 +174,15 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const NEW_CHOICES = \[\['ask', 'Ask about the project'\], \['plan', 'New plan'\]\];/);
   assert.doesNotMatch(page, /sheetLaunch|readyToLaunch/);
   // the Archive button of a project chat's detail: archived from data-arch, and the tab closes only on an archive
-  const det = page.slice(page.indexOf('function renderProjectChatDetail('), page.indexOf('function upgradeStripOf('));
+  const settings = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const det = settings.slice(settings.indexOf('function renderProjectChatDetail('), settings.indexOf('function upgradeStripOf('));
   assert.match(det, /const archived = byId\('pcArch'\)\.dataset\.arch === '1';/);
   assert.match(det, /post\('\/api\/project-chat\/archive', \{ project: p\.project, slug: p\.slug, archived \}\)/);
   assert.match(det, /if \(!r \|\| !r\.ok\) return;\s*if \(archived\) closeSession\(p\.key\);\s*refresh\(\);/);
   assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(page, /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(readFileSync(new URL('../page/app.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
   assert.match(page, /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
@@ -210,7 +213,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
-  assert.match(page, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
+  assert.match(settings, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.css'), 'utf8');
   assert.match(css, /h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
   assert.ok(css.indexOf('h2.fname.pctitle {') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');

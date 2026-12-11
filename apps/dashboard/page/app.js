@@ -1,3 +1,14 @@
+import { initAlerts, alertBody, alertUser, checkAlerts } from './js/alerts/alerts.js';
+import { initGuide, guideState, markDetailProject, renderEmptyDetail, openGuide, closeGuide, paintDemo } from './js/setup/guide.js';
+import { initTour, tourState, startTour, endTour, tourGo } from './js/setup/tour.js';
+import { initLauncher, openLauncherSetup } from './js/settings/launcher.js';
+import { initSettings, openSettings, settingsDirty, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './js/settings/panel.js';
+import { initScout, scoutPeek, openScout } from './js/drawers/scout.js';
+import { initFleet, openFleet } from './js/drawers/fleet.js';
+import { scopeHas, scopeFor, scopeRecentShown, scopeValid, scopeFromUrl, scopeToUrl, scopeOpenSwitch, alertMuted, applyMuteLocal } from './js/shell/scope.js';
+import { initScopeMenu, scopeRecent, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu } from './js/shell/scope-menu.js';
+import { initTopMenu, drawChatsBtn } from './js/shell/top-menu.js';
+import { routerState, initRouter, applyPage, setPage } from './js/shell/router.js';
 // The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
 import { INS_DAY, pageFromUrl, insDate, insDayStart, insDayText, INS_PRESETS, insSpan, INS_MON, insDayShort, insPeriodText, insShift, insSpanDays,
   insPick, insPrevious, insFmt, insKpis, insUnit, insBuckets, insPhases, insProjects, insUsd, insMin, insFilter, insGroupOff, insGroupOn, insOff,
@@ -293,113 +304,7 @@ const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key 
   || pcs.find((c) => c.key === key);
 // the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
 const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
-// --- project scope ---
-// The pick of the header picker: '' is all projects, '<project>' is one project, 'group:<group>' is one group of repos.
-/** Gives true when the pick `scope` holds `project`. `projects` is the /api/state list ({ name, group, client, … }). */
-function scopeHas(scope, project, projects) {
-  if (!scope || scope === project) return true;
-  if (!scope.startsWith('group:')) return false;
-  const e = projects.find((s) => s.name === project);
-  return !!e && e.group === scope.slice(6);
-}
-/** Gives `scope` when it holds `project`, else `project` (the pick that shows the project). */
-function scopeFor(scope, project, projects) {
-  return scopeHas(scope, project, projects) ? scope : project;
-}
-/**
- * Gives the list of recent picks `list` with the pick `v` first, without doubles, at most `max` long.
- * '' (all projects) is not a recent pick: it gives `list` unchanged.
- */
-function scopeRecentAdd(list, v, max = 4) {
-  if (!v) return list;
-  return [v, ...list.filter((x) => x !== v)].slice(0, max);
-}
-/**
- * Gives the recent picks of `list` that the header shows as one-click chips: picks that are still in `projects`,
- * not the current pick `cur`, at most `n`. The first one is the pick that Ctrl+` goes back to.
- */
-function scopeRecentShown(list, cur, projects, n = 2) {
-  return list.filter((v) => v && v !== cur && scopeValid(v, projects) === v).slice(0, n);
-}
-/** Gives `scope` when its project or group is in `projects`, else '' (all projects). */
-function scopeValid(scope, projects) {
-  if (!scope) return '';
-  const g = scope.startsWith('group:') ? scope.slice(6) : null;
-  return projects.some((s) => (g ? s.group === g : s.name === scope)) ? scope : '';
-}
-/**
- * Gives the rows of the picker in sidebar order: all projects, then per client its name, then its projects.
- * The first project of a group puts the group row at its place, followed by every project of that group in that client.
- */
-function scopeMenu(projects) {
-  const rows = [{ kind: 'all', value: '' }];
-  for (const c of [...new Set(projects.map((s) => s.client))]) {
-    rows.push({ kind: 'client', label: c });
-    const mine = projects.filter((s) => s.client === c), done = new Set();
-    for (const s of mine) {
-      if (!s.group) { rows.push({ kind: 'project', value: s.name, label: s.name, indent: false }); continue; }
-      if (done.has(s.group)) continue;
-      done.add(s.group);
-      rows.push({ kind: 'group', value: 'group:' + s.group, label: s.group, repos: projects.filter((o) => o.group === s.group).length });
-      for (const o of mine) if (o.group === s.group) rows.push({ kind: 'project', value: o.name, label: o.name, indent: true });
-    }
-  }
-  return rows;
-}
-/**
- * Gives the pick from the `proj` URL value `param` (null when the URL has none): '*' gives '', another value stays.
- * With no value, it gives `stored` at page start (`atStart`), else '' (Back to an entry from before the picker).
- */
-function scopeFromUrl(param, stored, atStart) {
-  if (param === '*') return '';
-  if (param != null) return param;
-  return atStart ? stored : '';
-}
-/** Gives the `proj` URL value of the pick: '*' for all projects, else the pick. */
-function scopeToUrl(scope) { return scope ? scope : '*'; }
-/**
- * Gives the new pick when the open plan `key` of `project` is outside the pick `scope`, else null.
- * The same key as the last check (`lastKey`) gives null: a redraw of the same plan never changes the pick.
- */
-function scopeOpenSwitch(scope, lastKey, key, project, projects) {
-  if (key === lastKey || scopeHas(scope, project, projects)) return null;
-  return scopeFor(scope, project, projects);
-}
-/**
- * Gives the project names that the bell of the picker value `value` changes: '' (all projects) gives [],
- * 'group:<g>' gives every project of group g, a project name gives [value] when it is in `projects`, else [].
- */
-function muteNames(value, projects) {
-  if (!value) return [];
-  if (value.startsWith('group:')) { const g = value.slice(6); return projects.filter((s) => s.group === g).map((s) => s.name); }
-  return projects.some((s) => s.name === value) ? [value] : [];
-}
-/** Gives true when muteNames(value, projects) is not empty and every one of those projects has `mute: true`. */
-function scopeMuted(value, projects) {
-  const names = muteNames(value, projects);
-  return names.length > 0 && names.every((n) => projects.some((s) => s.name === n && s.mute === true));
-}
-/**
- * Tells if the alert of the item `it` is muted (its project has `mute: true` in `projects`). An item that left the
- * lists (`it` is null) still has its project in its key `key` (`<project>/<slug>`).
- */
-function alertMuted(it, key, projects) {
-  const k = String(key || ''), i = k.indexOf('/');
-  return scopeMuted(it ? it.project : i > 0 ? k.slice(0, i) : k, projects);
-}
-/**
- * Puts the bell saves of the last 15 s (`local`: name → { on, at }) on the new /api/state list `projects`, so an
- * answer that started before a save does not bring back the old value. It removes from `local` each save that is
- * older than 15 s at `now`, whose project is gone, or that `projects` already shows.
- */
-function applyMuteLocal(projects, local, now) {
-  for (const [name, m] of Object.entries(local)) {
-    const e = projects.find((s) => s.name === name);
-    if (now - m.at > 15000 || !e || !!e.mute === m.on) { delete local[name]; continue; }
-    if (m.on) e.mute = true; else delete e.mute;
-  }
-}
-// --- end project scope ---
+
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
 /** Gives true when the run stopped on owner questions (NEEDS DECISION): it waits on you, but after the answer it continues with Resume. */
@@ -691,16 +596,6 @@ const wtSectionHtml = (proj, list) => {
     (working ? '<span class="chip live">● ' + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map(wtItemHtml).join(''));
 };
-/** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
-function drawChatsBtn() {
-  const live = pcs.filter((c) => !c.archived);
-  const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
-  const n = asks || working;
-  byId('chatsN').textContent = n ? String(n) : '';
-  byId('chatsN').className = 'chip ' + (asks ? 'bad' : 'live');
-  byId('chatsN').hidden = !n;
-  byId('chatsBtn').title = 'All chats (' + live.length + ')' + (asks ? ', ' + asks + ' ask you' : '') + (working ? ', ' + working + ' working' : '');
-}
 // ---- favicon mood ring ----
 // the 16px tab should answer "is the fleet working, or does it want me?" on its own.
 // running/waiting = machine's turn; dead/done = your turn, most urgent first.
@@ -1159,7 +1054,7 @@ function renderList() {
 // The pick (proj) is a history entry only when the owner picked it (scopePush); a pick that follows a plan or a state
 // change replaces the entry. A start link (urlReplaceNext) replaces the entry for any change.
 function syncUrl() {
-  if (pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in dashSearch
+  if (routerState.pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in routerState.dashSearch
   const pickPush = scopePush, replaceAll = urlReplaceNext;
   scopePush = urlReplaceNext = false;
   const q = new URLSearchParams(location.search);
@@ -1179,18 +1074,18 @@ function syncUrl() {
 function readUrl(atStart) {
   let stored = null;
   try { stored = localStorage.getItem('dash-page'); } catch {}
-  pageNow = pageFromUrl(location.pathname, location.search, stored);
-  if (pageNow === 'insights') {
-    // the path wins over a query: the plan of /insights?sel=… waits in dashSearch for the Dashboard item
+  routerState.pageNow = pageFromUrl(location.pathname, location.search, stored);
+  if (routerState.pageNow === 'insights') {
+    // the path wins over a query: the plan of /insights?sel=… waits in routerState.dashSearch for the Dashboard item
     selected = null; boardOn = false;
     if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
-    if (location.search) dashSearch = location.search;
+    if (location.search) routerState.dashSearch = location.search;
     if (location.pathname !== '/insights') history.replaceState(null, '', '/insights');
     lastPrDraw = null;
     return;
   }
   if (location.pathname !== '/dashboard') history.replaceState(null, '', '/dashboard' + location.search);
-  dashSearch = location.search;
+  routerState.dashSearch = location.search;
   const q = new URLSearchParams(location.search);
   projScope = scopeFromUrl(q.get('proj'), projScope, atStart);
   selected = q.get('sel') || null;
@@ -1224,7 +1119,7 @@ function openUrl(href) {
 async function renderDetail(loadPlan) {
   applyView();
   // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
-  if (selected && pageNow !== 'dashboard') setPage('dashboard');
+  if (selected && routerState.pageNow !== 'dashboard') setPage('dashboard');
   const p = find(selected);
   lastDetailSig = detailSig(selected, p);   // a state tick skips the next drawing while this stays the same
   // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
@@ -1911,14 +1806,6 @@ function paintIdle() {
 }
 setInterval(paintIdle, 30000);
 
-/** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
-function paintHdClock() {
-  const d = new Date();
-  byId('hdclock').textContent = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) +
-    ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-}
-paintHdClock();
-setInterval(paintHdClock, 10000);
 // a stream can die without an error while the Mac sleeps: a tab that comes back loads the end of the log again
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ch) chatLoad('new'); });
 // The status line above the chat box: is the PR's branch up to date with its base? It reads the plan row's
@@ -2632,27 +2519,6 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 try { setSideWidth(+localStorage.getItem('dash-side-w') || 0); } catch {}
-/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
- *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
- *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
- *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
- *  when the header padding changes there (full screen, zoom). */
-function alignHeaderSwitch() {
-  const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
-  if (!hdl || !side) return;
-  if (!(document.body && document.body.classList.contains('review'))) alignHeaderSwitch.edge = side.offsetWidth ? side.getBoundingClientRect().right : 0;
-  else if (alignHeaderSwitch.edge === undefined) return;
-  const gap = parseFloat(getComputedStyle(hdl.parentElement).columnGap) || 0;
-  const edge = alignHeaderSwitch.edge || 0;
-  const room = edge && window.innerWidth > 600 ? edge - hdl.getBoundingClientRect().left - gap : 0;
-  const min = room > 0 ? Math.round(room) + 'px' : '';
-  if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
-}
-// the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
-new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
-new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
-window.addEventListener('resize', alignHeaderSwitch);
-alignHeaderSwitch();
 byId('asplit').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   const bar = e.currentTarget;
@@ -4478,393 +4344,7 @@ byId('logbody').addEventListener('toggle', (e) => {
   if (!lg || k == null) return;
   e.target.open ? lg.open.add(k) : lg.open.delete(k);
 }, true);
-// --- launcher setup dialog (generic projects): pick a skill/script or write a command ---
-// back: where ‹ Back and a save return to (the settings panel, the setup guide), or null
-async function openLauncherSetup(projName, back) {
-  logKey = null;
-  setBack(back || null);
-  byId('logtitle').textContent = '⚙ launchers — ' + projName;
-  byId('logpane').classList.add('open');
-  byId('logbody').innerHTML = '<div class="setup">scanning ' + esc(projName) + ' .claude folder…</div>';
-  const d = await (await fetch('/api/discover?project=' + projName)).json();
-  const proj = state.find((s) => s.name === projName) || { launchers: [] };
-  const HEADLESS = ' --permission-mode acceptEdits --verbose --output-format stream-json';
-  const tplSkill = (s) => 'claude -p "/' + s + ' {plan}"' + HEADLESS;
-  const tplScript = (s) => s === 'run-skill.sh' ? 'bash .claude/scripts/run-skill.sh implement {plan}'
-    : (s.endsWith('.sh') ? 'bash' : 'node') + ' .claude/scripts/' + s + ' {plan}';
-  const tplGeneric = 'claude -p "Read the plan at {plan} and implement it in this repository. '
-    + 'Follow the repo conventions and existing patterns. Run the relevant tests. '
-    + 'Do not push, do not create PRs." ' + HEADLESS.trim();
-  let h = '<div class="setup">';
-  h += '<p class="hint"><b>What is a launcher?</b> The exact shell command the ▶ Launch button runs ' +
-    'for a plan of this project — nothing runs until you launch a plan. Picking an option below only ' +
-    '<b>pre-fills the command box</b> at the bottom; review or edit it there, give it a label, then save. ' +
-    'You can save several (e.g. “Implement only”, “Implement + test”) and choose one per plan at launch time.</p>';
-  if (d.hasPipeline)
-    h += '<p style="border:1px solid var(--warn);border-radius:9px;padding:8px 12px;color:var(--warn)">' +
-      '⚡ <b>This project has auto-pipeline.sh</b> — its plans launch through the pipeline ' +
-      '(in the modes the script offers), and launchers here are <b>ignored</b>. ' +
-      'You only need launchers for projects without the pipeline.</p>';
-  h += '<p style="margin-top:10px"><b>Existing launchers</b> — what ▶ Launch currently offers (✕ deletes immediately):</p>';
-  h += (proj.launchers || []).length
-    ? (proj.launchers || []).map((l, i) =>
-        '<div class="lrow"><span class="chip x" data-dl="' + i + '">✕</span><b>' +
-        esc(l.label || 'launcher ' + (i + 1)) + '</b> — ' + esc(l.cmd) + '</div>').join('')
-    : '<p class="dim">none yet — plans of this project cannot be launched until one is saved</p>';
-  h += '<p style="margin-top:14px"><b>Add a launcher</b> — pick a starting point, then edit the command:</p>';
-  const opt = (val, lab, desc) => '<div class="opt"><input type="radio" name="tpl" value="' +
-    esc(val).replace(/"/g, '&quot;') + '" id="o' + (oid++) + '"><label for="o' + (oid - 1) + '">' + lab +
-    (desc ? '<br><span class="dim" style="font-size:11px">' + desc + '</span>' : '') + '</label></div>';
-  let oid = 0;
-  if ((d.skills || []).length) {
-    h += '<p class="dim">Skills in this repo — each runs headless as <code>claude -p "/skill {plan}"</code>:</p>';
-    for (const s of d.skills) h += opt(tplSkill(s.name), '<code>/' + esc(s.name) + '</code>', esc(s.desc));
-  }
-  if ((d.scripts || []).length) {
-    h += '<p class="dim">Scripts in this repo — run directly with the plan path as argument:</p>';
-    for (const s of d.scripts) h += opt(tplScript(s.name), '<code>' + esc(s.name) + '</code>', esc(s.desc));
-  }
-  h += '<p class="dim">Or, for a repo with no skills at all:</p>';
-  h += opt(tplGeneric, 'Generic headless Claude',
-    'Plain claude session: reads the plan, implements it following repo conventions, runs tests, never pushes.');
-  h += '<p style="margin-top:10px" class="dim">Command ({plan} = absolute plan path, {root} = repo root, {slug} = plan name):</p>';
-  h += '<textarea id="lcmd"></textarea>';
-  h += '<p style="margin-top:8px"><input type="text" id="llabel" placeholder="label, e.g. Implement headless" size="30"> ';
-  h += '<button class="primary" id="lsave">💾 Save launcher</button></p>';
-  h += '</div>';
-  byId('logbody').innerHTML = h;
-  byId('logbody').querySelectorAll('input[name=tpl]').forEach((el) =>
-    el.addEventListener('change', () => { byId('lcmd').value = el.value; }));
-  byId('logbody').querySelectorAll('[data-dl]').forEach((el) =>
-    el.addEventListener('click', async () => {
-      const ls = (proj.launchers || []).filter((_, i) => i !== +el.dataset.dl);
-      await post('/api/launchers', { project: projName, launchers: ls });
-      await refresh(); openLauncherSetup(projName, back);
-    }));
-  byId('lsave').addEventListener('click', async () => {
-    const cmd = byId('lcmd').value.trim();
-    if (!cmd) return alert('Pick a template or write a command first.');
-    const ls = [...(proj.launchers || []),
-      { label: byId('llabel').value.trim() || 'launcher', cmd }];
-    await post('/api/launchers', { project: projName, launchers: ls });
-    await refresh();
-    if (back) back();
-    else { dropLogForm(); closeLog(); renderDetail(false); }
-  });
-}
-// --- settings panel: edit the project registry from the app ---
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
-// the "bootstrap update" chip of an outdated project: it starts the unattended upgrade
-// (POST /api/bootstrap-upgrade) and then shows the state of that run
-function bootstrapUpgradeChip(project, sp) {
-  return bootstrapRunChip(project, sp, sp.bootstrapRun || null);
-}
-/** Gives the buttons of the last upgrade run on the project row, also when the project is up to date:
- *  📄 opens its report, 💬 opens its Claude session as a chat. */
-function bootstrapRunButtons(project, sp) {
-  const run = sp.bootstrapRun || null, up = sp.upgradeChat || null;
-  // the run report (upgrade-run.mjs writes it when a run ends): the result and the command that continues the Claude session
-  const report = run && /^[0-9a-f]{16}$/.test(String(run.hash)) && ['pr', 'committed', 'failed'].includes(run.state)
-    ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(run.hash) +
-      '" title="the upgrade report and the command that continues its Claude session" aria-label="Upgrade report">📄</button>' : '';
-  // an archived upgrade chat (its PR is merged or closed) is in the archived list only
-  const chat = up && !up.archived ? '<button class="pbtn' + (up.chatting ? ' live' : '') + '" data-upchat="' + escA(project + '/' + up.slug) +
-    '" title="Chat with the Claude session of the upgrade run (' + escA(up.hash) + ')" aria-label="Upgrade chat">💬</button>' : '';
-  return report + chat;
-}
-/** Shows the upgrade run of an upgrade chat item like a worktree: its PR (the same PR view and Files tab),
- *  where it ran, and its run report. The chat panel beside it is the run's Claude session. */
-function renderUpgradeDetail(p, loadPr0) {
-  const withPr = !!p.pr;
-  byId('detail').innerHTML = `
-    <div class="dhead"><div class="dtitle">
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / bootstrap upgrade</div>
-      <h2 class="fname">${esc(p.slug)}</h2>
-      <div class="subtitle">${inline(p.title)}</div></div>
-      <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
-    <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
-      <div><b>Session:</b> <code>${esc(p.session)}</code>${p.endedAt ? ' <span class="dim">· the run ended ' + esc(chatTime(p.endedAt)) + '</span>' : ''}</div>
-      <div><b>Run folder:</b> <code>${esc(p.runDir)}</code> <span class="dim">${p.runFolderGone ? '(cleaned by the OS: the chat makes it again, empty)' : '(current/, stage/, merged/, decisions.json)'}</span></div>
-      ${p.wtPath ? '<div><b>Worktree:</b> <code>' + esc(p.wtPath) + '</code></div>' : ''}
-      ${p.branch ? '<div><b>Branch:</b> <code>' + esc(p.branch) + '</code></div>' : ''}
-    </div>
-    <div id="sessbox"><details id="upreport"><summary>📄 Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
-    ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
-    ${mergedLine(p)}
-    ${withPr ? '<div id="prview" class="pvpr"></div>'
-      : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
-  document.body.classList.remove('review');
-  bindPrTabs(p);
-  const key = p.key;
-  fetch('/api/report?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))
-    .then((r) => (r.ok ? r.text() : '')).catch(() => '').then((t) => {
-      const box = selected === key && byId('upreport');
-      if (!box) return;   // another item opened meanwhile
-      // the PR view shows the PR body, and the chat is the session: the report keeps only the run facts
-      const facts = t.replace(/^# .*\n/, '').replace(/\n## (Continue the Claude session|PR body)[\s\S]*$/, '').trim();
-      box.querySelector('.mdc').innerHTML = facts ? md(facts) : '<div class="dim">No report for this run.</div>';
-    });
-  if (!withPr) return;
-  const prNow = () => selected === p.key && byId('prview') && (prTab[p.key] || 'plan') === 'plan';
-  const prOld = loadPr0 || !prData[p.key] || prData[p.key].from !== JSON.stringify(p.pr);
-  if (prData[p.key]) { drawBarAction(p, 'plan'); drawPr(p); }
-  else byId('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
-  if (prOld) {
-    busy(true);
-    loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
-  }
-}
-/** Shows a project chat of the ⌘N sheet: its kind, when it started, and Archive (or Unarchive). The chat panel beside it is the chat. */
-function renderProjectChatDetail(p) {
-  byId('detail').innerHTML = `
-    <div class="dhead"><div class="dtitle">
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
-      <h2 class="fname pctitle">${esc(p.title)}</h2>
-      <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
-      <div class="btns" id="actions">${p.archived
-        ? '<button id="pcArch" data-arch="0" title="Show this chat in the Chats section of ' + escA(p.project) + ' again">↩ Unarchive</button>'
-        : '<button id="pcArch" data-arch="1" title="Take this chat out of the sidebar. A search finds it in 📦 Archived; the transcript stays.">📦 Archive chat</button>'}</div></div>`;
-  document.body.classList.remove('review');
-  byId('pcArch').addEventListener('click', async () => {
-    const archived = byId('pcArch').dataset.arch === '1';
-    const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived });
-    if (!r || !r.ok) return;
-    if (archived) closeSession(p.key);
-    refresh();
-  });
-}
-/**
- * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:
- * 'live' (it runs), 'bad' (it failed and the project is still outdated, or its open PR is of older templates:
- * `stale: true`) or 'ok' (its draft PR waits for a review, or the PR is merged and the main checkout needs a pull).
- * It uses the same rules as bootstrapRunChip; only the STALE row is the strip's own (the chip then offers a new run).
- * @returns {{ group: 'live' | 'bad' | 'ok', sub: string, stale?: true } | null}
- */
-function upgradeStripOf(sp) {
-  const run = sp && sp.bootstrapRun;
-  if (!run) return null;
-  if (run.state === 'running') return { group: 'live', sub: run.step ? 'step ' + run.step : '' };
-  if (sp.bootstrap !== 'outdated') return null;   // the project is up to date: an old run needs nothing
-  if (run.state === 'failed') return { group: 'bad', sub: 'FAILED: ' + (run.error || 'see the report') };
-  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
-    return { group: 'ok', sub: 'PR MERGED — pull the main checkout (git pull)' };
-  if (run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED')
-    return { group: 'ok', sub: 'PR OPEN — ' + run.pr.url };
-  // an open PR of older templates: a new run opens a newer PR and closes this one
-  if (run.state === 'pr' && run.pr && /^[0-9a-f]{16}$/.test(String(run.hash)) && /^[0-9a-f]{16}$/.test(String(sp.bootstrapHash))
-    && run.hash !== sp.bootstrapHash && run.prState === 'OPEN')
-    return { group: 'bad', sub: 'STALE — the templates or the answers changed since PR #' + run.pr.number + '. Start the upgrade again.', stale: true };
-  return null;
-}
-function bootstrapRunChip(project, sp, run) {
-  if (run && run.state === 'running')
-    return '<span class="chip warn" title="the upgrade runs in a worktree (step ' + escA(run.step || '') + ')">upgrading…</span>';
-  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState !== 'CLOSED' && run.prState !== 'MERGED') {
-    // the run's chat shows the PR (body, Files tab) beside its Claude session: the chip opens it there;
-    // with no chat for this run, the chip opens the PR on GitHub
-    const up = sp.upgradeChat;
-    if (up && !up.archived && up.hash === run.hash)
-      return '<span class="chip warn x" data-upchat="' + escA(project + '/' + up.slug) + '" title="open the upgrade: its PR and the chat with its Claude session">upgrade PR #' +
-        esc(String(run.pr.number)) + '</span>';
-    return '<a class="chip warn x" data-bspr="1" href="' + escA(run.pr.url) + '" target="_blank" rel="noopener" title="open the draft PR of the upgrade">upgrade PR #' +
-      esc(String(run.pr.number)) + '</a>';
-  }
-  // merged on GitHub, not pulled yet: a new run would fail ("push or pull .claude/bootstrap.json first")
-  if (run && run.state === 'pr' && run.pr && run.hash === sp.bootstrapHash && run.prState === 'MERGED')
-    return '<span class="chip warn" title="upgrade PR #' + escA(String(run.pr.number)) +
-      ' is merged: pull the main checkout (git pull)">upgrade merged — pull</span>';
-  if (run && run.state === 'failed')
-    return '<span class="chip bad x" data-bsupgrade="' + escA(project) + '" title="' + escA(run.error || 'the upgrade failed') +
-      ' — click to start again">upgrade failed</span>';
-  return '<span class="chip warn x" data-bsupgrade="' + escA(project) + '" title="upgrade in a worktree and open a draft PR">bootstrap update ▶</span>';
-}
-/**
- * The "Collect template updates" chip of the collector repo's card (sp.bootstrapCollect, only on that card):
- * 📄 opens the report of the last run once it ended; the chip shows the run, its PR, a failure to retry,
- * a run to resume (bc.resume), or the newest pending wave to collect (POST /api/bootstrap-collect).
- */
-function bootstrapCollectChip(project, sp) {
-  const bc = sp.bootstrapCollect;
-  if (!bc) return '';
-  const run = bc.run || null, wave = bc.wave || null;
-  // the report slug: from the branch, or (a run that failed before it picked its branch) the round-1 slug of its wave
-  const m = run && (/^auto\/bootstrap-collect-([0-9a-f]{16}(?:-\d+)?)$/.exec(String(run.branch || '')) || /^([0-9a-f]{16})$/.exec(String(run.hash || '')));
-  const report = m && ['pr', 'committed', 'failed', 'same'].includes(run.state)
-    ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(m[1]) + '" data-kind="bootstrap-collect"' +
-      ' title="the collector report: the projects behind each alias and the updates left out" aria-label="Collector report">📄</button>' : '';
-  let chip = '';
-  if (run && run.state === 'running')
-    chip = '<span class="chip warn" title="the collector runs in a worktree (step ' + escA(run.step || '') + ')">collecting…</span>';
-  else if (run && run.state === 'pr' && run.pr && run.prState !== 'MERGED' && run.prState !== 'CLOSED')
-    chip = '<a class="chip warn x" data-bspr="1" href="' + escA(run.pr.url) + '" target="_blank" rel="noopener" title="open the draft PR of the collector">collect PR #' +
-      esc(String(run.pr.number)) + '</a>';
-  // a retry repeats the wave of the failed run (its own hash), else the newest pending wave
-  else if (run && run.state === 'failed')
-    chip = '<span class="chip bad x" data-bscollect="' + escA(/^[0-9a-f]{16}$/.test(String(run.hash || '')) ? run.hash : wave ? wave.hash : '') + '" title="' + escA(run.error || 'the collector failed') +
-      ' — click to start again">collect failed</span>';
-  // the last run left its branch unfinished (for example committed, not pushed): a start resumes it first
-  else if (bc.resume)
-    chip = '<span class="chip warn x" data-bscollect="' + escA(wave ? wave.hash : '') + '" title="the last collector run left ' +
-      escA(String(run && run.branch || 'its branch')) + ' unfinished: a click publishes it or records its PR">resume collect ▶</span>';
-  else if (wave)
-    chip = '<span class="chip warn x" data-bscollect="' + escA(wave.hash) + '" title="write the template updates of ' + escA(String(wave.projects)) +
-      ' project' + (wave.projects === 1 ? '' : 's') + ' into the templates and open one draft PR">Collect template updates (' + esc(String(wave.updates)) + ') ▶</span>';
-  return report + chip;
-}
-/** Opens the report of an upgrade run (or, with kind 'bootstrap-collect', a collector run) in the side pane, with a copy row for the command that continues its Claude session. */
-async function openUpgradeReport(project, hash, kind = 'bootstrap-upgrade') {
-  logKey = null;   // no 5 s reload: the report does not change after the run ended
-  setBack(null);
-  const title = (kind === 'bootstrap-collect' ? 'collector report: [' : 'upgrade report: [') + project + '] ' + hash;
-  byId('logtitle').textContent = title;
-  byId('logpane').classList.add('open');
-  const el = byId('logbody');
-  el._raw = null;
-  el.innerHTML = '<div class="setup">loading report…</div>';
-  const t = await (await fetch('/api/report?project=' + encodeURIComponent(project) + '&slug=' + encodeURIComponent(kind + '-' + hash))).text();
-  if (byId('logtitle').textContent !== title) return;   // another pane opened meanwhile
-  el.innerHTML = '<div class="mdc logmd">' + md(t) + '</div>';
-  const cmd = (t.match(/^mkdir -p .* && claude --resume [0-9a-f-]+$/m) || [])[0];
-  if (cmd) {
-    const box = document.createElement('div');
-    box.className = 'metabox'; box.style.flexDirection = 'column'; box.style.alignItems = 'stretch';
-    addCopyRow(box, 'Continue the Claude session of this upgrade in a terminal:', cmd);
-    el.prepend(box);
-  }
-}
-// true while the settings form shows edits that are not saved yet
-let settingsDirty = () => false;
-/** Opens the settings form. When the form is already open with unsaved edits, it keeps the form and does not load it again. */
-async function openSettings() {
-  if (byId('logpane').classList.contains('open') && byId('saveReg') && settingsDirty()) return;
-  logKey = null;
-  setBack(null);
-  byId('logtitle').textContent = '⚙ settings — projects';
-  byId('logpane').classList.add('open');
-  byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const [reg, gi] = await Promise.all([
-    fetch('/api/registry').then((r) => r.json()),
-    // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
-    fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-  ]);
-  // _orig remembers the saved name so "Edit launchers" works even mid-rename
-  const rows = reg.map((e) => ({ ...e, _orig: e.name }));
-  const savedRows = JSON.stringify(rows);
-  // kept outside render(), which runs again on edits
-  let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
-  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved;
-  const gateHint = () => !gi ? 'The launch gate cannot be read now.'
-    : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
-    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
-      ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
-  const render = () => {
-    let h = '<div class="setup">';
-    h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
-      'changes appear in the list within seconds.</p>';
-    if (gi) h += '<div class="pcard"><div class="pcard-body">' +
-      '<span class="flabel">Runs at the same time (all projects)</span>' +
-      '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
-      '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
-    h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
-      '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
-      'that project\u2019s plans through it (⚡ the script\u2019s own modes, worktrees, reports) — nothing to ' +
-      'configure. Repos without it launch plans via the launcher commands you set up per project ' +
-      '(⚙ Edit launchers below).</p>';
-    rows.forEach((e, i) => {
-      const ln = (e.launchers || []).length;
-      h += '<div class="pcard">';
-      h += '<div class="pcard-head">' +
-        '<input type="text" data-f="name" data-i="' + i + '" value="' + escA(e.name || '') +
-          '" placeholder="Project name" size="20" aria-label="project name">' +
-        '<input type="text" data-f="client" data-i="' + i + '" value="' + escA(e.client || '') +
-          '" placeholder="Client" size="12" aria-label="client">' +
-        '<input type="text" data-f="group" data-i="' + i + '" value="' + escA(e.group || '') + '" placeholder="Group" size="12" maxlength="40" list="grplist" aria-label="group" title="group — repos that share work get one checklist">' +
-        '<input type="text" data-f="watchSubmodules" data-i="' + i + '" value="' + escA([].concat(e.watchSubmodules || []).join(', ')) + '" placeholder="Watch submodules" size="14" aria-label="watch submodules" title="submodule paths to watch, for example contracts — the ☑ Checklist proposes a jump when one is behind">' +
-        '<button class="rmbtn" data-rm="' + i + '">Remove</button></div>';
-      h += '<div class="pcard-body">' +
-        '<span class="flabel">Repo root</span>' +
-        '<input type="text" class="mono" data-f="root" data-i="' + i + '" value="' + escA(e.root || '') +
-          '" placeholder="~/Workspace/client/repo">' +
-        '<span class="flabel">Plans folder</span>' +
-        '<input type="text" class="mono" data-f="plansDir" data-i="' + i + '" value="' + escA(e.plansDir || '') +
-          '" placeholder="default: &lt;repo root&gt;/.plans">' +
-        '<span class="flabel">Done folder</span>' +
-        '<input type="text" class="mono" data-f="doneDir" data-i="' + i + '" value="' + escA(e.doneDir || '') +
-          '" placeholder="default: &lt;plans folder&gt;/done">' +
-        // color + tag on the plan cards; empty means automatic (see projLook)
-        '<span class="flabel">Look</span><span class="plook">' +
-          '<input type="color" data-col="' + i + '" value="' + escA(e.color || projAutoHex(e._orig || '')) +
-            '" aria-label="project color" title="project color on cards and the plan header">' +
-          '<input type="text" data-f="short" data-i="' + i + '" value="' + escA(e.short || '') + '" maxlength="12"' +
-            ' placeholder="' + escA(e._orig ? projLook(e._orig).short : 'tag') + '" aria-label="short tag">' +
-          (e.color ? '<button class="pbtn" data-colauto="' + i + '" title="go back to the automatic color">↺ auto</button>'
-            : '<span class="dim">auto</span>') + '</span>' +
-        '</div>';
-      h += '<div class="pcard-foot">' +
-        (e._hasPipeline
-          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed' +
-            // on by default: only false is stored (registry autoUpdatePrs)
-            ' · <label title="After a PR merges, the dashboard merges the base into the other open auto/ PRs, sets the next version and pushes">' +
-            '<input type="checkbox" data-upd="' + i + '"' + (e.autoUpdatePrs === false ? '' : ' checked') +
-            '> update open auto/ PRs after a merge</label>'
-          : ln + ' launcher' + (ln === 1 ? '' : 's') +
-            (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">⚙ Edit launchers</button>'
-                     : ' · save the project first, then configure launchers')) + '</div>';
-      h += '</div>';
-    });
-    h += '<div class="setupbar"><button id="addProj" title="find repos on this machine and add them, with readiness checks">' +
-      '＋ Add project</button><button class="pbtn" id="addManual" title="a blank project card: type name, client and paths yourself">' +
-      'or type the paths</button>' +
-      '<span style="flex:1"></span><button class="primary" id="saveReg">Save changes</button></div>' +
-      // the Group boxes suggest the groups that exist, so a typo does not start a second group
-      '<datalist id="grplist">' + [...new Set(rows.map((r) => r.group).filter(Boolean))].sort()
-        .map((g) => '<option value="' + escA(g) + '">').join('') + '</datalist></div>';
-    byId('logbody').innerHTML = h;
-    byId('logbody').querySelectorAll('input[data-f]').forEach((el) =>
-      el.addEventListener('input', () => { rows[+el.dataset.i][el.dataset.f] = el.value; }));
-    byId('logbody').querySelectorAll('input[data-col]').forEach((el) =>
-      el.addEventListener('change', () => { rows[+el.dataset.col].color = el.value; render(); }));
-    byId('logbody').querySelectorAll('input[data-upd]').forEach((el) =>
-      el.addEventListener('change', () => {
-        if (el.checked) delete rows[+el.dataset.upd].autoUpdatePrs;
-        else rows[+el.dataset.upd].autoUpdatePrs = false;
-      }));
-    byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
-      el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
-    byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
-      el.addEventListener('click', () => {
-        const nm = rows[+el.dataset.rm].name || 'this project';
-        if (!confirm('Remove "' + nm + '" from the dashboard?\n\nThe repo and its plans are untouched — only the registry entry goes away.')) return;
-        rows.splice(+el.dataset.rm, 1); render();
-      }));
-    // the same window as the top-bar "＋ Add project"; unsaved edits here would be lost, so ask first
-    byId('addProj').addEventListener('click', () => {
-      if (settingsDirty() && !confirm('Leave settings without saving your changes?')) return;
-      closeLog(); openGuide(1);
-    });
-    byId('addManual').addEventListener('click', () => {
-      rows.push({ name: '', client: '', root: '', plansDir: '', launchers: [] }); render();
-    });
-    byId('logbody').querySelectorAll('[data-lset]').forEach((el) =>
-      el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
-    const gm = byId('gateMax');
-    if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
-    byId('saveReg').addEventListener('click', async () => {
-      if (gi && gateMax !== gateSaved) {
-        const g = await post('/api/launch-gate', { maxRuns: gateMax });
-        if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
-        gateSaved = gateMax;
-      }
-      const r = await post('/api/registry', { projects: rows });
-      // the saved form leaves the pane: its edited fields are no unsent work for appStatus()
-      if (r.ok) { dropLogForm(); closeLog(); refresh(); }
-    });
-  };
-  render();
-}
-byId('settingsbtn').addEventListener('click', openSettings);
-byId('dashCodeBtn').addEventListener('click', () => post('/api/vscode-dash', {}));
 // suggest-batch: deterministic lane analysis (plan-lanes.mjs), rendered in the drawer as grouped lists.
 // The last run per scope ('*' = all projects, else a project name) stays in localStorage together with
 // the plans you ticked (none by default), so reopening shows it at once. Re-run fetches a fresh analysis and clears the ticks.
@@ -5071,14 +4551,14 @@ const openSuggestAll = () => {
   else if (!lanesAllBusy) openLanes('*');
 };
 document.addEventListener('keydown', (e) => {
-  if (tourStep >= 0) {
+  if (tourState.tourStep >= 0) {
     if (e.key === 'Escape') endTour();
     else if (e.key === 'ArrowRight') tourGo(1);
     else if (e.key === 'ArrowLeft') tourGo(-1);
     return;
   }
   if (byId('demohost') && byId('onb').classList.contains('open') && /^Arrow(Left|Right)$/.test(e.key)) {
-    demoScene = Math.min(2, Math.max(0, demoScene + (e.key === 'ArrowRight' ? 1 : -1)));
+    guideState.demoScene = Math.min(2, Math.max(0, guideState.demoScene + (e.key === 'ArrowRight' ? 1 : -1)));
     return paintDemo();
   }
   if (e.key !== 'Escape') return;
@@ -5122,378 +4602,6 @@ byId('collapseAll').addEventListener('click', () => {
   else names.forEach((n) => collapsedProjects.add(n));
   saveCollapsed(); renderList();
 });
-// --- setup guide: what it does (demo) → pick a project; then a tour of the real screen ---
-// Machine checks stay out of sight unless one fails: a list of green ticks is a screen
-// with nothing to do on it.
-const ONB_STEPS = ['How it works', 'Pick a project'];
-let onbStep = 0, onbData = null, onbScan = null, onbScanDir = '', onbScanErr = '', onbCopies = [];
-let demoScene = 0, onbPaintedStep = -1;
-const onbOpenCards = new Set();   // project roots whose row is expanded
-const CHECK_SVG = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.5" fill="none" stroke="currentColor" ' +
-  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const mark = (c) => '<span class="mk ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') + '">' + (c.ok ? CHECK_SVG : '') + '</span>';
-// the open plan's project color as a band on top of the detail pane
-function markDetailProject(name) {
-  const d = byId('detail');
-  d.classList.toggle('pcx', !!name);
-  d.style.removeProperty('--ph'); d.style.removeProperty('--pc');
-  if (name) { const [k, v] = projLook(name).style.split(':'); d.style.setProperty(k, v); }
-}
-// with a group, the empty area shows its checklist (renderChecklist); `byUser` is true when the owner asked for it
-// (all projects: the group picked last; a group pick: that group; a single-project pick: no checklist)
-function renderEmptyDetail(byUser) {
-  scopeKey = null;   // a plan opened again after this is checked against the pick again
-  syncUrl();
-  markDetailProject(null);
-  const pickGroup = projScope.startsWith('group:') ? projScope.slice(6) : null;
-  if (pickGroup) checkGroup = pickGroup;
-  const checklist = !boardOn && ckGroups(state).length && (!projScope || pickGroup);
-  // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
-  // on Insights the right area is hidden: its chat stream closes too
-  if (!checklist || pageNow === 'insights' || (ch && !chatNoPlan(ch.p))) syncChat(null);
-  drawHdTabs(null);
-  drawSessionTabs();
-  document.body.classList.remove('review');
-  const d = byId('detail');
-  if (checklist) {
-    // the checklist stays on screen while its next answer loads: only a first paint shows "loading…"
-    if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
-      d.innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
-      d._ck = null;
-    }
-    renderChecklist(byUser);
-    return;
-  }
-  d._ck = null;
-  // two or more projects of one client without a group: say what a group is for and where to make one
-  const canGroup = state.some((s) => groupOffer(s.client, state));
-  d.innerHTML = state.length ? '<span class="dim">Select a plan on the left.</span>' + (canGroup
-    ? '<div class="ck-tip"><b>Tip:</b> repos that work on one product can share one checklist: what needs you, what waits, ' +
-      'and the goals of the product. Click <b>＋ Group these repos</b> next to a client name on the left.</div>' : '')
-    : '<div class="welcome"><h2>Hand off the work. Review the result.</h2><p>Describe a change in a plan ' +
-      'file. Claude Code implements and tests it in the background. You come back to a diff.</p>' +
-      '<button class="primary" data-guide="">Get started</button></div>';
-  byId('detail').querySelectorAll('[data-guide]').forEach((el) => el.addEventListener('click', () => openGuide(0)));
-}
-function openGuide(step) {
-  onbStep = step || 0; onbPaintedStep = -1;
-  demoScene = 0;
-  byId('onb').classList.add('open');
-  renderGuide();
-  loadGuide(false);
-}
-function closeGuide() {
-  byId('onb').classList.remove('open');
-  try { sessionStorage.setItem('dash-guide-closed', '1'); } catch {}
-  refresh();
-}
-// quiet: a background re-check — repaint only when a check changed, and never while
-// the user is typing in one of the guide's inputs
-async function loadGuide(rescan, quiet) {
-  const scanUrl = '/api/scan' + (onbScanDir ? '?dir=' + encodeURIComponent(onbScanDir) : '');
-  const before = JSON.stringify([onbData, onbScan, onbScanErr]);
-  try {
-    const [o, sc] = await Promise.all([
-      fetch('/api/onboarding').then((r) => r.json()),
-      rescan || !onbScan ? fetch(scanUrl).then((r) => r.json()) : null,
-    ]);
-    onbData = o;
-    if (sc && sc.error) onbScanErr = sc.error;
-    else if (sc) { onbScan = sc; onbScanErr = ''; }
-  } catch (e) { if (!quiet) onbScanErr = 'Could not reach the server: ' + e; }
-  if (!byId('onb').classList.contains('open')) return;
-  if (quiet && (before === JSON.stringify([onbData, onbScan, onbScanErr])
-    || byId('onbbody').contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) return;
-  renderGuide();
-}
-// A fix made in another window (a pasted prompt, an edited settings.json) has to show
-// up here without a click on "Check again".
-let guideBusy = false;
-async function recheckGuide() {
-  if (guideBusy || onbStep !== 1 || document.hidden || !byId('onb').classList.contains('open')) return;
-  guideBusy = true;
-  try { await loadGuide(true, true); } finally { guideBusy = false; }
-}
-setInterval(recheckGuide, 5000);
-addEventListener('focus', recheckGuide);
-// every copyable string goes through an index, so no text has to survive an attribute
-const cp = (t) => { onbCopies.push(t); return onbCopies.length - 1; };
-const cmdRow = (t) => '<div class="cmdrow"><code>' + esc(t) + '</code><button class="sm" data-cp="' + cp(t) + '">Copy</button></div>';
-function checkHtml(c, projName, root) {
-  let h = '<div class="ck">' + mark(c) + '<div class="bd"><span class="lb">' + esc(c.label) + '</span>' +
-    (c.required ? '' : '<span class="opt-tag">optional</span>') +
-    (c.detail ? '<span class="dt">' + esc(c.detail) + '</span>' : '');
-  if (!c.ok) {
-    h += '<div class="why">' + esc(c.why || '') + '</div><div class="fix">';
-    if (c.fixCmd) h += cmdRow(c.fixCmd);
-    if (c.fixPrompt) h += '<details class="pr" data-pk="' + escA((root || '') + '|' + c.label) + '"><summary>Prompt for Claude Code, run in this repo ' +
-      '<button class="sm" data-cp="' + cp(c.fixPrompt) + '">Copy prompt</button></summary>' +
-      '<div class="promptbox">' + esc(c.fixPrompt) + '</div></details>';
-    if (c.action === 'launchers' && projName)
-      h += '<button class="sm" data-lset="' + escA(projName) + '">Set up a launcher by hand</button>';
-    h += '</div>';
-  }
-  return h + '</div></div>';
-}
-function projRow(p, registered) {
-  const open = onbOpenCards.has(p.root);
-  const missing = p.checks.filter((c) => !c.ok);
-  const req = missing.filter((c) => c.required);
-  const stateTxt = p.level === 'green' ? 'Ready'
-    : p.level === 'amber' ? 'Ready · ' + missing.length + ' tip' + (missing.length === 1 ? '' : 's')
-    : 'Needs ' + req.length + ' thing' + (req.length === 1 ? '' : 's');
-  let h = '<div class="prow"><div class="prow-head" data-card="' + escA(p.root) + '">' +
-    '<div style="flex:1;min-width:0"><div class="prow-name">' + esc(p.name) + '</div>' +
-    '<div class="prow-path">' + esc(p.display) + '</div></div>' +
-    '<span class="prow-state ' + p.level + '">' + (p.level === 'green' ? CHECK_SVG.replace('<svg', '<svg width="13" height="13"') : '') +
-    stateTxt + '</span>' +
-    (registered ? '<span class="dim" style="font-size:12px">added</span>'
-      : '<button class="sm ' + (p.level === 'red' ? '' : 'primary') + '" data-add="' + escA(p.root) + '">Add</button>') +
-    '<span class="dim" style="width:12px">' + (open ? '−' : '+') + '</span></div>';
-  if (!open) return h + '</div>';
-  h += '<div class="prow-body">' + p.checks.map((c) => checkHtml(c, registered ? p.name : null, p.root)).join('');
-  h += '<div class="prow-actions">';
-  if (!registered)
-    h += '<input data-nm="' + escA(p.root) + '" value="' + escA(p.name) + '" aria-label="project name" title="project name">' +
-      '<input data-cl="' + escA(p.root) + '" value="' + escA(p.client) + '" aria-label="client" title="client — groups projects in the sidebar">' +
-      // the color it would get as the next project; sent only when changed, so it stays automatic otherwise
-      '<input type="color" data-gc="' + escA(p.root) + '" value="' + hueHex(PROJ_HUES[state.length % PROJ_HUES.length]) +
-        '" aria-label="project color" title="project color on cards and the plan header">' +
-      '<input data-gs="' + escA(p.root) + '" maxlength="12" size="8" placeholder="' + escA(autoShort(p.name, p.client)) +
-        '" aria-label="short tag" title="short tag on the plan cards — empty means automatic">';
-  if (p.fixAll)
-    h += '<button class="sm" data-cp="' + cp(p.fixAll) + '" title="one prompt covering every item above that Claude can fix">' +
-      'Copy one prompt that fixes all of it</button>';
-  if (registered) h += '<button class="sm" data-recheck="1">Check again</button>';
-  return h + '</div></div></div>';
-}
-const DEMO = [
-  ['You write a plan', 'A markdown file in the repo that says what to change and how to check it.'],
-  ['Claude does the work', 'In the background: it edits, runs the tests and reviews itself. No prompts, no babysitting.'],
-  ['You review the diff', 'You come back to finished code, ready for you to check and commit.'],
-];
-const demoHtml = () =>
-  '<div class="demo"><div><div class="win s' + demoScene + '"><div class="win-bar">' +
-  ['.plans/rate-limit-login.md', 'rate-limit-login', 'rate-limit-login'][demoScene] +
-  '<span class="st"><i></i>' + ['draft', 'running', 'ready for review'][demoScene] + '</span></div>' +
-  '<div class="scene' + (demoScene === 0 ? ' on' : '') + '">' +
-    '<div class="ln h"># Plan: Rate-limit the login endpoint</div>' +
-    '<div class="ln m">## Goal</div><div class="ln">Five attempts per minute per IP, then 429.</div>' +
-    '<div class="ln m">## Steps</div><div class="ln">1. Add a guard in src/auth/</div>' +
-    '<div class="ln">2. Apply it to POST /login</div><div class="ln">3. Test the 6th attempt fails</div></div>' +
-  '<div class="scene' + (demoScene === 1 ? ' on' : '') + '">' +
-    '<div class="ln m">reading the plan</div><div class="ln">create  src/auth/rate-limit.guard.ts</div>' +
-    '<div class="ln">edit    src/auth/login.controller.ts</div><div class="ln">create  test/auth/rate-limit.spec.ts</div>' +
-    '<div class="ln">run     pnpm test <span class="pass">48 passed</span></div>' +
-    '<div class="ln">review  <span class="pass">no findings</span></div></div>' +
-  '<div class="scene' + (demoScene === 2 ? ' on' : '') + '">' +
-    '<div class="ln m">src/auth/login.controller.ts</div>' +
-    '<div class="ln del">-  @Post("login")</div><div class="ln add">+  @Post("login") @UseGuards(RateLimitGuard)</div>' +
-    '<div class="ln m">src/auth/rate-limit.guard.ts  (new)</div>' +
-    '<div class="ln add">+  const LIMIT = 5, WINDOW_MS = 60_000;</div>' +
-    '<div class="ln add">+  if (hits(ip) > LIMIT) throw new TooManyRequests();</div></div>' +
-  '</div><div class="demo-nav"><button class="sm" data-scene="' + (demoScene + 2) % 3 + '"' +
-    (demoScene === 0 ? ' disabled' : '') + ' aria-label="previous">‹</button>' + (demoScene + 1) + ' of 3' +
-    (demoScene < 2 ? '<button class="sm nx" data-scene="' + (demoScene + 1) + '">Next: ' +
-      DEMO[demoScene + 1][0] + ' ›</button>' : '') + '</div>' +
-  '</div><div class="caps">' + DEMO.map((d, i) => '<button data-scene="' + i + '" class="' +
-    (i === demoScene ? 'on' : '') + '"><b>' + (i + 1) + '. ' + d[0] + '</b><span>' + d[1] + '</span></button>').join('') +
-  '</div></div>';
-function paintDemo() {
-  const host = byId('demohost');
-  if (!host) return;
-  host.innerHTML = demoHtml();
-  host.querySelectorAll('[data-scene]').forEach((el) => el.addEventListener('click', () => {
-    demoScene = +el.dataset.scene; paintDemo();
-  }));
-}
-// the reader moves the demo on — an autoplay kept turning the page before it was read
-function startDemo() { paintDemo(); }
-function renderGuide() {
-  onbCopies = [];
-  byId('onbsteps').innerHTML = ONB_STEPS.map((t, i) => '<span data-step="' + i + '" class="' +
-    (i === onbStep ? 'on' : i < onbStep ? 'done' : '') + '"><b>' + (i + 1) + '</b>' + t + '</span>').join('');
-  const d = onbData;
-  const regd = d ? d.projects : [];
-  let h = '', next = 'Continue', nextOff = false;
-  if (onbStep === 0) {
-    h += '<h2>Hand off the work. Review the result.</h2><p class="lead">Plans runs your Claude Code setup ' +
-      'without you at the keyboard. You write down what to change, it does the work in the background, ' +
-      'and you come back to code that is ready for review.</p><div id="demohost"></div>';
-    const bad = d ? d.system.filter((c) => !c.ok) : [];
-    if (bad.length) {
-      const hard = bad.some((c) => c.required);
-      h += '<div class="alert' + (hard ? '' : ' soft') + '"><p><b>' +
-        (hard ? 'Fix this before your first run' : 'Optional, but worth doing') + '</b></p>' +
-        bad.map((c) => checkHtml(c)).join('') + '</div>';
-    }
-    next = 'Get started';
-  } else if (onbStep === 1) {
-    h += '<h2>Which repo should Claude work in?</h2><p class="lead">These are the repos found next to this ' +
-      'one. <b>Ready</b> ones can run plans now. For the others, open the row: each missing piece comes ' +
-      'with a prompt you paste into Claude Code, and it sets it up for you.</p>';
-    if (regd.length) h += '<h3>Added</h3>' + regd.map((p) => projRow(p, true)).join('');
-    h += '<h3>Found in ' + (onbScan ? esc(onbScan.roots.join(', ')) : '…') + '</h3>';
-    if (onbScanErr) h += '<p style="color:var(--bad)">' + esc(onbScanErr) + '</p>';
-    if (!onbScan) h += '<p class="dim">Looking for repos…</p>';
-    else if (!onbScan.candidates.length) h += '<p class="dim">Nothing new here.</p>';
-    else h += onbScan.candidates.map((p) => projRow(p, false)).join('');
-    h += '<div class="scanrow"><input id="scandir" placeholder="Look somewhere else, e.g. ~/code" value="' +
-      escA(onbScanDir) + '"><button class="sm" id="scanbtn">Look</button></div>';
-    nextOff = !regd.length;
-    next = 'Show me around';
-  }
-  // a repaint must not close an open prompt, drop a typed name or jump the scroll
-  const B0 = byId('onbbody'), top = onbStep === onbPaintedStep ? B0.scrollTop : 0;
-  const openPk = new Set([...B0.querySelectorAll('details[open][data-pk]')].map((x) => x.dataset.pk));
-  const typed = ['data-nm', 'data-cl'].flatMap((a) =>
-    [...B0.querySelectorAll('[' + a + ']')].map((x) => [a, x.getAttribute(a), x.value]));
-  B0.innerHTML = h;
-  B0.querySelectorAll('details[data-pk]').forEach((x) => { if (openPk.has(x.dataset.pk)) x.open = true; });
-  typed.forEach(([a, k, v]) => {
-    const x = [...B0.querySelectorAll('[' + a + ']')].find((i) => i.getAttribute(a) === k);
-    if (x) x.value = v;
-  });
-  B0.scrollTop = top;
-  onbPaintedStep = onbStep;
-  byId('onbback').style.visibility = onbStep ? '' : 'hidden';
-  byId('onbnext').textContent = next;
-  byId('onbnext').disabled = nextOff;
-  byId('onbnext').title = nextOff ? 'Add a repo first' : '';
-  if (onbStep === 0) startDemo();
-  const B = byId('onbbody');
-  B.querySelectorAll('[data-cp]').forEach((el) => el.addEventListener('click', async (e) => {
-    e.preventDefault(); e.stopPropagation();
-    const was = el.textContent, ok = await copyText(onbCopies[+el.dataset.cp]);
-    el.textContent = ok ? 'Copied' : 'Copy failed — select it by hand';
-    setTimeout(() => (el.textContent = was), 1600);
-  }));
-  B.querySelectorAll('input[data-gc]').forEach((el) => el.addEventListener('input', () => { el.dataset.touched = '1'; }));
-  B.querySelectorAll('[data-card]').forEach((el) => el.addEventListener('click', () => {
-    const k = el.dataset.card;
-    onbOpenCards.has(k) ? onbOpenCards.delete(k) : onbOpenCards.add(k);
-    renderGuide();
-  }));
-  B.querySelectorAll('[data-add]').forEach((el) => el.addEventListener('click', async (e) => {
-    e.stopPropagation();   // the button sits in the row header, which toggles on click
-    const root = el.dataset.add;
-    const cand = onbScan.candidates.find((c) => c.root === root);
-    // a collapsed row has no inputs — add it under the suggested name and client
-    const val = (attr, dflt) => {
-      const inp = [...B.querySelectorAll('[' + attr + ']')].find((x) => x.getAttribute(attr) === root);
-      return inp ? inp.value.trim() : dflt;
-    };
-    el.disabled = true; el.textContent = 'Adding…';
-    const r = await answer(await fetch('/api/add-project', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ root, name: val('data-nm', cand.name), client: val('data-cl', cand.client),
-        plansDir: cand.plansDir, short: val('data-gs', ''),
-        color: B.querySelector('[data-gc="' + CSS.escape(root) + '"][data-touched]')?.value || '' }) }));
-    if (!r.ok) { alert(r.output); el.disabled = false; el.textContent = 'Add'; return; }
-    onbScan.candidates = onbScan.candidates.filter((c) => c.root !== root);
-    await loadGuide(false);
-    refresh();
-  }));
-  B.querySelectorAll('[data-lset]').forEach((el) => el.addEventListener('click', () => {
-    byId('onb').classList.remove('open');
-    openLauncherSetup(el.dataset.lset, () => { closeLog(); openGuide(onbStep); });
-  }));
-  B.querySelectorAll('[data-recheck]').forEach((el) => el.addEventListener('click', () => loadGuide(true)));
-  const sb = byId('scanbtn');
-  if (sb) {
-    const go = () => { onbScanDir = byId('scandir').value.trim(); onbScan = null; renderGuide(); loadGuide(true); };
-    sb.addEventListener('click', go);
-    byId('scandir').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-  }
-}
-byId('onbsteps').addEventListener('click', (e) => {
-  const s = e.target.closest('[data-step]');
-  if (s) { onbStep = +s.dataset.step; renderGuide(); }
-});
-byId('onbback').addEventListener('click', () => { onbStep = Math.max(0, onbStep - 1); renderGuide(); });
-byId('onbnext').addEventListener('click', () => {
-  if (onbStep === ONB_STEPS.length - 1) { closeGuide(); return startTour(); }
-  onbStep++; renderGuide();
-});
-byId('onbskip').addEventListener('click', closeGuide);
-byId('onb').addEventListener('click', (e) => { if (e.target === byId('onb')) closeGuide(); });
-// returning users come to add a repo: open on "Pick a project" (step 1 "How it works" is one click back)
-byId('guidebtn').addEventListener('click', () => openGuide(1));
-// --- tour: after the guide, spotlight the real screen one region at a time ---
-// What to do next stays the user's call; the tour only says what each part is for.
-const TOUR = [
-  { el: () => document.querySelector('aside'), title: 'Your plans',
-    body: 'Every .md file in each repo’s plans folder, grouped by client and project. Click one to open it. ' +
-      'Plans that are running, or finished and waiting for your review, pin to the top of this list.' },
-  { el: () => byId('detail'), title: 'The open plan',
-    body: 'A plain-language summary, its status and tags, the controls to launch it, and the full plan text. ' +
-      'A launched plan runs in the background; you can close the tab.' },
-  { el: () => document.querySelector('.launchbar'), title: 'Run several at once',
-    body: 'Tick plans in the list (or double-click them) and they queue down here. One press starts them all.' },
-  { el: () => byId(nativeMenu ? 'home' : 'hdmenuBtn'), get title() { return nativeMenu ? 'The menu bar' : 'The ⋯ menu'; },
-    get body() {
-      return (nativeMenu ? 'Board, Scout, Checklist, Sticky Note, QA Reports, alerts and the theme are in the View menu; Settings and Add Project are in the Shipyard menu. '
-        : 'Board, Scout, Checklist, QA reports, alerts and the theme are here. ') +
-        'Add project brings back the walkthrough and the list of repos found on this machine. ' +
-        'Settings is where you rename projects, change folders and edit launchers.';
-    } },
-];
-let tourStep = -1;
-function startTour() {
-  setPage('dashboard'); syncUrl();   // the tour shows the Dashboard: the address is /dashboard also when no plan opens
-  // open a plan first, so the plan pane shows something real rather than "Select a plan"
-  if (!selected) {
-    const first = plans.find((p) => !p.archived);
-    if (first) { selected = first.key; renderList(); renderDetail(true); }
-  }
-  tourStep = 0;
-  byId('tour').classList.add('open');
-  setTimeout(paintTour, 150);
-}
-function endTour() {
-  tourStep = -1;
-  byId('tour').classList.remove('open');
-}
-function paintTour() {
-  if (tourStep < 0) return;
-  const s = TOUR[tourStep];
-  const els = [].concat(s.el()).filter(Boolean);
-  if (!els.length) return endTour();
-  const rs = els.map((e) => e.getBoundingClientRect());
-  const pad = 6;
-  const r = { left: Math.min(...rs.map((x) => x.left)) - pad, top: Math.min(...rs.map((x) => x.top)) - pad,
-              right: Math.max(...rs.map((x) => x.right)) + pad, bottom: Math.max(...rs.map((x) => x.bottom)) + pad };
-  const hole = byId('tourhole');
-  hole.style.left = Math.max(0, r.left) + 'px'; hole.style.top = Math.max(0, r.top) + 'px';
-  hole.style.width = (Math.min(innerWidth, r.right) - Math.max(0, r.left)) + 'px';
-  hole.style.height = (Math.min(innerHeight, r.bottom) - Math.max(0, r.top)) + 'px';
-  const pop = byId('tourpop');
-  pop.innerHTML = '<div class="tp-count">' + (tourStep + 1) + ' of ' + TOUR.length + '</div><b>' + s.title +
-    '</b><p>' + esc(s.body) + '</p><div class="tp-foot"><button class="linkbtn" id="tourskip">' +
-    (tourStep === TOUR.length - 1 ? '' : 'Skip tour') + '</button><span style="flex:1"></span>' +
-    (tourStep ? '<button class="sm" id="tourprev">Back</button>' : '') +
-    '<button class="sm primary" id="tournext">' + (tourStep === TOUR.length - 1 ? 'Done' : 'Next') + '</button></div>';
-  // beside the region if it fits (right, left, below, above), else inside its top-left corner
-  const pw = pop.offsetWidth, ph = pop.offsetHeight, gap = 14, W = innerWidth, H = innerHeight;
-  const spots = [
-    [r.right + gap, r.top], [r.left - gap - pw, r.top],
-    [r.right - pw, r.bottom + gap], [r.right - pw, r.top - gap - ph],
-  ];
-  const fits = ([x, y]) => x >= 8 && x + pw <= W - 8 && y + ph <= H - 8 && y >= 8;
-  let [x, y] = spots.find(fits) || [r.left + 24, r.top + 24];
-  x = Math.min(Math.max(8, x), W - pw - 8); y = Math.min(Math.max(8, y), H - ph - 8);
-  pop.style.left = x + 'px'; pop.style.top = y + 'px';
-  byId('tourskip').addEventListener('click', endTour);
-  byId('tournext').addEventListener('click', () => tourGo(1));
-  if (byId('tourprev')) byId('tourprev').addEventListener('click', () => tourGo(-1));
-  byId('tournext').focus();
-}
-function tourGo(d) {
-  const n = tourStep + d;
-  if (n >= TOUR.length) return endTour();
-  tourStep = Math.max(0, n);
-  paintTour();
-}
-addEventListener('resize', paintTour);
 let lastStateRaw = '', firstPaint = false, ticking = false;
 const connMsg = (m) => {
   const el = byId('connmsg');
@@ -5503,224 +4611,6 @@ const connMsg = (m) => {
 // A cold /api/state builds every plan in every project and can take ~9s — far longer
 // than the 5s tick. Without this guard the ticks pile up and their responses can land
 // out of order, repainting the list from a stale payload.
-// --- alerts: a sound, and a desktop notification when this tab is not in front, when a run
-// stops (needs you, failed, finished), or the chat agent answers or asks for permission. Off until 🔔 is clicked,
-// which is also the click the browser wants before it allows sound and notifications.
-let alertsOn = false, audio = null;
-try { alertsOn = localStorage.getItem('dash-alerts') === '1'; } catch {}
-const wasBusy = {};   // plan key -> run / chat / waiting flags at the last state
-function paintAlertBtn() {
-  const b = byId('alertBtn');
-  b.textContent = alertsOn ? '🔔 Alerts on' : '🔕 Alerts off';
-  b.setAttribute('aria-pressed', String(alertsOn));
-  b.title = alertsOn ? 'Alerts on: sound and notification when a run stops or the agent answers. Click to turn off.'
-    : 'Alerts off. Click for a sound and a notification when a run stops or the agent answers.';
-}
-function chime() {
-  try {
-    audio = audio || new AudioContext();
-    if (audio.state === 'suspended') audio.resume();
-    const t = audio.currentTime;
-    [[660, 0], [880, 0.16]].forEach(([f, at]) => {
-      const o = audio.createOscillator(), g = audio.createGain();
-      o.frequency.value = f; o.type = 'sine';
-      g.gain.setValueAtTime(0.0001, t + at);
-      g.gain.exponentialRampToValueAtTime(0.25, t + at + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.35);
-      o.connect(g).connect(audio.destination);
-      o.start(t + at); o.stop(t + at + 0.4);
-    });
-  } catch {}
-}
-// With several tabs open, one tab rings: the tab with the plan's chat open, else the tab used last.
-// The last used tab holds this lock; the other tabs wait in line, so closing it passes the lock on.
-// Only a steal by another tab (AbortError) puts this tab back in line. Any other error means the locks do not work here
-// (WebKit can reject every request after a reload): this tab then rings itself, as in a browser without locks,
-// and it never asks again in a loop (a loop of rejected requests froze the Mac app's page).
-let alertLead = false, alertLeadWait = null;
-function claimAlertLead(steal) {
-  if (!navigator.locks || alertLead) return;
-  if (steal && alertLeadWait) alertLeadWait.abort();
-  const wait = alertLeadWait = steal ? null : new AbortController();
-  navigator.locks.request('dash-alert-lead', steal ? { steal: true } : { signal: wait.signal },
-    () => { alertLead = true; return new Promise(() => {}); })
-    .catch((e) => {
-      if (wait && wait.signal.aborted) return;
-      if (!e || e.name !== 'AbortError') { alertLead = true; return; }
-      alertLead = false;   // another tab took it: wait in line again, not in the same microtask
-      setTimeout(() => claimAlertLead(false), 0);
-    });
-}
-claimAlertLead(document.hasFocus());
-window.addEventListener('focus', () => claimAlertLead(true));
-async function ringsHere(key) {
-  if (!navigator.locks || (ch && ch.key === key)) return true;
-  try {
-    const { held } = await navigator.locks.query();
-    if (held.some((l) => l.name === 'dash-chat:' + key)) return false;
-  } catch { return true; }
-  return alertLead;
-}
-function openFromAlert(key, tab) {
-  selected = key;
-  if (tab === 'chat') focusChat(); else if (tab) prTab[key] = tab;
-  revealInSide(key);
-  lastPrDraw = null; renderList(); renderDetail(true);
-  scrollToSelected();
-}
-// Make the row of a plan or worktree item show in the side list: open its project section (and
-// the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
-function revealInSide(key) {
-  const p = find(key);
-  // a project chat has no sidebar row: it is in its tab and the 💬 list
-  if (!p || p.kind === 'chat') return;
-  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
-  const g = (state.find((s) => s.name === p.project) || {}).group;
-  if (g) folds.push('grp:' + g);   // a hidden group shows its projects again
-  if (folds.some((f) => collapsedProjects.has(f))) { folds.forEach((f) => collapsedProjects.delete(f)); saveCollapsed(); }
-  const q = byId('q').value.toLowerCase();
-  // every project: the pick switches to the plan's project in renderDetail, so a match outside the pick keeps the search
-  if (q && !(p.kind === 'wt' ? visibleWts(true).includes(p) : matchesQ(p, q))) byId('q').value = '';
-}
-// Scroll the side list so the open plan's row is on screen, below its project's sticky header
-// (the header's height changes when its chips wrap, so it is measured each time).
-function scrollToSelected() {
-  // a plan in the run strip (running, launched, stopped, waiting on you) shows there, above its project section
-  const strip = byId('runstrip').querySelector('.rp.sel');
-  if (strip) {
-    const cap = strip.closest('.sgsec')?.querySelector('.cap');   // the row lands below its group's sticky caption
-    strip.style.scrollMarginTop = (cap ? cap.offsetHeight + 8 : 8) + 'px';
-    strip.scrollIntoView({ block: 'nearest' }); return;
-  }
-  const el = byId('side').querySelector('.item.sel');
-  if (!el) return;
-  const head = el.closest('.pgrp')?.querySelector('.phead');
-  el.style.scrollMarginTop = (head ? head.offsetHeight + 8 : 8) + 'px';
-  el.scrollIntoView({ block: 'nearest' });
-}
-// A card in the page for each alert, so you see it while you read another plan, without the 🔔
-// and without leaving what you do. A card stays open until you hide it with the – button; it never
-// hides by itself. Hidden cards wait behind the 🔔 pill at the bottom right; a click on the pill
-// shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
-// in the browser, so a reload or a dashboard restart keeps it. A newer card for the same plan and
-// event replaces the older one.
-let alertCards = [], trayOpen = false;
-try { alertCards = JSON.parse(localStorage.getItem('dash-alert-cards') || '[]'); } catch {}
-function saveCards() {
-  alertCards = alertCards.slice(-30);
-  try { localStorage.setItem('dash-alert-cards', JSON.stringify(alertCards)); } catch {}
-}
-function setCard(id, change) {
-  const c = alertCards.find((x) => x.id === id);
-  if (!c) return;
-  if (change === 'remove') alertCards = alertCards.filter((x) => x !== c); else Object.assign(c, change);
-  saveCards(); paintCards();
-}
-function paintCards() {
-  const list = byId('toastList'), pill = byId('toastPill');
-  const hidden = alertCards.filter((c) => !c.open);
-  if (!hidden.length) trayOpen = false;
-  const shown = alertCards.filter((c) => c.open || trayOpen);
-  list.innerHTML = shown.map((c) => {
-    const at = new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return '<div class="toast ' + escA(c.kind) + '" data-id="' + escA(c.id) + '"><div class="tt"><b>' + esc(c.title) +
-      '<span class="tm">' + at + '</span></b><div class="tb">' + esc(c.body) + '</div></div>' +
-      (c.open ? '<button class="th" title="Hide. It waits behind the 🔔 pill." aria-label="Hide">–</button>' : '') +
-      '<button class="tx" title="Close" aria-label="Close">×</button></div>';
-  }).join('');
-  // the pill shows when cards are hidden, or when two or more cards are on screen, so "Clear all" is always in reach
-  pill.hidden = !hidden.length && alertCards.length < 2;
-  const clear = '<span class="clr" data-clear title="Close every alert">Clear all</span>';
-  pill.innerHTML = !hidden.length ? clear.replace('class="clr"', 'class="clr solo"')
-    : (trayOpen ? 'Hide ' + hidden.length : '🔔 ' + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + clear;
-  pill.title = !hidden.length ? 'Close every alert'
-    : trayOpen ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
-}
-byId('toastList').addEventListener('click', (e) => {
-  const el = e.target.closest('.toast');
-  if (!el) return;
-  const c = alertCards.find((x) => x.id === el.dataset.id);
-  if (!c) return;
-  if (e.target.closest('.th')) return setCard(c.id, { open: false });
-  setCard(c.id, 'remove');
-  if (!e.target.closest('.tx')) openFromAlert(c.key, c.tab);
-});
-byId('toastPill').addEventListener('click', (e) => {
-  if (e.target.closest('[data-clear]') || !alertCards.some((c) => !c.open)) { alertCards = []; saveCards(); }
-  else trayOpen = !trayOpen;
-  paintCards();
-});
-// the list is one list across tabs
-window.addEventListener('storage', (e) => {
-  if (e.key !== 'dash-alert-cards') return;
-  try { alertCards = JSON.parse(e.newValue || '[]'); } catch { alertCards = []; }
-  paintCards();
-});
-function toast(title, body, key, tab, kind) {
-  const id = key + '|' + title;
-  alertCards = alertCards.filter((c) => c.id !== id);
-  alertCards.push({ id, title, body, key, tab, kind, at: Date.now(), open: true });
-  saveCards(); paintCards();
-}
-paintCards();
-/** Gives the body of an alert about plan p, read like its tab: "acme-web · PR #903 / Claim type: empty and clear fields". */
-const alertBody = (p) => projLook(p.project).short + (p.pr ? ' · PR #' + p.pr.number : '') + ' / ' + tabTitle(p);
-/**
- * True when the server rings this alert on the Mac itself, so the page shows no system notification of it (the card
- * and the chime stay): a permission ask when the server rings asks, and a failed run or a run that needs you of a
- * pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects).
- */
-const serverRings = (title, p) => (title === 'The agent asks for permission' && !!SERVER_RINGS.asks)
-  || ((title === 'Run failed' || title === 'Run needs you') && !!SERVER_RINGS.runs && !!(p && p.hasPipeline));
-async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
-  if (!await ringsHere(key)) return;
-  // a muted project (registry `mute`) gets no card, no sound and no notification; checkAlerts() still updates
-  // wasBusy, so an unmute does not ring for old changes. After the await, so a mute that lands while it waits counts.
-  if (alertMuted(find(key), key, state)) return;
-  if (!document.hasFocus()) { unseen.push(title + ' · ' + body.split(' / ')[0]); paintTitle(); }
-  // no card for an answer you are looking at: the plan's chat is open on screen
-  if (!(tab === 'chat' && ch && ch.key === key && !document.hidden)) toast(title, body, key, tab, kind);
-  if (!alertsOn) return;
-  chime();
-  if (serverRings(title, p)) return;
-  if (document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
-  const n = new Notification(title, { body, tag: key + title });
-  n.onclick = () => { window.focus(); n.close(); openFromAlert(key, tab); };
-}
-function checkAlerts() {
-  // a project chat rings "answered" and "asks for permission" as a plan chat; it has no run, so the run alert never fires
-  for (const p of [...plans, ...pcs]) {
-    const run = !!(p.live || starting(p)), ask = !!p.chatting, waits = p.chatWaits || 0, was = wasBusy[p.key];
-    if (was && was.run && !run) {
-      const o = outOf(p);
-      alertUser(o === 'failed' ? 'Run failed' : o === 'needs-you' ? 'Run needs you' : 'Run finished',
-        alertBody(p), p.key, null, o === 'failed' ? 'bad' : o === 'needs-you' ? 'warn' : 'ok', p);
-    }
-    if (was && was.ask && !ask) {
-      alertUser('The agent answered', alertBody(p), p.key, 'chat');
-      if (!(ch && ch.key === p.key)) markAnswered(p.key, true);   // not marked when its chat is on screen
-    }
-    if (ask) markAnswered(p.key, false);
-    if (was && waits > was.waits) alertUser('The agent asks for permission', alertBody(p), p.key, 'chat', 'warn', p);
-    wasBusy[p.key] = { run, ask, waits };
-  }
-}
-byId('alertBtn').addEventListener('click', async () => {
-  alertsOn = !alertsOn;
-  try { localStorage.setItem('dash-alerts', alertsOn ? '1' : '0'); } catch {}
-  paintAlertBtn();
-  if (alertsOn) {
-    chime();   // a sample, and it unlocks sound for this tab
-    if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
-    if ('Notification' in window && Notification.permission === 'denied')
-      alert('Notifications are blocked for this site, so you will only hear the sound. Allow them in the browser’s site settings.');
-  }
-});
-// the 🔔 is one setting across tabs, so the tab that rings never has an old value
-window.addEventListener('storage', (e) => { if (e.key === 'dash-alerts') { alertsOn = e.newValue === '1'; paintAlertBtn(); } });
-// a browser keeps sound locked until the page gets a click; the first click anywhere unlocks it
-document.addEventListener('pointerdown', () => { if (alertsOn && !audio) { try { audio = new AudioContext(); } catch {} } }, { once: true });
-paintAlertBtn();
 async function refresh() {
   if (ticking) return;
   ticking = true;
@@ -5815,7 +4705,7 @@ async function refreshOnce() {
     else if (!selected) renderEmptyDetail();
     renderBoard();
     // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
-    if (pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
+    if (routerState.pageNow === 'insights') { projLook(''); if (projLookKey !== insLookDrawn || insPrKey() !== insPrDrawn) renderInsights(); }
     if (!firstPaint && !state.length && !byId('onb').classList.contains('open')) {
       let closed = null;
       try { closed = sessionStorage.getItem('dash-guide-closed'); } catch {}
@@ -6511,7 +5401,7 @@ document.addEventListener('mousedown', (e) => {
   if (paletteOpen() && !byId('palette').contains(e.target)) closeSearch(true);
 });
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
-const keysOwned = () => byId('onb').classList.contains('open') || tourStep >= 0 ||
+const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
   !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open;
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
@@ -6646,42 +5536,45 @@ function openBoard() {
   renderList(); renderEmptyDetail(); showBoard(true);
 }
 function leaveBoard() { boardOn = false; selected = null; applyView(); renderList(); renderEmptyDetail(); }
-// --- page switch: the Dashboard (/dashboard) or Insights (/insights). The path names the page; `/` opens the page
-// used last (dash-page). Insights hides the plan list, the plan and the chat; it keeps the Dashboard query in
-// dashSearch and clears `selected`, so a state refresh cannot pull the page back. A new way to show something in
-// #detail (a plan, the Board, a checklist) calls setPage('dashboard') first, as renderDetail, openBoard, startTour and
-// showChecklist do: Insights hides that area.
-let pageNow = 'dashboard', dashSearch = '';
-/** Shows the page of pageNow, marks its menu item, saves it as the page used last, and loads the Insights data. */
-function applyPage() {
-  const ins = pageNow === 'insights';
-  document.body.classList.toggle('insightsview', ins);
-  byId('insights').hidden = !ins;
-  for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
-    on ? byId(id).setAttribute('aria-current', 'page') : byId(id).removeAttribute('aria-current');
-  byId('home').title = ins ? 'Stats. Click to go to Ship (the plans)' : 'Ship. Click to go to Stats (the run log)';
-  try { localStorage.setItem('dash-page', pageNow); } catch {}
-  if (ins) loadInsights();
+// Make the row of a plan or worktree item show in the side list: open its project section (and
+// the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
+function revealInSide(key) {
+  const p = find(key);
+  // a project chat has no sidebar row: it is in its tab and the 💬 list
+  if (!p || p.kind === 'chat') return;
+  const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
+  const g = (state.find((s) => s.name === p.project) || {}).group;
+  if (g) folds.push('grp:' + g);   // a hidden group shows its projects again
+  if (folds.some((f) => collapsedProjects.has(f))) { folds.forEach((f) => collapsedProjects.delete(f)); saveCollapsed(); }
+  const q = byId('q').value.toLowerCase();
+  // every project: the pick switches to the plan's project in renderDetail, so a match outside the pick keeps the search
+  if (q && !(p.kind === 'wt' ? visibleWts(true).includes(p) : matchesQ(p, q))) byId('q').value = '';
 }
-/** Sets the page and shows it. It writes no history. */
-function setPage(name) { pageNow = name; applyPage(); }
-/** Leaves the Dashboard for Insights: keeps the Dashboard query, closes the open plan, its run log and the Board, and adds a history entry. */
-function showInsights() {
-  dashSearch = location.search;
-  if (logKey) closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
-  selected = null; boardOn = false; applyView();
-  setPage('insights');
-  renderEmptyDetail();   // after setPage: its syncUrl() returns at once; it clears the plan tabs and the chat stream
-  history.pushState(null, '', '/insights');
+// Scroll the side list so the open plan's row is on screen, below its project's sticky header
+// (the header's height changes when its chips wrap, so it is measured each time).
+function scrollToSelected() {
+  // a plan in the run strip (running, launched, stopped, waiting on you) shows there, above its project section
+  const strip = byId('runstrip').querySelector('.rp.sel');
+  if (strip) {
+    const cap = strip.closest('.sgsec')?.querySelector('.cap');   // the row lands below its group's sticky caption
+    strip.style.scrollMarginTop = (cap ? cap.offsetHeight + 8 : 8) + 'px';
+    strip.scrollIntoView({ block: 'nearest' }); return;
+  }
+  const el = byId('side').querySelector('.item.sel');
+  if (!el) return;
+  const head = el.closest('.pgrp')?.querySelector('.phead');
+  el.style.scrollMarginTop = (head ? head.offsetHeight + 8 : 8) + 'px';
+  el.scrollIntoView({ block: 'nearest' });
 }
-/** Goes back to the Dashboard with the plan, tab or Board that was open when Insights opened. */
-function showDashboard() {
-  history.pushState(null, '', '/dashboard' + dashSearch);
-  setPage('dashboard');
-  readUrl(true); if (selected) revealInSide(selected);   // true: a Dashboard query with no proj keeps the pick
-  drawScopeBtn();
-  applyView(); renderList(); renderDetail(true); renderBoard(); scrollToSelected();
-}
+initAlerts({
+  byId, esc, escA, focusChat, prTab, renderList, renderDetail, find, revealInSide, scrollToSelected, projLook, tabTitle, SERVER_RINGS, alertMuted, unseen, paintTitle, starting, outOf, markAnswered,
+  get ch() { return ch; }, get selected() { return selected; }, set selected(value) { selected = value; },
+  set lastPrDraw(value) { lastPrDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
+});
+initRouter({ byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
+  renderList, renderDetail, renderBoard, scrollToSelected,
+  get logKey() { return logKey; }, get selected() { return selected; }, set selected(v) { selected = v; },
+  get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; } });
 function openFromBoard(key) {
   if (selected === key) return;
   selected = key; tabPreviewNext = true; applyView(); renderDetail(true); renderBoard();
@@ -6794,286 +5687,11 @@ async function scoutAct(p, act) {
   } else if (selected === p.key) selected = null;
   refresh();
 }
-// --- 🔭 Scout drawer: the setup steps this Mac still needs, each project's last run, the log, ▶ Run now.
-// The header button shows ○ while a step is missing and ⚠ when the last run had a failed check.
-const SCOUT_TITLE = '🔭 scout';
-const scoutHealth = (s) => !s.config || (s.mac && !s.installed) || s.projects.some((p) => !p.registered || (p.aws && !p.aws.ok)) ? 'off'
-  : s.projects.some((p) => p.lastRun && p.lastRun.warnings && p.lastRun.warnings.length) ? 'warn' : 'ok';
-function paintScoutBtn(s) {
-  const h = scoutHealth(s), b = byId('scoutBtn');
-  b.textContent = '🔭 Scout' + (h === 'off' ? ' ○' : h === 'warn' ? ' ⚠' : '');
-  // the Scout button is in the ⋯ menu: a dot on the menu button shows that it needs a look
-  byId('hdmenuBtn').classList.toggle('flag', h !== 'ok');
-  b.title = h === 'off' ? 'The scout is not fully set up on this Mac: open it for the steps'
-    : h === 'warn' ? 'A check failed in the last scout run: open it for the log' : 'The scout: last runs, log and setup';
-}
-const scoutPeek = () => fetch('/api/scout').then((r) => r.json()).then(paintScoutBtn).catch(() => {});
-function openScout() {
-  closeLog(); setBack(null);
-  byId('logtitle').textContent = SCOUT_TITLE;
-  byId('logpane').classList.add('open');
-  byId('logbody').innerHTML = '<div class="setup">loading…</div>';
-  renderScout();
-}
-let scoutWasRunning = false;
-let scoutPick = null, scoutPage = 0;   // the run shown (project + at; null = the newest) and the history page
-const SC_PAGE = 8;
-const scClock = (sec) => Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
-const nextSeven = () => {
-  const d = new Date(); d.setHours(7, 0, 0, 0);
-  if (d <= new Date()) d.setDate(d.getDate() + 1);
-  return (d.getDate() === new Date().getDate() ? 'today' : 'tomorrow') + ' 07:00';
-};
-// the Board, filtered to one tag: a check name ("security"), or "scout" for every proposal.
-// The tag filter is not saved: the link filters this visit only, and a reload brings back the tag you set yourself.
-// The pick goes to all projects (the link promises every proposal), and that pick is saved.
-function boardWithTag(tag) {
-  boardF.tag = tag;
-  scopeSet('');
-  closeLog(); openBoard();
-}
-// one run of one project as a card: its steps, the proposals it wrote, what resolved itself, what waits
-function scoutRunCard(r, live) {
-  const openLink = (slug, title) => find(r.project + '/' + slug)
-    ? '<a href="#" data-sopen="' + escA(r.project + '/' + slug) + '">' + esc(title) + '</a>' : '<span>' + esc(title) + '</span>';
-  let h = '<div class="sc-card"><div class="sc-head"><b>' + esc(r.project) + '</b><span class="dim">' +
-    (live ? 'running now' : esc(new Date(r.at).toLocaleString()) + (r.seconds != null ? ' · ' + r.seconds + ' s' : '')) + '</span></div>';
-  if (!live && r.summary) h += '<div class="sc-sum">' + (r.made && r.made.length
-    ? '<a href="#" data-stag="scout">' + esc(r.summary) + ' →</a>' : esc(r.summary)) + '</div>';
-  h += '<ol class="sc-steps">';
-  for (const x of r.steps || []) {
-    const st = !x.secs ? 'now' : x.failed ? 'bad' : 'ok';
-    const tag = (x.tags || []).length === 1 ? x.tags[0] : 'scout';
-    h += '<li class="' + st + '" data-stag="' + escA(tag) + '" title="Open the Board with the proposals of this check">' +
-      '<span class="sc-ic">' + (st === 'now' ? '<span class="sc-spin"></span>' : st === 'bad' ? '⚠' : '✓') + '</span>' +
-      '<div class="sc-body"><div class="sc-what">' + esc(x.what) + '<span class="sc-secs">' + esc(x.secs || '') + '</span></div>' +
-      (x.result ? '<div class="sc-res">' + esc(x.result) + '</div>' : '') +
-      (x.why ? '<div class="sc-why">' + esc(x.why) + '</div>' : '') +
-      ((x.made || []).length ? '<ul class="sc-made">' + x.made.map((m) => '<li>' + openLink(m.slug, m.title) + '<span class="sc-secs">' + esc(m.secs || '') + '</span></li>').join('') + '</ul>' : '') +
-      '</div></li>';
-  }
-  h += '</ol>';
-  const fold = (cls, label, list, line) => list && list.length ? '<details class="sc-skip ' + cls + '"><summary>' + label + '</summary><ul>' + list.map(line).join('') + '</ul></details>' : '';
-  h += fold('res', '✓ ' + (r.resolved || []).length + ' proposal(s) resolved on their own, archived', r.resolved, (k) => '<li>' + openLink(k.slug, k.title) + '</li>');
-  h += fold('', '⏸ ' + (r.held || []).length + ' finding(s) wait for room: too many proposals wait for you', r.held, (k) => '<li>' + esc(k.title) + '</li>');
-  h += fold('', '🔇 ' + (r.muted || []).length + ' finding(s) muted', r.muted, (k) => '<li>' + esc(k.title) + ' <span class="dim">— ' + esc(k.why) + '</span></li>');
-  h += fold('', (r.skipped || []).length + ' finding(s) already proposed', r.skipped, (k) => '<li>' + esc(k.title) + ' <span class="dim">— ' + esc(k.why.replace(/ as \S+$/, '')) + '</span></li>');
-  return h + '</div>';
-}
-async function renderScout() {
-  const showing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === SCOUT_TITLE;
-  if (!showing()) return;
-  const s = await (await fetch('/api/scout')).json();
-  if (!showing()) return;
-  paintScoutBtn(s);
-  // a project whose runs predate the run records (scout-runs.json) still has its lastRun
-  const runs = s.projects.flatMap((p) => (p.runs && p.runs.length ? p.runs : p.lastRun ? [{ ...p.lastRun, project: p.name, steps: [],
-    summary: p.lastRun.findings + ' finding(s), ' + p.lastRun.proposed + ' new proposal(s)' }] : [])).sort((x, y) => y.at.localeCompare(x.at));
-  const last = runs[0];
-
-  // 0. what the scout is: two lines always, how it works on demand (open until the first run)
-  let h = '<div class="setup sc"><div class="sc-card sc-about"><div class="sc-sub">' +
-    '<b>The scout looks for work in your projects once a day</b> (07:00): red or flaky CI, stuck PRs, security alerts, production errors and slow endpoints. ' +
-    'Each new finding becomes a proposal in the <a href="#" data-stag="scout">Board\u2019s Proposed column</a>. Nothing is planned or built until you confirm it.</div>' +
-    '<details class="sc-howto" id="scoutAbout"' + (scoutAboutOpen ?? !runs.length ? ' open' : '') + '><summary>How it works</summary><ul>' +
-    '<li><b>✓ Confirm</b> on a proposal opens a new chat that runs <code>/skill-1-plan</code> on it; then your usual flow: validation, Ready, ▶ Launch.</li>' +
-    '<li><b>✕ Dismiss</b> archives it. The scout proposes it again only when it gets 2× worse.</li>' +
-    '<li>A finding is proposed once. A proposal whose problem goes away before you confirm it (PR merged, alert closed, CI green) is archived as <i>resolved</i>. At most 15 wait per project.</li>' +
-    '<li>It learns: a check is muted after you dismiss its last 5 proposals, a finding after 3 proposals you never confirmed (see <b>Checks</b> below).</li>' +
-    '<li>Below: the last run step by step (click a step to see its proposals on the Board), earlier runs, setup on this Mac and the raw log.</li>' +
-    '</ul><p class="hint">Guide: <code>' + esc(s.docs) + '</code></p></details></div>';
-
-  // 1. status
-  if (s.running) {
-    const took = s.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(s.startedAt)) / 1000)) : null;
-    const cur = ((s.current && s.current.projects) || []).flatMap((p) => p.steps || []).filter((x) => !x.secs).pop();
-    h += '<div class="sc-card sc-status run"><div class="sc-big"><span class="sc-spin"></span>Running' + (took != null ? ' <span class="sc-time">' + scClock(took) + '</span>' : '') + '</div>' +
-      '<div class="sc-sub">' + esc(cur ? cur.what + '…' : 'starting…') + ' You can close this panel: the run goes on.</div></div>';
-  } else {
-    const warns = last && last.warnings && last.warnings.length;
-    const waiting = plans.filter((p) => p.status === 'proposed' && !p.archived).length;
-    h += '<div class="sc-card sc-status' + (warns ? ' warn' : '') + '"><div class="sc-row"><div>' +
-      (last ? '<div class="sc-big">' + (warns ? '⚠ ' + last.warnings.length + ' check(s) failed' : '✓ Last run ok') + '</div>' +
-        '<div class="sc-sub">' + esc(new Date(last.at).toLocaleString()) + ' · ' + esc(last.summary) + (s.installed ? ' · next ' + nextSeven() : '') + '</div>'
-        : '<div class="sc-big">No run yet</div><div class="sc-sub">' + (s.installed ? 'First run ' + nextSeven() + ', or now.' : 'Finish the setup below, then run it.') + '</div>') +
-      (waiting ? '<div class="sc-sub"><a href="#" data-stag="scout">' + waiting + ' proposal(s) wait for you on the Board →</a></div>' : '') +
-      '</div><button class="primary" id="scoutRun"' + (!s.config ? ' disabled' : '') + '>▶ Run now</button></div></div>';
-  }
-
-  // 2. the run: the live one, the picked one, or the newest of each project
-  if (s.running && s.current) for (const r of s.current.projects) h += scoutRunCard(r, true);
-  else {
-    const pick = scoutPick && runs.find((r) => r.project + '@' + r.at === scoutPick);
-    for (const r of pick ? [pick] : s.projects.map((p) => runs.find((r) => r.project === p.name)).filter(Boolean)) h += scoutRunCard(r, false);
-  }
-
-  // 3. what the scout learned: per check, what it found and what you did with its proposals
-  const NAMES = { 'ci-red': 'Red CI', flaky: 'Flaky tests', 'stuck-prs': 'Stuck PRs', security: 'Security alerts', 'prod-errors': 'Production errors', 'slow-endpoints': 'Slow endpoints' };
-  for (const p of s.projects) {
-    const L = p.learn || { mutedChecks: {}, mutedKeys: {}, stats: {} }, runsBy = p.checkRuns || {};
-    const checks = (p.checksOn || Object.keys(NAMES)).filter((c) => NAMES[c]);
-    if (!Object.keys(runsBy).length && !Object.keys(L.stats || {}).length) continue;
-    h += '<div class="sc-card"><div class="sc-head"><b>Checks' + (s.projects.length > 1 ? ' · ' + esc(p.name) : '') + '</b>' +
-      '<span class="dim">what each check found, and what you did with its proposals</span></div><table class="sc-hist sc-checks"><thead><tr>' +
-      '<th>Check</th><th title="Runs without a failure">Runs</th><th>Found</th><th>Proposed</th><th title="Confirmed">✓</th><th title="Dismissed">✕</th><th title="Resolved on its own">↻</th><th></th></tr></thead><tbody>' +
-      checks.map((c) => {
-        const r = runsBy[c] || { runs: 0, found: 0, quiet: 0 }, st = (L.stats || {})[c] || {}, muted = (L.mutedChecks || {})[c];
-        const note = muted ? '<span class="sc-mute" title="' + escA(muted) + '">🔇 muted</span> <button class="mini" data-sunmute="check" data-p="' + escA(p.name) + '" data-v="' + escA(c) + '">Unmute</button>'
-          : r.quiet >= 14 ? '<span class="dim" title="It still runs: a green check costs almost nothing">0 found in ' + r.quiet + ' runs</span>' : '';
-        return '<tr' + (muted ? ' class="muted"' : '') + '><td data-stag="' + escA(c) + '" title="Open the Board with this check\u2019s proposals">' + esc(NAMES[c]) + '</td><td>' + r.runs + '</td><td>' + r.found + '</td><td>' + (st.proposed || 0) + '</td>' +
-          '<td>' + (st.confirmed || 0) + '</td><td>' + (st.dismissed || 0) + '</td><td>' + (st.resolved || 0) + '</td><td>' + note + '</td></tr>';
-      }).join('') + '</tbody></table>';
-    const keys = Object.entries(L.mutedKeys || {});
-    if (keys.length) h += '<div class="sc-mkeys"><b>🔇 Muted findings</b><ul>' + keys.map(([k, v]) => '<li><span>' + esc(v.title) + ' <span class="dim">— ' + esc(v.why) + '</span></span>' +
-      '<button class="mini" data-sunmute="key" data-p="' + escA(p.name) + '" data-v="' + escA(k) + '">Unmute</button></li>').join('') + '</ul></div>';
-    h += '<p class="hint">A check is muted after you dismiss its last 5 proposals in a row; a finding after 3 proposals with no confirm. It still runs and counts. A confirm, or a proposal that resolves on its own, breaks the row.</p></div>';
-  }
-
-  // 4. earlier runs, a page at a time
-  if (runs.length > 1) {
-    const pages = Math.ceil(runs.length / SC_PAGE);
-    scoutPage = Math.min(scoutPage, pages - 1);
-    const shown = scoutPick || (runs[0].project + '@' + runs[0].at);
-    h += '<div class="sc-card"><div class="sc-head"><b>Runs</b><span class="dim">' + runs.length + ' kept</span></div><table class="sc-hist">' +
-      runs.slice(scoutPage * SC_PAGE, (scoutPage + 1) * SC_PAGE).map((r) => {
-        const id = r.project + '@' + r.at;
-        return '<tr data-srun="' + escA(id) + '"' + (id === shown ? ' class="on"' : '') + '><td>' + esc(new Date(r.at).toLocaleString()) + '</td>' +
-          (s.projects.length > 1 ? '<td>' + esc(r.project) + '</td>' : '') +
-          '<td>' + (r.made || []).length + ' new</td><td>' + (r.resolved || []).length + ' resolved</td>' +
-          '<td>' + ((r.warnings || []).length ? '<span class="bad">⚠ ' + r.warnings.length + '</span>' : '<span class="okc">✓</span>') + '</td></tr>';
-      }).join('') + '</table>' +
-      (pages > 1 ? '<div class="sc-pager"><button class="mini" data-spage="-1"' + (scoutPage ? '' : ' disabled') + '>‹ Newer</button><span class="dim">' +
-        (scoutPage + 1) + ' / ' + pages + '</span><button class="mini" data-spage="1"' + (scoutPage < pages - 1 ? '' : ' disabled') + '>Older ›</button></div>' : '') + '</div>';
-  }
-
-  // 4. setup: one line when every step is done
-  const steps = [];
-  const step = (ok, text, cmd, note) => steps.push({ ok, html: '<div class="sstep ' + (ok ? 'ok' : 'todo') + '"><span>' + (ok ? '✓' : '○') + '</span><div>' + text +
-    (!ok && cmd ? '<div class="scmd"><code>' + esc(cmd) + '</code><button class="mini" data-scopy="' + escA(cmd) + '">Copy</button></div>' : '') +
-    (!ok && note ? '<div class="hint">' + note + '</div>' : '') + '</div></div>' });
-  step(s.config, 'Config file <code>' + esc(s.configPath) + '</code>', 'cp ' + s.example + ' ' + s.configPath, 'Then edit it: one entry per project, keyed by its dashboard name.');
-  for (const p of s.projects) {
-    step(p.registered, '<b>' + esc(p.name) + '</b> is on the dashboard', '', 'Add it in ⚙ settings, with the same name as in the config.');
-    if (p.aws) step(p.aws.ok, '<b>' + esc(p.name) + '</b>: AWS profile <code>' + esc(p.aws.profile) + '</code>', 'aws configure --profile ' + p.aws.profile,
-      'Paste the access key of the read-only scout user (guide → Read-only AWS access). Never a root or admin profile.');
-  }
-  if (s.mac) step(s.installed, 'Daily job at 07:00 (launchd)', 'node ' + s.script + ' --install');
-  if (s.mac) step(s.notifier, 'Notifications open this page when clicked (optional)', 'npm run build-app (Shipyard, with its icon) or brew install terminal-notifier', 'Without one of them, a click on a scout notification opens Script Editor.');
-  const missing = steps.filter((x) => !x.ok).length;
-  h += '<details class="sc-card sc-fold"' + (missing ? ' open' : '') + '><summary>' + (missing ? '○ Setup: ' + missing + ' step(s) left' : '✓ Setup on this Mac: all ' + steps.length + ' steps done') + '</summary>' +
-    steps.map((x) => x.html).join('') + '<p class="hint">Guide: <code>' + esc(s.docs) + '</code></p></details>';
-
-  // 5. the raw log, for reading by hand
-  h += '<details class="sc-card sc-fold" id="scoutRaw"' + (scoutRawOpen ? ' open' : '') + '><summary>Raw log <span class="dim">' + esc(s.logPath) + ' · last 200 lines</span></summary>' +
-    '<pre class="slog" id="scoutLog" tabindex="0" aria-label="Scout log">' + esc(s.log || 'No runs yet.') + '</pre></details></div>';
-
-  const body = byId('logbody');
-  const top = body.scrollTop;
-  body.innerHTML = h;
-  body.scrollTop = top;
-  const lg = byId('scoutLog'); lg.scrollTop = lg.scrollHeight;
-  byId('scoutRaw').addEventListener('toggle', (e) => { scoutRawOpen = e.target.open; });
-  byId('scoutAbout').addEventListener('toggle', (e) => { scoutAboutOpen = e.target.open; });
-  body.querySelectorAll('[data-scopy]').forEach((b) => b.addEventListener('click', async () => {
-    const ok = await copyText(b.dataset.scopy);
-    b.textContent = ok ? 'Copied' : 'Copy failed';
-    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
-  }));
-  body.querySelectorAll('[data-sopen]').forEach((a) => a.addEventListener('click', (e) => {
-    e.preventDefault(); e.stopPropagation();
-    closeLog();
-    if (boardOn) openFromBoard(a.dataset.sopen);
-    else { selected = a.dataset.sopen; renderList(); renderDetail(true); }
-  }));
-  body.querySelectorAll('[data-stag]').forEach((el) => el.addEventListener('click', (e) => {
-    if (e.target.closest('[data-sopen]')) return;
-    e.preventDefault(); boardWithTag(el.dataset.stag);
-  }));
-  body.querySelectorAll('[data-sunmute]').forEach((el) => el.addEventListener('click', async () => {
-    const r = await post('/api/scout/unmute', { project: el.dataset.p, [el.dataset.sunmute]: el.dataset.v });
-    if (r.ok) renderScout();
-  }));
-  body.querySelectorAll('[data-srun]').forEach((el) => el.addEventListener('click', () => { scoutPick = el.dataset.srun; renderScout(); }));
-  body.querySelectorAll('[data-spage]').forEach((el) => el.addEventListener('click', () => { scoutPage += +el.dataset.spage; renderScout(); }));
-  byId('scoutRun')?.addEventListener('click', async () => { const r = await post('/api/scout/run', {}); if (r.ok) { scoutPick = null; renderScout(); } });
-  // while it runs, follow it; when it ends, the new proposals come onto the board
-  if (s.running) setTimeout(renderScout, 1500);
-  else if (scoutWasRunning) refresh();
-  scoutWasRunning = s.running;
-}
-let scoutRawOpen = false;
-let scoutAboutOpen = null;   // null: open until the first run, then folded; after a click, what you chose
-byId('scoutBtn').addEventListener('click', () => (byId('logpane').classList.contains('open') && byId('logtitle').textContent === SCOUT_TITLE ? closeLog() : openScout()));
-
-// --- 🚢 Fleet drawer: the bootstrap upgrade wave of the current templates — the canary, each project's run and PR,
-// and Start wave, Pause/Resume, Retry canary, Next canary. Data: GET /api/fleet. Guide: docs/plans-dashboard.md, "Fleet waves".
-const FLEET_TITLE = '🚢 fleet';
-let fleetTimer = null;   // the one reload timer of the drawer
-const fleetShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === FLEET_TITLE;
-/** Opens the 🚢 Fleet drawer in the side pane and draws it. */
-function openFleet() {
-  closeLog(); setBack(null);
-  byId('logtitle').textContent = FLEET_TITLE;
-  byId('logpane').classList.add('open');
-  byId('logbody').innerHTML = '<div class="setup">loading…</div>';
-  renderFleet();
-}
-const FLEET_TONE = { merged: 'ok', pr: 'ok', same: 'ok', 'up-to-date': 'ok', running: 'warn', starting: 'warn', waiting: 'warn',
-  failed: 'bad', closed: 'bad', 'status-error': 'bad' };
-/**
- * Draws the Fleet drawer from GET /api/fleet: the templates and wave head, the buttons, and one row per project that
- * the project picker holds. While the drawer is open, it draws again every 5 s with one timer (fleetTimer).
- */
-async function renderFleet() {
-  clearTimeout(fleetTimer); fleetTimer = null;
-  if (!fleetShowing()) return;
-  let f;
-  try { f = await (await fetch('/api/fleet')).json(); } catch { f = null; }
-  if (!fleetShowing()) return;
-  clearTimeout(fleetTimer);
-  fleetTimer = setTimeout(renderFleet, 5000);
-  const body = byId('logbody');
-  // an error answer (for example HTTP 500 with { error }) has no project list: the same message as no answer
-  if (!f || !Array.isArray(f.projects)) { body.innerHTML = '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>'; return; }
-  const w = f.wave;
-  const btn = (action, label) => '<button class="hdbtn" data-fleet="' + escA(action) + '">' + esc(label) + '</button>';
-  let h = '<div class="fl-head"><div>Templates <code>' + esc(f.templatesHash || '?') + '</code>' +
-    (f.ready ? '' : ' · <span class="fl-bad">Templates: ' + esc(f.why) + '</span>') + '</div>';
-  if (w) {
-    h += '<div>Wave <code>' + esc(w.hash) + '</code> · ' + esc(w.stage) + (w.canary ? ' · canary <b>' + esc(w.canary) + '</b>' : '') + '</div>';
-    if (w.why) h += '<div class="fl-bad">' + esc(w.why) + '</div>';
-    if (w.collect && w.collect.output) h += '<div class="dim">Collector: ' + esc(w.collect.output) + '</div>';
-  } else h += '<div class="dim">No wave yet. Baseline <code>' + esc(f.baseline || '?') + '</code>: a later template change starts one.</div>';
-  if (f.paused) h += '<div class="fl-warn">Paused: no new start. Live runs go on.</div>';
-  h += '<div class="fl-btns">' + btn(f.paused ? 'resume' : 'pause', f.paused ? 'Resume' : 'Pause');
-  if (f.ready && (!w || w.hash !== f.templatesHash || w.stage === 'superseded')) h += btn('start', 'Start wave');
-  const canary = w && w.canary ? w.members[w.canary] : null;
-  if (w && w.stage === 'blocked' && canary && canary.state === 'failed') h += btn('retry', 'Retry canary');
-  if (w && w.stage === 'blocked') h += btn('next', 'Next canary');
-  h += '</div></div>';
-  const rows = f.projects.filter((r) => scopeHas(projScope, r.name, state));
-  h += '<table class="fl-table"><thead><tr><th>Project</th><th>Role</th><th>State</th><th>PR</th><th>Files</th></tr></thead><tbody>';
-  for (const r of rows) {
-    const pr = r.pr && r.pr.url ? '<a href="' + escA(r.pr.url) + '" target="_blank" rel="noopener">#' + esc(String(r.pr.number)) + '</a>'
-      : r.pr ? '#' + esc(String(r.pr.number)) : '';
-    h += '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.role || '') + '</td><td><span class="fl-state ' + (FLEET_TONE[r.state] || '') + '"' +
-      (r.error ? ' title="' + escA(r.error) + '"' : '') + '>' + esc(r.state) + '</span>' +
-      (r.error ? '<div class="dim fl-err">' + esc(r.error) + '</div>' : '') + '</td><td>' + pr + '</td><td>' +
-      (r.differ != null ? esc(String(r.differ)) : '') + '</td></tr>';
-  }
-  h += '</tbody></table>';
-  const hidden = f.projects.length - rows.length;
-  if (hidden) h += '<div class="dim">' + hidden + ' project' + (hidden === 1 ? '' : 's') + ' hidden by the picker</div>';
-  body.innerHTML = h;
-  body.querySelectorAll('[data-fleet]').forEach((el) => el.addEventListener('click', async () => {
-    el.disabled = true;
-    // a request that fails (the server restarts) still reloads the drawer, so the button does not stay off
-    try { await post('/api/fleet', { action: el.dataset.fleet }); }
-    catch { alert('⚠️ The dashboard did not answer. Try again in a few seconds.'); }
-    renderFleet();
-  }));
-}
-byId('fleetBtn').addEventListener('click', () => (fleetShowing() ? closeLog() : openFleet()));
+initLauncher({ setBack, byId, esc, post, refresh, dropLogForm, closeLog, renderDetail, get state() { return state; }, set logKey(value) { logKey = value; } });
+initSettings({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, get selected() { return selected; }, get prTab() { return prTab; }, get prData() { return prData; }, set logKey(value) { logKey = value; } });
+initScout({ byId, closeLog, setBack, scopeSet, openBoard, find, esc, escA, copyText, openFromBoard, renderList, renderDetail, post, refresh,
+  get boardF() { return boardF; }, get plans() { return plans; }, get boardOn() { return boardOn; }, set selected(value) { selected = value; } });
+initFleet({ byId, closeLog, setBack, esc, escA, scopeHas, post, get projScope() { return projScope; }, get state() { return state; } });
 
 // --- ☑ Checklist: one group of repos — what needs you, each ticket with its plans and PRs, the goals and rules
 // (ledger.md) and the questions. It fills the big right area when no plan is open; the group bar in the sidebar opens it.
@@ -7087,117 +5705,6 @@ let scopeKey = null;         // the plan key the last scope check in renderDetai
 let scopePush = false;       // the next syncUrl() adds a history entry for a pick of the owner
 let urlReplaceNext = false;  // the next syncUrl() replaces the entry for any change (a start link)
 const saveScope = () => { try { localStorage.setItem('dash-scope', projScope); } catch {} };
-// the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
-let scopeRecent = [];
-try { const r = JSON.parse(localStorage.getItem('dash-scope-recent') || '[]'); if (Array.isArray(r)) scopeRecent = r.filter((x) => typeof x === 'string'); } catch {}
-/**
- * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
- * On Insights, the pick also goes into the waiting Dashboard query (dashSearch), so Ship does not bring back the old pick;
- * a waiting plan outside the pick leaves that query, as an open plan outside the pick closes.
- */
-function scopeSet(v) {
-  projScope = v; saveScope();
-  if (pageNow === 'insights') {
-    const q = new URLSearchParams(dashSearch), wp = q.get('sel') && find(q.get('sel'));
-    q.set('proj', scopeToUrl(v));
-    if (wp && !scopeHas(v, wp.project, state)) for (const k of ['sel', 'tab', 'file']) q.delete(k);
-    dashSearch = '?' + q;
-  }
-  drawScopeBtn(); renderList(); drawSessionTabs(); renderBoard(); renderBar();
-  if (pageNow === 'insights' && insData) renderInsights();   // the chips and every panel but Quota follow the pick
-}
-/**
- * Sets the pick that the owner made (a picker row, ✕, "+N other"). An open plan outside the pick closes: the first tab
- * of the pick opens, else nothing (on the Board, the panel closes). A group pick shows its checklist, except on the Board.
- */
-function setProjScope(v) {
-  scopePush = true;
-  scopeRecent = scopeRecentAdd(scopeRecentAdd(scopeRecent, projScope), v);
-  try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
-  const was = selected, p = selected && find(selected);
-  if (p && !scopeHas(v, p.project, state))
-    selected = boardOn ? null : tabsShown(sessionTabs, (k) => !!find(k) && scopeHas(v, find(k).project, state))[0] || null;
-  applyView();
-  scopeSet(v);
-  // on Stats (Insights) a group pick only sets the pick, as a project pick does: the checklist is a part of Ship
-  if (v.startsWith('group:') && !boardOn && pageNow !== 'insights') return showChecklist(v.slice(6));
-  if (selected) renderDetail(selected !== was); else renderEmptyDetail();
-}
-/** Draws the picker label, its ✕, the search placeholder and the ⚡ button for the pick. */
-function drawScopeBtn() {
-  const b = byId('scopeBtn');
-  if (!b) return;
-  const s = projScope, g = s.startsWith('group:') ? s.slice(6) : null;
-  b.innerHTML = !s ? 'All projects' : g ? '☑ ' + esc(g) : projPill(s) + ' ' + esc(s);
-  b.title = !s ? 'All projects. Click to show one project or one group' : (g ? 'Group ' + g : s) + '. Click to pick another';
-  b.closest('.scopebox')?.classList.toggle('on', !!s);
-  byId('scopeClr').hidden = !s;
-  const rc = byId('scopeRecent');
-  if (rc) rc.innerHTML = scopeRecentShown(scopeRecent, s, state).map((v, i) => {
-    const rg = v.startsWith('group:') ? v.slice(6) : null;
-    const name = rg ? 'group ' + rg : v;
-    return '<span class="scoperc"><button class="hdbtn scoperc-go" data-recent="' + escA(v) + '" title="' + escA((rg ? 'Group ' + rg : v) + (i ? '' : ' (Ctrl+`)')) + '">' +
-      (rg ? '☑ ' + esc(rg) : projPill(v) + ' ' + esc(v)) + '</button>' +
-      '<button class="hdbtn scoperc-x" data-recent-drop="' + escA(v) + '" title="' + escA('Remove ' + name + ' from the recent picks') + '" aria-label="' + escA('Remove ' + name + ' from the recent picks') + '">×</button></span>';
-  }).join('');
-  byId('q').placeholder = s ? 'search in ' + (g || s) + '…' : 'search plans, archived too…';
-  const sa = byId('suggestAll');
-  if (s && !g) {
-    const e = state.find((x) => x.name === s);
-    sa.textContent = '⚡ ' + projLook(s).short;
-    sa.disabled = !(e && e.hasLanes);
-    sa.title = e && e.hasLanes ? 'Suggest a parallel launch batch for ' + s
-      : s + ' has no lane checker (.claude/scripts/plan-lanes.mjs), so no batch can be suggested';
-  } else {
-    sa.disabled = lanesAllBusy;
-    sa.textContent = lanesAllBusy ? '⚡ …' : '⚡ All';
-    sa.title = 'Suggest one parallel launch batch across all projects';
-  }
-}
-let scopeMenuQ = '';   // the text in the picker's filter box
-/** Fills the picker menu: a filter box, then the rows of scopeMenu() with a ✓ on the pick and their counts. */
-function drawScopeMenu() {
-  const M = byId('scopemenu');
-  const q = scopeMenuQ.trim().toLowerCase();
-  const rows = scopeMenu(state).filter((r) => r.kind === 'client' || !q || (r.kind === 'all' ? 'all projects' : r.label).toLowerCase().includes(q))
-    // a client name shows only above a project or group row that is left
-    .filter((r, i, a) => r.kind !== 'client' || (a[i + 1] && a[i + 1].kind !== 'client'));
-  const counts = (v) => {
-    const ps = plans.filter((p) => scopeHas(v, p.project, state));
-    const wait = ps.filter((p) => !p.live && !p.launch && outOf(p) === 'needs-you').length, run = ps.filter((p) => p.live).length;
-    return (wait ? '<span class="chip ok" title="waiting on you">✓ ' + wait + '</span>' : '') +
-      (run ? '<span class="chip live" title="running">● ' + run + '</span>' : '');
-  };
-  const row = (r) => r.kind === 'client' ? '<div class="scopecl">' + esc(r.label) + '</div>'
-    : '<button class="scoperow ' + r.kind + (r.indent ? ' ind' : '') + (r.value === projScope ? ' cur' : '') + '" data-scope="' + escA(r.value) + '"' +
-      (r.value === projScope ? ' aria-current="true"' : '') + ' title="' + escA(r.kind === 'all' ? 'All projects' : r.kind === 'group' ? 'Group ' + r.label + ': ' + r.repos + (r.repos === 1 ? ' repo' : ' repos') : r.label) + '">' +
-      '<span class="scopeck">' + (r.value === projScope ? '✓' : '') + '</span>' +
-      (r.kind === 'all' ? '<span class="scopen">All projects</span>'
-        : r.kind === 'group' ? '<span class="scopen">☑ ' + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
-        : projPill(r.value) + '<span class="scopen">' + esc(r.label) + '</span>') +
-      '<span class="scopecnt">' + counts(r.value) + '</span></button>';
-  // a project or group row gets a 🔔 that mutes its alerts; "All projects" has none (the ⋯ menu switch does that)
-  const bell = (r) => {
-    const muted = scopeMuted(r.value, state);
-    const title = muted ? 'Alerts muted for ' + r.label + ': no sound, no notification. Click to turn them on'
-      : r.kind === 'group' ? 'Mute the alerts of every repo in ' + r.label : 'Mute the alerts of ' + r.label;
-    return '<button class="scopebell" data-mute="' + escA(r.value) + '" aria-pressed="' + muted + '"' + (muteBusy ? ' disabled' : '') +
-      ' title="' + escA(title) + '" aria-label="' + escA(title) + '">' + (muted ? '🔕' : '🔔') + '</button>';
-  };
-  const line = (r) => r.kind === 'client' ? row(r) : '<div class="scopeline">' + row(r) + (r.kind === 'all' ? '' : bell(r)) + '</div>';
-  let list = M.querySelector('.scoperows');
-  if (!list) {
-    M.innerHTML = '<input class="scopeq" type="search" autocomplete="off" spellcheck="false" placeholder="Filter projects…" aria-label="Filter projects">' +
-      '<div class="scoperows"></div>';
-    list = M.querySelector('.scoperows');
-  }
-  // a redraw for a state tick gives the focus back to the row or the bell that had it
-  const act = list.contains(document.activeElement) ? document.activeElement : null;
-  const had = act ? act.dataset.scope : null, hadBell = act ? act.dataset.mute : null;
-  list.innerHTML = rows.some((r) => r.kind !== 'client') ? rows.map(line).join('') : '<div class="scopecl">No match</div>';
-  if (had != null) [...list.querySelectorAll('[data-scope]')].find((el) => el.dataset.scope === had)?.focus();
-  if (hadBell != null) [...list.querySelectorAll('[data-mute]')].find((el) => el.dataset.mute === hadBell)?.focus();
-}
 let ckGen = 0;           // each render takes a number: only the newest request paints
 let ckBusy = 0;          // requests on their way: a refresh tick does not start one while another is on its way
 let ckPending = '';      // the groups and pick of the newest request on its way ("<groups>|<pick>")
@@ -8445,7 +6952,7 @@ async function renderChecklist(byUser) {
   // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
   // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
   // Insights hides the right area
-  if (!drawer) syncChat(pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
+  if (!drawer) syncChat(routerState.pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
     : ckChat ? { key: 'lead:' + ckChat.project + '/' + ckChat.slug, lead: ckChat.project, slug: ckChat.slug }
       : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
@@ -8851,8 +7358,6 @@ let newDownOut = false;
 /** Gives true when the mouse event `e` is outside the box of element `el` (on a dialog's backdrop). */
 const outsideOf = (el, e) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
 byId('newdlg').addEventListener('mousedown', (e) => { newDownOut = e.target === e.currentTarget && outsideOf(e.currentTarget, e); });
-byId('newBtn').addEventListener('click', () => openNewSession());
-byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
 /** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
 const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
 /**
@@ -9194,39 +7699,6 @@ window.addEventListener('storage', (e) => {
 });
 paintNote();
 // --- end sticky note ---
-// plan usage in the header: one pill per tool, its logo and the used percent, e.g. "✳ 88%".
-// With two windows: the 5-hour one first, then the weekly one, "✳ 12% · 88%"; the tooltip names them. The logos are the ones the
-// Claude Code and Codex VS Code extensions ship.
-const USAGE_LONG = { five_hour: '5-hour', seven_day: 'Weekly' };
-const USAGE_ICON = {
-  Claude: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>',
-  Codex: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"/></svg>',
-};
-const usageWhen = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-const usagePill = (label, u, none) => {
-  const ws = (u && u.windows || []).slice().sort((a, b) => (a.name === 'five_hour' ? -1 : 0) - (b.name === 'five_hour' ? -1 : 0));
-  if (!ws.length) return '<span title="' + escA(label + ': ' + none) + '">' + USAGE_ICON[label] + '–</span>';
-  const top = Math.max(...ws.map((w) => w.pct));
-  const tip = label + '\n' + ws.map((w) => (USAGE_LONG[w.name] || w.name) + ' limit: ' + w.pct + '% used'
-    + (w.reset ? ' (reset since the last reading)' : w.resetsAt ? ', resets ' + usageWhen(w.resetsAt) : '')
-    + (w.at ? ' · read ' + ago(w.at) : '')).join('\n') + (u.plan ? '\nPlan: ' + u.plan : '');
-  return '<span class="' + (top >= 90 ? 'bad' : top >= 75 ? 'warn' : '') + '" title="' + escA(tip) + '" aria-label="' + escA(tip) + '">'
-    + USAGE_ICON[label] + ws.map((w) => w.pct + '%').join(' · ') + '</span>';
-};
-// a failed request keeps the last reading in the header
-const usagePeek = async () => {
-  let u;
-  try {
-    const res = await fetch('/api/usage');
-    if (!res.ok) return;
-    u = await res.json();
-  } catch { return; }
-  if (!u || typeof u !== 'object') return;
-  byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
-    + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
-};
-usagePeek();
-setInterval(usagePeek, 60000);
 byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBoard());
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
@@ -9236,74 +7708,14 @@ byId('stabs').addEventListener('wheel', (e) => {
   if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
   e.preventDefault(); S.scrollLeft += e.deltaY;
 }, { passive: false });
-// the ⋯ menu opens under its button, and a pick in it closes it
-byId('hdmenu').addEventListener('toggle', (e) => {
-  if (e.newState !== 'open') return;
-  const r = byId('hdmenuBtn').getBoundingClientRect(), M = byId('hdmenu');
-  M.style.top = Math.round(r.bottom + 4) + 'px';
-  M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
-});
-byId('hdmenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('hdmenu').hidePopover(); });
-// the project picker opens under its box (popovertarget on #scopeBtn), with an empty filter and the focus in it
-byId('scopemenu').addEventListener('toggle', (e) => {
-  if (e.newState !== 'open') return;
-  const M = byId('scopemenu');
-  scopeMenuQ = ''; M.innerHTML = '';
-  drawScopeMenu();
-  const r = byId('scopeBtn').closest('.scopebox').getBoundingClientRect();
-  M.style.top = Math.round(r.bottom + 4) + 'px';
-  M.style.left = Math.round(Math.max(8, Math.min(r.left, innerWidth - M.offsetWidth - 8))) + 'px';
-  M.querySelector('.scopeq').focus();
-});
-byId('scopemenu').addEventListener('input', (e) => { if (e.target.matches('.scopeq')) { scopeMenuQ = e.target.value; drawScopeMenu(); } });
-byId('scopemenu').addEventListener('click', async (e) => {
-  // the 🔔 of a row mutes or unmutes; the menu stays open
-  const bell = e.target.closest('[data-mute]');
-  if (bell) { const v = bell.dataset.mute; await muteSave(muteNames(v, state), !scopeMuted(v, state)); return; }
-  const r = e.target.closest('[data-scope]');
-  if (!r) return;
-  byId('scopemenu').hidePopover();
-  setProjScope(r.dataset.scope);
-});
-// arrow keys move between the rows, Enter picks (in the filter box: the first row); Esc closes (the browser does it)
-byId('scopemenu').addEventListener('keydown', (e) => {
-  const rows = [...byId('scopemenu').querySelectorAll('[data-scope]')];
-  // a focused 🔔 counts as its own row, so the arrows move to the row above or below it
-  const act = document.activeElement;
-  const i = rows.indexOf(act && act.matches('[data-mute]') ? act.closest('.scopeline')?.querySelector('[data-scope]') : act);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    const j = i < 0 ? (e.key === 'ArrowDown' ? 0 : rows.length - 1) : i + (e.key === 'ArrowDown' ? 1 : -1);
-    if (j < 0) byId('scopemenu').querySelector('.scopeq').focus(); else rows[Math.min(j, rows.length - 1)]?.focus();
-  } else if (e.key === 'Enter' && e.target.matches('.scopeq') && rows.length) {
-    e.preventDefault(); rows[0].click();
-  }
-});
-byId('scopeClr').addEventListener('click', () => setProjScope(''));
-byId('scopeRecent').addEventListener('click', (e) => {
-  // × removes the pick from the recent picks; the current pick stays
-  const x = e.target.closest('[data-recent-drop]');
-  if (x) {
-    scopeRecent = scopeRecent.filter((v) => v !== x.dataset.recentDrop);
-    try { localStorage.setItem('dash-scope-recent', JSON.stringify(scopeRecent)); } catch {}
-    return drawScopeBtn();
-  }
-  const b = e.target.closest('[data-recent]');
-  if (b) setProjScope(b.dataset.recent);
-});
-// the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
-// The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
-// ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
-const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
-byId('home').addEventListener('click', (e) => {
-  if (!plainClick(e)) {
-    if (!e.target.closest('a')) { e.preventDefault(); open(pageNow === 'insights' ? '/dashboard' : '/insights', '_blank'); }
-    return;
-  }
-  e.preventDefault();
-  byId('home').classList.add('anim');
-  pageNow === 'insights' ? showDashboard() : showInsights();
-});
+initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, renderBar, renderInsights, tabsShown,
+  applyView, showChecklist, renderDetail, renderEmptyDetail, byId, projPill, projLook, escA, outOf, muteSave,
+  get projScope() { return projScope; }, set projScope(v) { projScope = v; },
+  get state() { return state; }, get plans() { return plans; },
+  get selected() { return selected; }, set selected(v) { selected = v; },
+  get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; },
+  set scopePush(v) { scopePush = v; }, get insData() { return insData; },
+  get lanesAllBusy() { return lanesAllBusy; }, get muteBusy() { return muteBusy; } });
 // --- Insights drawing: the panels of /insights from GET /api/insights. The server sends the runs and the plan
 // counts; the page does the sums (page/js/insights-math.js), so a period or chip click needs no request.
 let insData = null, insErr = null, insReq = 0, insTable = false;
@@ -9332,14 +7744,14 @@ async function loadInsights() {
   } catch (e) {
     if (n !== insReq) return;
     insErr = String((e && e.message) || e);
-    if (pageNow === 'insights' && !insData) renderInsights();
+    if (routerState.pageNow === 'insights' && !insData) renderInsights();
     return;
   }
   if (n !== insReq) return;
   insData = data; insErr = null;
-  if (pageNow === 'insights') renderInsights();
+  if (routerState.pageNow === 'insights') renderInsights();
 }
-setInterval(() => { if (pageNow === 'insights') loadInsights(); }, 60000);
+setInterval(() => { if (routerState.pageNow === 'insights') loadInsights(); }, 60000);
 // the chip names: every registered project, then every project that is only in the run log
 function insNames() {
   const names = (insData.projects || []).map((p) => p.name);
@@ -9729,6 +8141,9 @@ byId('insights').addEventListener('pointermove', (e) => {
   tip.style.top = (e.clientY + 14) + 'px';
 });
 byId('insights').addEventListener('pointerleave', () => { const tip = byId('insights').querySelector('.instip'); if (tip) tip.hidden = true; });
+initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
+initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
+initTopMenu({ byId, post, openNewSession, openSearch, escA, ago, get pcs() { return pcs; } });
 readUrl(true);
 drawScopeBtn();   // the stored or linked pick shows before the first state arrives
 applyView();

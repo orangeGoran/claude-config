@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page code of the Scout and Fleet drawers, the Settings panel, the setup guide, the tour and
+  the alerts moved out of the big dashboard page file into small browser modules. Nothing changes
+  on the screen.
+internal: |
+  New browser modules that `app.js` imports: `page/js/drawers/scout.js` and `fleet.js`,
+  `page/js/settings/panel.js` and `launcher.js`, `page/js/setup/guide.js` and `tour.js`,
+  `page/js/alerts/alerts.js`. Each gets the page values through an init function with getters,
+  called before the first use. `app.js` went from 9,406 to 8,200 lines. Test harnesses that read
+  the moved code now read the new files. New unit test file: `page-modules-b.test.mjs`.

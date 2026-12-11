@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page code of the top menu, the Ship | Stats switch and the project picker moved out of the
+  big dashboard page file into small browser modules. Nothing changes on the screen.
+internal: |
+  `apps/dashboard/page/js/shell/router.js` (the page switch), `top-menu.js` (the header wiring),
+  `scope.js` (the pure scope helpers) and `scope-menu.js` (the project picker) are browser modules
+  that `app.js` imports; each gets the page values through an init function. The server now also
+  serves one folder level below `page/js/` (`/js/<folder>/<file>.js`); other paths get 404.
+  `app.js` went from 9,785 to 9,406 lines. New unit test file: `scope.test.mjs`.

@@ -82,7 +82,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const syncChat = (p) => synced.push(p);
     const window = { matchMedia: () => ({ matches: false }) };
     const matchMedia = window.matchMedia;
-    const pageNow = 'dashboard';
+    const routerState = { pageNow: 'dashboard' };
     const posts = [];
     // postAnswers: the next answers of post() (an Error is thrown); alerts throw unless catchAlerts is on
     const postAnswers = [], alerts = [];

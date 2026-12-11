@@ -239,6 +239,16 @@ test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript
   assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'insights-math.js'), 'utf8'));
 });
 
+test('page modules: one folder level is served with the same headers', async () => {
+  const r = await get('/js/shell/router.js');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.equal(r.headers.get('cache-control'), 'no-cache');
+  assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'shell', 'router.js'), 'utf8'));
+  for (const url of ['/js/Shell/router.js', '/js/shell/deep/router.js', '/js/../shell/router.js'])
+    assert.equal(await raw('GET', url, { Host: `127.0.0.1:${port}` }), 404, url);
+});
+
 test('page modules: the markdown and text modules are served', async () => {
   for (const f of ['markdown.js', 'text.js']) {
     const r = await get('/js/' + f);
