@@ -54,6 +54,8 @@ import { launchRoutes, LAUNCH_NEEDS } from './routes/launch.mjs';
 import { fastLaneRoutes, FAST_LANE_NEEDS } from './routes/fast-lane.mjs';
 import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
 import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
+import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
+import { historyRoutes, HISTORY_NEEDS } from './routes/history.mjs';
 import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
   CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
@@ -3556,111 +3558,6 @@ const pipelineBase = (proj) => {
 // message for CHAT_IDLE_MS stops; the next message resumes the same session.
 const CHAT_IDLE_MS = 15 * 60 * 1000;
 const CHAT_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
-// ---- plan usage (Claude and Codex) ----
-// How much of each plan limit is used. Claude has no file for it: every claude request
-// streams a rate_limit_event, so the chats' newest one is kept in USAGE_FILE (a restart
-// keeps it). Codex writes its limits into each session file under ~/.codex/sessions.
-// A window: { name: 'five_hour' | 'seven_day' | …, pct: 0–100, resetsAt: ms }.
-const USAGE_FILE = path.join(CENTRAL, 'usage-claude.json');
-const usageClaudeSave = (info) => {
-  const wins = info?.unifiedWindows || (info?.rateLimitType && { [info.rateLimitType]: info });
-  if (!wins) return;
-  let old = {};
-  try { old = JSON.parse(readFileSync(USAGE_FILE, 'utf8')).windows || {}; } catch {}
-  const at = Date.now();
-  for (const [name, w] of Object.entries(wins))
-    if (typeof w?.utilization === 'number') old[name] = { pct: Math.round(w.utilization * 100), resetsAt: (w.resetsAt || 0) * 1000, at };
-  try { mkdirSync(CENTRAL, { recursive: true }); writeFileSync(USAGE_FILE, JSON.stringify({ windows: old })); } catch {}
-};
-const usageWindows = (wins) => Object.entries(wins).map(([name, w]) => ({ name, ...w,
-  // past its reset the number is old: the window starts again from 0
-  ...(w.resetsAt && w.resetsAt < Date.now() ? { pct: 0, reset: true } : {}) }));
-const usageClaude = () => {
-  try { return { windows: usageWindows(JSON.parse(readFileSync(USAGE_FILE, 'utf8')).windows || {}) }; }
-  catch { return { windows: [] }; }
-};
-// the newest session files first: sessions/YYYY/MM/DD/*.jsonl, newest days first
-const codexSessionFiles = (max) => {
-  const root = path.join(HOME, '.codex', 'sessions'), out = [];
-  const desc = (d) => { try { return readdirSync(d).sort().reverse(); } catch { return []; } };
-  for (const y of desc(root)) for (const m of desc(path.join(root, y))) for (const d of desc(path.join(root, y, m))) {
-    const dir = path.join(root, y, m, d);
-    out.push(...desc(dir).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(dir, f))
-      .map((f) => ({ f, t: statSync(f).mtimeMs })).sort((a, b) => b.t - a.t));
-    if (out.length >= max) return out.slice(0, max);
-  }
-  return out;
-};
-const codexWinName = (min) => min === 300 ? 'five_hour' : min === 10080 ? 'seven_day' : min + '_minutes';
-const usageCodex = () => {
-  for (const { f, t } of codexSessionFiles(5)) {
-    // the limits are in the token_count events; read the end of the file only
-    let text = '';
-    try {
-      const fd = openSync(f, 'r'), size = statSync(f).size, len = Math.min(size, 512 * 1024), buf = Buffer.alloc(len);
-      readSync(fd, buf, 0, len, size - len); closeSync(fd);
-      text = buf.toString('utf8');
-    } catch { continue; }
-    const lines = text.split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes('"rate_limits"')) continue;
-      let r;
-      try { const j = JSON.parse(lines[i]); r = j.payload?.rate_limits || j.rate_limits; } catch { continue; }
-      if (!r || (r.limit_id && r.limit_id !== 'codex') || !(r.primary || r.secondary)) continue;
-      const wins = {};
-      for (const w of [r.primary, r.secondary]) if (w && typeof w.used_percent === 'number')
-        wins[codexWinName(w.window_minutes)] = { pct: Math.round(w.used_percent), resetsAt: (w.resets_at || 0) * 1000, at: t };
-      return { windows: usageWindows(wins), plan: r.plan_type || null };
-    }
-  }
-  return { windows: [] };
-};
-// The chats give a reading only on a chat turn, so work in other Claude Code sessions did not
-// show. The usage API of the Claude login (the one /usage and the claude.ai settings page read)
-// gives all of it; it is a status request, not a model request, so it costs no tokens.
-// DASH_USAGE_URL sets another address (tests), DASH_USAGE_URL=off stops the call;
-// DASH_USAGE_API_MS sets the least time between two calls.
-const USAGE_API = process.env.DASH_USAGE_URL || 'https://api.anthropic.com/api/oauth/usage';
-const USAGE_API_MS = process.env.DASH_USAGE_API_MS != null ? +process.env.DASH_USAGE_API_MS : 50 * 1000;
-let usageApiAt = 0, usageApiRun = null;
-// The login token: ~/.claude/.credentials.json (Linux), else the macOS Keychain. The Keychain
-// belongs to the real user, so a server with another HOME (a test) never reads it.
-const claudeLoginToken = async () => {
-  let raw = '';
-  try { raw = readFileSync(path.join(HOME, '.claude', '.credentials.json'), 'utf8'); } catch {}
-  if (!raw && process.platform === 'darwin' && HOME === os.userInfo().homedir)
-    raw = await new Promise((ok) => execFile('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
-      { timeout: 5000 }, (e, out) => ok(e ? '' : out)));
-  try {
-    const o = JSON.parse(raw).claudeAiOauth;
-    // an old token is not renewed here: Claude Code renews it on its next request
-    return o?.accessToken && !(o.expiresAt && o.expiresAt < Date.now()) ? o.accessToken : null;
-  } catch { return null; }
-};
-// Reads the usage API at most once per USAGE_API_MS and saves its windows to USAGE_FILE.
-// A failure keeps the last reading (from the API or from a chat).
-const usageClaudeRefresh = () => {
-  if (USAGE_API === 'off' || Date.now() - usageApiAt < USAGE_API_MS) return usageApiRun || Promise.resolve();
-  usageApiAt = Date.now();
-  usageApiRun = (async () => {
-    const token = await claudeLoginToken();
-    if (!token) return;
-    const r = await fetch(USAGE_API, { headers: { Authorization: 'Bearer ' + token, 'anthropic-beta': 'oauth-2025-04-20' },
-      signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return;
-    const j = await r.json(), wins = {};
-    for (const name of ['five_hour', 'seven_day']) {
-      const w = j[name];
-      // the API gives utilization in percent (46.0); usageClaudeSave takes a fraction (0.46)
-      if (typeof w?.utilization === 'number')
-        wins[name] = { utilization: w.utilization / 100, resetsAt: w.resets_at ? Date.parse(w.resets_at) / 1000 : 0 };
-    }
-    if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins });
-  })().catch(() => {}).finally(() => { usageApiRun = null; });
-  return usageApiRun;
-};
-const usageState = () => ({ claude: usageClaude(), codex: usageCodex() });
-
 const chats = new Map();         // plan key -> the open claude
 // plan key -> the claudes of the session tabs that are not open: a tab you leave while it works goes on
 // here, and comes back to `chats` when you open its tab again (chatSwitch). Plan chats only, never a
@@ -3926,218 +3823,6 @@ const planPathOf = (proj, slug) => {
   return existsSync(f) ? f : path.join(proj.doneDir, slug + '.md');
 };
 
-// --- the history: a transcript read as the panel shows it ---
-// The transcript is append-only JSONL, a few MB after a long run, so each look reads only
-// what was added since the last one. A tool call is one item; its result joins it later.
-const transcripts = new Map();   // file -> { size, rest, items, tools }; the 12 last read
-const TRANSCRIPTS_KEPT = 12;
-const clip = (s, n) => (s = String(s ?? ''), s.length > n ? s.slice(0, n) + '\n… (' + (s.length - n) + ' more characters)' : s);
-const toolSummary = (name, i, cwd) => {
-  const rel = (f) => (cwd && String(f).startsWith(cwd + '/') ? String(f).slice(cwd.length + 1) : String(f));
-  const v = i.command || (i.file_path && rel(i.file_path)) || (i.notebook_path && rel(i.notebook_path))
-    || i.pattern || i.url || i.query || i.skill || i.description || i.prompt || '';
-  return String(v).replace(/\s+/g, ' ').slice(0, 240);
-};
-const toolInput = (name, i) => {
-  if (name === 'Bash') return clip(i.command, 3000);
-  if (name === 'Edit') return clip((i.old_string || '').split('\n').map((l) => '- ' + l).join('\n') + '\n' +
-    (i.new_string || '').split('\n').map((l) => '+ ' + l).join('\n'), 3000);
-  if (name === 'Write') return clip(i.content, 3000);
-  if (name === 'Read') return '';
-  const rest = { ...i };
-  delete rest.file_path; delete rest.description;
-  return Object.keys(rest).length ? clip(JSON.stringify(rest, null, 2), 3000) : '';
-};
-const resultText = (c) => typeof c === 'string' ? c
-  : Array.isArray(c) ? c.map((x) => x.type === 'text' ? x.text : x.type === 'image' ? '[image]' : '').join('\n') : '';
-// <ide_selection> is the VS Code extension's way to send selected lines; the chat sends the same
-const SEL_RE = /^<ide_selection>The user selected (?:the lines (\d+) to (\d+)|this text) (?:from|in) (?:the version before this pull request of )?(.*?):\n/;
-const selLabel = (t, cwd) => {
-  const m = SEL_RE.exec(t);
-  if (!m) return null;
-  const f = m[3].startsWith(cwd + '/') ? m[3].slice(cwd.length + 1) : m[3];
-  const name = f.slice(f.lastIndexOf('/') + 1) || 'selected text';
-  return name + (m[1] ? ':' + m[1] + (m[2] !== m[1] ? '-' + m[2] : '') : '') + (t.includes('before this pull request') ? ' (before)' : '');
-};
-// the selected text itself, so a click on the chip shows what went with the message
-const selBody = (t) => clip(t.slice((SEL_RE.exec(t) || [''])[0].length)
-  .replace(/(?:\n\nThis may or may not be related to the current task\.)?<\/ide_selection>\s*$/, ''), 20000);
-const tagText = (s, tag) => ((s.match(new RegExp('<' + tag + '>([\\s\\S]*?)</' + tag + '>')) || [])[1] || '').trim();
-// A subagent's report reaches the session as a message: queued during a turn, or as a meta line
-// between turns. The frame is for the model, and the harness indents each line of the report.
-const HAND_BACK_RE = /^(?:Another Claude session sent a message:\n)?<agent-message from="[^"]*">\n\[Subagent hand-back\][^\n]*\n([\s\S]*?)\n<\/agent-message>/;
-const handBackItem = (s) => {
-  const m = HAND_BACK_RE.exec(s);
-  if (!m) return null;
-  const body = m[1].replace(/^ {2}/gm, '');
-  const title = (body.split('\n').find((l) => l.trim()) || '').replace(/^[#\s]+/, '').replace(/\*\*/g, '');
-  return { k: 'note', text: 'Subagent report' + (title ? ': ' + title : ''), body, report: true };
-};
-const userItems = (t, j, cwd) => {
-  const c = j.message?.content;
-  const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : [];
-  const you = [], sel = [], selText = [], n0 = t.items.length;
-  let imgs = 0;
-  for (const b of blocks) {
-    if (b.type === 'tool_result') {
-      const it = t.tools.get(b.tool_use_id);
-      if (it) {
-        it.out = clip(resultText(b.content), 4000); it.err = !!b.is_error; it.done = true; it.end = j.timestamp;
-        // a picture the tool gave back (a Read of a PNG): the page loads it from this line by the call's id
-        const n = Array.isArray(b.content) ? b.content.filter((x) => x.type === 'image').length : 0;
-        if (n && j.imgLine) Object.assign(it, { img: j.imgLine, imgs: n, imgTool: b.tool_use_id });
-      }
-      continue;
-    }
-    if (b.type === 'image') { imgs++; continue; }
-    if (b.type !== 'text' || !b.text) continue;
-    const s = b.text;
-    if (s.startsWith('<ide_selection>')) { const l = selLabel(s, cwd); if (l) { sel.push(l); selText.push(selBody(s)); } continue; }
-    if (s.startsWith('<ide_opened_file>') || s.includes('<local-command-caveat>')) continue;
-    if (j.isCompactSummary) { t.items.push({ k: 'note', text: 'The earlier conversation was compacted', body: clip(s, 6000) }); continue; }
-    const report = handBackItem(s);
-    if (report) { t.items.push(report); continue; }
-    if (j.isMeta) {
-      const m = /^Base directory for this skill: (.*)/.exec(s);
-      if (m) t.items.push({ k: 'note', text: 'Skill loaded: ' + m[1].slice(m[1].lastIndexOf('/') + 1), body: clip(s, 6000) });
-      continue;
-    }
-    if (s.includes('<command-name>')) {
-      you.push(tagText(s, 'command-name') + (tagText(s, 'command-args') ? ' ' + tagText(s, 'command-args') : ''));
-      continue;
-    }
-    if (s.includes('<local-command-stdout>') || s.includes('<local-command-stderr>')) {
-      const out = tagText(s, 'local-command-stdout') || tagText(s, 'local-command-stderr');
-      if (out) t.items.push({ k: 'note', text: 'Command output', body: clip(out, 6000) });
-      continue;
-    }
-    if (s.startsWith('<task-notification>')) {
-      t.items.push({ k: 'note', text: 'Background task: ' + (tagText(s, 'summary') || tagText(s, 'status') || 'finished'), body: clip(s, 4000) });
-      continue;
-    }
-    if (/^\[Request interrupted by user/.test(s)) { t.items.push({ k: 'note', text: 'Stopped' }); continue; }
-    you.push(s);
-  }
-  // notes (task notices, command output) get the line's time too: the page shows it on hover
-  for (const it of t.items.slice(n0)) if (!it.at) it.at = j.timestamp;
-  // A slash command sent with a selection reaches the transcript as two entries of one prompt:
-  // the command, then the selection alone. Put the selection on the command's bubble.
-  if (!you.length && !imgs && sel.length) {
-    let i = t.items.length - 1;
-    while (i >= 0 && t.items[i].k === 'note') i--;
-    const prev = t.items[i];
-    if (prev && prev.k === 'you' && !prev.sel.length && (!prev.pid || !j.promptId || prev.pid === j.promptId)) {
-      prev.sel = sel; prev.selText = selText;
-      return;
-    }
-  }
-  if (you.length || sel.length || imgs) t.items.push({ k: 'you', text: you.join('\n\n'), sel, selText, imgs,
-    ...(imgs && j.imgLine ? { img: j.imgLine } : {}), at: j.timestamp, pid: j.promptId });
-};
-const assistantItems = (t, j, cwd) => {
-  for (const b of j.message?.content || []) {
-    const at = j.timestamp;
-    if (b.type === 'text' && b.text?.trim()) t.items.push({ k: 'agent', text: b.text.trim(), mid: j.message.id, at });
-    else if (b.type === 'thinking' && b.thinking?.trim()) t.items.push({ k: 'think', text: clip(b.thinking.trim(), 6000), at });
-    else if (b.type === 'tool_use') {
-      const i = b.input || {};
-      const it = { k: 'tool', id: b.id, name: b.name, sum: toolSummary(b.name, i, cwd), input: toolInput(b.name, i), done: false, at };
-      t.tools.set(b.id, it);
-      t.items.push(it);
-    }
-  }
-};
-const usageTokens = (u) => u ? (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0) : 0;
-const transcriptLine = (t, line, cwd) => {
-  // most lines are request copies and attachments; only messages are worth parsing, and
-  // a slash command's output (/context, /cost) is a system line of its own, and a message
-  // sent during a turn (or a background task's notice) is a queued_command attachment
-  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"subtype":"compact_boundary"')
-    && !line.includes('"subtype":"local_command"') && !line.includes('"type":"queued_command"')) return;
-  let j;
-  try { j = JSON.parse(line); } catch { return; }
-  if (j.isSidechain) return;
-  if (j.type === 'system' && j.subtype === 'local_command') userItems(t, { message: { content: j.content }, timestamp: j.timestamp }, cwd);
-  // t.used: the context size the last answer reported. A compact makes it out of date, and
-  // the transcript has no size to replace it: its post_tokens leaves out the system prompt and tools.
-  else if (j.type === 'system' && j.subtype === 'compact_boundary') t.used = null;
-  else if (j.type === 'attachment' && j.attachment?.type === 'queued_command') {
-    userItems(t, { message: { content: j.attachment.prompt }, timestamp: j.attachment.timestamp || j.timestamp, imgLine: j.uuid }, cwd);
-  }
-  else if (j.type === 'user') userItems(t, { ...j, imgLine: j.uuid }, cwd);
-  else if (j.type === 'assistant') {
-    t.used = usageTokens(j.message?.usage) || t.used;   // an API error's line reports zero tokens
-    assistantItems(t, j, cwd);
-  }
-};
-const readTranscript = (file, cwd, parseLine = transcriptLine) => {
-  let st;
-  try { st = statSync(file); } catch { return { items: [] }; }
-  let t = transcripts.get(file);
-  if (!t || st.size < t.size) t = { size: 0, rest: '', items: [], tools: new Map() };
-  transcripts.delete(file);
-  transcripts.set(file, t);   // last read goes last; the first one is the oldest
-  if (transcripts.size > TRANSCRIPTS_KEPT) transcripts.delete(transcripts.keys().next().value);
-  if (st.size > t.size) {
-    const fd = openSync(file, 'r');
-    const buf = Buffer.alloc(st.size - t.size);
-    readSync(fd, buf, 0, buf.length, t.size);
-    closeSync(fd);
-    t.size = st.size;
-    const lines = (t.rest + buf.toString('utf8')).split('\n');
-    t.rest = lines.pop();
-    for (const line of lines) parseLine(t, line, cwd);
-  }
-  return t;
-};
-// the transcript the panel shows: the live chat's, the chat's last, or the run's latest
-const chatTranscript = (proj, slug) => {
-  const ps = planSessions(proj, slug), { wtPath, transcriptDir } = ps;
-  const a = followVscodeCopy(proj, slug, loadChat(proj, slug)), ch = chats.get(proj.name + '/' + slug);
-  const ids = [ch && ch.session, a.current && a.current.id, a.current && a.current.base, defaultSession(ps)];
-  for (const id of ids.filter(Boolean)) {
-    const file = path.join(transcriptDir, id + '.jsonl');
-    if (existsSync(file)) return { id, file, wtPath };
-  }
-  return null;
-};
-// a page of items: the last `limit`, the `limit` before index `before`, or all from index `from`
-const itemsPage = (all, q) => {
-  const limit = Math.min(500, Math.max(1, +q.limit || 150));
-  let lo, hi = all.length;
-  if (q.from != null && q.from !== '') lo = Math.max(0, Math.min(all.length, +q.from || 0));
-  else if (q.before != null && q.before !== '') { hi = Math.max(0, Math.min(all.length, +q.before || 0)); lo = Math.max(0, hi - limit); }
-  else lo = Math.max(0, hi - limit);
-  return { total: all.length, first: lo, items: all.slice(lo, hi).map((it, n) => ({ ...it, i: lo + n })) };
-};
-const chatHistory = (proj, slug, q) => {
-  const tr = chatTranscript(proj, slug);
-  if (!tr) return { session: null, total: 0, first: 0, items: [], landed: chatLandSeq };
-  const items = readTranscript(tr.file, tr.wtPath).items, ch = chats.get(proj.name + '/' + slug);
-  if (ch) chatLanded(ch, items);
-  // landed goes with these items: the page takes an answer out of the live area as it adds it to the list
-  return { session: tr.id, landed: ch ? ch.landed : chatLandSeq, ...itemsPage(items, q) };
-};
-// a pasted picture of a message in the chat's transcript: the transcript keeps it as an image
-// block of the line with this uuid (a message sent during a turn keeps it in its attachment).
-// With `tool`, the picture is in the result of that tool call on the line (a Read of a PNG).
-const chatImage = (proj, slug, uuid, n, tool = '') => {
-  const tr = chatTranscript(proj, slug);
-  if (!tr || !/^[0-9a-f-]{36}$/.test(uuid) || !/^\d{1,2}$/.test(n) || !/^[\w-]{0,100}$/.test(tool)) return null;
-  let all;
-  try { all = readFileSync(tr.file, 'utf8'); } catch { return null; }
-  const at = all.indexOf('"uuid":"' + uuid + '"');
-  if (at < 0) return null;
-  let j;
-  try { j = JSON.parse(all.slice(all.lastIndexOf('\n', at) + 1, (all.indexOf('\n', at) + 1 || all.length + 1) - 1)); } catch { return null; }
-  let c = j.message?.content || j.attachment?.prompt;
-  if (tool) c = (Array.isArray(c) ? c : []).find((x) => x.type === 'tool_result' && x.tool_use_id === tool)?.content;
-  const b = (Array.isArray(c) ? c : []).filter((x) => x.type === 'image')[+n];
-  const type = b?.source?.media_type;
-  if (b?.source?.type !== 'base64' || !CHAT_IMG_TYPES.has(type)) return null;
-  return { type, data: Buffer.from(b.source.data, 'base64') };
-};
-
 // --- the live session ---
 const chatSend = (ch, o) => { try { ch.child.stdin.write(JSON.stringify(o) + '\n'); } catch {} };
 const chatControl = (ch, request) => new Promise((resolve) => {
@@ -4176,8 +3861,8 @@ const chatLandWatch = (ch) => {
   if (ch.landTimer) return;
   ch.landTimer = setInterval(() => {
     const was = ch.landing.length;
-    const tr = was && chats.get(ch.key) === ch && chatTranscript(ch.proj, ch.slug);
-    if (tr) chatLanded(ch, readTranscript(tr.file, tr.wtPath).items);
+    const tr = was && chats.get(ch.key) === ch && history.chatTranscript(ch.proj, ch.slug);
+    if (tr) chatLanded(ch, history.readTranscript(tr.file, tr.wtPath).items);
     if (ch.landing.length < was) chatEmit(ch.key, 'history', {});
     if (!ch.landing.length || chats.get(ch.key) !== ch) { clearInterval(ch.landTimer); ch.landTimer = null; }
   }, 200);
@@ -4241,10 +3926,10 @@ const chatContextRefresh = async (ch) => {
 // closed session: the last answer's size from the transcript, or after a compact the saved one
 const chatContext = (proj, slug, ch, a) => {
   if (ch && ch.context) return ch.context;
-  const tr = chatTranscript(proj, slug);
+  const tr = history.chatTranscript(proj, slug);
   if (!tr) return null;
   const saved = a.context || {};
-  const used = readTranscript(tr.file, tr.wtPath).used || (saved.session === tr.id ? saved.used : 0);
+  const used = history.readTranscript(tr.file, tr.wtPath).used || (saved.session === tr.id ? saved.used : 0);
   return used ? { used, max: saved.max || 0 } : null;
 };
 // the commands, skills and models a session in that folder offers: from the open chat, or a
@@ -4308,7 +3993,7 @@ const chatOnLine = (ch, j) => {
   const { proj, slug } = ch;
   // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
   if (j.type !== 'control_response') ch.lastLineAt = Date.now();
-  if (j.type === 'rate_limit_event') usageClaudeSave(j.rate_limit_info);
+  if (j.type === 'rate_limit_event') usage.usageClaudeSave(j.rate_limit_info);
   // the claude of a tab that is not open: its lines change its tab's state, never the open tab's view
   const away = isParked(ch);
   if (away && j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
@@ -4814,7 +4499,7 @@ const lastYouText = (file, cwd, size) => {
     try { readSync(fd, buf, 0, buf.length, from); } finally { closeSync(fd); }
     const lines = buf.toString('utf8').split('\n');
     if (from > 0) lines.shift();   // the first line is cut
-    for (const line of lines) transcriptLine(t, line, cwd);
+    for (const line of lines) history.transcriptLine(t, line, cwd);
     const you = t.items.findLast((it) => it.k === 'you' && it.text);
     if (you || from === 0) return you ? String(you.text).slice(0, 120) : '';
   }
@@ -4940,13 +4625,13 @@ const waitView = (id, r) => {
   const i = r.input || {};
   return {
     id, tool: r.display_name || r.tool_name, description: r.description || i.description || '',
-    what: clip(waitWhat(r), 2000),
-    detail: r.tool_name === 'ExitPlanMode' ? clip(i.plan, 20000) : r.tool_name === 'Bash' || r.tool_name === 'Read' ? '' : toolInput(r.tool_name, i),
+    what: history.clip(waitWhat(r), 2000),
+    detail: r.tool_name === 'ExitPlanMode' ? history.clip(i.plan, 20000) : r.tool_name === 'Bash' || r.tool_name === 'Read' ? '' : history.toolInput(r.tool_name, i),
     plan: r.tool_name === 'ExitPlanMode',
     // AskUserQuestion: the page shows the questions with their options instead of Allow / Deny
     ask: r.tool_name === 'AskUserQuestion' && Array.isArray(i.questions) ? i.questions.slice(0, 8).map((q) => ({
-      question: clip(q.question, 2000), header: clip(q.header, 60), multi: !!q.multiSelect,
-      options: (Array.isArray(q.options) ? q.options : []).slice(0, 12).map((o) => ({ label: clip(o.label, 200), description: clip(o.description, 1000) })),
+      question: history.clip(q.question, 2000), header: history.clip(q.header, 60), multi: !!q.multiSelect,
+      options: (Array.isArray(q.options) ? q.options : []).slice(0, 12).map((o) => ({ label: history.clip(o.label, 200), description: history.clip(o.description, 1000) })),
     })) : null,
     always: (r.permission_suggestions || []).some((s) => s.type === 'addRules'),
     edits: (r.permission_suggestions || []).some((s) => s.type === 'setMode' && s.mode === 'acceptEdits'),
@@ -4975,14 +4660,14 @@ const chatState = (proj, slug) => {
 };
 // when the session began: the time of the first item in its transcript (a copy keeps its base's start)
 const chatStartedAt = (proj, slug) => {
-  const tr = chatTranscript(proj, slug);
+  const tr = history.chatTranscript(proj, slug);
   if (!tr) return null;
-  try { return (readTranscript(tr.file, tr.wtPath).items.find((it) => it.at) || {}).at || null; } catch { return null; }
+  try { return (history.readTranscript(tr.file, tr.wtPath).items.find((it) => it.at) || {}).at || null; } catch { return null; }
 };
 // when the session last wrote to its transcript: the composer counts the idle time from it,
 // because the prompt cache usually expires after an hour without a request
 const chatIdleFrom = (proj, slug) => {
-  const tr = chatTranscript(proj, slug);
+  const tr = history.chatTranscript(proj, slug);
   try { return tr ? statSync(tr.file).mtimeMs : null; } catch { return null; }
 };
 const chatEvents = (req, res, proj, slug) => {
@@ -5008,7 +4693,7 @@ let chatCheckTimer = null;
 const statSig = (f) => { try { const s = statSync(f); return s.size + ':' + s.mtimeMs; } catch { return ''; } };
 /** Finds the transcript that the chat `w` shows now, and keeps its folder for the next ticks. */
 const chatCheckFind = (w) => {
-  const tr = chatTranscript(w.proj, w.slug);
+  const tr = history.chatTranscript(w.proj, w.slug);
   w.file = tr ? tr.file : null;
   w.dir = tr ? path.dirname(tr.file) : null;
   w.dirSig = w.dir ? statSig(w.dir) : '';
@@ -5063,21 +4748,21 @@ const logLine = (t, line) => {
     t.items.push({ k: 'note', text: '⚙️ Session started, model ' + (j.model || '?') });
   } else if (j.type === 'assistant') {
     const n = t.items.length;
-    assistantItems(t, j, t.cwd);
+    history.assistantItems(t, j, t.cwd);
     if (j.parent_tool_use_id) t.items.slice(n).forEach((it, k) => {
-      t.items[n + k] = it.k === 'agent' ? { k: 'note', text: 'Subagent message', body: clip(it.text, 6000), sub: true, at: it.at } : Object.assign(it, { sub: true });
+      t.items[n + k] = it.k === 'agent' ? { k: 'note', text: 'Subagent message', body: history.clip(it.text, 6000), sub: true, at: it.at } : Object.assign(it, { sub: true });
     });
   } else if (j.type === 'user') {
     const c = j.message?.content;
-    if (j.parent_tool_use_id) userItems(t, { message: { content: Array.isArray(c) ? c.filter((b) => b.type === 'tool_result') : [] }, timestamp: j.timestamp }, t.cwd);
-    else userItems(t, { ...j, isMeta: j.isMeta || j.isSynthetic }, t.cwd);
+    if (j.parent_tool_use_id) history.userItems(t, { message: { content: Array.isArray(c) ? c.filter((b) => b.type === 'tool_result') : [] }, timestamp: j.timestamp }, t.cwd);
+    else history.userItems(t, { ...j, isMeta: j.isMeta || j.isSynthetic }, t.cwd);
   } else if (j.type === 'result') {
-    t.items.push({ k: 'note', text: '🏁 ' + (j.subtype || 'done'), body: j.result ? clip(j.result, 4000) : '', err: !!j.is_error });
+    t.items.push({ k: 'note', text: '🏁 ' + (j.subtype || 'done'), body: j.result ? history.clip(j.result, 4000) : '', err: !!j.is_error });
   }
 };
 const logHistory = (proj, slug, q) => {
   const file = path.join(proj.hasPipeline ? proj.autoRunsDir : proj.logsDir, slug + '.log');
-  const t = readTranscript(file, null, logLine);
+  const t = history.readTranscript(file, null, logLine);
   const all = [...t.items];
   // plain output without its line end yet (a launcher's last words) still shows
   if (t.rest?.trim() && !t.rest.startsWith('{')) {
@@ -5085,7 +4770,7 @@ const logHistory = (proj, slug, q) => {
     if (last?.k === 'raw') all[all.length - 1] = { ...last, text: last.text + '\n' + t.rest };
     else all.push({ k: 'raw', text: t.rest });
   }
-  return itemsPage(all, q);
+  return history.itemsPage(all, q);
 };
 
 // ---------- Shipyard: the boot id, the source hash and Build and install ----------
@@ -5307,7 +4992,7 @@ const chatGet = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
+const CTX = Object.freeze({ planSessions, followVscodeCopy, defaultSession, chatLandSeq: () => chatLandSeq, chatLanded, CHAT_IMG_TYPES, json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode, canNotify, mutedNow, eventsFile,
   gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
   saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, chats, parkedWorking, pipelineLive, prUpdateHeld,
@@ -5317,7 +5002,7 @@ const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, l
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext, askFile: (...args) => conductor.askFile(...args), chatFile, waitView, waitWhat, ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
   ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel, chatContextRefresh, chatEmitState, chatRestart, gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel, writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow });
 const ctxErrs = [...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
-  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push')];
+  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
 const scout = scoutRoutes(CTX);
@@ -5328,6 +5013,8 @@ const launch = launchRoutes(CTX);
 const fastLane = fastLaneRoutes(CTX);
 const conductor = conductorRoutes(CTX);
 const dashPush = dashPushRoutes(CTX);
+const usage = usageRoutes(CTX);
+const history = historyRoutes(CTX);
 
 // ---------- page ----------
 
@@ -5380,7 +5067,8 @@ const ROUTES = [
   { method: '*', path: '/dashboard', handler: pageRoute },
   { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
   ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
-  { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
+  ...usage.routes,
+  ...history.routes,
   { method: 'GET', path: '/api/app', handler: async ({ res }) => json(res, 200, appState()) },
   { method: '*', path: '/api/state', handler: async ({ res }) => {
     const { n, body } = await buildStateBody();
@@ -5448,11 +5136,11 @@ const ROUTES = [
   } },
   // the GET chat paths: a plan chat, a conductor chat (`group`) or a lead chat (`lead`); chatGet() checks the chat
   { method: 'GET', path: '/api/chat', handler: chatGet(({ res, slug }, proj) => json(res, 200, chatState(proj, slug))) },
-  { method: 'GET', path: '/api/chat/history', handler: chatGet(({ res, url, slug }, proj) => json(res, 200, chatHistory(proj, slug,
+  { method: 'GET', path: '/api/chat/history', handler: chatGet(({ res, url, slug }, proj) => json(res, 200, history.chatHistory(proj, slug,
     Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))))) },
   { method: 'GET', path: '/api/chat/meta', handler: chatGet(async ({ res, slug }, proj) => json(res, 200, await chatMeta(proj, slug))) },
   { method: 'GET', path: '/api/chat/image', handler: chatGet(({ res, url, slug }, proj) => {
-    const im = chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
+    const im = history.chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
     if (!im) return json(res, 404, { error: 'image not found' });
     res.writeHead(200, { 'Content-Type': im.type, 'Cache-Control': 'private, max-age=604800' });
     return res.end(im.data);

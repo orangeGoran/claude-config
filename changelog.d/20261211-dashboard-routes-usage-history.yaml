@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of plan usage and the chat history moved out of the big dashboard server file
+  into two route modules. Nothing changes for the user.
+internal: |
+  `apps/dashboard/routes/usage.mjs` (the plan usage cache and the `/api/usage` row) and
+  `routes/history.mjs` (the transcript reader, the history pages and the chat images) each export
+  `<AREA>_NEEDS` and `<area>Routes(ctx)` and are created from the shared `CTX`. The chat handler
+  calls `usage.usageClaudeSave()`; the live chat, the run logs and the watcher call the history
+  functions through `history.*`. `server.mjs` went from 6,018 to 5,706 lines. New unit test files:
+  `routes-usage.test.mjs`, `routes-history.test.mjs`.
