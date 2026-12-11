@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 1 update that the upgrade runs of the projects found: apply-validation: Codex round file name and 'Needs owner decision' reply section.
+internal: |
+  apply-validation: Codex round file name and 'Needs owner decision' reply section: plan-lanes.mjs counts only <base>-validation-codex-<n>.md as Codex rounds, so a pasted Codex review saved as -external- is not counted; and the Rules send decisions to 'Needs owner decision' in the copyable reply, but the reply block had no such section. (core/dot-claude/skills/apply-validation/SKILL.md)
