@@ -165,7 +165,7 @@ test('app entry stays small and uses every named import', () => {
     .filter((name) => !new RegExp('\\b' + name + '\\b').test(body));
   const lines = source.split('\n').length - (source.endsWith('\n') ? 1 : 0);
   assert.deepEqual({ linesWithinLimit: lines <= 800, unused }, { linesWithinLimit: true, unused: [] },
-    `app.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
+    `main.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
 });
 
 // An init call at the top level runs while main.js loads: a const or let it reads as a plain value (not in a getter,

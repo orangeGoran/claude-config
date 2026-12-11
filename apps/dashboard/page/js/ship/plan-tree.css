@@ -1,4 +1,4 @@
-  /* child plans under their parent plan (plan tree in app.js) */
+  /* child plans under their parent plan (plan tree in main.js) */
   /* each level indents 20px; the guide line of a level runs under the middle of the parent's checkbox
      (x = 20px + level * 20px), and an elbow (├ or └) reaches the middle of each child's checkbox (y = 19.5px). --bl undoes the 3px state border of a row. */
   .item.kid, .item.popen { position:relative; --guide:color-mix(in srgb, var(--dim) 75%, transparent); }

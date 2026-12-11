@@ -152,7 +152,7 @@ test('a server without the watcher lock rings the asks of its own chat; DASH_NO_
 });
 
 test('the served page of the main watcher server says the server rings asks and runs', async () => {
-  // the server fills SERVER_RINGS into the page script, served at /app.js
+  // the server fills SERVER_RINGS into the page script, served at /js/main.js
   const page = await (await fetch(`http://127.0.0.1:${port}/js/main.js`)).text();
   assert.ok(page.includes('const SERVER_RINGS = {"asks":true,"runs":true};'));
 });

@@ -223,7 +223,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
 test('the page: a sent slash command with args on new lines leaves the live area when the log has it', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function sentLanded\(s, it\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has sentLanded');
+  assert.ok(m, 'main.js has sentLanded');
   const sentLanded = new Function(m[0] + '\nreturn sentLanded;')();
   const sent = { text: '/merge-parent\n\nFix findings from the report.', from: 10 };
   // the server writes a command as "<command-name> <command-args>"
@@ -237,7 +237,7 @@ test("the page: the chat's session tabs", () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const ea = src.match(/^const escA = .*$/m);
-  assert.ok(m && ea, 'app.js has chatTabsHtml and escA');
+  assert.ok(m && ea, 'main.js has chatTabsHtml and escA');
   const chatTabsHtml = new Function(TEXT_SRC.esc + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
   const run = { id: 'ses-mine', kind: 'run', at: 0, last: '' }, copy = { id: 'ses-copy', kind: 'copy', at: 0, last: '<b>x</b>' };
   assert.equal(chatTabsHtml([run], 'ses-mine', false), '', 'one open tab: the row stays hidden');
@@ -273,7 +273,7 @@ test("the page: the chat's session tabs", () => {
   assert.doesNotMatch(src, /id="cnew"/);
   // during a turn only the open tab's last change time moves: the buttons stay, only the titles change
   const t = src.match(/^function tabsTitlesOnly\(was, now\) \{[\s\S]*?\n\}$/m);
-  assert.ok(t, 'app.js has tabsTitlesOnly');
+  assert.ok(t, 'main.js has tabsTitlesOnly');
   const tabsTitlesOnly = new Function(t[0] + '\nreturn tabsTitlesOnly;')();
   const later = chatTabsHtml([run, { ...copy, at: 60000 }], 'ses-copy', true);
   const busyHtml = chatTabsHtml([run, copy], 'ses-copy', true);
@@ -290,7 +290,7 @@ test('the page: a PR link in a chat opens the local plan of that PR; another lin
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = rows.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
-  assert.ok(m, 'app.js has keyOfPrLink');
+  assert.ok(m, 'main.js has keyOfPrLink');
   const plan = { key: 'acme/20260101-000000-demo', pr: { number: 331, url: 'https://github.com/example/acme-api/pull/331' } };
   const wt = { key: 'acme/wt.fix', kind: 'wt', pr: { number: 40, url: 'https://github.com/example/acme-api/pull/40' } };
   const other = { key: 'web/20260101-000000-x', pr: { number: 331, url: 'https://github.com/example/acme-web/pull/331' } };

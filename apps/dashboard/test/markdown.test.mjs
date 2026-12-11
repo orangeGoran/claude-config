@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/page/js/markdown.js, the markdown renderer of the page, and of how page/app.js imports
+// Unit tests of apps/dashboard/page/js/markdown.js, the markdown renderer of the page, and of how page/js/main.js imports
 // it and page/js/text.js (browser modules), with made-up text and repos. text.test.mjs tests text.js itself.
 //
 //   node --test apps/dashboard/test/markdown.test.mjs
@@ -27,15 +27,15 @@ const reset = () => { mdM.mdState.issues = ''; mdM.mdState.prImg = null; };
 
 // the code of a module file, with no comments
 const code = (file) => readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
-// the import statement of a module in app.js: { names, app } (names: the imported names, app: the text of app.js)
+// the import statement of a module in main.js: { names, app } (names: the imported names, app: the text of main.js)
 const appImport = (mod) => {
   const app = readFileSync(APP_FILE, 'utf8');
   const re = new RegExp("import \\{([^}]*)\\} from '\\./" + mod.replace('.', '\\.') + "';");
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './" + mod + "'");
+  assert.ok(m, "main.js imports './" + mod + "'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), app };
 };
-// app.js after its last import line
+// main.js after its last import line
 const appBody = () => {
   const app = readFileSync(APP_FILE, 'utf8');
   const last = [...app.matchAll(/^import [\s\S]*? from '[^']+';$/gm)].at(-1);
@@ -56,33 +56,33 @@ test('markdown.js and text.js are pure: no document, no window, no localStorage,
   assert.deepEqual(imports, ["import { BT, esc } from './text.js';"]);
 });
 
-test('app.js imports each export of markdown.js and text.js that it uses, and only exports', () => {
+test('main.js imports each export of markdown.js and text.js that it uses, and only exports', () => {
   const body = appBody();
   for (const [mod, ns] of [['markdown.js', mdM], ['text.js', textM]]) {
     const { names } = appImport(mod);
     for (const n of names) assert.ok(n in ns, mod + ' exports ' + n);
     for (const n of Object.keys(ns)) {
-      if (new RegExp('(^|[^\\w$.])' + n.replace(/\$/g, '\\$') + '\\b').test(body)) assert.ok(names.includes(n), 'app.js uses ' + n + ', so it imports it from ' + mod);
+      if (new RegExp('(^|[^\\w$.])' + n.replace(/\$/g, '\\$') + '\\b').test(body)) assert.ok(names.includes(n), 'main.js uses ' + n + ', so it imports it from ' + mod);
     }
   }
 });
 
-test('app.js declares no name that markdown.js or text.js exports, and has no CUR_ISSUES or CUR_PR_IMG left', () => {
+test('main.js declares no name that markdown.js or text.js exports, and has no CUR_ISSUES or CUR_PR_IMG left', () => {
   const app = readFileSync(APP_FILE, 'utf8');
   for (const n of [...Object.keys(mdM), ...Object.keys(textM)]) {
-    assert.doesNotMatch(app, new RegExp('^(const|let|function) ' + n + '\\b', 'm'), 'app.js declares ' + n);
+    assert.doesNotMatch(app, new RegExp('^(const|let|function) ' + n + '\\b', 'm'), 'main.js declares ' + n);
   }
   assert.doesNotMatch(app, /CUR_ISSUES|CUR_PR_IMG/);
 });
 
-// the text of one top-level function of app.js, from its first line to its closing brace at the start of a line
+// the text of one top-level function of main.js, from its first line to its closing brace at the start of a line
 const appFn = (app, head) => {
   const at = app.indexOf(head);
-  assert.ok(at >= 0, 'app.js has ' + head);
+  assert.ok(at >= 0, 'main.js has ' + head);
   return app.slice(at, app.indexOf('\n}', at) + 2);
 };
 
-test('app.js writes only the two mdState fields, and each caller that changes a field puts the old value back', () => {
+test('main.js writes only the two mdState fields, and each caller that changes a field puts the old value back', () => {
   const app = code(APP_FILE) + '\n' + code(new URL('../page/js/ship/board.js', import.meta.url)) + '\n' + code(new URL('../page/js/chat/stream.js', import.meta.url)) + '\n' + code(new URL('../page/js/checklist/view.js', import.meta.url)).replaceAll('ctx.', '');
   const fields = [...new Set([...(app + '\n' + code(new URL('../page/js/pr/view.js', import.meta.url))).matchAll(/\bmdState\.(\w+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(fields, ['issues', 'prImg'], 'a wrong field name (for example mdState.prImage) is a new field that the renderer never reads');

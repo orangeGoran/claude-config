@@ -50,7 +50,7 @@ import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './s
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
-// The page sections live in page/js/ as browser modules; app.js is the entry module and imports them.
+// The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { insUsd, insMin, insPlanUsage, insTok } from './insights-math.js';
 import { BT, esc } from './text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './markdown.js';

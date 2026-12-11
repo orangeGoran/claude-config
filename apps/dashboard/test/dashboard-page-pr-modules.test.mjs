@@ -38,7 +38,7 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 const prPage = (store = {}) => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
-  const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [TEXT_SRC.BT, TEXT_SRC.esc, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
@@ -187,29 +187,29 @@ test('the page: checksTone colors the Checks: line', () => {
 });
 
 // the harnesses cut out one block each, so a name declared twice across the file passes them; the browser then runs no script at all
-test('the page: app.js parses as a whole', () => {
+test('the page: main.js parses as a whole', () => {
   const dir = path.join(path.dirname(SCRIPT), 'page');
-  // app.js and each section module of page/js/ (package.json "type": "module": node --check parses them as modules)
+  // main.js and each section module of page/js/ (package.json "type": "module": node --check parses them as modules)
   const files = [path.join(dir, 'js/main.js'), ...readdirSync(path.join(dir, 'js')).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, 'js', f))];
-  assert.ok(files.length >= 2, 'app.js and at least one module of page/js/');
+  assert.ok(files.length >= 2, 'main.js and at least one module of page/js/');
   for (const file of files) assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }), file);
 });
 
-// ---- page modules: the page shell loads /app.js, and app.js imports the section modules of page/js/ ----
+// ---- page modules: the page shell loads /js/main.js, and main.js imports the section modules of page/js/ ----
 const PAGE_DIR = path.join(path.dirname(SCRIPT), 'page');
 
-test('page modules: the page shell loads /app.js as a module and holds no script of its own', async () => {
+test('page modules: the page shell loads /js/main.js as a module and holds no script of its own', async () => {
   for (const p of ['/', '/insights', '/dashboard']) {
     const r = await get(p);
     assert.equal(r.status, 200, p);
     const html = await r.text();
-    assert.ok(html.includes('<script type="module" src="/js/main.js"></script>'), p + ' loads /app.js');
+    assert.ok(html.includes('<script type="module" src="/js/main.js"></script>'), p + ' loads /js/main.js');
     assert.ok(!html.includes('<!--@JS-->') && !html.includes('<!--@CSS-->'), p + ': every mark is filled or gone');
     assert.ok(!html.includes('window.dashboard ='), p + ': the page script is not inline');
   }
 });
 
-test('page modules: /app.js is the filled page script, sent as JavaScript with no-cache', async () => {
+test('page modules: /js/main.js is the filled page script, sent as JavaScript with no-cache', async () => {
   const r = await get('/js/main.js');
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
@@ -223,13 +223,13 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
   assert.ok(src, 'routes/chat.mjs has CHAT_MODES');
   const modes = JSON.parse(src[1].replace(/'/g, '"'));
   assert.ok(modes.length > 0);
-  assert.ok(js.includes('const CHAT_MODES = ' + JSON.stringify(modes) + '.map('), 'app.js gets the chat modes of the server');
+  assert.ok(js.includes('const CHAT_MODES = ' + JSON.stringify(modes) + '.map('), 'main.js gets the chat modes of the server');
 });
 
 test('page modules: the ✕ close button of the side pane is bound with a listener that closes the log', () => {
   const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, 'js/chat/log.js'), 'utf8');
   assert.match(html, /<div id="logpane"[\s\S]*<button id="logClose">✕ close<\/button>/, 'the side pane has the ✕ button with its id');
-  assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'app.js binds it to closeLog()');
+  assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'main.js binds it to closeLog()');
 });
 
 test('page modules: /js/insights-math.js is the file on disk, sent as JavaScript with no-cache', async () => {
@@ -257,14 +257,14 @@ test('page modules: the markdown and text modules are served', async () => {
     assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8', f);
     assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', f), 'utf8'), f + ' is the file on disk');
   }
-  // app.js imports both, and the served markdown.js imports text.js relative to itself (/js/text.js)
+  // main.js imports both, and the served markdown.js imports text.js relative to itself (/js/text.js)
   const app = await (await get('/js/main.js')).text();
-  assert.ok(app.includes("from './text.js';") && app.includes("from './markdown.js';"), 'app.js imports both modules');
+  assert.ok(app.includes("from './text.js';") && app.includes("from './markdown.js';"), 'main.js imports both modules');
   const served = await (await get('/js/markdown.js')).text();
   assert.ok(served.includes("from './text.js';"), 'markdown.js imports ./text.js');
 });
 
-test('page modules: every relative import of app.js and of page/js/ is served', async () => {
+test('page modules: every relative import of main.js and of page/js/ is served', async () => {
   const mods = [['/js/main.js', path.join(PAGE_DIR, 'js/main.js')],
     ...readdirSync(path.join(PAGE_DIR, 'js')).filter((f) => f.endsWith('.js')).map((f) => ['/js/' + f, path.join(PAGE_DIR, 'js', f)])];
   let n = 0;
@@ -275,7 +275,7 @@ test('page modules: every relative import of app.js and of page/js/ is served', 
       n++;
     }
   }
-  assert.ok(n >= 1, 'app.js imports at least one module');
+  assert.ok(n >= 1, 'main.js imports at least one module');
 });
 
 test('page modules: only the page files are served, only with GET, and never a path outside page/js/', async () => {
@@ -289,7 +289,7 @@ test('page modules: only the page files are served, only with GET, and never a p
   assert.equal(await raw('GET', '/app.js', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' }), 403);
 });
 
-test('page modules: page.html and app.js have no inline on…= handler (a module function is not a global)', () => {
+test('page modules: page.html and main.js have no inline on…= handler (a module function is not a global)', () => {
   const re = /[" ]on(click|input|change|keydown|keyup|submit|load|error|mouse[a-z]+|focus|blur)=/;
   for (const f of ['page.html', 'js/main.js']) assert.doesNotMatch(readFileSync(path.join(PAGE_DIR, f), 'utf8'), re, f);
 });

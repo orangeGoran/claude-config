@@ -38,7 +38,7 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
   const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
   const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has sprintShareText');
+  assert.ok(m, 'main.js has sprintShareText');
   const share = new Function(m[0] + '\nreturn sprintShareText;')();
   const d = { title: 'Sprint lang-demo', sub: '1/2 done · 3 h left', head: ['#', 'Item', 'Ticket', 'Repo', 'Plan', 'State', 'Waits for'], rows: [
     { cells: ['1', 'Picker', '#41', '@acme-web', 'picker', '✓ done', ''], bucket: 'done', next: false },
@@ -463,7 +463,7 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
 test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
   const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has bindSprintBox');
+  assert.ok(m, 'main.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];
   let answer = { ok: true }, yes = true, paints = 0;
   const ckSprintTab = new Map();

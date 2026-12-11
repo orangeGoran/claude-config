@@ -69,7 +69,7 @@ test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flag
 test('the page: serverRings() skips the page notification only where the server rings', () => {
   const src = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^const serverRings = [\s\S]*?;$/m);
-  assert.ok(m, 'app.js has serverRings');
+  assert.ok(m, 'main.js has serverRings');
   const rings = (r) => new Function('SERVER_RINGS', m[0] + '\nreturn serverRings;')(r);
   const on = rings({ asks: true, runs: true }), off = rings({ asks: false, runs: false });
   assert.equal(on('The agent asks for permission', { hasPipeline: false }), true);

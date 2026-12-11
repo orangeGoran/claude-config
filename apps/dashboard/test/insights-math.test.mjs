@@ -1,5 +1,5 @@
 // Unit tests of apps/dashboard/page/js/insights-math.js, the sums of the Insights page (a browser module that
-// page/app.js imports), with a fixed local "now" and made-up runs.
+// page/js/main.js imports), with a fixed local "now" and made-up runs.
 //
 //   node --test apps/dashboard/test/insights-math.test.mjs
 import { test } from 'node:test';
@@ -15,12 +15,12 @@ const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
 const insRun = (o) => ({ project: 'demo-api', slug: 'run', launched: null, ended: null, mode: 'pr', outcome: 'needs-you',
   pr: null, results: 1, cost: 1, phases: {}, minutes: 10, ...o });
 
-// the import statement of the module in app.js: { names, rest } (rest: app.js without that statement)
+// the import statement of the module in main.js: { names, rest } (rest: main.js without that statement)
 const appImport = () => {
   const app = readFileSync(APP_FILE, 'utf8');
   const re = /import \{([^}]*)\} from '\.\/insights-math\.js';/;
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './insights-math.js'");
+  assert.ok(m, "main.js imports './insights-math.js'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), rest: app.replace(re, '') };
 };
 
@@ -30,17 +30,17 @@ test('insights-math.js is pure: no import, no document, no window, no localStora
   for (const word of ['document', 'window', 'localStorage']) assert.doesNotMatch(code, new RegExp('\\b' + word + '\\b'), word);
 });
 
-test('app.js imports each export of insights-math.js that it uses, and only exports', () => {
+test('main.js imports each export of insights-math.js that it uses, and only exports', () => {
   const { names, rest } = appImport();
   const exported = Object.keys(insM);
   for (const n of names) assert.ok(exported.includes(n), n + ' is imported but not exported (the browser stops at a missing export)');
   for (const n of exported) {
     // a use is the bare name, not a property (`x.name`)
-    if (new RegExp('(^|[^\\w$.])' + n + '\\b').test(rest)) assert.ok(names.includes(n), n + ' is used in app.js but not imported');
+    if (new RegExp('(^|[^\\w$.])' + n + '\\b').test(rest)) assert.ok(names.includes(n), n + ' is used in main.js but not imported');
   }
 });
 
-test('app.js declares no name that insights-math.js exports (a second declaration is a SyntaxError in a module)', () => {
+test('main.js declares no name that insights-math.js exports (a second declaration is a SyntaxError in a module)', () => {
   const { rest } = appImport();
   for (const n of Object.keys(insM)) {
     assert.doesNotMatch(rest, new RegExp('\\b(function\\*?|const|let|var|class)\\s+' + n + '\\b'), n);

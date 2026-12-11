@@ -5,7 +5,7 @@ import * as insM from '../page/js/insights-math.js';
 import * as mdM from '../page/js/markdown.js';
 import { SCRIPT, TEXT_SRC } from './dashboard-helpers.mjs';
 
-// the sprint view parts of app.js that sprintBoxHtml() and checklistHtml() call, for the page harnesses
+// the sprint view parts of main.js that sprintBoxHtml() and checklistHtml() call, for the page harnesses
 const sprintSrc = readFileSync(new URL('../page/js/checklist/sprints.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
 const ckSprintParts = (appPick) => {
   const pick = (re) => { const m = sprintSrc.match(re); return m ? m[0] : appPick(re); };
@@ -51,7 +51,7 @@ const sprintItem = (over = {}) => ({
 });
 const sprintPage = () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/sprints.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
     TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),

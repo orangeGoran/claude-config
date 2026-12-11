@@ -240,7 +240,7 @@ test('the docs demo writes validation reports with the new names, one round for 
 test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8');
   const m = src.match(/^const waitsForAnswer = .*$/m);
-  assert.ok(m, 'app.js has waitsForAnswer(p)');
+  assert.ok(m, 'main.js has waitsForAnswer(p)');
   const waits = new Function(m[0] + '\nreturn waitsForAnswer;')();
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'NEEDS DECISION — 1 questions' } }), true);
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'PR OPEN — https://example.test/pr/1' } }), false);

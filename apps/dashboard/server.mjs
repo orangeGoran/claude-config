@@ -74,7 +74,6 @@ import {
 } from './conductor.mjs';
 import { syncLedger, LEDGER, chatTurnLine, appendChatTurn } from './insights.mjs';
 import { startQaReports, COPY_DIR, CLIPBOARD_IMAGE_JXA, pngBytes } from './qa-reports.mjs';
-
 const VERSION = '1.0.0';
 const HOME = os.homedir();
 const REG_FILE = path.join(HOME, '.claude', 'pipeline-projects.json');

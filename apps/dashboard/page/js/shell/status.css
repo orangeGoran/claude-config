@@ -4,7 +4,7 @@
     animation:busybar 1.1s linear infinite; }
   @keyframes busybar { from { background-position:-60% 0; } to { background-position:160% 0; } }
   @media (prefers-reduced-motion: reduce) { body.busy::before { animation:none; background:var(--accent); opacity:.6; } }
-  /* a button whose request is still open: a spinner, and no more clicks (app.js trackButtonFetches) */
+  /* a button whose request is still open: a spinner, and no more clicks (main.js trackButtonFetches) */
   button.loading { cursor:progress; opacity:.8; }
   button.loading::after { content:''; display:inline-block; width:.8em; height:.8em; margin-left:6px; vertical-align:-1px;
     border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:btnspin .7s linear infinite; }

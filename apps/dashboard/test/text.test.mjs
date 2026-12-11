@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/page/js/text.js, the text helpers of the page (a browser module that page/app.js and
+// Unit tests of apps/dashboard/page/js/text.js, the text helpers of the page (a browser module that page/js/main.js and
 // page/js/markdown.js import), with made-up text.
 //
 //   node --test apps/dashboard/test/text.test.mjs

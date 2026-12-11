@@ -39,7 +39,7 @@ test('detailTyping: a text field, a checkbox, a select and a text area are typin
   assert.equal(detailTyping(null), false);
 });
 
-test('app.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
+test('main.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
   const app = readFileSync(APP_FILE, 'utf8');
   assert.ok(app.includes("import { detailSig, detailTyping } from './detail-sig.js';"));
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const typing = byId\('detail'\)\.contains\(document\.activeElement\) && detailTyping\(document\.activeElement\);/,

@@ -1,4 +1,4 @@
-  /* Board: one column per stage, all projects on one board (renderBoard in app.js) */
+  /* Board: one column per stage, all projects on one board (renderBoard in ship/board.js) */
   #boardBtn.on { border-color:var(--accent); color:var(--accent); }
   section#detail[hidden], section#board[hidden] { display:none; }
   section#board { padding:0; display:flex; flex-direction:column; overflow:hidden; }

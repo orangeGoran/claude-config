@@ -146,7 +146,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
 
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
     pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
     'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
@@ -183,7 +183,7 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
     pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pickMenu(/^const groupFold = [\s\S]*?;$/m),
     pickMenu(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pickMenu(/^const FOLD_SVG = [\s\S]*?;$/m), pickMenu(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
@@ -234,7 +234,7 @@ test('the page: the board form shows the board, saves the trimmed text or null, 
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html, /<dialog id="boarddlg" aria-labelledby="boarddlgt"><\/dialog>/);
   const m = src.match(/^function openBoardForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has openBoardForm');
+  assert.ok(m, 'main.js has openBoardForm');
   const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
   const make = () => {
     const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
@@ -279,7 +279,7 @@ test('the page: the board form shows the board, saves the trimmed text or null, 
 test('the page: the PO logins form splits the logins, saves an empty list, and shows a refused save', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function openTrustedForm\(group, current, save\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has openTrustedForm');
+  assert.ok(m, 'main.js has openTrustedForm');
   const el = () => ({ on: {}, hidden: true, textContent: '', value: '', addEventListener(type, fn) { this.on[type] = fn; }, select() { this.selected = true; } });
   const make = () => {
     const D = { innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; } };
@@ -382,10 +382,10 @@ test('the page: drag a project onto a group box to join it, or onto a client nam
 test('the page: a clicked button that starts a request shows a spinner and takes no more clicks until it answers', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/checklist/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function trackButtonFetches\(doc, realFetch, later\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has trackButtonFetches');
+  assert.ok(m, 'main.js has trackButtonFetches');
   assert.match(src, /window\.fetch = trackButtonFetches\(document,/, 'the page wraps its fetch');
   const io = src.match(/^function iconOnly\(b\) \{[\s\S]*?\n\}$/m);
-  assert.ok(io, 'app.js has iconOnly');
+  assert.ok(io, 'main.js has iconOnly');
   const track = new Function(io[0] + '\n' + m[0] + '\nreturn trackButtonFetches;')();
   const makeBtn = (childNodes = [{ nodeName: '#text', textContent: 'Save' }]) => {
     const cls = new Set(), attrs = {};

@@ -130,7 +130,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
   const src = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = src.match(/^function revealInSide\(key\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has revealInSide');
+  assert.ok(m, 'main.js has revealInSide');
   const plan = { key: 'acme/20260101-000000-demo', project: 'acme', title: 'Demo' };
   const wt = { key: 'acme/wt.fix', kind: 'wt', project: 'acme', name: 'fix' };
   const make = (q, folds = ['acme', 'wt:acme', 'other'], group = '') => {
@@ -162,7 +162,7 @@ test('the page: revealInSide opens the folds and clears a search that hide a pla
 
 test('the page: a tab shows a readable title and a status word', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = [pick(/^function tabStatus\(p\) \{[\s\S]*?\n\}$/m), pick(/^const tabTitle = .*$/m)].join('\n');
   const answered = new Set(['acme/b']);
   const { tabStatus, tabTitle } = new Function('starting', 'inLine', 'notStarted', 'outOf', 'chatAnswered', body + '\nreturn { tabStatus, tabTitle };')(
@@ -187,7 +187,7 @@ test('the page: a tab shows a readable title and a status word', () => {
 test('the page: a double-click on a sidebar row keeps its tab and does not queue the plan', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function sideDoubleClick\(last, key, now\) \{.*\}$/m);
-  assert.ok(m, 'app.js has sideDoubleClick');
+  assert.ok(m, 'main.js has sideDoubleClick');
   const dbl = new Function(m[0] + '\nreturn sideDoubleClick;')();
   assert.equal(dbl({ key: 'acme/a', at: 1000 }, 'acme/a', 1300), true);
   assert.equal(dbl({ key: 'acme/a', at: 1000 }, 'acme/a', 1400), false, '400 ms or more: two clicks');
@@ -202,7 +202,7 @@ test('the page: a double-click on a sidebar row keeps its tab and does not queue
 
 test('the page: the tab label takes a PR number that is a number', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const tabTitle = .*$/m), pick(/^function tabLabelHtml\(p\) \{[\s\S]*?\n\}$/m)].join('\n');
   const label = new Function('projPill', 'tabStatus', body + '\nreturn tabLabelHtml;')(
     (name) => '<span class="ppill">' + name + '</span>', () => ['live', 'working']);
@@ -220,7 +220,7 @@ test('the page: the tab label takes a PR number that is a number', () => {
 test('the page: the big PR number starts the palette, sidebar, run-strip and worktree rows', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const moduleSrc = readFileSync(new URL('../page/js/pr/tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
-  const pick = (re) => { const m = (src + moduleSrc).match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = (src + moduleSrc).match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = [TEXT_SRC.esc, pick(/^const prStateWord = .*$/m), pick(/^const prNumChip = \(pr\) => \{[\s\S]*?\n\};$/m)].join('\n');
   const chip = new Function(body + '\nreturn prNumChip;')();
   assert.equal(chip({ number: 900, state: 'OPEN', isDraft: true }), '<span class="chip palpr">#900 <small>draft</small></span>');
