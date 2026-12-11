@@ -14,20 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -38,7 +27,7 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
   const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8');
   const m = src.match(/^function sprintShareText\(d\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has sprintShareText');
+  assert.ok(m, 'main.js has sprintShareText');
   const share = new Function(m[0] + '\nreturn sprintShareText;')();
   const d = { title: 'Sprint lang-demo', sub: '1/2 done · 3 h left', head: ['#', 'Item', 'Ticket', 'Repo', 'Plan', 'State', 'Waits for'], rows: [
     { cells: ['1', 'Picker', '#41', '@acme-web', 'picker', '✓ done', ''], bucket: 'done', next: false },
@@ -463,7 +452,7 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
 test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
   const src = readFileSync(new URL('../page/js/checklist/sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has bindSprintBox');
+  assert.ok(m, 'main.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];
   let answer = { ok: true }, yes = true, paints = 0;
   const ckSprintTab = new Map();

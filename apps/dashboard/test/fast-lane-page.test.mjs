@@ -1,5 +1,5 @@
 // Unit tests of apps/dashboard/page/js/fast-lane.js, the lane chip and the Lane switch of a plan
-// (a browser module that page/app.js imports), with made-up plan rows.
+// (a browser module that page/js/main.js imports), with made-up plan rows.
 //
 //   node --test apps/dashboard/test/fast-lane-page.test.mjs
 import { test } from 'node:test';

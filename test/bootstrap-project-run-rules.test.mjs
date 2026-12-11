@@ -574,7 +574,7 @@ test('the run overlay: exact push rules of the slug, worktree rules, and lsof on
 });
 
 test('--chat-rules prints the overlay of a run for its mode, and nothing for a bad slug or a missing report', { skip: NO_JQ }, async () => {
-  const { CHAT_RULES_RE } = await import('../apps/dashboard/run-rules.mjs');
+  const { CHAT_RULES_RE } = await import('../apps/dashboard/core/run-rules.mjs');
   const { dir, repo } = bootstrapRepo();
   try {
     const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');

@@ -13,20 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -41,7 +30,7 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
   // ?sel=group:<name>/conductor and ?sel=lead:<name>/lead find no plan; ?checklist=<group> opens the checklist (the conductor chat, the lead line with Open)
   assert.match(fn, /const query = proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
   assert.match(fn, /notifySend\([^\n]*, query, \{ extra, group: 'plans-ask-' \+ id \}\)/);
-  const page = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const page = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   assert.match(page, /const ckq = q\.get\('checklist'\);/, 'the page opens ?checklist=<group>');
   // the start runs the link actions of its own URL; a notification click in Shipyard runs them through openUrl()
   assert.match(page, /\nlinkActions\(location\.search\);\n/);
@@ -69,7 +58,7 @@ test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flag
 test('the page: serverRings() skips the page notification only where the server rings', () => {
   const src = readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^const serverRings = [\s\S]*?;$/m);
-  assert.ok(m, 'app.js has serverRings');
+  assert.ok(m, 'main.js has serverRings');
   const rings = (r) => new Function('SERVER_RINGS', m[0] + '\nreturn serverRings;')(r);
   const on = rings({ asks: true, runs: true }), off = rings({ asks: false, runs: false });
   assert.equal(on('The agent asks for permission', { hasPipeline: false }), true);

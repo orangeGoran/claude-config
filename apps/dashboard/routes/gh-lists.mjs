@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { prOpenForGrant } from '../run-rules.mjs';
-import { repoOf } from '../groups.mjs';
+import { prOpenForGrant } from '../core/run-rules.mjs';
+import { repoOf } from '../core/groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions } from '../questions.mjs';
 
 export const GH_LISTS_NEEDS = ['ENV', 'ledgerNow', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_MS', 'holdsLock'];

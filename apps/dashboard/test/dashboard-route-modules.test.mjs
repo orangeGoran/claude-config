@@ -1,3 +1,4 @@
+import { FEATURES } from '../features/index.mjs';
 // Smoke tests for apps/dashboard/server.mjs. Every run happens against a throwaway HOME
 // and a throwaway repo, so the real registry and the real ~/.claude are never touched.
 //
@@ -13,34 +14,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
 import { PAGE_NEEDS } from '../routes/page.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
-test('the Scout and Fleet code lives in routes/: server.mjs only spreads their rows into ROUTES', () => {
+test('Scout and Fleet route modules supply their rows to ROUTES', () => {
   const server = readFileSync(SCRIPT, 'utf8');
   assert.doesNotMatch(server, /const scoutStatus\b/);
   assert.doesNotMatch(server, /const fleetTick\b/);
   assert.doesNotMatch(server, /path: '\/api\/scout/);
   assert.doesNotMatch(server, /path: '\/api\/fleet'/);
   assert.ok(server.includes('...scout.routes'));
-  assert.ok(server.includes('...fleet.routes'));
+  assert.ok(server.includes('...FEATURES.flatMap((entry) => features[entry.name].routes)'));
+  assert.ok(FEATURES.some((entry) => entry.name === 'fleet' && entry.needs === FLEET_NEEDS));
 });
 
 test('the sprints code lives in routes/sprints.mjs: server.mjs spreads its rows and calls it through the module object', () => {
@@ -64,7 +55,7 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS, ...PAGE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   assert.ok(server.includes("contextProblems(CTX, SCOUT_NEEDS, 'scout')"), 'the check reads SCOUT_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, FLEET_NEEDS, 'fleet')"), 'the check reads FLEET_NEEDS');
+  assert.ok(server.includes('featureNeeds(FEATURES, CTX)'), 'the check reads feature needs');
   assert.ok(server.includes("contextProblems(CTX, SPRINTS_NEEDS, 'sprints')"), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
   assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');

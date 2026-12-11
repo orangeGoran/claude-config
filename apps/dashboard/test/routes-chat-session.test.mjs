@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 import { chatSessionRoutes, CHAT_SESSION_NEEDS } from '../routes/chat-session.mjs';
 
 const src = readFileSync(new URL('../routes/chat-session.mjs', import.meta.url), 'utf8');

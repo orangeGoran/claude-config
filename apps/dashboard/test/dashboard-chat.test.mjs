@@ -14,20 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -742,7 +731,7 @@ test('POST /api/chat/switch refuses another site and a bad request', async () =>
 
 
 test('the page: the chat is always open for a plan with a session, with no button to open or close it', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /function syncChat\(p\) \{\n\s*const show = hasChat\(p\);/, 'shown whenever the plan has a session');
   assert.ok(!/id="cclose"|data-chat=|dash-chat-open|chatBtn\(/.test(src), 'no Chat button, no close button, no saved on/off');
 });
@@ -751,7 +740,7 @@ test('the page: the chat is always open for a plan with a session, with no butto
 test('the page: the chat pins the last message that scrolled above the view', () => {
   const src = readFileSync(new URL('../page/js/shell/list-helpers.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function pinnedAsk\(boxes, viewTop\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has pinnedAsk');
+  assert.ok(m, 'main.js has pinnedAsk');
   const pinnedAsk = new Function(m[0] + '\nreturn pinnedAsk;')();
   const asks = [{ top: -400, bottom: -350 }, { top: -120, bottom: -60 }, { top: 300, bottom: 340 }];
   assert.equal(pinnedAsk(asks, 0), 1, 'the newest message above the view, not the one still on screen');
@@ -771,7 +760,7 @@ test('the page: the chat pins the last message that scrolled above the view', ()
 test('the page: the chat keeps the line you read when its box changes size', () => {
   const src = readFileSync(new URL('../page/js/shell/list-helpers.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function firstInView\(items, viewTop, rect\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has firstInView');
+  assert.ok(m, 'main.js has firstInView');
   const firstInView = new Function(m[0] + '\nreturn firstInView;')();
   const id = (b) => b;
   const items = [{ top: -400, bottom: -350 }, { top: -340, bottom: 20 }, { top: 30, bottom: 90 }];
@@ -782,7 +771,7 @@ test('the page: the chat keeps the line you read when its box changes size', () 
   // the chat panel calls it on its log, and a resize scrolls back to the remembered place (or to the end)
   assert.match(src, /pinLastAsk\(L\);\n\s*keepReadingPlace\(L\);/);
   const keep = src.match(/^function keepReadingPlace\(L\) \{[\s\S]*?\n\}$/m);
-  assert.ok(keep, 'app.js has keepReadingPlace');
+  assert.ok(keep, 'main.js has keepReadingPlace');
   assert.match(keep[0], /new ResizeObserver\([\s\S]*?if \(place\.end\) L\.scrollTop = L\.scrollHeight;/);
   assert.match(keep[0], /L\.scrollTop \+= rect\(place\.el\)\.top - rect\(L\)\.top - place\.off;/);
 });

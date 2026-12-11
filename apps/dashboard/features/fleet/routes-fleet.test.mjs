@@ -1,16 +1,16 @@
-// Unit tests of apps/dashboard/routes/fleet.mjs, the route module of the fleet waves.
+// Unit tests of apps/dashboard/features/fleet/routes.mjs, the route module of the fleet waves.
 // A fake server context over a temporary folder: the real CTX lives in server.mjs, which listens when it is imported.
 //
-//   node --test apps/dashboard/test/routes-fleet.test.mjs
+//   node --test apps/dashboard/features/fleet/routes-fleet.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fleetRoutes, FLEET_NEEDS } from '../routes/fleet.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { fleetRoutes, FLEET_NEEDS } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
 
-const SRC = readFileSync(new URL('../routes/fleet.mjs', import.meta.url), 'utf8');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** A fake context in a new temporary folder; every function key that a case must not call throws. */
 const fakeCtx = (over = {}) => {
@@ -56,7 +56,7 @@ test('FLEET_NEEDS is complete: the module reads no ctx key that the list does no
   assert.deepEqual([...read].filter((k) => !FLEET_NEEDS.includes(k)), []);
 });
 
-test('routes/fleet.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
+test('features/fleet/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
   const from = [...SRC.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('./') && !s.startsWith('../')), []);

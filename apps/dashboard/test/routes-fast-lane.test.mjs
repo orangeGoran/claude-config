@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import os from 'node:os';
 import path from 'node:path';
 import { fastLaneRoutes, FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 
 const SRC = readFileSync(new URL('../routes/fast-lane.mjs', import.meta.url), 'utf8');
 

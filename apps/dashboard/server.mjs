@@ -31,16 +31,16 @@ import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, redact, sameConditions, statMemo } from './watch.mjs';
-import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from './run-rules.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, redact, sameConditions, statMemo } from './core/watch.mjs';
+import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from './core/run-rules.mjs';
 import { cleanOrder, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
-import { safeGroup, repoOf, triageEvents, ticketKey } from './groups.mjs';
+import { safeGroup, repoOf, triageEvents, ticketKey } from './core/groups.mjs';
 import { ticketsToRead, planQuestions, answerEvents, pickStale, tickPicks } from './questions.mjs';
 import { slotOrder, plansSprintTicket } from './sprints.mjs';
 import { hasMasterMarker } from './plan-tree.mjs';
-import { findRoute, routeProblems, contextProblems } from './router.mjs';
+import { findRoute, routeProblems, contextProblems } from './core/router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
-import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
+import { FEATURES, featureRoutes, featureNeeds } from './features/index.mjs';
 import { ledgerRoutes, LEDGER_NEEDS } from './routes/ledger.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import { githubRoutes, GITHUB_NEEDS } from './routes/github.mjs';
@@ -75,7 +75,6 @@ import {
 } from './conductor.mjs';
 import { syncLedger, LEDGER, chatTurnLine, appendChatTurn } from './insights.mjs';
 import { startQaReports, COPY_DIR, CLIPBOARD_IMAGE_JXA, pngBytes } from './qa-reports.mjs';
-
 const VERSION = '1.0.0';
 const HOME = os.homedir();
 const REG_FILE = path.join(HOME, '.claude', 'pipeline-projects.json');
@@ -521,7 +520,7 @@ const planPost = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ get chat() { return chat; }, get shipyard() { return shipyard; }, QA_PORT, dashPushNow: () => dashPush, projectPlansNow: () => projectPlans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, get triageLists() { return ghLists.triageLists; }, triageEvents, ticketsToRead, get questionLists() { return ghLists.questionLists; }, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, get PR_JQ() { return ghLists.PR_JQ; }, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), get prLists() { return ghLists.prLists; }, addEvents, notifyMac: (proj, ...args) => watcherNotify.notifyMac(proj, ...args),
+const CTX = Object.freeze({ get chat() { return chat; }, get shipyard() { return shipyard; }, QA_PORT, dashPushNow: () => dashPush, projectPlansNow: () => projectPlans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, get triageLists() { return ghLists.triageLists; }, triageEvents, ticketsToRead, get questionLists() { return ghLists.questionLists; }, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => features.fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, get PR_JQ() { return ghLists.PR_JQ; }, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), get prLists() { return ghLists.prLists; }, addEvents, notifyMac: (proj, ...args) => watcherNotify.notifyMac(proj, ...args),
   WATCH_MS, psCommand, pidGone: (...args) => onboarding.pidGone(...args), openInVsCode: (...args) => onboarding.openInVsCode(...args),
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode: (...args) => onboarding.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
   gh, ghProblem, get PR_TTL() { return ghLists.PR_TTL; }, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
@@ -548,12 +547,12 @@ const projectChat = projectChatRoutes(CTX);
 const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
-const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PLAN_ACTIONS_NEEDS, 'plan-actions'), ...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
+const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PLAN_ACTIONS_NEEDS, 'plan-actions'), ...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
   ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, ENGINES_NEEDS, 'engines'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(CTX, PAGE_NEEDS, 'page')];
-if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
+ctxErrs.push(...featureNeeds(FEATURES, CTX)); if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
 const scout = scoutRoutes(CTX);
-const fleet = fleetRoutes(CTX);
+const features = featureRoutes(FEATURES, CTX);
 const sprints = sprintsRoutes(CTX);
 const github = githubRoutes(CTX);
 const launch = launchRoutes(CTX);
@@ -563,8 +562,8 @@ const dashPush = dashPushRoutes(CTX);
 const usage = usageRoutes(CTX);
 const engines = enginesRoutes(CTX);
 const history = historyRoutes(CTX);
-const page = pageRoutes(CTX);
-const { PAGE_MODULES, sendJs, pageRoute, APP_JS } = page;
+const page = pageRoutes(CTX, FEATURES);
+const { pageRoute } = page;
 const ROUTES = [
   ...worktrees.routes,
   ...projectState.routes,
@@ -580,8 +579,7 @@ const ROUTES = [
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
-  { method: 'GET', path: '/app.js', handler: ({ res }) => sendJs(res, APP_JS) },
-  ...[...PAGE_MODULES].map(([f, src]) => ({ method: 'GET', path: '/js/' + f, handler: ({ res }) => sendJs(res, src) })),
+  ...page.routes,
   ...usage.routes, ...engines.routes,
   ...history.routes,
   ...chat.routes,
@@ -730,7 +728,7 @@ const ROUTES = [
   { method: 'POST', path: '/api/unarchive', handler: planPost(async ({ res, b, proj }) => json(res, 200, unarchivePlan(proj, b.slug))) },
   ...shipyard.routes.slice(4, 5),
   ...scout.routes,
-  ...fleet.routes,
+  ...FEATURES.flatMap((entry) => features[entry.name].routes),
   ...sprints.routes,
   ...github.routes,
   ...launch.routes,

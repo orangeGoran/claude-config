@@ -13,20 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { planStamp } from '../contracts-jump.mjs';
-import { LEAD_SLUG, EVENTS_HEAD, batchText } from '../conductor.mjs';
-import { SCOUT_NEEDS } from '../routes/scout.mjs';
-import { FLEET_NEEDS } from '../routes/fleet.mjs';
-import { SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { taskLines, GITHUB_NEEDS } from '../routes/github.mjs';
-import { LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import * as insM from '../page/js/insights-math.js';
-import * as textM from '../page/js/text.js';
-import * as mdM from '../page/js/markdown.js';
-import { slotWaiting } from '../page/js/slot-wait.js';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
+import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -344,7 +333,7 @@ test('POST /api/bootstrap-collect starts a run, refuses a bad hash, another site
 test('the page: openUpgradeReport fetches the report of its kind and names it in the pane title', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
   const m = src.match(/^async function openUpgradeReport\(project, hash, kind = 'bootstrap-upgrade'\) \{[\s\S]*?\n\}$/m);
-  assert.ok(m, 'app.js has openUpgradeReport(project, hash, kind)');
+  assert.ok(m, 'main.js has openUpgradeReport(project, hash, kind)');
   const els = {}, urls = [];
   const byId = (id) => (els[id] ||= { textContent: '', innerHTML: '', classList: { add() {} }, prepend() {} });
   const fetchStub = async (u) => { urls.push(u); return { text: async () => '# report' }; };
@@ -358,10 +347,10 @@ test('the page: openUpgradeReport fetches the report of its kind and names it in
     '/api/report?project=cc&slug=bootstrap-collect-0123456789abcdef-2']);
 });
 
-// the page's bootstrapCollectChip() from app.js, with its escape helpers
+// the page's bootstrapCollectChip() from main.js, with its escape helpers
 const collectChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   return new Function([TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapCollectChip\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapCollectChip;')();
 })();
@@ -392,10 +381,10 @@ test('the page: the collect chip shows the pending wave, the run, its PR and a f
   assert.match(resume, /data-kind="bootstrap-collect"[^>]*>📄/);
 });
 
-// the page's bootstrapUpgradeChip() from app.js, with its escape helpers
+// the page's bootstrapUpgradeChip() from main.js, with its escape helpers
 const upgradeChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = [TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapUpgradeChip\(project, sp\) \{[\s\S]*?\n\}$/m),
     pick(/^function bootstrapRunChip\(project, sp, run\) \{[\s\S]*?\n\}$/m),
@@ -405,7 +394,7 @@ const upgradeChip = (() => {
 // the page's bootstrapRunButtons(): 📄 and 💬 of the last upgrade run, on the project row
 const runButtons = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
-  const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
+  const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   return new Function([TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapRunButtons;')();
 })();

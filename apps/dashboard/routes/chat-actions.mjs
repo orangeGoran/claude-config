@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
-import { leadPlanRequest } from '../groups.mjs';
+import { leadPlanRequest } from '../core/groups.mjs';
 
 /** The server context keys used by chat actions. */
 export const CHAT_ACTIONS_NEEDS = ['chatNow', 'chatSessionNow', 'historyNow', 'conductorNow', 'ledgerNow', 'localLocks', 'prUpdateHeld', 'tilde', 'pipelineLive', 'genericRunInfo', 'redact', 'json', 'safeName'];

@@ -1,7 +1,7 @@
 // The tiny markdown renderer of the page: headings, lists, tables, fences, links, #issues and PR pictures.
 // `mdState.issues` is the issues address of one repo, or a function (number, text before it) that gives the address.
 // `mdState.prImg` is `{ project, number, repo }` while a PR body is drawn. A caller that changes a field puts the old value back.
-// `page/app.js` and the tests import it.
+// `page/js/main.js` and the tests import it.
 import { BT, esc } from './text.js';
 
 /** The shared state that inline() reads when it is called: `issues` (the #123 links) and `prImg` (the PR pictures). */

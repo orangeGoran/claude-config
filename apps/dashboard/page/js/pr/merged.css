@@ -33,7 +33,7 @@
              background:var(--panel); border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.3); }
   .jumpbtn:hover { border-color:var(--accent); color:var(--accent); }
   .jumpbtn[hidden] { display:none; }
-  /* your last message, pinned over the top of the chat log once it scrolled out of view (pinLastAsk in app.js) */
+  /* your last message, pinned over the top of the chat log once it scrolled out of view (pinLastAsk in shell/list-helpers.js) */
   .pinwrap { position:relative; height:0; flex-shrink:0; z-index:3; }
   /* the clamp sits on the inner span: WebKit ignores -webkit-line-clamp on a button; max-height is the backstop */
   .pinask { position:absolute; top:0; left:0; right:0; display:block; max-height:calc(2.9em + 13px);

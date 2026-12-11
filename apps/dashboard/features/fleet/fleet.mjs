@@ -1,4 +1,4 @@
-// Pure helpers of the fleet waves (routes/fleet.mjs): a template change starts the
+// Pure helpers of the fleet waves (features/fleet/routes.mjs): a template change starts the
 // bootstrap upgrade run in one canary project, then in the other projects, then the collector.
 // No imports and no side effects: the server gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Fleet waves".

@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { enginesRoutes, ENGINES_NEEDS } from '../routes/engines.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 
 const SRC = readFileSync(new URL('../routes/engines.mjs', import.meta.url), 'utf8');
 

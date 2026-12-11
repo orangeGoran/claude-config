@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, existsSync, writeFileSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { safeGroup } from '../groups.mjs';
+import { safeGroup } from '../core/groups.mjs';
 import { parseSubPaths } from '../contracts-jump.mjs';
 
 /** The server context keys used by these routes. */
@@ -146,7 +146,7 @@ const saveLaunchers = (name, launchers) => {
   saveRegistry(reg);
   return { ok: true };
 };
-/** The most project names that one POST /api/mute takes; the page (MUTE_MAX in app.js) sends larger groups in parts. */
+/** The most project names that one POST /api/mute takes; the page (MUTE_MAX in main.js) sends larger groups in parts. */
 const MUTE_MAX = 100;
 /**
  * Sets `mute: true` (when `on`) or removes `mute` on each registry entry named in `names`, and saves the registry.

@@ -13,8 +13,8 @@
     "hard": [
       {
         "title": "Restart after dashboard changes",
-        "rule": "After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run npm run restart. The live chats run under the chat relay, so a restart keeps them. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.",
-        "check": "A run that touches apps/dashboard/server.mjs or apps/dashboard/page/ lists \"after merge: npm run restart\" under Open items; a session in the main checkout shows the restart, or says why the restart was left to the owner."
+        "rule": "After a change to apps/dashboard/server.mjs, the page files in apps/dashboard/page/, apps/dashboard/features/ or anything they import lands in the main checkout (a merge and git pull, or an edit there), run npm run restart. The live chats run under the chat relay, so a restart keeps them. A pipeline run in a worktree does not restart: the service runs the main checkout, so its report lists the restart under Open items.",
+        "check": "A run that touches apps/dashboard/server.mjs, apps/dashboard/page/ or apps/dashboard/features/ lists \"after merge: npm run restart\" under Open items; a session in the main checkout shows the restart, or says why the restart was left to the owner."
       },
       {
         "title": "No npm dependencies",
@@ -162,7 +162,11 @@
       },
       {
         "path": "apps/dashboard/page/",
-        "what": "The dashboard page (page.html, app.js, styles.mjs) and its section modules and CSS files (`page/js/`)"
+        "what": "The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`)"
+      },
+      {
+        "path": "apps/dashboard/features/",
+        "what": "Feature modules and assets; listed page files use `/features/<name>/<file>`."
       },
       {
         "path": "apps/scout/",

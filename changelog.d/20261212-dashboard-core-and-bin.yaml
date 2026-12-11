@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The shared server code of the dashboard moved to apps/dashboard/core/ and the hand-run commands to
+  apps/dashboard/bin/. Every command line still works; nothing changes for the user.
+internal: |
+  `router.mjs`, `groups.mjs`, `watch.mjs` and `run-rules.mjs` are in `core/`, and `plistScript` moved
+  from `restart.mjs` to `core/launchd.mjs`. `dash.mjs`, `restart.mjs` and `state-load.mjs` are in
+  `bin/`; the old paths are one-line forwarders, because the allow rules, the conductor and
+  `package.json` name them. A guard test checks that `core/` imports nothing from `features/` or `bin/`.

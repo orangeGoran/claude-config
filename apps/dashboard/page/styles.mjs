@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { FEATURES } from '../features/index.mjs';
 
 /** The page CSS files, in cascade order. */
 export const CSS_FILES = [
@@ -20,13 +21,13 @@ export const CSS_FILES = [
   'js/checklist/sidebar.css',
   'js/chat/new-session.css',
   'js/checklist/cards.css',
-  'js/drawers/fleet.css',
   'js/shell/tabs.css',
   'js/shell/palette.css',
   'js/shell/panel-frame.css',
 ];
 
 /** Read and join the page CSS files. */
-export function pageCss() {
-  return CSS_FILES.map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('');
+export function pageCss(features = FEATURES, featureDir = new URL('../features/', import.meta.url)) {
+  return CSS_FILES.map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('') +
+    features.flatMap(({ name, css }) => css.map((file) => readFileSync(new URL(`${name}/${file}`, featureDir), 'utf8'))).join('');
 }

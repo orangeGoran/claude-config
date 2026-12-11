@@ -2,11 +2,11 @@
 import path from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, linkSync, appendFileSync, statSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
-import { safeGroup, buildChain, ledgerTemplate, repoOf, relatedRepos } from '../groups.mjs';
+import { safeGroup, buildChain, ledgerTemplate, repoOf, relatedRepos } from '../core/groups.mjs';
 import { questionSettings } from '../questions.mjs';
 import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX, conductorSettings, readLines, addNote, noteRecover } from '../conductor.mjs';
 import { runEtaNow } from '../insights.mjs';
-import { redact } from '../watch.mjs';
+import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by the ledger. */
 export const LEDGER_NEEDS = ['json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName'];

@@ -158,21 +158,21 @@ test('keys register listeners and install the Shipyard hooks', async () => {
 });
 
 test('app entry stays small and uses every named import', () => {
-  const source = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   const imports = [...source.matchAll(/^import \{([^}]+)\} from [^\n]+$/gm)];
   const body = source.replace(/^import \{[^}]+\} from [^\n]+\n?/gm, '');
   const unused = imports.flatMap((match) => match[1].split(',').map((name) => name.trim().split(/\s+as\s+/).pop()))
     .filter((name) => !new RegExp('\\b' + name + '\\b').test(body));
   const lines = source.split('\n').length - (source.endsWith('\n') ? 1 : 0);
   assert.deepEqual({ linesWithinLimit: lines <= 800, unused }, { linesWithinLimit: true, unused: [] },
-    `app.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
+    `main.js has ${lines} lines; unused imports: ${unused.join(', ')}`);
 });
 
-// An init call at the top level runs while app.js loads: a const or let it reads as a plain value (not in a getter,
+// An init call at the top level runs while main.js loads: a const or let it reads as a plain value (not in a getter,
 // a setter or an arrow function) must be declared above it, or the page stops with "Cannot access … before
 // initialization" and shows no plans.
-test('app entry: the init calls read no const or let before its declaration', () => {
-  const lines = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8').split('\n');
+test('page entry: the init calls read no const or let before its declaration', () => {
+  const lines = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8').split('\n');
   const declared = new Map();
   lines.forEach((line, i) => {
     const m = /^(const|let)\s+(.*)$/.exec(line);

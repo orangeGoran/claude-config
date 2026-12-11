@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { redact, runningCount, upgradeStale } from '../watch.mjs';
+import { redact, runningCount, upgradeStale } from '../core/watch.mjs';
 import { launcherBase, submoduleBranch, repoKey, jumpPathPart } from '../contracts-jump.mjs';
 
 /** The server context keys used by the watcher conditions. */
