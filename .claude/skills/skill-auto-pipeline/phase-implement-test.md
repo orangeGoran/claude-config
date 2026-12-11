@@ -8,6 +8,11 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
    - It also runs the plan's browser test. Copy its browser-test lines (rounds, report page link, findings fixed, findings listed, test data made) under `## Browser test`. In-scope findings still open after 3 rounds do not fail the run: they go to the PR body's `## Findings` as `open` lines.
    - When the plan has a **Browser test** section that is not `None — <reason>`, "skipped" is not a valid result. The browser test did not run, or has no report page link → status `BLOCKED — browser test (<reason>)`, the reason under `## Diagnosis`, and end the session. Do not commit or ship without it.
 
+**After a Codex step.** The launcher runs a Codex implement or test step itself (the Timeline line `implement engine: codex` or `test engine: codex`) and writes the section, the status and the cut.
+- With `--start-at=test` after `implement engine: codex`: the open owner questions of the handoff file count as reported by `/skill-2-implement`. Apply `needs-decision.md` item 1 (the policy) before the Test phase, as after a Claude Implement phase.
+- For each Timeline line `codex hook checks: lint errors in <n> files (<lint file>)` with no later `codex lint fixed` line, read its lint file and fix those files first; then run their scoped tests, and write the Timeline line `codex lint fixed`. This also holds after a fallback (`implement engine: codex → claude (…)` or `test engine: codex → claude (…)`).
+- With `--start-at=test` after `test engine: codex → claude (…)`: the tests that Codex wrote are in the tree; review them as tests of the branch.
+
 Open questions → read `needs-decision.md`. A finding whose cause is in another repo → read `defects.md`. A phase that fails gets the failure budget of the core.
 
 **Cuts after these phases** (the core, **Fresh sessions**, says what a cut is; the handoff file is **The handoff file** there):
