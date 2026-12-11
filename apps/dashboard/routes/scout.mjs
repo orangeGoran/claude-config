@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync, closeSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { plistScript } from '../restart.mjs';
+import { plistScript } from '../core/launchd.mjs';
 import { NOTIFIERS } from '../../scout/scout.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */

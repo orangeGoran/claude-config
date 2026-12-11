@@ -1,13 +1,13 @@
-// Unit tests of apps/dashboard/groups.mjs, the pure helpers of the group ledger and the checklist.
+// Unit tests of apps/dashboard/core/groups.mjs, the pure helpers of the group ledger and the checklist.
 //
 //   node --test apps/dashboard/test/groups.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, planRows, workRows, leadPlanRequest, PLAN_REQUEST_MAX } from '../groups.mjs';
+import { safeGroup, parseTickets, ticketKey, planStep, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, planRows, workRows, leadPlanRequest, PLAN_REQUEST_MAX } from '../core/groups.mjs';
 
 test('groups.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../groups.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../core/groups.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });

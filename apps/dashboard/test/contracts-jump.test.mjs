@@ -8,7 +8,7 @@ import {
   safeSubPath, parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine,
   jumpSlug, planStamp, recommendJump, jumpPlanText,
 } from '../contracts-jump.mjs';
-import { parseWaitsFor } from '../watch.mjs';
+import { parseWaitsFor } from '../core/watch.mjs';
 
 test('contracts-jump.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../contracts-jump.mjs', import.meta.url), 'utf8');

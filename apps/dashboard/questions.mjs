@@ -4,7 +4,7 @@
 // No side effects: the server gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Groups and the checklist".
 
-import { ticketKey } from './groups.mjs';
+import { ticketKey } from './core/groups.mjs';
 
 /** The kinds of a PO question that the marker can carry. */
 export const QUESTION_KINDS = ['blocking', 'check-after-push', 'for-information'];

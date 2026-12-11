@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import os from 'node:os';
 import path from 'node:path';
 import { launchRoutes, LAUNCH_NEEDS } from '../routes/launch.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 
 const SRC = readFileSync(new URL('../routes/launch.mjs', import.meta.url), 'utf8');
 

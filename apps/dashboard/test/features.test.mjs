@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { FEATURES, featureRoutes, featureNeeds } from '../features/index.mjs';
 import { pageCss } from '../page/styles.mjs';
 import { featurePageRoutes, OLD_PAGE_PATH } from '../routes/page.mjs';
-import { findRoute } from '../router.mjs';
+import { findRoute } from '../core/router.mjs';
 
 test('feature builders run once and all context needs are checked', () => {
   const ctx = { present: 1 }, calls = [];
@@ -107,4 +107,20 @@ test('only the feature entry, page entry and test header import fleet', () => {
   };
   scan(dashboard);
   scan(path.resolve('test'));
+});
+
+test('core files do not import features or commands', () => {
+  const dashboard = path.resolve('apps/dashboard');
+  const core = path.join(dashboard, 'core');
+  const forbidden = ['features', 'bin'].map((name) => path.join(dashboard, name) + path.sep);
+  const scan = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) scan(file);
+      else if (/\.(?:mjs|js)$/.test(file)) {
+        for (const folder of forbidden) assert.deepEqual(featureImports(readFileSync(file, 'utf8'), file, folder), [], file);
+      }
+    }
+  };
+  scan(core);
 });

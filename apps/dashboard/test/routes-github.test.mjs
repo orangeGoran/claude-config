@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import os from 'node:os';
 import path from 'node:path';
 import { githubRoutes, GITHUB_NEEDS, taskLines } from '../routes/github.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 import { parseRef } from '../sprints.mjs';
 
 const SRC = readFileSync(new URL('../routes/github.mjs', import.meta.url), 'utf8');

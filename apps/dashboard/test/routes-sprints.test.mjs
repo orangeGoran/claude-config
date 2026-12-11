@@ -11,7 +11,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { sprintsRoutes, SPRINTS_NEEDS } from '../routes/sprints.mjs';
-import { contextProblems, routeProblems } from '../router.mjs';
+import { contextProblems, routeProblems } from '../core/router.mjs';
 import { sprintText } from '../sprints.mjs';
 
 const SRC = readFileSync(new URL('../routes/sprints.mjs', import.meta.url), 'utf8');

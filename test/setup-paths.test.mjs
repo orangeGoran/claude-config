@@ -10,7 +10,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plistPort, plistScript } from '../apps/dashboard/restart.mjs';
+import { plistPort } from '../apps/dashboard/bin/restart.mjs';
+import { plistScript } from '../apps/dashboard/core/launchd.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPTS = path.join(REPO, 'scripts');

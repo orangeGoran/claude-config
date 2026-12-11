@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PAGE_NEEDS, pageRoutes, readPageModules, pageModuleRoutes, featurePageRoutes } from '../routes/page.mjs';
-import { contextProblems } from '../router.mjs';
+import { contextProblems } from '../core/router.mjs';
 import { FEATURES } from '../features/index.mjs';
 
 const SRC = readFileSync(new URL('../routes/page.mjs', import.meta.url), 'utf8');

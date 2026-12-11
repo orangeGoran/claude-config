@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { redact } from '../../watch.mjs';
+import { redact } from '../../core/watch.mjs';
 import { templatesHash, baseBranch } from '../../../../skills/bootstrap-project/scripts/render.mjs';
 import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from './fleet.mjs';
 

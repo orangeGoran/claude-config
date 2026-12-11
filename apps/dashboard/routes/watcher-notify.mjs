@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync, statSync, appendFileSync, linkSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
-import { capLines, redact } from '../watch.mjs';
+import { capLines, redact } from '../core/watch.mjs';
 import { conductorSkips } from '../conductor.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../../scout/scout.mjs';
 
