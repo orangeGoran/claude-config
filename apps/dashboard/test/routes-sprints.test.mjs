@@ -47,6 +47,7 @@ const fakeCtx = (over = {}) => {
     dir, calls,
     LEDGER_DIR: dir,
     CONDUCTOR_IO: IO,
+    ledgerNow: () => ({ LEDGER_DIR: dir, CONDUCTOR_IO: IO }),
     allProjects: () => [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
     groupChatProj: (g) => (g === 'acme' ? { name: 'group:acme', group: 'acme' } : null),
     groupProjects: (g, list) => list.filter((p) => p.group === g),
