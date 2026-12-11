@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync } from 'node:fs';
 import { reportLane } from '../features/fast-lane/fast-lane.mjs';
-import { openedTickets } from '../conductor.mjs';
+import { openedTickets } from '../features/conductor/conductor.mjs';
 import { runMinutes, planUsage } from '../insights.mjs';
 
 export const PROJECT_PLANS_NEEDS = ['loadJson'];

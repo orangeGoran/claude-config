@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, linkSyn
 import { StringDecoder } from 'node:string_decoder';
 import { safeGroup, buildChain, ledgerTemplate, repoOf, relatedRepos } from '../core/groups.mjs';
 import { questionSettings } from '../questions.mjs';
-import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX, conductorSettings, readLines, addNote, noteRecover } from '../conductor.mjs';
+import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX, conductorSettings, readLines, addNote, noteRecover } from '../features/conductor/conductor.mjs';
 import { runEtaNow } from '../insights.mjs';
 import { redact } from '../core/watch.mjs';
 

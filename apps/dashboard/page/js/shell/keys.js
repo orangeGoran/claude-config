@@ -4,8 +4,8 @@ import { tabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } from
 import { switchSession, nextSession, closeSession, reopenSession, IS_MAC } from './session-tabs.js';
 import { scopeRecentShown } from './scope.js';
 import { scopeRecent, setProjScope } from './scope-menu.js';
-import { newKeyOf, openNewSession } from '../chat/new-session.js';
-import { focusChat } from '../chat/panel.js';
+import { newKeyOf, openNewSession } from '../../../features/chat/new-session.js';
+import { focusChat } from '../../../features/chat/panel.js';
 import { boardCol } from '../ship/board.js';
 import { starting } from '../ship/plan-rows.js';
 import { openSettings, settingsDirty } from '../settings/panel.js';

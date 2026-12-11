@@ -41,7 +41,7 @@ test('the sprints code lives in features/sprints/routes.mjs: server.mjs spreads 
   assert.doesNotMatch(server, /path: '\/api\/sprint/);
   // a call left at one of the six outside call sites would fail only at request or watcher time
   assert.doesNotMatch(server, /\b(loadSprints|activeSprints|sprintTick|sprintsState)\(/);
-  const watcher = readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8');
+  const watcher = readFileSync(new URL('../features/watcher/watcher.mjs', import.meta.url), 'utf8');
   for (const s of ['...FEATURES.flatMap(', 'features.sprints.state(', 'features.sprints.load(']) assert.ok(server.includes(s), s);
   for (const s of ['sprints.tick(', 'sprints.active(']) assert.ok(watcher.includes(s), s);
 });
@@ -54,11 +54,13 @@ test('CTX names every key that the route modules need, and a missing key stops t
   const keys = m[1].split(',').map((k) => k.split(':')[0].trim().replace(/^get (\w+)\(\).*$/, '$1')).filter(Boolean);
   assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS, ...PAGE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
-  assert.ok(server.includes('featureNeeds(FEATURES, CTX)'), 'the check reads feature needs');
+  // the check reads CTX through checkCtx, which skips only the chat keys that the chat feature fills after it is built
+  assert.match(server, /const checkCtx = new Proxy\(CTX, \{ get\(target, key\) \{ return deferredChatKeys\.has\(key\) \? true : target\[key\]; \} \}\);/);
+  assert.ok(server.includes('featureNeeds(FEATURES, checkCtx)'), 'the check reads feature needs');
   assert.ok(FEATURES.some((entry) => entry.name === 'sprints' && entry.needs === SPRINTS_NEEDS && entry.routes?.name === 'sprintsRoutes'), 'the check reads SPRINTS_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
-  assert.ok(server.includes("contextProblems(CTX, PAGE_NEEDS, 'page')"), 'the check reads PAGE_NEEDS');
+  assert.ok(server.includes("contextProblems(checkCtx, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');
+  assert.ok(server.includes("contextProblems(checkCtx, LAUNCH_NEEDS, 'launch')"), 'the check reads LAUNCH_NEEDS');
+  assert.ok(server.includes("contextProblems(checkCtx, PAGE_NEEDS, 'page')"), 'the check reads PAGE_NEEDS');
   assert.ok(FEATURES.some((entry) => entry.name === 'fast-lane' && entry.needs === FAST_LANE_NEEDS && entry.routes?.name === 'fastLaneRoutes'), 'the feature check reads FAST_LANE_NEEDS');
   assert.ok(server.indexOf('if (ctxErrs.length)') < server.indexOf('const features = featureRoutes(FEATURES, CTX);'));
   assert.ok(server.includes('...FEATURES.flatMap((entry) => features[entry.name]?.routes || [])'), 'the fast-lane row is in ROUTES');

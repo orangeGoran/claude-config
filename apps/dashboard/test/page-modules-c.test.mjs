@@ -9,7 +9,7 @@ import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
 import * as launch from '../page/js/ship/launch-bar.js';
-import * as log from '../page/js/chat/log.js';
+import * as log from '../features/chat/log.js';
 import { noteClamp } from '../page/js/shell/sticky-note.js';
 import { groupOffer } from '../page/js/ship/left-menu.js';
 import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';

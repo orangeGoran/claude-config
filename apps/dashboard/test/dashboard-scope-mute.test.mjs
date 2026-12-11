@@ -190,9 +190,12 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.ok(limit, 'the server names its /api/mute limit');
   assert.match(page, new RegExp('const MUTE_MAX = ' + limit[1] + ';'), 'the page batch size is the server limit');
   assert.match(pageBlock(page, 'async function muteSave(', '\n}\n'), /names\.slice\(i, i \+ MUTE_MAX\)/);
-  // the route modules of routes/ send notifications too (the fleet notice): the guard reads them with the server
-  const routesDir = path.join(path.dirname(SCRIPT), 'routes');
-  const callers = [server, ...readdirSync(routesDir).filter((f) => f.endsWith('.mjs')).map((f) => readFileSync(path.join(routesDir, f), 'utf8'))].join('\n');
+  // the modules of routes/ and features/ send notifications too (the fleet notice, the watcher): the guard reads them with the server
+  const appDir = path.dirname(SCRIPT);
+  const moduleFiles = ['routes', ...readdirSync(path.join(appDir, 'features')).map((d) => path.join('features', d))]
+    .filter((d) => statSync(path.join(appDir, d)).isDirectory())
+    .flatMap((d) => readdirSync(path.join(appDir, d)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs')).map((f) => path.join(appDir, d, f)));
+  const callers = [server, ...moduleFiles.map((f) => readFileSync(f, 'utf8'))].join('\n');
   assert.ok(callers.match(/notifyMac\(/g).length >= 3);
   assert.doesNotMatch(callers, /notifyMac\((?!proj, |voice, )/);
   assert.ok(registry.includes('const mutedNow = (name) =>'));

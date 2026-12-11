@@ -11,11 +11,11 @@ import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/
 import { initLaunchBar, saveMetaFor, queuedLabel, renderBar, laneSaves, laneSaved, fastUntil, afterLaunch, showLaunchError, cleanupRun, clearRun, archive } from './ship/launch-bar.js';
 import { initWorktreeView, renderWtDetail } from './pr/worktree-view.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
-import { initNewSession, openNewSession } from './chat/new-session.js';
+
 import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './ship/board.js';
 import { initPalette, byLastActive, paletteOpen, paletteDraw, openSearch, closeSearch } from './shell/palette.js';
 import { initSessionTabs, tabsOpen, tabsPreview, tabsPrune, tabsShown, saveTabViews, saveTabs, sideDoubleClick, keepTab, tabTitle, shownTabs, drawSessionTabs, openSession, closeSession, touchTab, IS_MAC } from './shell/session-tabs.js';
-import { initLog, drawerBack, setBack, openLog, closeLog, dropLogForm, loadLog } from './chat/log.js';
+
 import { initImageView } from './files/image-view.js';
 import { initHome, goHome } from './shell/home.js';
 import { redrawMermaid } from "./mermaid.js";
@@ -28,9 +28,9 @@ import { initMergedCard, mergedLine, paintMergedCard } from './pr/merged-card.js
 import { initMonaco, monoTheme, drawFilesView } from './files/monaco.js';
 import { initNotPushed, loadLocal, localOn, viewFiles, localStrip, bindStrip, localSoon, chatJump } from './files/not-pushed.js';
 import { initSelectedLines, setChatSel, paintSel, chatPickFromEditor, loadPr, renderLocalTab, renderPrTab, drawBarAction, busy, prAct, closePr, splitPrBody } from './files/selected-lines.js';
-import { initChatComposer, chatMenu, chatKey, chatImgLoad, chatAddImgs, paintImgs } from './chat/composer.js';
-import { initChatPanel, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode } from './chat/panel.js';
-import { initChatStream, chatLoad, chatTime, runningFor, minutesText, ticketUrl, planIssues, chatState, paintLive, chatSendMsg } from './chat/stream.js';
+
+
+
 import { initLeftMenu, collapsedProjects, foldedParents, saveCollapsed, saveFoldedParents, revealInSide, scrollToSelected, groupFold, groupFoldNext, groupBarHtml, groupOffer, saveGroups } from './ship/left-menu.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
 import { ROW0, planRows, kidChips, treeGuides } from './ship/plan-tree.js';
@@ -56,6 +56,11 @@ import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
 
 const emptyFeature = () => '';
+const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initLog = emptyFeature, drawerBack = emptyFeature, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
+const { initChatStream = emptyFeature, chatLoad = emptyFeature, chatTime = emptyFeature, runningFor = emptyFeature, minutesText = emptyFeature, ticketUrl = emptyFeature, planIssues = emptyFeature, chatState = emptyFeature, paintLive = emptyFeature, chatSendMsg = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
 const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature } = FEATURE_PAGES.sprints || {};
 const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
