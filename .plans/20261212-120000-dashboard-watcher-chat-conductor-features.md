@@ -1,0 +1,54 @@
+# Plan: Feature folders 17f: watcher, chat and conductor in their folders
+
+- **Base**: main (stacked on split/features-4, piece 17d-0, until its PR merges)
+- **Parent**: .plans/20261205-210714-dashboard-split-parent.md (item 17, phase 17f)
+- **Tickets**: #163 (part 6 of 6)
+- **Waits for**: nothing (stacked on 17d-0)
+- **Status**: parked
+
+> Runs by hand with Codex in a worktree, in parallel with 17d and 17e. It is parked so the watcher does not start it; its draft PR moves this file to .plans/done.
+
+## Goal
+
+The last three features move to `apps/dashboard/features/<name>/`: watcher, chat and conductor. After this phase `server.mjs` only starts the server, builds `CTX` and spreads the routes of `FEATURES`. Nothing changes for the user; no endpoint goes away; every moved page file keeps its old URL.
+
+Example, end to end:
+
+1. Today the watcher lives in `routes/watcher.mjs`, `watcher-conditions.mjs`, `watcher-notify.mjs`, `watcher-pr-update.mjs` and about 20 `watcher-*` tests in `test/`.
+2. After this plan they are in `features/watcher/`, with one list entry. Ana Example's plan with `- **Waits for**: #12 merged` still starts when #12 merges.
+
+## Decisions taken for the owner
+
+- **Same pattern as 17c and 17d.** `git mv`, fix every import and path string, one list entry with `oldPage`, the hand wiring leaves `server.mjs` and `main.js`, outside users on `KNOWN_USES`.
+- **`chat-relay.mjs` and `lead-guard.mjs` stay at their paths**: the server and the launchd setup start them by path. The chat feature imports them.
+- **conductor includes `dash-push`** (`routes/dash-push.mjs`) and `conductor.mjs`; `bin/dash.mjs` stays in `bin/`.
+- **Parallel with 17d and 17e.** List conflicts in `features/index.mjs`, `KNOWN_USES`, `server.mjs` and `main.js` are resolved when the three branches are merged into one tree for the full suite.
+
+## Hard rules
+
+- No behaviour change, no endpoint removed, old page URLs keep working.
+- No new npm dependency, no build step. Public repo, made-up test data only.
+- Each file stays under about 800 lines.
+- Restart after dashboard changes: `npm run restart` after the merge.
+
+## Pieces (one Codex session each)
+
+1. **watcher.** `routes/watcher.mjs`, `watcher-conditions.mjs`, `watcher-notify.mjs`, `watcher-pr-update.mjs`, `test/watcher-helpers.mjs` and the `watcher-*` and `routes-watcher-*` tests that test the watcher (a test of another feature's watcher hook stays with that feature).
+2. **chat.** `routes/chat.mjs`, `chat-actions.mjs`, `chat-session.mjs`, `project-chat.mjs`, `page/js/chat/*`, tests `routes-chat*`, `routes-project-chat`, `dashboard-chat`, `dashboard-project-chat`, `watcher-chat`.
+3. **conductor.** `conductor.mjs`, `routes/conductor.mjs`, `routes/dash-push.mjs`, `test/conductor-helpers.mjs`, tests `conductor-*`, `routes-conductor`, `routes-dash-push`, `watcher-dash-push`.
+
+Each piece first lists its exact files with grep (importers, path strings, tests that read the files) and writes that list into the Result.
+
+## How to verify
+
+- After each piece: `node --test` on the moved tests, `test/features.test.mjs` and every test that reads page code; the import check; a test dashboard from the worktree in headless Chromium (no page error, the plans show, a chat opens); GET of each moved page file at its new and old URL.
+- The full suite runs once on the merged tree of 17d, 17e and 17f.
+
+## Result
+
+Not done yet.
+
+## Open items
+
+- After merge: `git pull` and `npm run restart` in the main checkout.
+- The parent plan item 17 is done when this PR merges.
