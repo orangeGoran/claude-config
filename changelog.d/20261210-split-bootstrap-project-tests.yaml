@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project tests are now in 11 smaller files of at most 800 lines each, with one shared
+  helper module, so a pipeline run can read the tests of one area in one piece. The tests themselves
+  did not change. The template collector of the Fleet drawer now runs all of these files in its
+  verify step.
+internal: |
+  `test/bootstrap-project.test.mjs` keeps the core render, verify and upgrade tests, the cross-repo
+  tickets section, the smaller-session-start section and the lane-rules section. The other sections
+  moved, unchanged, into `test/bootstrap-project-<area>.test.mjs` (run-rules, plan-lanes,
+  render-options, pipeline-skill, check-slots, pr-body, owner-values, finish, fresh-sessions,
+  suite-cut). The shared helpers are named exports of `test/bootstrap-project-helpers.mjs` (no
+  `.test.mjs` end, so the npm test glob skips it). `collect-run.mjs` gets the exported
+  `bootstrapTestFiles(wt)`; its verify step runs `node --test` on every
+  `test/bootstrap-project*.test.mjs` file and fails at step verify when there is none.

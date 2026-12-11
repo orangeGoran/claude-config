@@ -18,7 +18,7 @@ const ROWS = [
 ];
 
 // a new repo with a package.json and the example answers, rendered with --apply new
-// (a copy of the helper of test/bootstrap-project.test.mjs, which does not export it)
+// (a copy of the helper of test/bootstrap-project-helpers.mjs; kept: see pipeline-diet-3 parent item 14g)
 function bootstrapRepo(edit = (p) => p) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'run-report-render-'));
   const repo = path.join(dir, 'acme-web');
