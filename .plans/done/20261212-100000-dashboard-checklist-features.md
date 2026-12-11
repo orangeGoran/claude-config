@@ -54,6 +54,7 @@ Each piece first lists its exact files with grep (importers, path strings, tests
 - Every moved page file answers 200 at its old and new URL. `server.mjs` has 775 lines, `main.js` 771; the context check still runs before the features are built.
 - Checks: after each piece `node --check`, the import check and a test dashboard in headless Chromium (no page error, the moved CSS rules are in the page). Scoped tests on the lane tree: 1,056 tests; 5 failed on stale paths of moved files in tests (fixed), and the fixed files pass (31 of 31).
 - Codex review round 1: REQUEST CHANGES. Fixed: the router fallback of `pageFromUrl` returns `'dashboard'` when Insights is not listed (a test in `test/features.test.mjs`; a revert check proves that it fails without the fix), and the checklist CSS check above. Not fixed, listed under Open items: `shell/keys.js` and `palette.js` import settings and tabs files directly (on `KNOWN_USES`).
+- Codex review round 2: APPROVE, no findings.
 - The full suite runs once on the combined tree of 17d, 17e and 17f.
 
 ## Open items
