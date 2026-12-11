@@ -73,6 +73,31 @@ test('codex_phase_for: codex only for the exact value with fresh sessions all an
   mkdirSync(path.join(bare, '.plans'));
   writeFileSync(path.join(bare, '.plans', PLAN), '# Plan: order notes\n\n## Browser test\n\n- Routes: `/orders`.\n');
   assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare)), 'test engine: claude (browser test in the plan)');
+  // F7: a crash of codex-step.mjs also exits 1, with no codex line → the test step stays on Claude
+  writeFileSync(path.join(bare, '.plans', PLAN), '# Plan: order notes\n\n## Browser test\n\nNone — no page.\n');
+  assert.deepEqual(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare), { out: 'codex', line: '' });
+  writeFileSync(path.join(s.repo, '.claude/scripts/codex-step.mjs'), "throw new Error('codex-step crashed');\n");
+  assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare)), 'test engine: claude (stays check failed)');
+});
+
+// F13: a CODEX_STEP_TIMEOUT that is not a whole number becomes 5400, so the watchdog still fires
+test('CODEX_STEP_TIMEOUT: a whole number stays, any other value becomes 5400', () => {
+  const s = chainSetup();
+  try {
+    const src = readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const lines = src.split('\n').filter((l) => /^CODEX_STEP_TIMEOUT=|^case "\$CODEX_STEP_TIMEOUT"/.test(l));
+    assert.equal(lines.length, 2, 'the default line and the guard line');
+    const value = (v) => {
+      const env = { ...process.env };
+      if (v === undefined) delete env.CODEX_STEP_TIMEOUT; else env.CODEX_STEP_TIMEOUT = v;
+      const r = spawnSync('bash', ['-c', `set -euo pipefail\n${lines.join('\n')}\nprintf %s "$CODEX_STEP_TIMEOUT"`], { encoding: 'utf8', env });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    assert.equal(value(undefined), '5400');
+    assert.equal(value('120'), '120');
+    for (const bad of ['', '90m', '1.5', '-1', 'ten']) assert.equal(value(bad), '5400', `value ${JSON.stringify(bad)}`);
+  } finally { rmSync(s.dir, { recursive: true, force: true }); }
 });
 
 // ---- the chain with a fake codex ----

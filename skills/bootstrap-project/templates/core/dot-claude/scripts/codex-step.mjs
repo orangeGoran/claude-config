@@ -14,7 +14,8 @@
 //          one per line. HEAD moved, or a changed path under .claude/, .vscode/ or .codex/ → sets
 //          FAILED: <phase>, adds ## Diagnosis and the Timeline line, and exits 1.
 // stays  — exit 0 and one reason line when a test step stays on Claude (a browser test or an AI output
-//          check in the plan, or an open owner question in the handoff file). Else exit 1, no output.
+//          check in the plan, or an open owner question in the handoff file). Else exit 1 and the line
+//          `codex` (a crash of node also exits 1, with no line, so the launcher keeps the step on Claude).
 // finish — reads the result block of the Codex skill (pipeline-implement or pipeline-test). A fallback case
 //          → exit 1 and one reason line, nothing written. Else writes the report section, the Timeline
 //          lines, the status, the handoff file and the cut line, and exits 0.
@@ -379,7 +380,7 @@ export function main(argv, now = new Date()) {
       let plan;
       try { plan = readFileSync(opts.plan, 'utf8'); } catch { console.error(`codex-step stays: the plan cannot be read: ${opts.plan}`); return 2; }
       const reason = staysReason(plan, opts.handoff ? readOr(opts.handoff) : '');
-      if (!reason) return 1;
+      if (!reason) { console.log('codex'); return 1; }
       console.log(reason);
       return 0;
     }

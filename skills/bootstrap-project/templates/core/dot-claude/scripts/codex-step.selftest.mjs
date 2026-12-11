@@ -117,7 +117,7 @@ test('stays: Browser test None stays off, a real one, AI output and a handoff qu
 repoTest('stays command: exit codes and the reason line', ({ step, file }) => {
   const none = step('stays', ['--plan', `.plans/${SLUG}.md`]);
   assert.equal(none.status, 1);
-  assert.equal(none.stdout, '');
+  assert.equal(none.stdout, 'codex\n');
   file('.plans/browser.md', '# Plan\n\n## Browser test\n\n- Routes: `/orders`.\n');
   const real = step('stays', ['--plan', '.plans/browser.md']);
   assert.equal(real.status, 0);

@@ -969,7 +969,8 @@ codex_phase_for() { # $1 = implement or test, $2 = report, $3 = worktree, $4 = p
     out="$(node "$REPO/.claude/scripts/codex-step.mjs" stays --plan "$3/.plans/$4" --handoff "$5" 2>/dev/null)" || src=$?
     case "$src" in
       0) reason="$(printf '%s\n' "$out" | head -n 1 || true)"; reason="${reason:-plan not read}" ;;
-      1) ;;
+      # exit 1 alone is also a crash of node: only the line codex lets the step go to Codex
+      1) [ "$out" = codex ] || reason="stays check failed" ;;
       *) reason="plan not read" ;;
     esac
   fi
