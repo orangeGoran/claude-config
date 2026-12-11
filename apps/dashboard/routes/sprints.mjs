@@ -17,7 +17,7 @@ import { noteRecover, writeIfUnchanged } from '../conductor.mjs';
 import { redact } from '../watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'LEDGER_DIR', 'CONDUCTOR_IO', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
@@ -36,11 +36,11 @@ export function sprintsRoutes(ctx) {
   /** The number of ended sprints that the checklist shows (the newest). */
   const ENDED_SHOWN = 5;
   /** Gives the folder of the sprint files of `group`. */
-  const sprintsDir = (group) => path.join(ctx.LEDGER_DIR, group, 'sprints');
+  const sprintsDir = (group) => path.join(ctx.ledgerNow().LEDGER_DIR, group, 'sprints');
   /** Gives the path of the sprint file `name` of `group`. */
   const sprintFile = (group, name) => path.join(sprintsDir(group), name + '.md');
   /** Gives the path of the checkpoint state of `group`: `{ <sprint>: { reached: { <id>: at }, missed: { <id>: at } } }`. */
-  const sprintStateFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-state.json');
+  const sprintStateFile = (group) => path.join(ctx.ledgerNow().LEDGER_DIR, group, 'sprint-state.json');
 
   /**
    * Gives one error per `@<project>` of the sprint `tickets` that is not in `members` (a Set of the group's project
@@ -66,7 +66,7 @@ export function sprintsRoutes(ctx) {
     try { names = readdirSync(dir); } catch { return []; }
     for (const n of names) {
       if (!n.endsWith('.md.note-old')) continue;
-      try { noteRecover(ctx.CONDUCTOR_IO, path.join(dir, n.slice(0, -'.note-old'.length))); } catch {}
+      try { noteRecover(ctx.ledgerNow().CONDUCTOR_IO, path.join(dir, n.slice(0, -'.note-old'.length))); } catch {}
     }
     try { names = readdirSync(dir); } catch { return []; }
     const members = new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name));
@@ -74,7 +74,7 @@ export function sprintsRoutes(ctx) {
     for (const n of names.sort()) {
       if (!n.endsWith('.md') || !safeSprintName(n.slice(0, -3))) continue;
       const f = path.join(dir, n), name = n.slice(0, -3);
-      const stamp = ctx.CONDUCTOR_IO.stat(f);
+      const stamp = ctx.ledgerNow().CONDUCTOR_IO.stat(f);
       const broken = (err) => ({ ...parseSprint(''), errors: [err] });
       let text = '', sprint;
       if (!stamp) continue;
@@ -101,7 +101,7 @@ export function sprintsRoutes(ctx) {
   /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
   const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
   /** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
-  const sprintNotesFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-notes.json');
+  const sprintNotesFile = (group) => path.join(ctx.ledgerNow().LEDGER_DIR, group, 'sprint-notes.json');
   /** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
   const loadSprintNotes = (group) => {
     const s = ctx.loadJson(sprintNotesFile(group), {});
@@ -140,7 +140,7 @@ export function sprintsRoutes(ctx) {
     return { code: 200, body: { ok: true, cleared: !text } };
   };
   /** Gives the path of the done-by-hand marks of `group`: `{ <sprint>: { <ref key>: { at } } }` (sprintRefKey()). */
-  const sprintDoneFile = (group) => path.join(ctx.LEDGER_DIR, group, 'sprint-done.json');
+  const sprintDoneFile = (group) => path.join(ctx.ledgerNow().LEDGER_DIR, group, 'sprint-done.json');
   /** Gives the saved done-by-hand marks of `group` (an object; a missing or bad file gives {}). */
   const loadSprintDone = (group) => {
     const s = ctx.loadJson(sprintDoneFile(group), {});
@@ -276,12 +276,12 @@ export function sprintsRoutes(ctx) {
     }
     const f = sprintFile(group, name);
     mkdirSync(path.dirname(f), { recursive: true });
-    noteRecover(ctx.CONDUCTOR_IO, f);
+    noteRecover(ctx.ledgerNow().CONDUCTOR_IO, f);
     const others = loadSprints(group).filter((s) => s.name !== name);
-    const stamp = ctx.CONDUCTOR_IO.stat(f);
+    const stamp = ctx.ledgerNow().CONDUCTOR_IO.stat(f);
     let old = null;
     if (stamp) {
-      old = parseSprint(ctx.CONDUCTOR_IO.read(f));
+      old = parseSprint(ctx.ledgerNow().CONDUCTOR_IO.read(f));
       if (!old.status) return no(409, 'sprint ' + name + ' has no good Status line: the owner edits it with ✎ Edit');
       if (old.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + old.status + ': the owner edits it with ✎ Edit');
     }
@@ -300,7 +300,7 @@ export function sprintsRoutes(ctx) {
     parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
     if (parsed.errors.length) return no(400, parsed.errors[0]);
     if (stamp) {
-      if (!writeIfUnchanged(ctx.CONDUCTOR_IO, f, stamp, text)) return no(409, 'sprint changed, try again');
+      if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, f, stamp, text)) return no(409, 'sprint changed, try again');
     } else {
       try { writeFileSync(f, text, { flag: 'wx' }); }
       catch (e) { if (e && e.code === 'EEXIST') return no(409, 'sprint changed, try again'); throw e; }
@@ -348,7 +348,7 @@ export function sprintsRoutes(ctx) {
       return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint can end');
     }
     const text = setSprintStatus(s.text, to);
-    if (text == null || !writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
         ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name }]);
@@ -385,7 +385,7 @@ export function sprintsRoutes(ctx) {
     const parsed = parseSprint(text);
     parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
     if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
-    if (!writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     const from = s.sprint.deadlineText;
     if (cur === 'active' && ctx.holdsLock()) {
       try {
@@ -421,7 +421,7 @@ export function sprintsRoutes(ctx) {
     const parsed = parseSprint(text);
     parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
     if (parsed.errors.length) return no(409, 'the sprint has errors: ' + parsed.errors[0]);
-    if (!writeIfUnchanged(ctx.CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     const ref = b.ticket.trim().split(/\s+/)[0];
     const position = parsed.tickets.findIndex((t) => t.ref === ref) + 1;
     if (cur === 'active' && ctx.holdsLock()) {
@@ -448,7 +448,7 @@ export function sprintsRoutes(ctx) {
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     if (s.sprint.status !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (s.sprint.status || 'without a good Status line') + ': only a proposed sprint can be discarded');
-    const now = ctx.CONDUCTOR_IO.stat(s.file);
+    const now = ctx.ledgerNow().CONDUCTOR_IO.stat(s.file);
     if (!now || !s.stamp || now.size !== s.stamp.size || now.mtimeMs !== s.stamp.mtimeMs) return no(409, 'sprint changed, try again');
     try { unlinkSync(s.file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
     const all = loadSprintNotes(group);
@@ -478,7 +478,7 @@ export function sprintsRoutes(ctx) {
     if (!ctx.groupChatProj(group)) return { code: 400, body: { error: 'bad group' } };
     if (!safeSprintName(b.name)) return { code: 400, body: { error: 'bad name' } };
     const f = sprintFile(group, b.name);
-    noteRecover(ctx.CONDUCTOR_IO, f);
+    noteRecover(ctx.ledgerNow().CONDUCTOR_IO, f);
     if (ctx.fileState(f) !== 'file') return { code: 404, body: { error: 'sprint not found' } };
     ctx.openFolderInVsCode(f);
     return { code: 200, body: { ok: true, path: ctx.tilde(f) } };
@@ -547,8 +547,8 @@ export function sprintsRoutes(ctx) {
       const s = sprintsState(group, st, { all: true }).find((x) => x.name === name && x.status !== 'missing');
       if (!s) return ctx.json(res, 404, { error: 'sprint not found' });
       // a file over SPRINT_MAX gives no text, as loadSprints() reads none of it
-      const size = ctx.CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
-      return ctx.json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : ctx.CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
+      const size = ctx.ledgerNow().CONDUCTOR_IO.stat(sprintFile(group, name))?.size ?? 0;
+      return ctx.json(res, 200, { name, path: s.path, text: size > SPRINT_MAX ? '' : ctx.ledgerNow().CONDUCTOR_IO.read(sprintFile(group, name)), sprint: s });
     } },
     // the sprints (docs/plans-dashboard.md, "Sprints"): dash propose-sprint, the checklist's Confirm / End and ✎ Edit
     { method: 'POST', path: '/api/sprint', handler: post(sprintPropose) },

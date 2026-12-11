@@ -30,7 +30,6 @@ import {
 } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -40,28 +39,31 @@ import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, running
 import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
 import { gateText } from './launch-gate.mjs';
 import { cleanOrder, rankOf, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
-import { safeGroup, parseTickets, buildChain, groupSummary, ledgerTemplate, repoOf, relatedRepos, triageEvents, ticketKey, leadPlanRequest } from './groups.mjs';
-import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks, questionSettings } from './questions.mjs';
+import { safeGroup, parseTickets, buildChain, groupSummary, repoOf, triageEvents, ticketKey, leadPlanRequest } from './groups.mjs';
+import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks } from './questions.mjs';
 import { parseSprintLine, slotOrder, plansSprintTicket } from './sprints.mjs';
 import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView } from './pr-update.mjs';
 import { planParent, planTodo, kidCounts, hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './routes/scout.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './routes/fleet.mjs';
+import { ledgerRoutes, LEDGER_NEEDS } from './routes/ledger.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes/sprints.mjs';
 import { githubRoutes, GITHUB_NEEDS } from './routes/github.mjs';
 import { launchRoutes, LAUNCH_NEEDS } from './routes/launch.mjs';
 import { fastLaneRoutes, FAST_LANE_NEEDS } from './routes/fast-lane.mjs';
+import { conductorRoutes, CONDUCTOR_NEEDS } from './routes/conductor.mjs';
+import { dashPushRoutes, DASH_PUSH_NEEDS } from './routes/dash-push.mjs';
 import { planLane, reportLane, fastLaunchOf } from './fast-lane.mjs';
 import {
-  CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
-  conductorSettings, needsFresh, batchText, introText, readLines, moveLines, addNote, noteRecover,
-  leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard, createdTickets, openedTickets, changedParents, conductorSkips,
+  CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, EVENTS_HEAD, GO_CONDITION, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX,
+  conductorSettings,
+  ownerDecisions, ownerQuestions, createdTickets, openedTickets, changedParents, conductorSkips,
 } from './conductor.mjs';
 import { parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine, jumpPathPart, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../scout/scout.mjs';
 import { shellHash } from '../plans-mac/build.mjs';
-import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, runEtaNow, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
+import { syncLedger, LEDGER, readLedger, planCounts, planStamps, insightsRuns, runMinutes, planUsage, liveRunUsage, CHAT_LEDGER, chatTurnLine, appendChatTurn, insightsChats } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 import { pendingWaves, readWave, wavesDir } from '../../skills/bootstrap-project/scripts/waves.mjs';
 
@@ -680,8 +682,8 @@ const listPlans = async (proj) => {
   };
   // the dash launch go records the watcher has not started: the row shows that the plan waits for its start
   const goBy = new Map();
-  if (proj.group && proj.hasPipeline) try { for (const g of await goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
-  // the paused sprints of the group: the watcher does not start their plans by Waits for lines (sprintPaused())
+  if (proj.group && proj.hasPipeline) try { for (const g of await conductor.goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
+  // the paused sprints of the group: the watcher does not start their plans by Waits for lines (conductor.sprintPaused())
   let pausedSprints = new Set();
   if (proj.group) try { pausedSprints = new Set(sprints.load(proj.group).filter((x) => x.sprint.status === 'paused').map((x) => x.name)); } catch {}
   // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
@@ -811,7 +813,7 @@ const fullState = async (keep = () => true) => {
       chats: projectChatsOf(proj),
       hasPlanSkill: hasPlanSkill(proj),
       // the lead chats that write a plan now (the "Planning now" group of the run strip)
-      planning: leadPlanning(proj),
+      planning: conductor.leadPlanning(proj),
       // the template updates collector: only on the card of the collector repo
       bootstrapCollect: isCollectRepo(proj.root) ? (() => {
         const run = bootstrapCollectRunOf(proj.root);
@@ -827,7 +829,7 @@ const fullState = async (keep = () => true) => {
   // the group bar in the sidebar shows the counts of its group's chain (the same chain as GET /api/ledger)
   const now = Date.now();
   for (const g of new Set(out.map((p) => p.group).filter(Boolean))) {
-    const sum = groupSummary(buildChain(groupProjects(g, out), now, STALE_RUN_MS));
+    const sum = groupSummary(buildChain(ledger.groupProjects(g, out), now, STALE_RUN_MS));
     for (const p of out) if (p.group === g) p.groupInfo = sum;
   }
   return out;
@@ -1593,326 +1595,6 @@ const openInVsCode = (proj, slug) => {
   return openFolderInVsCode((ext || proj.hasPipeline) && wt && existsSync(wt) ? wt : proj.root);
 };
 
-// ---------- group ledger: one ledger.md and one checklist per group of projects ----------
-// Guide: docs/plans-dashboard.md, "Groups and the checklist". Pure helpers: groups.mjs.
-
-/** The folder of the group ledgers. Not inside state/: state/<name>/ is the folder of the project <name>. */
-const LEDGER_DIR = path.join(CENTRAL, 'groups');
-/** Gives the path of the ledger file of `group`. */
-const ledgerFile = (group) => path.join(LEDGER_DIR, group, 'ledger.md');
-/** Gives the path of the conductor settings of `group` (docs/plans-dashboard.md, "The conductor"). */
-const conductorFile = (group) => path.join(LEDGER_DIR, group, 'conductor.json');
-/** Gives the path of the conductor queue of `group`: the events that wait for delivery, one JSON line each. */
-const conductorQueueFile = (group) => path.join(LEDGER_DIR, group, 'conductor-queue.jsonl');
-/** Gives the path of the batch that the conductor chat of `group` carries now (sent, not yet acked). */
-const conductorSendingFile = (group) => path.join(LEDGER_DIR, group, 'conductor-sending.jsonl');
-/** Gives the settings of the conductor of `group`: `{ on, freshAtTokens, gen }`. A missing or bad file means off. */
-const loadConductor = (group) => conductorSettings(loadJson(conductorFile(group), {}));
-/** Saves the settings `s` of the conductor of `group`: a write to a temporary file of this process, then a rename. */
-const saveConductor = (group, s) => {
-  const f = conductorFile(group), tmp = f + '.tmp.' + process.pid;
-  mkdirSync(path.dirname(f), { recursive: true });
-  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
-  renameSync(tmp, f);
-};
-/** Gives the path of the PO question settings of `group` (the trusted logins; docs/plans-dashboard.md, "Groups and the checklist"). */
-const questionsFile = (group) => path.join(LEDGER_DIR, group, 'questions.json');
-/** Gives the PO question settings of `group`: `{ trustedLogins }`. A missing or bad file gives an empty list. */
-const loadQuestionSettings = (group) => questionSettings(loadJson(questionsFile(group), {}));
-/** Saves the PO question settings `s` of `group`: a write to a temporary file of this process, then a rename. */
-const saveQuestionSettings = (group, s) => {
-  const f = questionsFile(group), tmp = f + '.tmp.' + process.pid;
-  mkdirSync(path.dirname(f), { recursive: true });
-  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
-  renameSync(tmp, f);
-};
-/**
- * The file API of the conductor helpers on node:fs: `read` gives '' for a missing file, `write` writes a temporary
- * file and renames it, `remove` ignores a missing file, `rename` moves a file, `stat` gives `{ size, mtimeMs }` or null. A path whose folder
- * is a file counts as a missing file.
- */
-const CONDUCTOR_IO = {
-  read: (f) => { try { return readFileSync(f, 'utf8'); } catch (e) { if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return ''; throw e; } },
-  write: (f, t) => {
-    mkdirSync(path.dirname(f), { recursive: true });
-    writeFileSync(f + '.tmp', t);
-    renameSync(f + '.tmp', f);
-  },
-  remove: (f) => { try { unlinkSync(f); } catch (e) { if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) throw e; } },
-  rename: (from, to) => renameSync(from, to),
-  link: (from, to) => linkSync(from, to),
-  append: (f, t) => appendFileSync(f, t),
-  stat: (f) => { try { const s = statSync(f); return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino }; } catch { return null; } },
-};
-/** The server reads at most this many bytes of a ledger file. */
-const LEDGER_MAX = 256 * 1024;
-
-/** Gives the items of `stateProjects` (the /api/state project objects) whose group is `group`. */
-const groupProjects = (group, stateProjects) => stateProjects.filter((p) => p.group === group);
-
-/**
- * Gives the value of DASH_RELATED_REPOS for a pipeline launch or resume of `proj`: the relatedRepos() JSON
- * (the other GitHub repos of its group), or '' when it has none. The run opens its tickets in these repos.
- */
-const relatedEnv = (proj) => {
-  const r = relatedRepos(proj, allProjects());
-  return r ? JSON.stringify(r) : '';
-};
-
-/**
- * Tells what is at `f`: 'file', 'none' (missing, ENOTDIR, a dangling link, or not a file) or 'error'
- * (any other stat error, for example EACCES). It never throws.
- */
-const fileState = (f) => {
-  try { return statSync(f).isFile() ? 'file' : 'none'; } catch (e) {
-    return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? 'none' : 'error';
-  }
-};
-
-/**
- * Adds `run` to each `running` row of `chain` (of buildChain()), from the plan of `projs`: `{ startedAt, phase, eta }`,
- * with the phase name and place (`Verify 3/5`) and, for a "to PR" run, runEtaNow() (the expected end, or null). The
- * conductor reads it in dash ledger, so it can tell the owner when a PR opens. Adds `opened` to each row whose run
- * opened issues (openedTickets(), `owner/repo#n`), so dash ledger lists them under the plan line. Gives `chain`.
- */
-const withRunTimes = (chain, projs) => {
-  const now = Date.now();
-  for (const row of [...chain.tickets.flatMap((t) => t.plans), ...chain.untracked]) {
-    const run = projs.find((p) => p.name === row.project)?.plans?.find((p) => p.slug === row.slug)?.run;
-    if (run && run.opened && run.opened.length) row.opened = run.opened;
-    if (row.step !== 'running' || row.run) continue;
-    if (!run || !run.startedAt) continue;
-    const ph = run.phase;
-    row.run = { startedAt: run.startedAt, phase: ph && ph.name ? ph.name + ' ' + ph.n + '/' + ph.of : null,
-      eta: run.mode === 'pr' ? runEtaNow({ project: row.project, startedAt: run.startedAt }, now) : null };
-  }
-  return chain;
-};
-
-/**
- * Gives the answer of GET /api/ledger for `group`: the group's projects, its ledger file (at most LEDGER_MAX bytes),
- * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the PO questions of the group's tickets (questionsState).
- * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
- * A ledger file that cannot be read gives `error` and an empty `text`, never a failure.
- */
-const ledgerState = async (group) => {
-  if (!safeGroup(group)) return null;
-  let st;
-  try { st = await groupState(group); } catch (e) {
-    console.error('ledger: cannot build the state:', e);
-    return { failed: true };
-  }
-  const projs = groupProjects(group, st);
-  if (!projs.length) return null;
-  // the open needs-triage issues of the group's repos, each repo#number once, newest first
-  const reg = allProjects();
-  const triage = { items: [], errors: [], full: false };
-  const seenIssue = new Set(), seenErr = new Set();
-  for (const p of projs) {
-    const rp = reg.find((x) => x.name === p.name);
-    if (!rp) continue;
-    const t = triageFor(rp), repo = repoOf(rp.issuesUrl);
-    if (t.full) triage.full = true;
-    for (const item of t.items) {
-      const k = (repo || '').toLowerCase() + '#' + item.number;
-      if (seenIssue.has(k)) continue;
-      seenIssue.add(k);
-      triage.items.push({ project: p.name, repo, ...item });
-    }
-    if (t.error && !seenErr.has((repo || '').toLowerCase())) {
-      seenErr.add((repo || '').toLowerCase());
-      triage.errors.push({ project: p.name, error: t.error });
-    }
-  }
-  triage.items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-  const f = ledgerFile(group);
-  try { noteRecover(CONDUCTOR_IO, f); } catch {}
-  const ledger = { path: tilde(f), exists: false, text: '', truncated: false };
-  const state = fileState(f);
-  if (state === 'error') {
-    let code = 'unknown';
-    try { statSync(f); } catch (e) { code = e.code || code; }
-    Object.assign(ledger, { exists: true, error: 'Cannot read the ledger: ' + code });
-  } else if (state === 'file') {
-    ledger.exists = true;
-    let fd;
-    try {
-      fd = openSync(f, 'r');
-      // the size of the open file, not of the path: an editor's save (a new file renamed over it) can come in between
-      const size = fstatSync(fd).size;
-      const buf = Buffer.alloc(Math.min(size, LEDGER_MAX));
-      const n = buf.length ? readSync(fd, buf, 0, buf.length, 0) : 0;
-      // the decoder holds back the bytes of a character cut at the limit; a real U+FFFD in the file stays
-      ledger.text = new StringDecoder('utf8').write(buf.subarray(0, n));
-      ledger.truncated = size > LEDGER_MAX;
-    } catch (e) {
-      ledger.text = '';
-      ledger.error = 'Cannot read the ledger: ' + (e.code || 'unknown');
-    } finally {
-      if (fd !== undefined) try { closeSync(fd); } catch {}
-    }
-  }
-  return {
-    group,
-    // bootstrap and upgradeRun: what dash ledger needs to propose dash upgrade (plan 3e D10)
-    projects: projs.map((p) => ({ name: p.name, short: p.short, color: p.color, bootstrap: p.bootstrap || '',
-      upgradeRun: p.bootstrapRun ? { state: p.bootstrapRun.state || null, pr: p.bootstrapRun.pr?.number ?? null,
-        prState: p.bootstrapRun.prState || null } : null })),
-    ledger,
-    chain: withRunTimes(buildChain(projs, Date.now(), STALE_RUN_MS), projs),
-    triage,
-    questions: questionsState(group, projs),
-    contracts: await jumpCards(projs),
-    conductor: await conductorState(group),
-    sprints: (() => {
-      // a sprint error must not stop the checklist from loading
-      try { return sprints.state(group, st); } catch (e) { console.log('sprints ' + group + ': ' + redact(String(e.message || e))); return []; }
-    })(),
-  };
-};
-
-/**
- * Gives the `conductor` field of GET /api/ledger for `group`: the settings (with `maxRounds`), the number of events in
- * the queue and in the `sending` file, the pause, the state of its chat (`live`, `busy`, `asks`), its context
- * (`{ used, max }` or null), the open owner message (`ask`), one `leads` entry per lead chat slot of each project of
- * the group (`lead` always, `lead-2` and `lead-3` once they have a state file or a live chat), and the
- * go records that the watcher has not started (`go`, oldest first, each with the reason it is `held` or null).
- * A file that cannot be read counts as empty: the checklist must still load.
- */
-const conductorState = async (group) => {
-  const s = loadConductor(group), gp = groupChatProj(group);
-  const ch = chats.get('group:' + group + '/' + CONDUCTOR_SLUG);
-  const a = gp ? loadChat(gp, CONDUCTOR_SLUG) : {};
-  let context = null;
-  try { context = gp ? chatContext(gp, CONDUCTOR_SLUG, ch, a) : null; } catch {}
-  // a queue file that cannot be read (EACCES, EISDIR) counts as empty here: the checklist must still load
-  const count = (f) => { try { return readLines(CONDUCTOR_IO, f).length; } catch { return 0; } };
-  let ask = null;
-  try {
-    const x = loadJson(askFile(group), null);
-    if (x && typeof x === 'object' && typeof x.text === 'string') ask = { at: x.at || null, text: x.text };
-  } catch {}
-  const members = allProjects().filter((p) => p.group === group);
-  // one entry per lead chat slot: slot `lead` always, `lead-2` and `lead-3` only when their state file exists or their
-  // chat is live (plan 3f D6)
-  const leads = members.flatMap((p) => {
-    const lp = leadChatProj(p.name);
-    return LEAD_SLUGS.flatMap((slug) => {
-      const lc = chats.get('lead:' + p.name + '/' + slug);
-      let has = slug === LEAD_SLUG || !!lc;
-      if (!has && lp) try { has = existsSync(chatFile(lp, slug)); } catch {}
-      // the permission cards of the slot for its "asks you" card. `buttons`: Allow / Deny show there only for an
-      // ASK_BUTTONS tool (Bash) whose whole command shows unchanged; a file tool, a question or a plan gets Open only
-      const waits = lc ? [...lc.waits].map(([id, r]) => {
-        const w = waitView(id, r);
-        return { id, tool: w.tool, what: w.what, description: w.description, buttons: ASK_BUTTONS.has(r.tool_name) && !!w.what && w.what === waitWhat(r) };
-      }) : [];
-      return has ? [{ project: p.name, lead: slug, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0), waits }] : [];
-    });
-  });
-  const go = [];
-  for (const p of members) {
-    try { go.push(...await goList(p)); } catch {}
-  }
-  go.sort((x, y) => String(x.at).localeCompare(String(y.at)));
-  return {
-    ...s,
-    queued: count(conductorQueueFile(group)),
-    sending: count(conductorSendingFile(group)),
-    paused: !!a.paused, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), context,
-    ask, leads, go,
-    // the range of the validation rounds picker: the page takes it from here, not from a copy of its own
-    rounds: { min: ROUNDS_MIN, max: ROUNDS_MAX },
-    // the range of the token limit field (freshAtTokens), for the same reason
-    fresh: { min: FRESH_AT_MIN, max: FRESH_AT_MAX },
-  };
-};
-
-/**
- * Makes the ledger file of `group` from ledgerTemplate() when it is missing (never overwrites), then opens it in VS Code.
- * Returns null for a bad group or a group that no registered project has, { ok: false, output } when the file
- * cannot be written, else { ok: true, path, created }.
- */
-const ledgerOpen = (group) => {
-  if (!safeGroup(group) || !allProjects().some((p) => p.group === group)) return null;
-  const f = ledgerFile(group);
-  let created;
-  try {
-    mkdirSync(path.dirname(f), { recursive: true });
-    noteRecover(CONDUCTOR_IO, f);
-    writeFileSync(f, ledgerTemplate(group), { flag: 'wx' });
-    created = true;
-  } catch (e) {
-    if (e && e.code === 'EEXIST' && fileState(f) === 'file') created = false;
-    else return { ok: false, output: 'Cannot write ' + tilde(f) + ': ' + ((e && e.code) || 'not a file') };
-  }
-  openFolderInVsCode(f);
-  return { ok: true, path: tilde(f), created };
-};
-
-/** The longest text of one ledger note. */
-const NOTE_MAX = 4000;
-/**
- * Adds the note `text` as `- <YYYY-MM-DD HH:MM> <text>` (line ends replaced by spaces) at the end of the `## Notes`
- * section of the ledger of `group` (docs/plans-dashboard.md, "The conductor"). Makes the file from ledgerTemplate()
- * when it is missing, as ledgerOpen() does. When `## Notes` is the last section, it appends the line; else it rewrites
- * the file only when the file did not change since the read. Returns `{ code, body }` of the HTTP answer.
- */
-const ledgerNote = (group, text) => {
-  if (!safeGroup(group) || !allProjects().some((p) => p.group === group)) return { code: 400, body: { error: 'bad group' } };
-  const t = typeof text === 'string' ? text.replace(/[\r\n]+/g, ' ').trim() : '';
-  if (!t || t.length > NOTE_MAX) return { code: 400, body: { error: 'bad text' } };
-  const f = ledgerFile(group);
-  mkdirSync(path.dirname(f), { recursive: true });
-  noteRecover(CONDUCTOR_IO, f);
-  try { writeFileSync(f, ledgerTemplate(group), { flag: 'wx' }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-  const d = new Date(), two = (n) => String(n).padStart(2, '0');
-  const line = '- ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ' ' + t;
-  const r = addNote(CONDUCTOR_IO, f, line);
-  return r.code === 200 ? { code: 200, body: { ok: true, path: tilde(f) } } : { code: r.code, body: { error: r.error } };
-};
-
-/**
- * Gives the chat "project" of the conductor of `group`: the fields the chat code reads, with the group folder as its
- * root and state folder (`isGroup: true`). Returns null for a bad group or a group that no registered project has.
- * It makes no folder: chatMessage() makes the group folder when the chat starts.
- */
-const groupChatProj = (group) => {
-  if (!safeGroup(group) || !allProjects().some((p) => p.group === group)) return null;
-  const d = path.join(LEDGER_DIR, group);
-  return { name: 'group:' + group, group, isGroup: true, root: d, plansDir: d + '/no-plans', doneDir: d + '/no-plans',
-    stateDir: d, logsDir: d + '/logs', hasPipeline: false, launchers: [] };
-};
-
-/**
- * Gives the chat "project" of the lead chat of the registered project `name` (D6): a root chat in the repo root
- * (`isLead: true`, `hasPipeline: false`), with its own state folder `state/<name>/lead/` and a plans folder that
- * holds no plan, so a plan named `lead.md` never mixes with it. Returns null for an unknown project or a project
- * with no group.
- */
-const leadChatProj = (name) => {
-  const p = safeName(name) ? projByName(String(name)) : null;
-  if (!p || !p.group) return null;
-  const d = path.join(p.stateDir, 'lead');
-  return { name: 'lead:' + p.name, project: p.name, group: p.group, isLead: true, root: p.root, plansDir: d + '/no-plans',
-    doneDir: d + '/no-plans', stateDir: d, logsDir: path.join(p.logsDir, 'lead'), hasPipeline: false, launchers: [] };
-};
-
-/**
- * Gives the chat of a request `q` that names a group chat (`group`, slug `conductor`) or a lead chat (`lead`, a slug of
- * LEAD_SLUGS: `lead`, `lead-2`, `lead-3`): `{ proj, slug }`. Gives `{ bad: true }` when the chat does not exist, the
- * slug is not one of these or both keys are given, and null when neither key is given (a plan chat). A key counts when
- * it is not null or undefined.
- */
-const chatKind = (q) => {
-  const g = q.group, l = q.lead;
-  if (g == null && l == null) return null;
-  if (g != null && l != null) return { bad: true };
-  const proj = g != null ? groupChatProj(String(g).toLowerCase()) : leadChatProj(String(l));
-  const ok = g != null ? q.slug === CONDUCTOR_SLUG : LEAD_SLUGS.includes(q.slug);
-  return proj && ok ? { proj, slug: q.slug } : { bad: true };
-};
-
 // ---------- contracts jump: one jump plan for a watched submodule that is behind ----------
 // Guide: docs/plans-dashboard.md, "Contracts jump". Pure helpers: contracts-jump.mjs. The watcher (step 5b) writes
 // watch.json `subs`; the checklist shows one card per watched path; Confirm writes one jump plan, never commits it.
@@ -2003,7 +1685,7 @@ const loadJumpTrust = (proj) => {
   const r = loadJson(jumpTrustFile(proj), null);
   return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
 };
-/** Saves the sha256 `hash` of the jump plan `slug` of `proj`: a temporary file of this process, then a rename (as saveGo()). */
+/** Saves the sha256 `hash` of the jump plan `slug` of `proj`: a temporary file of this process, then a rename (as conductor.saveGo()). */
 const saveJumpTrust = (proj, slug, hash) => {
   const f = jumpTrustFile(proj), tmp = f + '.tmp.' + process.pid;
   mkdirSync(path.dirname(f), { recursive: true });
@@ -2360,7 +2042,7 @@ const questionsFor = (t, trusted) => {
  * read errors, `full` (a project has more tickets than QUESTION_TICKETS_MAX), a note and the trusted logins.
  */
 const questionsState = (group, stateProjects) => {
-  const trusted = loadQuestionSettings(group).trustedLogins;
+  const trusted = ledger.loadQuestionSettings(group).trustedLogins;
   const items = [], errors = [], seen = new Set(), seenErr = new Set();
   let full = false;
   for (const p of stateProjects) {
@@ -2503,12 +2185,12 @@ const gitIn = (root, args) =>
 const pullRoot = async (proj, base) => {
   const where = tilde(proj.root);
   // a dash push holds the root (plan 3e D8): no git call; the next push fast-forwards local <base> itself
-  const held = busyOf(proj.root);
+  const held = dashPush.busyOf(proj.root);
   if (held.push) return 'Not pulled: a plan push runs in ' + where + '. Pull by hand.';
-  busySet(proj.root, { ...held, pulls: held.pulls + 1 });
+  dashPush.busySet(proj.root, { ...held, pulls: held.pulls + 1 });
   try { return await pullRootNow(proj, base, where); } finally {
-    const now = busyOf(proj.root);
-    busySet(proj.root, { ...now, pulls: Math.max(0, now.pulls - 1) });
+    const now = dashPush.busyOf(proj.root);
+    dashPush.busySet(proj.root, { ...now, pulls: Math.max(0, now.pulls - 1) });
   }
 };
 // the git part of pullRoot(), while the root counts this pull
@@ -2675,8 +2357,8 @@ const addEvents = (proj, list) => {
   // a queue that cannot be written loses the events for the conductor only: the event log and the later watcher steps go on
   // a run that stays running (only its status text moved) is not news for the conductor (plan 3e D19)
   const news = list.filter((e) => !conductorSkips(e));
-  if (proj.group && news.length && loadConductor(proj.group).on) {
-    const qf = conductorQueueFile(proj.group);
+  if (proj.group && news.length && ledger.loadConductor(proj.group).on) {
+    const qf = ledger.conductorQueueFile(proj.group);
     try {
       mkdirSync(path.dirname(qf), { recursive: true });
       appendFileSync(qf, news.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join(''));
@@ -3450,7 +3132,7 @@ const watchProject = async (proj, projects, cache) => {
         const c = questionLists[t.key];
         return c && c.loading ? c.loading : refreshQuestions(proj, t);
       }));
-    const trusted = loadQuestionSettings(proj.group).trustedLogins;
+    const trusted = ledger.loadQuestionSettings(proj.group).trustedLogins;
     // the rows of a failed read are the last good ones: only a changed trusted list can change their states (D10, D19, D24)
     const okReads = reads.filter((t) => Array.isArray(questionLists[t.key]?.rows));
     const items = okReads.flatMap((t) => planQuestions(questionsFor(t, trusted).items, t, proj.name));
@@ -3473,7 +3155,7 @@ const watchProject = async (proj, projects, cache) => {
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
     next.runTickets = ot.seen;
-    events.push(...ot.events.map((e) => (e.tickets ? { ...e, ...groupTickets(proj.group, e.tickets) } : e)));
+    events.push(...ot.events.map((e) => (e.tickets ? { ...e, ...conductor.groupTickets(proj.group, e.tickets) } : e)));
   }
   // 4. what became of the plans the watcher started
   for (const [slug, rec] of Object.entries(next.launched)) {
@@ -3494,7 +3176,7 @@ const watchProject = async (proj, projects, cache) => {
   for (const slug of Object.keys(next.met)) if (!bySlug.has(slug)) delete next.met[slug];
   for (const slug of Object.keys(next.waits)) if (!bySlug.has(slug)) delete next.waits[slug];
   // 5. waits; a plan of a dash launch (a go record, plan 3b D4) has the one met condition GO_CONDITION, in memory only
-  const go = proj.group ? loadGo(proj) : {};
+  const go = proj.group ? conductor.loadGo(proj) : {};
   const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
   for (const p of plans) {
     const key = proj.name + '/' + p.slug;
@@ -3507,12 +3189,12 @@ const watchProject = async (proj, projects, cache) => {
       if (go[p.slug] && !next.launched[p.slug] && !p.run) {
         // a go plan that waits for the owner's push: one fetch of origin/<base> per tick, so a push from any clone counts
         const base = pipelineBase(proj);
-        if (go[p.slug].push && (await goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
+        if (go[p.slug].push && (await conductor.goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
           await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
         waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
       }
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
-      else if (go[p.slug]) { fence(); dropGo(proj, p.slug); }
+      else if (go[p.slug]) { fence(); conductor.dropGo(proj, p.slug); }
       continue;
     }
     if (next.launched[p.slug] || p.run) continue;   // started: not checked again
@@ -3555,8 +3237,8 @@ const watchProject = async (proj, projects, cache) => {
     const goSeen = new Map();
     const goCheck = async (p) => {
       if (!isGo(p.slug)) return;
-      const rec = loadGo(proj)[p.slug];
-      goSeen.set(p.slug, rec && (await goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
+      const rec = conductor.loadGo(proj)[p.slug];
+      goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
     };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
@@ -3570,13 +3252,13 @@ const watchProject = async (proj, projects, cache) => {
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
       if (isGo(p.slug)) {
         // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
-        const rec = loadGo(proj)[p.slug];
+        const rec = conductor.loadGo(proj)[p.slug];
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
-        if (proj.group && sprintHold(proj.group, nowText, proj.name)) return true;
+        if (proj.group && conductor.sprintHold(proj.group, nowText, proj.name)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
-      else if (proj.group && sprintPaused(proj.group, nowText)) return true;
+      else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
@@ -3680,7 +3362,7 @@ const refreshOrder = async (projects) => {
     }
     for (const proj of projects) {
       if (!proj.group || !proj.hasPipeline) continue;
-      for (const g of await goList(proj)) {
+      for (const g of await conductor.goList(proj)) {
         waiting.add(proj.name + '/' + g.slug);
         if (!g.held) ready.add(proj.name + '/' + g.slug);
       }
@@ -3704,7 +3386,7 @@ const watchTick = async () => {
       return;
     }
     lockNoted = false;
-    leadFlush();
+    conductor.leadFlush();
     for (const [k, at] of buttonMerged) if (Date.now() - at > BUTTON_MARK_MS) buttonMerged.delete(k);
     const projects = allProjects();
     // the PO question reads of this tick, over all projects (D8): the oldest caches of the ticket lists of the last tick
@@ -3771,7 +3453,7 @@ const watchTick = async () => {
     for (const g of groups) {
       try { await sprints.tick(g, st, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`sprints ${g}: ${redact(e.message || e)}`); }
-      try { await conductorDeliver(g); }
+      try { await conductor.conductorDeliver(g); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`conductor ${g}: ${redact(e.message || e)}`); }
     }
   } catch (e) {
@@ -4079,7 +3761,7 @@ const chatReattach = () => {
     // a conductor's meta file names its group as `group:<group>`; a reattached chat carries no batch (D5)
     // a lead chat's meta file names its project as `lead:<project>` (plan 3b D6)
     const mp = String(m.project);
-    const proj = mp.startsWith('group:') ? groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? leadChatProj(mp.slice(5)) : projByName(m.project);
+    const proj = mp.startsWith('group:') ? ledger.groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? ledger.leadChatProj(mp.slice(5)) : projByName(m.project);
     const key = proj && proj.name + '/' + m.slug;
     // a plan chat's claude of a tab that is not open comes back as a tab that is not open
     let away = false;
@@ -4696,8 +4378,8 @@ const chatOnLine = (ch, j) => {
         if (j.request_id && a.lastAskId !== j.request_id) {
           // the key and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastAskId: j.request_id,
-            pending: leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || ''), what: waitWhat(j.request).slice(0, 200) }) });
-          leadFlushOne(proj);
+            pending: conductor.leadPendingAdd(a, { type: 'lead-asks', lead: slug, tool: String(j.request.tool_name || ''), what: waitWhat(j.request).slice(0, 200) }) });
+          conductor.leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
     }
@@ -4731,8 +4413,8 @@ const chatOnLine = (ch, j) => {
     if (proj.isGroup) {
       // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
       let putBack = false;
-      try { putBack = conductorAck(ch, ch.last.ok, j.subtype); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
-      if (!putBack) conductorSoon(proj.group);
+      try { putBack = conductor.conductorAck(ch, ch.last.ok, j.subtype); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+      if (!putBack) conductor.conductorSoon(proj.group);
     }
     if (proj.isLead) {
       // the lead's reply goes to the conductor once per result: the relay sends the last result again after a restart (D10)
@@ -4746,9 +4428,9 @@ const chatOnLine = (ch, j) => {
           // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
           saveChat(proj, slug, { ...a, lastResultKey: rk,
             lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
-            pending: leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...groupTickets(proj.group, createdTickets(text)), ...(parents.length ? { parents } : {}) }) });
-          leadFlushOne(proj);
+            pending: conductor.leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
+              ...conductor.groupTickets(proj.group, createdTickets(text)), ...(parents.length ? { parents } : {}) }) });
+          conductor.leadFlushOne(proj);
         }
       } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
     }
@@ -4800,7 +4482,7 @@ const chatStart = (proj, slug, b) => {
     } catch { lines = []; }
   // the PR list is read only when there are rules to give: a group or root chat starts no gh call
   const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
-  const lead = proj.isLead ? leadArgs(proj) : { settings: [], allow: [] };
+  const lead = proj.isLead ? conductor.leadArgs(proj) : { settings: [], allow: [] };
   const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...repoAllowRules(dirs), ...run, ...lead.allow];
   const deny = proj.isGroup ? [] : repoAllowRules(dirs, 'deny');
   // the flags the VS Code extension starts its sessions with; --disallowedTools and
@@ -4841,7 +4523,7 @@ const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, f
   child.stderr.on('data', (d) => { ch.err = (ch.err + d).slice(-2000); });
   const done = (code) => {
     // a conductor batch that this claude carried goes back to the queue (a replaced chat only drops it)
-    if (proj.isGroup) try { conductorAck(ch, false, 'claude ended'); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+    if (proj.isGroup) try { conductor.conductorAck(ch, false, 'claude ended'); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
     if (isParked(ch)) {
       // the claude of a tab that is not open ended: its tab shows it is no longer working
       chatUnpark(ch);
@@ -4903,39 +4585,39 @@ const chatMessage = async (proj, slug, b, opts = {}) => {
     let a = loadChat(proj, slug);
     // a new conductor session gets the intro first, also before an owner message (D9); a second message
     // sent before claude reports the session id (a.current) must not get it again
-    const intro = conductorIntro(proj.group);
+    const intro = conductor.conductorIntro(proj.group);
     if ((!a.current && !ch.introSent) || a.introOwed) {
       ch.introSent = true;
       // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
       // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
       const owed = q.startsWith('/');
       if (!owed) q = intro + '\n\n' + q;
-      const h = owed ? a.introHash : introHash(intro);
+      const h = owed ? a.introHash : conductor.introHash(intro);
       if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; saveChat(proj, slug, a); }
-    } else if (a.current && !q.startsWith('/') && a.introHash !== introHash(intro)) {
+    } else if (a.current && !q.startsWith('/') && a.introHash !== conductor.introHash(intro)) {
       // a session that started before the dashboard changed its rules gets the new rules once
-      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
-      a = { ...a, introHash: introHash(intro) }; saveChat(proj, slug, a);
+      q = conductor.INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      a = { ...a, introHash: conductor.introHash(intro) }; saveChat(proj, slug, a);
     }
     // an owner message ends a pause (D11)
     if (!opts.fromConductor && (a.paused || a.fails)) saveChat(proj, slug, { ...a, paused: false, fails: 0 });
     // an owner message closes the conductor's open owner message (plan 3b D11); a slash command (/model, /compact)
     // is no answer, so the message stays open
-    if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { CONDUCTOR_IO.remove(askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+    if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { ledger.CONDUCTOR_IO.remove(conductor.askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
   }
   if (proj.isLead) {
-    const la = loadChat(proj, slug), intro = leadIntro(proj, slug);
+    const la = loadChat(proj, slug), intro = conductor.leadIntro(proj, slug);
     if (!ch.introSent && !la.current) {
       // a new lead session gets the intro first, also before a slash command: a lead never sends one alone (D9)
       ch.introSent = true;
       q = intro + '\n\n' + q;
-      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
-    } else if (la.current && !q.startsWith('/') && la.introHash !== introHash(intro)) {
+      saveChat(proj, slug, { ...la, introHash: conductor.introHash(intro) });
+    } else if (la.current && !q.startsWith('/') && la.introHash !== conductor.introHash(intro)) {
       // a lead session that started before the dashboard changed its rules gets the new rules once
-      q = INTRO_CHANGED + '\n' + intro + '\n\n' + q;
-      saveChat(proj, slug, { ...la, introHash: introHash(intro) });
+      q = conductor.INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      saveChat(proj, slug, { ...la, introHash: conductor.introHash(intro) });
     }
-    // the plan request of the slot, for the "Planning now" group of the run strip (leadPlanning)
+    // the plan request of the slot, for the "Planning now" group of the run strip (conductor.leadPlanning)
     const lb = loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
     if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) saveChat(proj, slug, { ...lb, planReq });
   }
@@ -5362,845 +5044,6 @@ const chatCheckTick = () => {
   if (!chatChecked.size) { clearInterval(chatCheckTimer); chatCheckTimer = null; }
 };
 
-// ---------- conductor: one group chat that gets the watcher events of its group ----------
-// Guide: docs/plans-dashboard.md, "The conductor". Pure helpers: conductor.mjs. The plan's decisions D1–D12
-// are in .plans/done/20261129-172837-conductor-chat-and-events.md.
-
-/**
- * Tells if this dashboard owns the conductors: it holds the watcher lock, or no live process holds it
- * (a test dashboard alone with DASH_WATCH_MS=0). Only the owner may write a conductor's chat state (D7).
- */
-const ownsConductors = () => ownsWatcher();
-/**
- * Tells if the chat `ch` is idle: not busy, no permission wait, no background task, not closing, and no
- * conversation line from claude for 3 seconds (D12).
- */
-const chatIdleNow = (ch) => !ch.busy && !ch.closing && !ch.waits.size && !ch.bg.size && Date.now() - (ch.lastLineAt || 0) >= 3000;
-/** Gives a short hash of an intro text: the chat state keeps it, so a changed intro reaches a running session once. */
-const introHash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
-/** The line before the intro that a running conductor or lead session gets when the dashboard changed its rules. */
-const INTRO_CHANGED = 'The dashboard changed your rules. These rules replace the rules you got before; follow them from now on:';
-/** Gives the intro of a new conductor session of `group` (D9). */
-const conductorIntro = (group) => introText({
-  group, projects: allProjects().filter((p) => p.group === group).map((p) => p.name),
-  dashCmd: 'node ' + DASH_REPO + '/apps/dashboard/dash.mjs --port ' + PORT,
-});
-const conductorRunning = new Set();   // the groups whose delivery runs now
-const conductorTimers = new Map();    // group -> the timer of conductorSoon()
-const conductorSendError = new Map(); // group -> the send error logged last (logged once until a send works)
-const conductorSmallLogged = new Map(); // group -> the session whose "limit below a new session" is logged
-
-/**
- * Delivers the queued events of `group` to its conductor chat: one batch message when the chat is idle, a notes turn
- * and a fresh session when the context is at the limit, and nothing when the conductor is off, paused or busy.
- * Only the dashboard that holds the watcher lock delivers; one delivery per group runs at a time.
- */
-const conductorDeliver = async (group) => {
-  if (conductorRunning.has(group)) return;
-  conductorRunning.add(group);
-  try { await conductorDeliverOnce(group); } finally { conductorRunning.delete(group); }
-};
-const conductorDeliverOnce = async (group) => {
-  if (!holdsLock()) return;
-  let s = loadConductor(group);
-  const gp = groupChatProj(group);
-  if (!gp) return;
-  const key = gp.name + '/' + CONDUCTOR_SLUG, qf = conductorQueueFile(group), sf = conductorSendingFile(group);
-  let ch = chats.get(key);
-  if (!s.on) {
-    // off: nothing waits and nothing is carried; an old result then acks nothing
-    fence();
-    CONDUCTOR_IO.remove(qf);
-    CONDUCTOR_IO.remove(sf);
-    // a Stop of the dropped batch must not pause the next one
-    if (ch) { ch.carrying = null; ch.stoppedByOwner = false; }
-    return;
-  }
-  let a = loadChat(gp, CONDUCTOR_SLUG);
-  // the switch went off and on (maybe in another dashboard): the owner resets the pause (D7)
-  if (a.gen !== s.gen) { a = { ...a, gen: s.gen, paused: false, fails: 0 }; saveChat(gp, CONDUCTOR_SLUG, a); }
-  // a batch that no live chat carries (a restart, a replaced chat) goes back to the front of the queue (D5)
-  if (readLines(CONDUCTOR_IO, sf).length && !(ch && ch.carrying)) {
-    fence();
-    moveLines(CONDUCTOR_IO, sf, qf, Infinity, { front: true });
-  }
-  if (a.paused || (ch && ch.carrying) || !readLines(CONDUCTOR_IO, qf).length || (ch && !chatIdleNow(ch))) return;
-
-  // the fresh session: measure the context first (the answer is no conversation line, D12)
-  const gen = s.gen;
-  if (ch) await chatContextRefresh(ch);
-  ch = chats.get(key);
-  if (ch && (!chatIdleNow(ch) || ch.carrying)) return;
-  s = loadConductor(group);
-  if (!s.on || s.gen !== gen) return;
-  a = loadChat(gp, CONDUCTOR_SLUG);
-  if (a.paused) return;
-  const used = ch?.context?.used ?? (a.context && a.current && a.context.session === a.current.id ? a.context.used : undefined);
-  if (a.baseUsed == null && Number.isFinite(used)) { a = { ...a, baseUsed: used }; saveChat(gp, CONDUCTOR_SLUG, a); }
-  let kind = 'batch';
-  if (a.current && needsFresh(used, s.freshAtTokens, a.baseUsed)) {
-    if (a.notes !== 'done') kind = 'notes';
-    else {
-      if (ch) { chats.delete(key); ch.child.kill(); ch = null; }
-      a = { ...a, root: true, current: null, fork: false, own: [], context: null, baseUsed: null, notes: null, notesFails: 0 };
-      saveChat(gp, CONDUCTOR_SLUG, a);
-      console.log('conductor ' + group + ': a fresh session starts');
-    }
-  } else {
-    // the context fell again (for example after /compact): the next limit needs a new notes turn
-    if (a.notes === 'done') { a = { ...a, notes: null }; saveChat(gp, CONDUCTOR_SLUG, a); }
-    const sid = a.current && a.current.id;
-    if (Number.isFinite(used) && used >= s.freshAtTokens && conductorSmallLogged.get(group) !== sid) {
-      conductorSmallLogged.set(group, sid);
-      console.log('conductor ' + group + ': the limit is below the size of a new session');
-    }
-  }
-
-  // the send: no await between the idle check above and chatSend() in chatMessage()
-  let text = SAVE_NOTES_TEXT;
-  if (kind === 'batch') {
-    const events = readLines(CONDUCTOR_IO, qf);
-    const intro = conductorIntro(group);
-    const room = a.current && !a.introOwed && a.introHash === introHash(intro) ? 0 : INTRO_CHANGED.length + intro.length + 3;
-    const r = batchText(events, { room: MESSAGE_MAX - room });
-    if (!r.sent) return;
-    fence();
-    moveLines(CONDUCTOR_IO, qf, sf, r.sent);
-    text = r.text;
-  }
-  // an open chat keeps the owner's mode and model (D3); a closed one gets them back from its record
-  const { mode, model } = savedModeModel(ch, a);
-  let r;
-  try { r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen }); } catch (e) {
-    // a throw after the send: the live chat carries the batch, and its result acks it
-    if (chats.get(key)?.carrying) throw e;
-    // a throw before the send (for example the chat start) is one failed delivery, as a refused send is
-    r = { ok: false, output: String((e && e.message) || e) };
-  }
-  if (r.ok) { conductorSendError.delete(group); return; }
-  // no send was made, so nothing carries the batch: it goes back, and the failure counts
-  if (conductorSendError.get(group) !== r.output) {
-    conductorSendError.set(group, r.output);
-    console.log('conductor ' + group + ': cannot send (' + redact(String(r.output || '')) + ')');
-  }
-  if (kind === 'batch') { fence(); moveLines(CONDUCTOR_IO, sf, qf, Infinity, { front: true }); }
-  conductorFailed(gp, kind);
-};
-// counts one failed delivery of `kind` in the chat state: 3 failed batches pause; 2 failed notes turns give up the notes
-const conductorFailed = (gp, kind, stopped = false) => {
-  const a = loadChat(gp, CONDUCTOR_SLUG);
-  if (kind === 'notes') {
-    const n = (a.notesFails || 0) + 1;
-    if (n >= 2) console.log('conductor ' + gp.group + ': the notes turn failed twice, a fresh session starts without notes');
-    saveChat(gp, CONDUCTOR_SLUG, { ...a, notesFails: n, ...(n >= 2 ? { notes: 'done' } : {}) });
-    return;
-  }
-  const fails = (a.fails || 0) + 1;
-  saveChat(gp, CONDUCTOR_SLUG, { ...a, fails, ...(fails >= FAILS_TO_PAUSE || stopped ? { paused: true } : {}) });
-};
-/**
- * Acks the batch or the notes turn that the chat `ch` carries, at its first result (`ok`) or at its end (`ok` false).
- * `why` is the result subtype or the reason. A good end deletes the `sending` file; any other end puts the batch
- * back at the front of the queue and counts a failure. A chat that was replaced, a lost lock or a changed settings
- * generation only drops the carrier (D5). Gives true when it put a batch back.
- */
-const conductorAck = (ch, ok, why) => {
-  if (!ch.carrying) { ch.stoppedByOwner = false; return false; }
-  const carrying = ch.carrying, stopped = !!ch.stoppedByOwner;
-  ch.carrying = null;
-  ch.stoppedByOwner = false;
-  const group = ch.proj.group;
-  if (!holdsLock() || chats.get(ch.key) !== ch || carrying.gen !== loadConductor(group).gen) return false;
-  const good = ok && !stopped;
-  if (carrying.kind === 'notes') {
-    if (good) saveChat(ch.proj, CONDUCTOR_SLUG, { ...loadChat(ch.proj, CONDUCTOR_SLUG), notes: 'done' });
-    // a Stop of the notes turn pauses as a Stop of a batch does (D11); it is no failed notes turn
-    else if (stopped) {
-      console.log('conductor ' + group + ': the notes turn was stopped by the owner, the delivery pauses');
-      saveChat(ch.proj, CONDUCTOR_SLUG, { ...loadChat(ch.proj, CONDUCTOR_SLUG), paused: true });
-    } else conductorFailed(ch.proj, 'notes');
-    return false;
-  }
-  fence();
-  if (good) {
-    CONDUCTOR_IO.remove(conductorSendingFile(group));
-    const a = loadChat(ch.proj, CONDUCTOR_SLUG);
-    if (a.fails) saveChat(ch.proj, CONDUCTOR_SLUG, { ...a, fails: 0 });
-    return false;
-  }
-  moveLines(CONDUCTOR_IO, conductorSendingFile(group), conductorQueueFile(group), Infinity, { front: true });
-  console.log('conductor ' + group + ': delivery failed (' + (stopped ? 'stopped by the owner' : redact(String(why || 'unknown'))) + ')');
-  conductorFailed(ch.proj, 'batch', stopped);
-  return true;
-};
-/** Tries a delivery of `group` 3.5 seconds from now (one timer per group): after a turn of the conductor ends well. */
-const conductorSoon = (group) => {
-  clearTimeout(conductorTimers.get(group));
-  conductorTimers.set(group, setTimeout(() => {
-    conductorTimers.delete(group);
-    conductorDeliver(group).catch((e) => console.log('conductor ' + group + ': ' + redact(String(e.message || e))));
-  }, 3500));
-};
-
-// ---------- lead chats and conductor actions (plan 3b: .plans/done/20261130-130001-conductor-lead-chats.md, D1–D18) ----------
-
-/** The answer of a conductor or lead chat write in a dashboard that does not own the conductors (3a D7, D14). */
-const NOT_OWNER = 'The conductor runs in the dashboard that runs the watcher.';
-/** The longest text of the conductor's owner message (D11). */
-const ASK_MAX = 8000;
-/** Gives the intro of a new lead chat session of the lead chat project `proj` in the slot `slug` (D9; plan 3f D7, D12). */
-const leadIntro = (proj, slug = LEAD_SLUG) => leadIntroText({ project: proj.project, group: proj.group, lead: slug, repos: groupRepos(proj.group) });
-/**
- * Gives `{ tickets: [{ ref, project }] }` for the ticket refs `refs` (`owner/repo#n`, lower case; `project`: the
- * project of `group` with that repo, else null), or `{}` when there are none.
- */
-const groupTickets = (group, refs) => {
-  if (!refs.length) return {};
-  const repos = group ? groupRepos(group) : [];
-  return { tickets: refs.map((ref) => {
-    const repo = ref.slice(0, ref.lastIndexOf('#'));
-    return { ref, project: (repos.find((r) => r.repo.toLowerCase() === repo) || {}).project || null };
-  }) };
-};
-/** Gives the GitHub repos of the projects of `group`: `[{ project, repo }]` (`repo` as `owner/repo`), in registry order. */
-const groupRepos = (group) => allProjects().filter((p) => p.group === group)
-  .map((p) => ({ project: p.name, repo: repoOf(p.issuesUrl) })).filter((r) => r.repo);
-/**
- * Gives the extra `claude` arguments of a lead chat: the `--settings` hook that refuses each file edit outside
- * `<repo root>/.plans/` (lead-guard.mjs; the repo's own rules, for example `Edit(./**)`, still load), and the allow
- * rules to create a ticket in each GitHub repo of the group (`gh issue create --repo <owner/repo> …`).
- */
-const leadArgs = (proj) => {
-  const q = (x) => "'" + String(x).replace(/'/g, "'\\''") + "'";
-  const hook = { type: 'command', command: q(process.execPath) + ' ' + q(path.join(DASH_REPO, 'apps/dashboard/lead-guard.mjs')) + ' ' + q(proj.root) };
-  return {
-    settings: ['--settings', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [hook] }] } })],
-    allow: groupRepos(proj.group).map((r) => 'Bash(gh issue create --repo ' + r.repo + ' *)'),
-  };
-};
-/**
- * Sets the permission mode `mode` (a value of CHAT_MODES) in each open lead chat of the projects of `group`, with the
- * same model. The chat record keeps it, so a closed chat starts again in it.
- */
-const leadChatsSetMode = (group, mode) => {
-  for (const p of allProjects().filter((x) => x.group === group))
-    for (const slug of LEAD_SLUGS) {
-      const ch = chats.get('lead:' + p.name + '/' + slug);
-      if (ch) { applyModeModel(ch, { mode, model: ch.model }, false); chatEmitState(ch.proj, slug); }
-      else {
-        const lp = leadChatProj(p.name);
-        if (lp && existsSync(chatFile(lp, slug))) saveChat(lp, slug, { ...loadChat(lp, slug), mode });
-      }
-    }
-};
-/** Gives the path of the open owner message of `group` (D11). */
-const askFile = (group) => path.join(LEDGER_DIR, group, 'owner-ask.json');
-
-/** The most lead chat events that wait in the lead chat state for the watcher lock (its `pending` list). */
-const LEAD_PENDING_MAX = 100;
-/**
- * Gives the `pending` list of the lead chat state `a` with the lead chat event `e` (`lead-reply` or `lead-asks`) added
- * at its end, with the time now. The list keeps its newest LEAD_PENDING_MAX events. chatOnLine() saves it in the same
- * write as the key that makes the event happen once (`lastResultKey`, `lastAskId`), so a restart or a failed event
- * write never loses an event (D10).
- */
-const leadPendingAdd = (a, e) => [...(Array.isArray(a.pending) ? a.pending : []), { at: new Date().toISOString(), ...e }].slice(-LEAD_PENDING_MAX);
-/**
- * Moves the waiting events of each lead chat slot (LEAD_SLUGS) of the lead chat project `lp` to its project's events
- * (and so to the conductor queue when the conductor is on), then tries a delivery. Only in the dashboard that holds the
- * watcher lock; else they wait for the next watcher tick (leadFlush). Each slot's list is read and shortened by itself:
- * the events go first and the list is shortened second, so a crash in between repeats an event and never loses one
- * (at least once, as the conductor queue). It never throws: an error in one slot is logged, its events stay for the
- * next try, and the loop goes on to the next slot.
- */
-const leadFlushOne = (lp) => {
-  if (!lp) return;
-  let real = null;
-  try {
-    if (!holdsLock()) return;
-    real = projByName(lp.project);
-  } catch (err) { console.log('lead ' + lp.project + ': cannot add the event (' + redact(String(err.message || err)) + ')'); return; }
-  if (!real) return;
-  let moved = false;
-  for (const slug of LEAD_SLUGS) {
-    try {
-      const list = loadChat(lp, slug).pending;
-      if (!Array.isArray(list) || !list.length) continue;
-      addEvents(real, list);
-      moved = true;
-      const now = loadChat(lp, slug);
-      saveChat(lp, slug, { ...now, pending: (Array.isArray(now.pending) ? now.pending : []).slice(list.length) });
-    } catch (err) { console.log('lead ' + lp.project + ' ' + slug + ': cannot add the event (' + redact(String(err.message || err)) + ')'); }
-  }
-  if (moved) try { conductorSoon(real.group); } catch (err) { console.log('lead ' + lp.project + ': ' + redact(String(err.message || err))); }
-};
-/** Moves the waiting events of every lead chat (leadFlushOne). Called by each watcher tick that holds the lock. */
-const leadFlush = () => {
-  for (const p of allProjects()) if (p.group) leadFlushOne(leadChatProj(p.name));
-};
-
-/**
- * The lead chat slots that a POST /api/lead/send holds from its pick until chatMessage() returns (`<chat project
- * name>/<slug>`, plan 3f D2): chatMessage() can wait for a closing chat, so the free test alone does not stop two
- * requests from taking one slot.
- */
-const leadSlotBusy = new Set();
-// a lead chat that works: a turn, a permission card, or a background task (agent or shell) that still runs (bgTrack)
-const leadWorking = (ch) => !!(ch && !ch.closing && (ch.busy || ch.waits.size || ch.bg.size));
-/**
- * Gives the lead chats of the project `proj` that write a plan now: each slot that is working and whose last
- * /skill-1-plan request (`planReq` of its chat file, leadPlanRequest()) is still its work. Each item is
- * `{ lead, text, tickets, at, asks }` (`asks`: it waits for a permission answer). A project with no group gives [].
- */
-const leadPlanning = (proj) => {
-  const lp = proj.group ? leadChatProj(proj.name) : null;
-  if (!lp) return [];
-  return LEAD_SLUGS.flatMap((slug) => {
-    const ch = chats.get(lp.name + '/' + slug);
-    if (!leadWorking(ch)) return [];
-    const r = loadChat(lp, slug).planReq;
-    return r && typeof r === 'object' ? [{ lead: slug, text: String(r.text || ''), tickets: Array.isArray(r.tickets) ? r.tickets : [],
-      at: r.at || null, asks: ch.waits.size > 0 }] : [];
-  });
-};
-/**
- * Tells why the lead chat slot `slug` of the lead chat project `lp` is not free for new work (plan 3f D2): `starting`
- * (a send holds it), `closing`, `working`, `unread` (its last reply has no `readAt`: `dash lead` did not read it; this
- * includes a reply saved before the slots, as plan 3f D2 says), or null when it is free. No await: the caller reserves
- * the slot right after.
- */
-const leadSlotWhy = (lp, slug) => {
-  const key = lp.name + '/' + slug;
-  if (leadSlotBusy.has(key)) return 'starting';
-  const ch = chats.get(key);
-  if (ch && ch.closing) return 'closing';
-  if (leadWorking(ch)) return 'working';
-  const r = loadChat(lp, slug).lastReply;
-  return r && typeof r === 'object' && !r.readAt ? 'unread' : null;
-};
-
-/**
- * Sends the conductor's text `b.text` to a lead chat of the project `b.project` (POST /api/lead/send, D8; plan 3f D2).
- * `b.lead` (optional, a slug of LEAD_SLUGS, else 400 `bad lead`) names the slot. With `b.fresh === true` it starts a
- * new session first, as New chat does: with no `b.lead` in the first free slot (no reservation, not closing, not
- * working, its last reply read), with `b.lead` in that slot only when it is free. With no `b.fresh` it sends into the
- * open session of `b.lead` (default `lead`), and refuses only a reserved or a working slot. The slot is reserved until
- * chatMessage() returns. Returns `{ code, body }` of the HTTP answer; a sent message answers `{ ok: true, lead }`.
- */
-const leadSend = async (b) => {
-  const lp = leadChatProj(String(b.project || ''));
-  if (!lp) return { code: 400, body: { error: 'bad project' } };
-  const text = typeof b.text === 'string' ? b.text.trim() : '';
-  if (!text || text.length > MESSAGE_MAX) return { code: 400, body: { error: 'bad text' } };
-  if (b.lead != null && !LEAD_SLUGS.includes(b.lead)) return { code: 400, body: { error: 'bad lead' } };
-  if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
-  const fresh = b.fresh === true;
-  const no = (output) => ({ code: 200, body: { ok: false, output } });
-  const num = (s) => LEAD_SLUGS.indexOf(s) + 1;
-  let slug = b.lead == null ? null : b.lead;
-  if (fresh && !slug) {
-    // --new with no slot: the first free slot; none free names each slot and why
-    const why = LEAD_SLUGS.map((s) => [s, leadSlotWhy(lp, s)]);
-    const free = why.find(([, w]) => !w);
-    if (!free) return no('no free lead chat in ' + lp.project + ': ' + why.map(([s, w]) => s + ' '
-      + (w === 'unread' ? 'has an unread reply (dash lead ' + lp.project + ' ' + num(s) + ')' : w)).join(', '));
-    slug = free[0];
-  } else {
-    const named = slug != null;
-    slug = slug || LEAD_SLUG;
-    const key = lp.name + '/' + slug;
-    if (leadSlotBusy.has(key)) return no(slug + ' of ' + lp.project + ' is starting: try again');
-    if (leadWorking(chats.get(key)))
-      return no(named ? slug + ' of ' + lp.project + ' is working. Wait for its lead-reply event.'
-        : 'The lead chat of ' + lp.project + ' is working. Wait for its lead-reply event.');
-    if (fresh) {
-      // a new session in a named slot: the slot must be free too, so a reply that was not read is never overwritten
-      const w = leadSlotWhy(lp, slug);
-      if (w === 'unread') return no(slug + ' of ' + lp.project + ' has a reply you did not read: run dash lead ' + lp.project + ' ' + num(slug) + ' first');
-      if (w) return no(slug + ' of ' + lp.project + ' is ' + w + ': try again');
-    }
-  }
-  const key = lp.name + '/' + slug;
-  // checked above and reserved here with no await in between: a second request sees the slot as starting
-  leadSlotBusy.add(key);
-  try {
-    let ch = chats.get(key);
-    if (fresh) {
-      const r = chatRestart(lp, slug, false);
-      if (!r.ok) return { code: 200, body: r };
-      ch = null;
-    }
-    // the group's "Auto for lead chats" switch gives the mode Auto; else the mode that was picked last
-    const mm = savedModeModel(ch, loadChat(lp, slug));
-    const r = await chatMessage(lp, slug, { text, ...mm, ...(loadConductor(lp.group).leadAuto ? { mode: 'auto' } : {}) });
-    return { code: 200, body: { ...r, lead: slug } };
-  } finally { leadSlotBusy.delete(key); }
-};
-
-/**
- * Gives the answer of GET /api/lead for the project `name` and the lead chat slot `slug` (default `lead`):
- * `{ project, lead, live, busy, asks, lastReply }`, or null for a bad project. In the dashboard that owns the
- * conductors, it marks the returned reply as read (`readAt`, plan 3f D2): the load and the save have no await in
- * between, so a newer reply is never marked or overwritten. Another dashboard answers but marks nothing.
- */
-const leadState = (name, slug = LEAD_SLUG) => {
-  const lp = leadChatProj(name);
-  if (!lp) return null;
-  const ch = chats.get(lp.name + '/' + slug), a = loadChat(lp, slug);
-  const r = a.lastReply && typeof a.lastReply === 'object' ? a.lastReply : null;
-  if (r && !r.readAt && ownsConductors()) {
-    try { saveChat(lp, slug, { ...a, lastReply: { ...r, readAt: new Date().toISOString() } }); }
-    catch (e) { console.log('lead ' + lp.project + ' ' + slug + ': cannot mark the reply as read (' + redact(String(e.message || e)) + ')'); }
-  }
-  return { project: lp.project, lead: slug, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), lastReply: r };
-};
-
-/**
- * Writes or clears the conductor's one open owner message of `b.group` (POST /api/conductor/ask, D11). A macOS
- * notification goes out only when no message was open before. Returns `{ code, body }` of the HTTP answer.
- */
-const conductorAsk = (b) => {
-  const group = String(b.group || '').toLowerCase();
-  const proj = groupChatProj(group);
-  if (!proj) return { code: 400, body: { error: 'bad group' } };
-  if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
-  const f = askFile(group);
-  if (b.clear === true) { CONDUCTOR_IO.remove(f); return { code: 200, body: { ok: true } }; }
-  const text = typeof b.text === 'string' ? b.text.trim() : '';
-  if (!text || text.length > ASK_MAX) return { code: 400, body: { error: 'bad text' } };
-  const open = !!loadJson(f, null);
-  CONDUCTOR_IO.write(f, JSON.stringify({ at: new Date().toISOString(), text }) + '\n');
-  let notified = false;
-  if (!open && holdsLock() && !process.env.DASH_NO_NOTIFY) {
-    try {
-      // proj is the group's chat project: a group is never muted (as noteAsk() for a conductor's ask)
-      notifyMac(proj, { title: group + ' · the conductor asks you', subtitle: text.split('\n')[0].slice(0, 80),
-        message: 'Answer in the conductor chat.' }, '?checklist=' + encodeURIComponent(group));
-      notified = true;
-    } catch (e) { console.log('conductor ' + group + ': cannot notify (' + redact(String(e.message || e)) + ')'); }
-  }
-  return { code: 200, body: { ok: true, notified } };
-};
-
-/** Gives the folder of the go records of the project `proj` (D3). */
-const goDir = (proj) => path.join(proj.stateDir, 'conductor-go');
-/** Gives the go records of `proj`: slug → `{ at, blob, decisions }`. A bad file is skipped; no folder gives {}. */
-const loadGo = (proj) => {
-  const out = {};
-  let names = [];
-  try { names = readdirSync(goDir(proj)); } catch { return out; }
-  for (const n of names) {
-    if (!n.endsWith('.json')) continue;
-    const slug = n.slice(0, -5);
-    if (!safeName(slug)) continue;
-    const r = loadJson(path.join(goDir(proj), n), null);
-    if (r && typeof r === 'object' && typeof r.blob === 'string') out[slug] = r;
-  }
-  return out;
-};
-/** Saves the go record `rec` of the plan `slug` of `proj`: a temporary file of this process, then a rename (D3). */
-const saveGo = (proj, slug, rec) => {
-  const f = path.join(goDir(proj), slug + '.json'), tmp = f + '.tmp.' + process.pid;
-  mkdirSync(goDir(proj), { recursive: true });
-  writeFileSync(tmp, JSON.stringify(rec, null, 2) + '\n');
-  renameSync(tmp, f);
-};
-/** Removes the go record of the plan `slug` of `proj`. */
-const dropGo = (proj, slug) => CONDUCTOR_IO.remove(path.join(goDir(proj), slug + '.json'));
-/** Gives the blob id of the file `rel` (relative to the repo root) on `origin/<base>` as the local ref knows it, or null. */
-const goBlob = async (proj, rel) => {
-  const r = await gitIn(proj.root, ['rev-parse', 'origin/' + pipelineBase(proj) + ':' + rel]);
-  return r.ok && r.out ? r.out : null;
-};
-/** Gives the blob id of the local file `rel` (relative to the repo root), or null. */
-const localBlob = async (proj, rel) => {
-  const r = await gitIn(proj.root, ['hash-object', rel]);
-  return r.ok && r.out ? r.out : null;
-};
-// The checklist reads the go list every 5 s per open tab. Its two git calls per go plan run again only when their
-// inputs change (statMemo): the local blob when the plan file or the root .gitattributes changes, the origin blob when
-// the loose ref or packed-refs of origin/<base> changes (each fetch, pull or push rewrites one). A repo with neither
-// file (for example the reftable format) is not cached. The watcher's start and dash launch never use the cache.
-const goMemo = statMemo({ stat: (f) => { try { return statSync(f); } catch { return null; } }, now: () => Date.now() });
-/** The git common folder of each repo root, once found (null is not kept, so a later git init counts). */
-const commonDirs = new Map();
-const commonDirOf = (root) => {
-  if (!commonDirs.has(root)) { const c = gitCommonDir(root); if (!c) return null; commonDirs.set(root, c); }
-  return commonDirs.get(root);
-};
-/**
- * Tells if the plan file `file` of `proj` is still the content of the go record: local and origin/<base> have `blob`.
- * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
- */
-const goSame = async (proj, file, blob, opts) => {
-  if (!blob) return false;
-  const { origin, local } = await goBlobs(proj, file, opts);
-  return origin === blob && local === blob;
-};
-/**
- * Gives the blob ids `{ origin, local }` of the plan file `file` of `proj` on origin/<base> and in the checkout.
- * With `cached`, the git answers come from goMemo while their files did not change (the checklist only).
- */
-const goBlobs = async (proj, file, { cached = false } = {}) => {
-  const rel = path.relative(proj.root, file);
-  if (!cached) {
-    const [origin, local] = await Promise.all([goBlob(proj, rel), localBlob(proj, rel)]);
-    return { origin, local };
-  }
-  const base = pipelineBase(proj), common = commonDirOf(proj.root);
-  const refFiles = common ? [path.join(common, 'refs', 'remotes', 'origin', base), path.join(common, 'packed-refs')] : [];
-  const [origin, local] = await Promise.all([
-    goMemo('origin\0' + proj.root + '\0' + base + '\0' + rel, refFiles, () => goBlob(proj, rel)),
-    goMemo('local\0' + proj.root + '\0' + rel, [file, path.join(proj.root, '.gitattributes')], () => localBlob(proj, rel)),
-  ]);
-  return { origin, local };
-};
-/**
- * Gives why the content check holds the go record `rec` of the plan file `file`, or null when local and origin/<base>
- * both have its blob. A record of a plan that was not on origin at the launch (`rec.push`), whose local file is still
- * the launched one, waits for the owner's push; any other difference is a change after the launch.
- */
-const goContentHold = async (proj, file, rec, opts) => {
-  const { origin, local } = await goBlobs(proj, file, opts);
-  if (rec.blob && origin === rec.blob && local === rec.blob) return null;
-  return rec.push && local === rec.blob ? 'waits for the push to origin/' + pipelineBase(proj) : 'changed after dash launch';
-};
-/**
- * Gives why the sprint rules of the conductor (D12) hold the plan text `text` of a project of `group`, or null when they
- * do not: a plan whose `Sprint:` line names a sprint that is not active (`the plan's sprint <name> is <why>`), or a plan
- * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits", unless
- * the plan of `project` works on a ticket of an active sprint (plansSprintTicket()).
- * `dash launch` refuses with it, and the watcher holds a go plan with it, so a sprint confirmed after the launch counts too.
- */
-const sprintHold = (group, text, project) => {
-  const sp = parseSprintLine(text);
-  const sprintsNow = sprints.load(group);
-  if (sp) {
-    const s = sprintsNow.find((x) => x.name === sp);
-    const why = !s ? 'missing' : s.sprint.status !== 'active' ? (s.sprint.status || 'missing a Status line')
-      : s.sprint.errors.length ? 'active with errors' : null;
-    return why ? "the plan's sprint " + sp + ' is ' + why : null;
-  }
-  const now = Date.now();
-  const block = sprintsNow.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
-    && x.sprint.everythingElse === 'waits' && x.sprint.deadline > now)
-    .sort((a, c) => a.sprint.priority - c.sprint.priority || (a.name < c.name ? -1 : 1))[0];
-  // a plan for a ticket of an active sprint is sprint work, also with no Sprint line (sprintView() counts it too)
-  if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
-    && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
-  return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
-};
-/**
- * Tells if the `Sprint:` line of the plan text `text` names a paused sprint of `group`. The watcher then does not start
- * the plan by its Waits for lines. Example: a plan with `- **Sprint**: lang-demo` while lang-demo is paused gives true.
- */
-const sprintPaused = (group, text) => {
-  const sp = parseSprintLine(text);
-  return !!sp && sprints.load(group).some((x) => x.name === sp && x.sprint.status === 'paused');
-};
-/**
- * Gives the go records of `proj` that the watcher has not started, for the checklist: `{ project, slug, at,
- * decisions, held }`. `held` is null when the plan starts at the next check, else why it does not.
- */
-const goList = async (proj) => {
-  const recs = loadGo(proj), launched = loadWatch(proj).launched || {}, meta = loadMeta(proj), out = [];
-  for (const [slug, r] of Object.entries(recs)) {
-    const file = path.join(proj.plansDir, slug + '.md');
-    if (launched[slug] || !existsSync(file)) continue;
-    let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    const st = meta[slug]?.status;
-    // the owner's ⏸ Hold wins over every other reason: only ▶ Release lets the plan start
-    const held = meta[slug]?.hold ? 'held by you'
-      // the watcher starts no parent plan (notNow, #75): a go record of one never starts
-      : hasMasterMarker(text) ? 'a parent plan: launch its child plans'
-      : st === 'parked' || st === 'proposed' ? st
-      // the watcher starts no plan with a run report or a worktree (notNow, canAutoLaunch)
-      : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
-      : parseWaitsFor(text) ? 'has Waits for lines'
-        : ownerQuestions(text).length ? 'has questions for the owner'
-          : sprintHold(proj.group, text, proj.name) || (await goContentHold(proj, file, r, { cached: true }));
-    out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
-  }
-  return out;
-};
-
-/** Tells if the plan `slug` of `proj` has a validation round log (`<slug>-validation-round-<n>.md` in `validDir`). */
-const hasRoundLog = (proj, slug) => {
-  let logs = [];
-  try { logs = readdirSync(proj.validDir); } catch {}
-  return logs.some((n) => n.startsWith(slug + '-validation-round-') && /^\d+\.md$/.test(n.slice(slug.length + '-validation-round-'.length)));
-};
-
-/**
- * Pushes the one plan `slug` of `proj` for dash launch, as dash push does (conductorPush). Gives `{ ok: true }` when
- * origin has the plan after it, else `{ ok: false, output }` with the refusal (an error of a 4xx answer, or the
- * `output` of a refused push).
- */
-const pushPlan = async (proj, slug) => {
-  const r = await conductorPush({ project: proj.name, slugs: [slug] });
-  if (r.code !== 200) return { ok: false, output: r.body.error };
-  return r.body.ok ? { ok: true } : { ok: false, output: r.body.output };
-};
-
-/**
- * Writes a go record for the plan `b.slug` of the project `b.project` (POST /api/conductor/launch, D1–D5): the
- * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2; a parent
- * plan (hasMasterMarker()) is always refused first with `409 a parent plan is never launched: launch its child plans` (#75).
- * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
- */
-const conductorLaunch = async (b) => {
-  const no = (code, error) => ({ code, body: { error } });
-  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
-  if (!proj || !proj.group) return no(400, 'bad project');
-  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
-  const slug = String(b.slug || '');
-  const file = path.join(proj.plansDir, slug + '.md');
-  if (!safeName(slug) || !existsSync(file)) return no(404, 'plan not found');
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
-  if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
-  if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
-  if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
-  const sprintWhy = sprintHold(proj.group, text, proj.name);
-  if (sprintWhy) return no(409, sprintWhy);
-  const st = loadMeta(proj)[slug]?.status;
-  if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
-  const launched = loadWatch(proj).launched || {};
-  if (launched[slug]) return no(409, 'the watcher started this plan before (' + (launched[slug].state || 'unknown') + '): start it again by hand in the dashboard');
-  if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
-  // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
-  if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
-  const base = pipelineBase(proj);
-  await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
-  const rel = path.relative(proj.root, file);
-  const local = await localBlob(proj, rel);
-  if (!local) return no(404, 'plan not found');
-  let pushWhy = null;
-  if ((await goBlob(proj, rel)) !== local) {
-    // the plan is not on origin or differs from it: push it, as dash push does
-    const p = await pushPlan(proj, slug);
-    if (!p.ok) pushWhy = p.output;
-  }
-  // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
-  const waitsPush = (await goBlob(proj, rel)) !== local;
-  const decisions = ownerDecisions(text);
-  // the go files that the watcher will ignore: their plan started or is gone
-  for (const s of Object.keys(loadGo(proj)))
-    if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions,
-    ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
-};
-
-// ---------- dash push: the conductor pushes validated plan files (plan 3e: .plans/20261203-205827-conductor-go.md, D4–D8) ----------
-
-/** Gives the plan names (file names with no `.md`) of the folder `dir`; a missing folder gives []. */
-const planNamesIn = (dir) => { try { return readdirSync(dir).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3)); } catch { return []; } };
-/**
- * Gives the files of the plan `slug` of `proj` that dash push commits, relative to the root (D5): the plan file, and
- * each file in `validDir` whose name starts with `<slug>-`. A file of a longer plan name (`<slug>-<more>-…`, a plan in
- * `plansDir` or `doneDir`) belongs to that plan, and a file that git ignores (the `-pre-round-<n>.md` snapshots) is left out.
- */
-const planPushFiles = async (proj, slug) => {
-  const longer = [...new Set([...planNamesIn(proj.plansDir), ...planNamesIn(proj.doneDir)])].filter((o) => o !== slug && o.startsWith(slug + '-'));
-  let names = [];
-  try { names = readdirSync(proj.validDir).sort(); } catch {}
-  const out = [path.relative(proj.root, path.join(proj.plansDir, slug + '.md'))];
-  for (const n of names) {
-    if (!n.startsWith(slug + '-') || longer.some((o) => n.startsWith(o + '-'))) continue;
-    const full = path.join(proj.validDir, n);
-    try { if (!statSync(full).isFile()) continue; } catch { continue; }
-    const rel = path.relative(proj.root, full);
-    // exit 0: git ignores the file
-    if ((await gitIn(proj.root, ['check-ignore', '-q', '--', rel])).ok) continue;
-    out.push(rel);
-  }
-  return out;
-};
-
-/**
- * The git work of each main checkout (D8): root → `{ push, pulls }`. A push holds the root alone; pulls of the same
- * root can run together. Each check and change runs with no `await` between them; an entry with no push and 0 pulls
- * is deleted.
- */
-const rootGitBusy = new Map();
-const busyOf = (root) => rootGitBusy.get(root) || { push: false, pulls: 0 };
-const busySet = (root, v) => { if (!v.push && !v.pulls) rootGitBusy.delete(root); else rootGitBusy.set(root, v); };
-
-/** Gives the fixed cause of a failed `git push` from its stderr `err` (D7); git's own text never goes further. */
-const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/.test(err) ? 'the remote refused it'
-  : /non-fast-forward|fetch first/.test(err) ? 'origin/' + base + ' moved'
-    : /Authentication failed|Permission denied/.test(err) ? 'authentication failed'
-      : /Could not resolve host|unable to access/.test(err) ? 'no connection' : 'git push failed';
-
-/**
- * Commits the plan files of `b.slugs` of the project `b.project` in its main checkout and pushes the commit to
- * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
- * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
- * A plan whose files are all on origin/<base> already is skipped. A parent plan (header line `> **Master plan.**`,
- * hasMasterMarker()) needs no validation log (#75). Refuses with the 400/404/409 answers of D4, and
- * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
- * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
- * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
- */
-const conductorPush = async (b) => {
-  const no = (code, error) => ({ code, body: { error } });
-  const refuse = (output) => ({ code: 200, body: { ok: false, output } });
-  if (!ownsConductors()) return refuse(NOT_OWNER);
-  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
-  if (!proj || !proj.group) return no(400, 'bad project');
-  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
-  const raw = b.slugs;
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10
-    || !raw.every((s) => typeof s === 'string' && safeName(s) && !s.startsWith('.'))) return no(400, 'bad slugs');
-  const slugs = [...new Set(raw)];
-  const base = pipelineBase(proj);
-  if (path.resolve(proj.plansDir) !== path.join(proj.root, '.plans'))
-    return no(409, 'A plan must go into ' + tilde(path.join(proj.root, '.plans')) + '/: the launcher reads only that folder on origin/' + base + '.');
-  const root = proj.root;
-  // the lock (D8): checked and taken with no await between
-  const held = busyOf(root);
-  if (held.push) return refuse('a push of ' + proj.name + ' is running: try again');
-  if (held.pulls > 0) return refuse('a pull runs in ' + proj.name + ': try again');
-  busySet(root, { ...held, push: true });
-  const log = (step, cause) => console.log('conductor push ' + proj.name + ': ' + step + ' failed (' + cause + ')');
-  try {
-    const br = await gitIn(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (!br.ok || br.out !== base) return no(409, tilde(root) + ' is on ' + (br.ok ? br.out : 'no branch') + ', not ' + base + ': push the plans by hand');
-    // an explicit refspec: the fetch must update origin/<base>, else a stale ref lets a commit through that cannot be pushed
-    const fetchRef = ['fetch', '-q', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base];
-    if (!(await gitIn(root, fetchRef)).ok) { log('fetch', 'git fetch failed'); return no(409, 'cannot fetch origin/' + base + ': push the plans by hand'); }
-    const originRef = 'refs/remotes/origin/' + base;
-    const [head, origin] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
-    if (head.ok && origin.ok && head.out !== origin.out && (await gitIn(root, ['merge-base', '--is-ancestor', 'HEAD', originRef])).ok) {
-      // local <base> is behind: move it to the fetched ref by name, never to the branch's configured upstream
-      if (!(await gitIn(root, ['merge', '--ff-only', '-q', originRef])).ok) {
-        log('merge', 'git merge --ff-only failed');
-        return no(409, 'cannot fast-forward local ' + base + ' to origin/' + base + ': push the plans by hand');
-      }
-    }
-    const [head2, origin2] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
-    if (!head2.ok || !origin2.ok || head2.out !== origin2.out) return no(409, 'local ' + base + ' differs from origin/' + base + ': push the plans by hand');
-    const verified = head2.out;
-    // the plan guards read the stored content (D5): hash-object -w stores each file as git commits it
-    const plans = [], ids = new Map();
-    for (const slug of slugs) {
-      const file = path.join(proj.plansDir, slug + '.md');
-      if (!existsSync(file)) return no(404, 'plan not found: ' + slug);
-      const files = await planPushFiles(proj, slug);
-      for (const rel of files) {
-        if (ids.has(rel)) continue;
-        const h = await gitIn(root, ['hash-object', '-w', '--', rel]);
-        if (!h.ok || !h.out) return no(404, 'plan not found: ' + slug);
-        ids.set(rel, h.out);
-      }
-      const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
-      if (!t.ok) return no(404, 'plan not found: ' + slug);
-      if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
-      // a parent plan holds no steps and is never started: it needs no validation log (#75)
-      if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out) && !hasMasterMarker(t.out)) return no(409, 'validate the plan first: ' + slug);
-      plans.push({ slug, files });
-    }
-    // each file once: a file of two named plans goes with the first
-    const seen = new Set(), pushed = [], skipped = [], paths = [];
-    let updated = 0;
-    for (const p of plans) {
-      const own = p.files.filter((f) => !seen.has(f));
-      own.forEach((f) => seen.add(f));
-      const same = !own.length || ((await gitIn(root, ['diff', '--quiet', originRef, '--', ...own])).ok
-        && (await gitIn(root, ['ls-files', '--others', '--exclude-standard', '--', ...own])).out === '');
-      if (same) { skipped.push(p.slug); continue; }
-      pushed.push(p.slug);
-      paths.push(...own);
-      // a plan file that origin/<base> has already is an update (for example a lead's edit of a parent plan)
-      if ((await gitIn(root, ['cat-file', '-e', originRef + ':' + p.files[0]])).ok) updated++;
-    }
-    if (!pushed.length) return { code: 200, body: { ok: true, commit: null, pushed, skipped, files: 0, base } };
-    const staged = await gitIn(root, ['diff', '--cached', '--name-only', '--', ...paths]);
-    if (!staged.ok) { log('add', 'git diff --cached failed'); return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.'); }
-    if (staged.out) return no(409, staged.out.split('\n')[0] + ' is staged by hand: push the plans by hand');
-    const verb = !updated ? 'add' : updated === pushed.length ? 'update' : 'add and update';
-    const msg = pushed.length === 1 ? ['-m', 'docs(plans): ' + verb + ' ' + pushed[0] + ' plan'] : ['-m', 'docs(plans): ' + verb + ' ' + pushed.length + ' plans', '-m', pushed.join('\n')];
-    const add = await gitIn(root, ['add', '--', ...paths]);
-    const commit = add.ok ? await gitIn(root, ['commit', '--only', ...msg, '--', ...paths]) : null;
-    if (!add.ok || !commit.ok) {
-      log(add.ok ? 'commit' : 'add', add.ok ? 'git commit failed' : 'git add failed');
-      // the index goes back as it was: these paths were not staged before (the staged check), the work tree stays
-      await gitIn(root, ['reset', '-q', '--', ...paths]);
-      return refuse('not committed: a git hook or the index refused the commit. The dashboard log has the details.');
-    }
-    const sha = (await gitIn(root, ['rev-parse', 'HEAD'])).out;
-    const parent = await gitIn(root, ['rev-parse', 'HEAD^']);
-    const names = await gitIn(root, ['diff', '--name-only', verified, 'HEAD']);
-    const list = names.ok && names.out ? names.out.split('\n') : [];
-    if (!parent.ok || parent.out !== verified || !names.ok || list.some((f) => !paths.includes(f))) {
-      log('commit', 'the commit holds other files');
-      return refuse('the commit ' + sha + ' holds other files: not pushed');
-    }
-    for (const rel of paths) {
-      const r = await gitIn(root, ['rev-parse', 'HEAD:' + rel]);
-      if (!r.ok || r.out !== ids.get(rel)) {
-        log('commit', 'a file changed during the push');
-        return refuse('a file changed during the push: not pushed. The commit ' + sha + ' stays on local ' + base + '.');
-      }
-    }
-    const push = await gitIn(root, ['push', 'origin', sha + ':refs/heads/' + base]);
-    if (!push.ok) {
-      // the push can have gone through (for example a lost answer): fetch again and compare
-      const again = (await gitIn(root, fetchRef)).ok ? await gitIn(root, ['rev-parse', originRef]) : null;
-      if (!again || !again.ok || again.out !== sha) {
-        const cause = pushCause(push.err, base);
-        log('push', cause);
-        return refuse('not pushed: ' + cause + '. The commit ' + sha + ' stays on local ' + base + '. The dashboard log has the details.');
-      }
-    }
-    return { code: 200, body: { ok: true, commit: sha, pushed, skipped, files: list.length, base } };
-  } finally {
-    const now = busyOf(root);
-    busySet(root, { ...now, push: false });
-  }
-};
-
-/** The plans (`<project>/<slug>`) whose /merge-parent request runs now (plan 3e D18). */
-const mergeParentBusy = new Set();
-/**
- * Sends `/merge-parent <base>` to the chat of the plan `b.slug` of the project `b.project` (POST
- * /api/conductor/merge-parent, plan 3e D18), as the /merge-parent button of the chat does. `<base>` is the base of
- * the plan's open PR. Refuses a dashboard that does not own the conductors, a plan with no open PR by a fresh good
- * read, no worktree, and a plan whose chat or run works. Returns `{ code, body }`; on success `{ ok: true, base }`.
- */
-const conductorMergeParent = async (b) => {
-  const no = (code, error) => ({ code, body: { error } });
-  const busy = { code: 200, body: { ok: false, output: 'the plan\'s chat or run is working: try again later' } };
-  if (!ownsConductors()) return { code: 200, body: { ok: false, output: NOT_OWNER } };
-  const proj = safeName(b.project) ? projByName(String(b.project)) : null;
-  if (!proj || !proj.group) return no(400, 'bad project');
-  if (!proj.hasPipeline) return no(400, 'not a pipeline project');
-  const slug = String(b.slug || '');
-  if (!safeName(slug) || slug.startsWith('.') || !existsSync(path.join(proj.plansDir, slug + '.md'))) return no(404, 'plan not found');
-  await refreshPrList(proj);
-  if (!prOpenNow(proj, slug)) return no(409, 'the plan has no open PR, or the PR list cannot be read now');
-  // the PR's own base, as the /merge-parent button sends it (page/app.js: '/merge-parent ' + d.baseRefName)
-  const base = prLists[proj.root].byBranch['auto/' + slug].base;
-  if (!existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has no worktree: run /merge-parent by hand');
-  const key = proj.name + '/' + slug;
-  // the reservation: checked and added with no await between
-  if (mergeParentBusy.has(key)) return busy;
-  mergeParentBusy.add(key);
-  try {
-    const working = (c) => !!(c && (c.busy || c.waits.size || c.bg.size));
-    if (working(chats.get(key)) || parkedWorking(key)) return busy;
-    // chatMessage() checks a live run only when no chat is open
-    if (await pipelineLive(proj, slug)) return busy;
-    // the chat can have started a turn during that await
-    const now = chats.get(key);
-    if (working(now)) return busy;
-    const r = await chatMessage(proj, slug, { text: '/merge-parent ' + base, ...savedModeModel(now, loadChat(proj, slug)) });
-    return { code: 200, body: r.ok ? { ok: true, base } : r };
-  } finally { mergeParentBusy.delete(key); }
-};
-
 // ---------- http ----------
 
 // a run's log is stream-json mixed with plain launcher output; both become the chat's items.
@@ -6430,15 +5273,15 @@ const planPost = (fn) => async (c) => {
 };
 
 /**
- * Gives the handler of a POST chat path. A conductor chat (`group`) or a lead chat (`lead`, chatKind()) runs only in the
+ * Gives the handler of a POST chat path. A conductor chat (`group`) or a lead chat (`lead`, ledger.chatKind()) runs only in the
  * dashboard that owns the conductors (D7, D14): a bad chat answers 400, another dashboard answers `{ ok: false }`. A plan
  * chat needs a project and a plan slug, as planPost(). Then it answers 200 with `await fn(proj, slug, b)`.
  */
 const chatPost = (fn) => async (c) => {
-  const k = chatKind(c.b);
+  const k = ledger.chatKind(c.b);
   if (k) {
     if (k.bad) return json(c.res, 400, { error: 'bad request' });
-    if (!ownsConductors()) return json(c.res, 200, { ok: false, output: NOT_OWNER });
+    if (!conductor.ownsConductors()) return json(c.res, 200, { ok: false, output: conductor.NOT_OWNER });
     // the delivery fields are never read from a body: chatMessage gets three arguments here
     return json(c.res, 200, await fn(k.proj, k.slug, c.b));
   }
@@ -6453,7 +5296,7 @@ const chatPost = (fn) => async (c) => {
  */
 const chatGet = (fn) => async (c) => {
   const { res, url, slug, getProj } = c;
-  const k = chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
+  const k = ledger.chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
   if (k && k.bad) return json(res, 400, { error: 'bad request' });
   const proj = k ? k.proj : getProj();
   if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
@@ -6465,21 +5308,26 @@ const chatGet = (fn) => async (c) => {
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
 const CTX = Object.freeze({ json, planPost, safeName, projByName, allProjects, loadJson, tilde, HOME, CENTRAL, DASH_REPO, ENV, WAVE_TEMPLATES, loadMeta, saveMeta, loadChat, saveChat, chatMessage, archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus, bootstrapStatusFresh, bootstrapRunOf, bootstrapUpgrade, bootstrapCache, startBootstrapCollect, prLists, addEvents, notifyMac,
-  LEDGER_DIR, CONDUCTOR_IO, groupChatProj, groupProjects, groupState, STALE_RUN_MS, conductorSoon, fileState, openFolderInVsCode, canNotify, mutedNow, eventsFile,
-  gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor, sprintsLoad: (group) => sprints.load(group),
-  saveQuestionSettings, gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, chats, parkedWorking, pipelineLive, prUpdateHeld,
-  text, chatEnd, relatedEnv, pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
+  groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode, canNotify, mutedNow, eventsFile,
+  gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
+  saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, chats, parkedWorking, pipelineLive, prUpdateHeld,
+  text, chatEnd, relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
-  writeJsonFile, loadOrder, startReadyNow: () => startReady });
-const ctxErrs = [...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
-  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane')];
+  LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
+  triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext, askFile: (...args) => conductor.askFile(...args), chatFile, waitView, waitWhat, ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
+  ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel, chatContextRefresh, chatEmitState, chatRestart, gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel, writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow });
+const ctxErrs = [...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
+  ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
+const ledger = ledgerRoutes(CTX);
 const scout = scoutRoutes(CTX);
 const fleet = fleetRoutes(CTX);
 const sprints = sprintsRoutes(CTX);
 const github = githubRoutes(CTX);
 const launch = launchRoutes(CTX);
 const fastLane = fastLaneRoutes(CTX);
+const conductor = conductorRoutes(CTX);
+const dashPush = dashPushRoutes(CTX);
 
 // ---------- page ----------
 
@@ -6524,6 +5372,9 @@ const pageRoute = async ({ res }) => {
 };
 
 const ROUTES = [
+  ...ledger.routes,
+  ...conductor.routes,
+  ...dashPush.routes,
   { method: '*', path: '/', handler: pageRoute },
   { method: '*', path: '/insights', handler: pageRoute },
   { method: '*', path: '/dashboard', handler: pageRoute },
@@ -6581,7 +5432,7 @@ const ROUTES = [
   { method: '*', path: '/api/events', handler: async ({ res, url, getProj }) => {
     const group = url.searchParams.get('group');
     if (group != null && url.searchParams.get('project') != null) return json(res, 400, { error: 'bad request' });
-    const proj = group != null ? groupChatProj(String(group).toLowerCase()) : getProj();
+    const proj = group != null ? ledger.groupChatProj(String(group).toLowerCase()) : getProj();
     if (!proj) return json(res, 400, { error: group != null ? 'bad group' : 'bad project' });
     let limit = parseInt(url.searchParams.get('limit') || '', 10);
     if (!(limit >= 1)) limit = 200;
@@ -6594,21 +5445,6 @@ const ROUTES = [
       try { events.push(JSON.parse(line)); } catch {}
     }
     return json(res, 200, { events: events.slice(-limit) });
-  } },
-  // the group ledger and the computed chain of one group (docs/plans-dashboard.md, "Groups and the checklist")
-  { method: 'GET', path: '/api/ledger', handler: async ({ res, url }) => {
-    // group names are stored in lower case: Acme-Product and acme-product are the same group
-    const r = await ledgerState((url.searchParams.get('group') || '').toLowerCase());
-    return !r ? json(res, 400, { error: 'bad group' })
-      : r.failed ? json(res, 500, { error: 'Cannot build the state. See server.log.' })
-      : json(res, 200, r);
-  } },
-  // a lead chat slot of a project (`lead`, default slot 1): its state and its full last reply (dash lead)
-  { method: 'GET', path: '/api/lead', handler: async ({ res, url, pname }) => {
-    const ls = url.searchParams.get('lead');
-    if (ls != null && !LEAD_SLUGS.includes(ls)) return json(res, 400, { error: 'bad lead' });
-    const r = leadState(pname || '', ls == null ? LEAD_SLUG : ls);
-    return r ? json(res, 200, r) : json(res, 400, { error: 'bad project' });
   } },
   // the GET chat paths: a plan chat, a conductor chat (`group`) or a lead chat (`lead`); chatGet() checks the chat
   { method: 'GET', path: '/api/chat', handler: chatGet(({ res, slug }, proj) => json(res, 200, chatState(proj, slug))) },
@@ -6695,40 +5531,12 @@ const ROUTES = [
     if (!proj) return json(res, 400, { error: 'bad project' });
     return json(res, 200, { ok: true, target: openInVsCode(proj) });
   } },
-  // ✎ Edit ledger: makes the group's ledger.md once (never overwrites), then opens it in VS Code
-  { method: 'POST', path: '/api/ledger/open', handler: async ({ res, b }) => {
-    const r = ledgerOpen(String(b.group || '').toLowerCase());
-    return r ? json(res, 200, r) : json(res, 400, { error: 'bad group' });
-  } },
   // Confirm of the Contracts jump card: writes one jump plan (docs/plans-dashboard.md, "Contracts jump")
   { method: 'POST', path: '/api/contracts/jump', handler: async ({ res, b, proj }) => {
     if (!proj) return json(res, 400, { error: 'bad project' });
     const r = jumpConfirm(proj, b);
     return r === null ? json(res, 400, { error: 'not a watched submodule' })
       : r === 'bad prs' ? json(res, 400, { error: 'bad prs' }) : json(res, 200, r);
-  } },
-  // the conductor switch and its token limit: writes only conductor.json (docs/plans-dashboard.md, "The conductor")
-  { method: 'POST', path: '/api/conductor', handler: async ({ res, b }) => {
-    const group = String(b.group || '').toLowerCase();
-    if (!groupChatProj(group)) return json(res, 400, { error: 'bad group' });
-    const f = b.freshAtTokens;
-    if (f !== undefined && conductorSettings({ freshAtTokens: f }).freshAtTokens !== f) return json(res, 400, { error: 'bad freshAtTokens' });
-    // the validation rounds: an integer 1–4, or null (ask the owner); nothing is saved for a bad value (plan 3b D12)
-    if (b.maxRounds !== undefined && b.maxRounds !== null && !validRounds(b.maxRounds)) return json(res, 400, { error: 'bad maxRounds' });
-    // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
-    if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
-    if (b.leadAuto !== undefined && typeof b.leadAuto !== 'boolean') return json(res, 400, { error: 'bad leadAuto' });
-    const s = loadConductor(group);
-    if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
-    if (f !== undefined) s.freshAtTokens = f;
-    if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
-    if (b.board !== undefined) s.board = b.board;
-    const autoChanged = b.leadAuto !== undefined && b.leadAuto !== s.leadAuto;
-    if (b.leadAuto !== undefined) s.leadAuto = b.leadAuto;
-    saveConductor(group, s);
-    // the open lead chats of the group switch now: Auto when on, Ask before edits when off
-    if (autoChanged) leadChatsSetMode(group, s.leadAuto ? 'auto' : 'default');
-    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board, leadAuto: s.leadAuto } });
   } },
   // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
   { method: 'POST', path: '/api/project-chat', handler: async ({ res, b, proj }) => {
@@ -6750,30 +5558,6 @@ const ROUTES = [
     try { mkdirSync(COPY_DIR, { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
     const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', CLIPBOARD_IMAGE_JXA, file], (e) => r(e)));
     return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
-  } },
-  // dash note: one line under ## Notes of the group's ledger.md
-  { method: 'POST', path: '/api/ledger/note', handler: async ({ res, b }) => {
-    const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
-    return json(res, r.code, r.body);
-  } },
-  // dash send: work for the lead chat of a project (plan 3b D8)
-  { method: 'POST', path: '/api/lead/send', handler: async ({ res, b }) => {
-    const r = await leadSend(b);
-    return json(res, r.code, r.body);
-  } },
-  // dash launch: a go record that the watcher starts at its next check (plan 3b D1–D5)
-  { method: 'POST', path: '/api/conductor/launch', handler: async ({ res, b }) => {
-    const r = await conductorLaunch(b);
-    return json(res, r.code, r.body);
-  } },
-  // dash push: one commit of validated plan files, pushed to origin/<base> (plan 3e D4–D8)
-  { method: 'POST', path: '/api/conductor/push', handler: async ({ res, b }) => { const r = await conductorPush(b); return json(res, r.code, r.body); } },
-  // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
-  { method: 'POST', path: '/api/conductor/merge-parent', handler: async ({ res, b }) => { const r = await conductorMergeParent(b); return json(res, r.code, r.body); } },
-  // dash ask: the conductor's one open message to the owner (plan 3b D11)
-  { method: 'POST', path: '/api/conductor/ask', handler: async ({ res, b }) => {
-    const r = conductorAsk(b);
-    return json(res, r.code, r.body);
   } },
   // the POST chat paths of a plan chat, a conductor chat (`group`) or a lead chat (`lead`): chatPost() checks the chat
   { method: 'POST', path: '/api/chat/send', handler: chatPost(chatMessage) },

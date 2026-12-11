@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The server code of the group ledger, the conductor, the lead chats and dash push moved out of the
+  big dashboard server file into three route modules. Nothing changes for the user.
+internal: |
+  `apps/dashboard/routes/ledger.mjs` (the `/api/ledger*` rows), `routes/conductor.mjs` (the
+  conductor, the lead chats and conductor actions, the `/api/conductor*` and `/api/lead*` rows) and
+  `routes/dash-push.mjs` (dash push) each export `<AREA>_NEEDS` and `<area>Routes(ctx)` and are
+  created from the shared `CTX`. The watcher, the chats and the other modules call their functions
+  through the module objects. `server.mjs` went from 7,171 to 6,018 lines. New unit test files:
+  `routes-ledger.test.mjs`, `routes-conductor.test.mjs`, `routes-dash-push.test.mjs`.
