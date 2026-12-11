@@ -528,11 +528,14 @@ const registry = registryRoutes(CTX);
 const onboarding = onboardingRoutes(CTX);
 const shipyard = shipyardRoutes(CTX);
 const deferredChatKeys = new Set(['chat', 'planSessions', 'followVscodeCopy', 'defaultSession', 'CHAT_IMG_TYPES', 'loadChat', 'saveChat', 'chats', 'parkedWorking', 'chatFile', 'PROJECT_CHAT']);
-const checkCtx = new Proxy(CTX, { get(target, key) { return deferredChatKeys.has(key) ? true : target[key]; } });
+// a deferred chat key passes the first check only when CTX has it (no getter runs); its value is checked after the features are built
+const checkCtx = new Proxy(CTX, { get(target, key) { return deferredChatKeys.has(key) && key in target ? true : target[key]; } });
 const ctxErrs = [...contextProblems(checkCtx, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(checkCtx, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(checkCtx, PLAN_ACTIONS_NEEDS, 'plan-actions'), ...contextProblems(checkCtx, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(checkCtx, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(checkCtx, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(checkCtx, LEDGER_NEEDS, 'ledger'),
   ...contextProblems(checkCtx, GITHUB_NEEDS, 'github'), ...contextProblems(checkCtx, LAUNCH_NEEDS, 'launch'), ...contextProblems(checkCtx, USAGE_NEEDS, 'usage'), ...contextProblems(checkCtx, ENGINES_NEEDS, 'engines'), ...contextProblems(checkCtx, HISTORY_NEEDS, 'history'), ...contextProblems(checkCtx, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(checkCtx, REGISTRY_NEEDS, 'registry'), ...contextProblems(checkCtx, SHIPYARD_NEEDS, 'shipyard'), ...contextProblems(checkCtx, PAGE_NEEDS, 'page')];
 ctxErrs.push(...featureNeeds(FEATURES, checkCtx)); if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const features = featureRoutes(FEATURES, CTX);
+const chatErrs = [...deferredChatKeys].filter((key) => CTX[key] === undefined).map((key) => 'chat: CTX.' + key + ' is missing after the features are built');
+if (chatErrs.length) { console.error('Bad server context:\n' + chatErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
 const github = githubRoutes(CTX);
 const launch = launchRoutes(CTX);

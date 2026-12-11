@@ -55,7 +55,10 @@ test('CTX names every key that the route modules need, and a missing key stops t
   assert.deepEqual([...SCOUT_NEEDS, ...FLEET_NEEDS, ...SPRINTS_NEEDS, ...GITHUB_NEEDS, ...LAUNCH_NEEDS, ...FAST_LANE_NEEDS, ...PAGE_NEEDS].filter((k) => !keys.includes(k)), []);
   // the check runs before the modules are built, and it exits
   // the check reads CTX through checkCtx, which skips only the chat keys that the chat feature fills after it is built
-  assert.match(server, /const checkCtx = new Proxy\(CTX, \{ get\(target, key\) \{ return deferredChatKeys\.has\(key\) \? true : target\[key\]; \} \}\);/);
+  assert.match(server, /const checkCtx = new Proxy\(CTX, \{ get\(target, key\) \{ return deferredChatKeys\.has\(key\) && key in target \? true : target\[key\]; \} \}\);/);
+  // after the features are built, a deferred chat key without a value stops the server
+  assert.ok(server.indexOf('const chatErrs = [...deferredChatKeys].filter((key) => CTX[key] === undefined)') > server.indexOf('const features = featureRoutes(FEATURES, CTX);'), 'the deferred chat keys are checked after the build');
+  assert.ok(server.includes("if (chatErrs.length) { console.error('Bad server context:\\n' + chatErrs.join('\\n')); process.exit(1); }"));
   assert.ok(server.includes('featureNeeds(FEATURES, checkCtx)'), 'the check reads feature needs');
   assert.ok(FEATURES.some((entry) => entry.name === 'sprints' && entry.needs === SPRINTS_NEEDS && entry.routes?.name === 'sprintsRoutes'), 'the check reads SPRINTS_NEEDS');
   assert.ok(server.includes("contextProblems(checkCtx, GITHUB_NEEDS, 'github')"), 'the check reads GITHUB_NEEDS');

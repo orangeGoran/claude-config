@@ -48,9 +48,11 @@ Each piece first lists its exact files with grep (importers, path strings, tests
 - **conductor** → `features/conductor/`: `conductor.mjs`, `routes.mjs` (was `routes/conductor.mjs`), `dash-push.mjs`, `conductor-helpers.mjs` and the `conductor-*`, `routes-conductor`, `routes-dash-push` and `watcher-dash-push` tests. `bin/dash.mjs` imports the new path.
 - Every moved page file answers 200 at its old and new URL. `server.mjs` has 762 lines, `main.js` 781; the context check still runs before the features are built.
 - Checks: after each piece `node --check`, the import check and a test dashboard in headless Chromium (no page error, the chat CSS rules are in the page). Scoped tests on the lane tree: 1,105 tests; 2 failed on stale test text (the check now reads `checkCtx`; the notification callers moved to `features/`), both fixed, and the fixed files pass (5 of 5).
+- Codex review round 1: REQUEST CHANGES. Fixed: `checkCtx` let a deferred chat key pass even when `CTX` did not have it; now it passes only when the key exists (no getter runs), and each deferred key is checked for a value after the features are built (the server stops otherwise). Not fixed, listed under Open items: `shell/keys.js`, `shell/palette.js` and `ship/board.js` import chat files directly (on `KNOWN_USES`).
 - The full suite runs once on the combined tree of 17d, 17e and 17f.
 
 ## Open items
 
 - After merge: `git pull` and `npm run restart` in the main checkout.
+- `shell/keys.js`, `shell/palette.js` and `ship/board.js` import chat page files directly (on `KNOWN_USES`), so a list without chat cannot load the page. Pass these functions through the page context when chat becomes optional.
 - The parent plan item 17 is done when this PR merges.
