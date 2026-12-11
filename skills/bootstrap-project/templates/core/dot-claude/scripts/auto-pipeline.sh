@@ -1119,8 +1119,9 @@ if [ "${1:-}" = "--cleanup" ]; then
   rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"
   rm -rf "$RUNS_DIR/$slug-gh"
   if [ -f "$RUNS_DIR/$slug.md" ]; then
-    # the commit that put the plan in .plans/done/ on the base branch, when there is one
-    landed="$(git -C "$REPO" log -1 --format=%h "$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
+    # the commit that put the plan in .plans/done/ on origin/<base>, when there is one: the PR
+    # merges on GitHub and the local base branch is often behind (the --status fallback reads origin too)
+    landed="$(git -C "$REPO" log -1 --format=%h "origin/$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
     sed_i "s|^## Status:.*|## Status: CLEANED — ${landed:+shipped in $landed, }worktree and branch removed $(date +%Y-%m-%d)|" "$RUNS_DIR/$slug.md"
     sed_i '/^- \*\*Outcome\*\*:/d' "$RUNS_DIR/$slug.md"
   fi

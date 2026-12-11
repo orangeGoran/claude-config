@@ -63,7 +63,7 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 - **Duplicate side effects:** a new success or failure branch that can write a state change or send an event two times. Name the one owner of each state change.
 - **Owner decisions and open questions:** the plan decides by itself a question that `@@PARENT_PLAN@@`, the plan's own parent plan or a rules document lists as open. That decision belongs to the owner: the plan must ask it, or keep the steps that do not depend on it.
 - **Broken references:** dead paths, wrong function names, types or enum values that do not exist.
-- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, @@REFERENCE_GAP@@Affected files, @@WIRING_GAP@@Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; vague steps; a verify step that cannot fail.
+- **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, @@REFERENCE_GAP@@Affected files, @@WIRING_GAP@@Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; vague steps; a step that edits `.claude/` or `.vscode/` without "(owner, by hand)" (a headless run cannot write there, so the run fails at that step); a verify step that cannot fail.
 @@IF MOD_CHANGELOG@@
 @@IF HAS_VERSION_BUMP@@
 - **Release note:** no step that adds the `changelog.d/` entry and the version raise, unless the change qualifies for the `no-changelog` label.
