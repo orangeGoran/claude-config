@@ -277,7 +277,7 @@ test('the page: the quality panels draw their bars, the note and the empty texts
 
 test('the page: the Ship | Stats switch, the Insights section and the page switch wiring', async () => {
   const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
-  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   // one click switches the page: two links side by side in the header, no dropdown
@@ -321,9 +321,9 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const pop = pageBlock(page, "byId('insperpop').addEventListener('click'", '\n});');
   assert.match(pop, /if \(insCal\.pending == null\) \{ insCal\.pending = insDayStart\(day\.dataset\.day\); renderInsPeriod\(\); return; \}/, 'the first click is the first day');
   assert.match(pop, /setInsPeriod\(\{ days: 'custom', from: first <= day\.dataset\.day \? first : day\.dataset\.day/, 'the second click applies the range, in order');
-  assert.match(page, /if \(byId\('insperpop'\)\.matches\(':popover-open'\)\) return;/, 'Esc closes only the popover');
+  assert.match(readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8'), /if \(byId\('insperpop'\)\.matches\(':popover-open'\)\) return;/, 'Esc closes only the popover');
 
-  const detail = pageBlock(page, 'async function renderDetail(', 'syncUrl();');
+  const detail = pageBlock(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function renderDetail(', 'syncUrl();');
   // the page switches before syncUrl(); the project scope check sits between them, so the URL holds the new pick
   assert.match(detail, /if \(selected && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
   const show = pageBlock(router, 'function showInsights(', '\n}\n');
@@ -337,11 +337,11 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(sync, /const push = !here \|\|/, 'a new path (/insights?sel=x → /dashboard?sel=x) is a new history entry');
   assert.match(sync, /const url = '\/dashboard' \+/);
   assert.doesNotMatch(sync, /location\.pathname \+/);
-  assert.match(fn('openBoard'), /^function openBoard\(\) \{\n  setPage\('dashboard'\);/);
+  assert.match(pageBlock(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), 'function openBoard(', '\n}\n'), /^function openBoard\(\) \{\n  setPage\('dashboard'\);/);
   // the checklist paints in the big right area of the Dashboard, which Insights hides
   assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  renderEmptyDetail\(true\);/);
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
-  assert.match(page, /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('insState.', ''), /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
   const tour = pageBlock(readFileSync(new URL('../page/js/setup/tour.js', import.meta.url), 'utf8'), 'function startTour(', '\n}\n');
   assert.match(tour, /^function startTour\(\) \{\n  setPage\('dashboard'\); syncUrl\(\);/);
@@ -376,7 +376,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
 
 test('the page: the run panels of Insights, the project picker on Insights and the PR open time', async () => {
   const filters = readFileSync(new URL('../page/js/stats/filters.js', import.meta.url), 'utf8').replace(/\binsState\./g, '').replace(/\bctx\./g, '');
-  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters;
+  const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   const render = fn('renderInsights');

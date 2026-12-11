@@ -169,7 +169,7 @@ test('the page: an open "Why" fold of the PR text stays open after a repaint', a
   assert.deepEqual(mdM.foldKeys(['Why', 'Why', 'More']), ['Why\n1', 'Why\n2', 'More\n1']);
   assert.deepEqual(mdM.foldKeys([]), []);
   // drawPr opens the remembered folds again and records each toggle
-  const app = (await (await get('/app.js')).text());
+  const app = (await (await get('/js/pr/view.js')).text());
   const draw = app.slice(app.indexOf('function drawPr('), app.indexOf('\n}\n', app.indexOf('function drawPr(')));
   assert.match(draw, /querySelectorAll\('details\.mdfold'\)/);
   assert.match(draw, /foldKeys\(/);
@@ -215,7 +215,7 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   const js = await r.text();
-  assert.ok(js.includes('window.dashboard = {'));
+  assert.ok((await (await get('/js/shell/keys.js')).text()).includes('window.dashboard = {'));
   for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
   // the chat modes are the list of routes/chat.mjs, not an empty or other list
@@ -227,7 +227,7 @@ test('page modules: /app.js is the filled page script, sent as JavaScript with n
 });
 
 test('page modules: the ✕ close button of the side pane is bound with a listener that closes the log', () => {
-  const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, 'app.js'), 'utf8');
+  const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, 'js/chat/log.js'), 'utf8');
   assert.match(html, /<div id="logpane"[\s\S]*<button id="logClose">✕ close<\/button>/, 'the side pane has the ✕ button with its id');
   assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'app.js binds it to closeLog()');
 });

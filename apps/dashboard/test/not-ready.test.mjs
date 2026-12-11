@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { setReady, stopIfNotReady, clearHint } from '../page/js/not-ready.js';
 
 const APP = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8') + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8');
+const PR_VIEW = readFileSync(new URL('../page/js/pr/view.js', import.meta.url), 'utf8');
 const CSS = pageCss();
 
 // a made-up element with the parts that the module touches
@@ -59,9 +60,9 @@ test('stopIfNotReady: a ready button goes on, and clearHint hides the old reason
 });
 
 test('the page: the merge button and Send answers are not-ready buttons, not disabled ones', () => {
-  assert.doesNotMatch(APP, /id="mgo"' \+ \(rules \? ' disabled'/, 'the merge button is never rendered disabled');
-  assert.match(APP, /if \(stopIfNotReady\(go, mwhy, byId\('madminl'\)\)\) return;/, 'a merge click points at the admin box');
-  assert.match(APP, /<label id="madminl"/);
+  assert.doesNotMatch(PR_VIEW, /id="mgo"' \+ \(rules \? ' disabled'/, 'the merge button is never rendered disabled');
+  assert.match(PR_VIEW, /if \(stopIfNotReady\(go, mwhy, byId\('madminl'\)\)\) return;/, 'a merge click points at the admin box');
+  assert.match(PR_VIEW, /<label id="madminl"/);
   assert.doesNotMatch(APP, /data-a="4" disabled/, 'Send answers is never rendered disabled');
   assert.match(APP, /if \(stopIfNotReady\(b, card\.querySelector\('\.whyoff'\), askOpen\(card\)\)\) return;/, 'a Send click points at the open question');
 });

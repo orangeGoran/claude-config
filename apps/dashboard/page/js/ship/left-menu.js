@@ -3,6 +3,7 @@ const escA = (x) => esc(x).replace(/"/g, '&quot;');
 let ctx;
 export function initLeftMenu(operations) {
   ctx = operations;
+  initGroupDrag();
   ctx.byId('q').addEventListener('input', () => { ctx.renderList(); ctx.renderBoard(); });
   ctx.byId('collapseAll').addEventListener('click', () => {
     const names = ctx.state.map((s) => s.name);
@@ -94,4 +95,60 @@ export function groupBarHtml(group, info, on, fold = 'open', repos = 0) {
     '<span class="grpname">☑ ' + esc(group) + '</span><span class="grpcnt">' + n + ' ticket' + (n === 1 ? '' : 's') +
     (fold === 'hide' ? ' · ' + repos + ' repo' + (repos === 1 ? '' : 's') + ' hidden' : '') + '</span>' +
     (you ? '<span class="grpyou">' + you + ' needs you</span>' : '') + '</button></div>';
+}
+
+/** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
+export const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
+/**
+ * Puts the registered projects `names` in group `group` ('' takes them out of their group) through POST /api/registry,
+ * the save of ⚙ Settings, so the same name rules apply. Gives the answer: { ok, output, warnings } or { error }.
+ */
+export async function saveGroups(names, group) {
+  const reg = await (await fetch('/api/registry')).json();
+  for (const entry of reg) if (names.includes(entry.name)) entry.group = group;
+  return ctx.answer(await fetch('/api/registry', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects: reg }) }));
+}
+// drag a project header onto a group box to put the project in that group, or onto a client name to take it out
+let dragProj = null;
+/**
+ * Gives the group that the project `proj` (a /api/state project) joins when it is dropped on `el`: the group of the
+ * group box under it, or '' (no group) on a client name when the project has a group. Gives null when the drop changes nothing.
+ */
+function projDropGroup(el, proj) {
+  if (!el || !el.closest || !proj) return null;
+  const box = el.closest('[data-grp]');
+  if (box) return box.dataset.grp === (proj.group || '') ? null : box.dataset.grp;
+  return el.closest('.ghead[data-client]') && proj.group ? '' : null;
+}
+const dragClear = () => ctx.byId('side').querySelectorAll('.dropok').forEach((el) => el.classList.remove('dropok'));
+function initGroupDrag() {
+  ctx.byId('side').addEventListener('dragstart', (e) => {
+    const h = e.target.closest && e.target.closest('[data-drag-proj]');
+    dragProj = h ? ctx.state.find((s) => s.name === h.dataset.dragProj) || null : null;
+    if (!dragProj) return;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragProj.name);
+    document.body.classList.toggle('pdrag-out', !!dragProj.group);   // the client names say "drop here to take it out"
+  });
+  ctx.byId('side').addEventListener('dragover', (e) => {
+    dragClear();
+    if (projDropGroup(e.target, dragProj) === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    e.target.closest('[data-grp], .ghead[data-client]').classList.add('dropok');
+  });
+  ctx.byId('side').addEventListener('drop', async (e) => {
+    const g = projDropGroup(e.target, dragProj), proj = dragProj;
+    dragClear(); document.body.classList.remove('pdrag-out'); dragProj = null;
+    if (g === null) return;
+    e.preventDefault();
+    try {
+      const r = await saveGroups([proj.name], g);
+      if (!r.ok) alert('⚠️ ' + (r.error || r.output || 'Cannot save the group.'));
+      else if (r.warnings && r.warnings.length) alert('⚠️ ' + r.warnings.join('\n'));
+    } catch (err) { alert('⚠️ Cannot save the group: ' + String((err && err.message) || err)); }
+    ctx.refresh();
+  });
+  ctx.byId('side').addEventListener('dragend', () => { dragClear(); document.body.classList.remove('pdrag-out'); dragProj = null; });
 }

@@ -246,24 +246,26 @@ test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons'
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'PR OPEN — https://example.test/pr/1' } }), false);
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'COMMITTED — READY TO PUSH' } }), false);
   assert.equal(waits({ run: null }), false);
-  const review = src.slice(src.indexOf("} else if (stt === 'review') {"), src.indexOf("} else if (stt === 'stuck') {"));
+  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const review = detail.slice(detail.indexOf("} else if (stt === 'review') {"), detail.indexOf("} else if (stt === 'stuck') {"));
   assert.match(review, /if \(waitsForAnswer\(p\)\) btn\('⟳ Resume', \(\) => post\('\/api\/resume'/);
 });
 
 
 test('the page: the plan view draws the Lane switch, a pick saves, and the batch launch keeps the plans whose pick did not save', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /\$\{p\.live \? '' : launcherModes\}\$\{pipelineModes\}\$\{fastLaneSwitch\(p\)\}/, 'the switch follows "Where to stop"');
   assert.match(src, /querySelectorAll\('input\[name=fl\]'\)\.forEach\(\(el\) =>\n\s+el\.addEventListener\('change', \(\) => laneSaves\.set\(p\.key, \{ project: p\.project, slug: p\.slug, lane: el\.value \}\)\)\);/,
     'a Lane pick posts through the save queue');
-  assert.match(src, /for \(const p of all\) if \(await laneSaved\(p\)\) items\.push\(p\); else unsaved\.add\(p\.key\);/, '#launchbtn skips a plan whose pick did not save');
-  assert.match(src, /for \(const k of \[\.\.\.picked\]\) if \(!unsaved\.has\(k\)\) picked\.delete\(k\);/, 'such a plan stays ticked');
-  assert.match(src, /hasPipeline: proj\.hasPipeline, fastLaunch: !!proj\.fastLaunch,/, 'the state mapping carries fastLaunch');
+  const launchSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'ship', 'launch-bar.js'), 'utf8');
+  assert.match(launchSrc, /for \(const p of all\) if \(await laneSaved\(p\)\) items\.push\(p\); else unsaved\.add\(p\.key\);/, '#launchbtn skips a plan whose pick did not save');
+  assert.match(launchSrc, /for \(const k of \[\.\.\.picked\]\) if \(!unsaved\.has\(k\)\) picked\.delete\(k\);/, 'such a plan stays ticked');
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8'), /hasPipeline: proj\.hasPipeline, fastLaunch: !!proj\.fastLaunch,/, 'the state mapping carries fastLaunch');
 });
 
 
 test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
     'a held plan gets no ▶ Launch (the server answers 409); a launch waits for the saved lane pick');
   assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? '▶ Release' : '⏸ Hold', \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
@@ -273,8 +275,8 @@ test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch
 test('the page: a held plan has no queue box (sidebar, board, lanes), and a Hold takes it out of the pick', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');
-  assert.match(src, /const noQueue = p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.hold;/, 'board queue box');
-  assert.match(src, /if \(pl && !pl\.live && !pl\.worktree && !starting\(pl\) && !inLine\(pl\) && !pl\.hold\) picked\.add\(pl\.key\);/, 'lanes queue');
+  assert.match(readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8'), /const noQueue = p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.hold;/, 'board queue box');
+  assert.match(readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8'), /if \(pl && !pl\.live && !pl\.worktree && !starting\(pl\) && !inLine\(pl\) && !pl\.hold\) picked\.add\(pl\.key\);/, 'lanes queue');
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /if \(el\.dataset\.on === '1' && picked\.delete\(p\.key\)\) renderBar\(\);/, 'the run-strip Hold');
 });
 

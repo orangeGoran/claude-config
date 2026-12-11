@@ -42,11 +42,12 @@ test('detailTyping: a text field, a checkbox, a select and a text area are typin
 test('app.js: renderDetail records the fingerprint and the state tick draws only on a change', () => {
   const app = readFileSync(APP_FILE, 'utf8');
   assert.ok(app.includes("import { detailSig, detailTyping } from './js/detail-sig.js';"));
-  assert.match(app, /const typing = byId\('detail'\)\.contains\(document\.activeElement\) && detailTyping\(document\.activeElement\);/,
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const typing = byId\('detail'\)\.contains\(document\.activeElement\) && detailTyping\(document\.activeElement\);/,
     'the state tick asks detailTyping() whether the owner types');
-  const rd = app.slice(app.indexOf('async function renderDetail('), app.indexOf('async function renderDetail(') + 600);
+  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const rd = detail.slice(detail.indexOf('async function renderDetail('), detail.indexOf('async function renderDetail(') + 1600);
   assert.match(rd, /const p = find\(selected\);\n\s*lastDetailSig = detailSig\(selected, p\);/, 'every drawing records what it drew');
-  assert.match(app, /if \(selected && !typing\) \{ if \(detailSig\(selected, find\(selected\)\) !== lastDetailSig\) renderDetail\(false\); \}/,
+  assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(selected && !typing\) \{ if \(detailSig\(selected, find\(selected\)\) !== lastDetailSig\) renderDetail\(false\); \}/,
     'the state tick compares before it draws');
-  assert.ok(app.indexOf("let lastDetailSig = ''") < app.indexOf('async function renderDetail('), 'declared before its first use');
+  assert.ok(app.indexOf("let lastDetailSig = ''") < app.indexOf('initPlanDetail({'), 'declared before its first use');
 });

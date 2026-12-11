@@ -14,7 +14,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, '..', 'build.mjs');
 const BUILD_SRC = readFileSync(SCRIPT, 'utf8');
 const SWIFT = readFileSync(path.join(HERE, '..', 'src', 'main.swift'), 'utf8');
-const APP_JS = readFileSync(path.join(HERE, '..', '..', 'dashboard', 'page', 'app.js'), 'utf8');
+// the page module that sets window.dashboard (the hooks the Mac app calls)
+const APP_JS = readFileSync(path.join(HERE, '..', '..', 'dashboard', 'page', 'js', 'shell', 'keys.js'), 'utf8');
 const IS_MAC = process.platform === 'darwin';
 const canCompile = IS_MAC && spawnSync(process.execPath, [SCRIPT, '--check']).status === 0;
 
@@ -116,7 +117,7 @@ test('iconsetFiles lists the ten PNG files of a macOS iconset, 16 to 1024 px', (
 // the window.dashboard object of the page, as its key names
 const pageHooks = () => {
   const m = /window\.dashboard = \{([^}]*)\}/.exec(APP_JS);
-  assert.ok(m, 'app.js has window.dashboard = { … }');
+  assert.ok(m, 'shell/keys.js has window.dashboard = { … }');
   // each hook starts the object or follows a comma: `name: value` or the shorthand `name`
   return [...m[1].matchAll(/(?:^|,)\s*(\w+)/g)].map((x) => x[1]);
 };

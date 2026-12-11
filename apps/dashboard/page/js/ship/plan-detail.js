@@ -1,0 +1,274 @@
+let ctx;
+export function initPlanDetail(operations) { ctx = operations; }
+
+export async function renderDetail(loadPlan) {
+  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, prTabs, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
+  applyView();
+  // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
+  if (ctx.selected && routerState.pageNow !== 'dashboard') setPage('dashboard');
+  const p = find(ctx.selected);
+  ctx.lastDetailSig = detailSig(ctx.selected, p);   // a state tick skips the next drawing while this stays the same
+  // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
+  // same plan never does. Before syncUrl(), so the URL holds the new pick
+  const sw = p ? scopeOpenSwitch(ctx.projScope, ctx.scopeKey, p.key, p.project, ctx.state) : null;
+  ctx.scopeKey = p ? p.key : null;
+  if (sw !== null) scopeSet(sw);
+  syncUrl();
+  if (!p) { ctx.tabPreviewNext = false; paintMergedCard(null); return renderEmptyDetail(); }
+  // every way to open a plan ends here, so this one place adds its tab
+  const was = ctx.sessionTabs, wasPreview = ctx.previewTab, look = ctx.tabPreviewNext;
+  ctx.tabPreviewNext = false;
+  // a preview tab that the pick hides stays open as a kept tab: the next look must not close it out of sight
+  const pv = ctx.previewTab && find(ctx.previewTab);
+  if (look && pv && !scopeHas(ctx.projScope, pv.project, ctx.state)) ctx.previewTab = null;
+  if (look) ({ tabs: ctx.sessionTabs, preview: ctx.previewTab } = tabsPreview(ctx.sessionTabs, ctx.previewTab, p.key));
+  else ctx.sessionTabs = tabsOpen(ctx.sessionTabs, p.key);
+  if (ctx.sessionTabs !== was || ctx.previewTab !== wasPreview) saveTabs();
+  touchTab(p.key);
+  drawSessionTabs();
+  paintMergedCard(p);
+  markDetailProject(p.project);
+  mdState.issues = planIssues(p.project, p.issuesUrl);
+  let tab = prTab[p.key] || 'plan';
+  // the Ask tab is now the chat panel: an old ?tab=ask link opens it beside the diff
+  if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
+  if (tab === 'pr') prTab[p.key] = tab = 'plan';   // the plan and its PR are one tab
+  if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
+  syncChat(p);
+  drawHdTabs(p, tab);
+  if (p.kind === 'chat') { ctx.lastPrDraw = null; return renderProjectChatDetail(p); }
+  if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
+  ctx.lastPrDraw = null;
+  if (p.kind === 'wt') return renderWtDetail(p, loadPlan);
+  if (p.kind === 'upgrade') return renderUpgradeDetail(p, loadPlan);
+  // a proposal launches nothing until it is confirmed and planned
+  const launcherModes = p.status !== 'proposed' && !p.hasPipeline && !p.archived
+    ? ((p.launchers || []).length ? `
+    <div class="modes"><b>Launcher:</b>
+      ${p.launchers.map((l, i) => '<label><input type="radio" name="m" value="' + i + '" ' +
+        (String(modeOf(p)) === String(i) ? 'checked' : '') + '>' +
+        esc(l.label || 'launcher ' + (i + 1)) + '</label>').join('')}
+      <button id="editL">⚙ edit launchers</button></div>` : `
+    <div class="modes"><b>No launcher configured for ${esc(p.project)} yet.</b>
+      <button id="editL" class="primary">⚙ Set up launcher</button></div>`)
+    : '';
+  const pipelineModes = p.status !== 'proposed' && p.hasPipeline && !p.archived &&
+    ((!p.run && !p.live) || (!p.live && outOf(p) === 'failed')) ? `
+    <div class="modes"><b>Where to stop:</b>
+      ${(p.modes || []).map((m) => '<label><input type="radio" name="m" value="' + escA(m.id) + '" ' +
+        (modeOf(p) === m.id ? 'checked' : '') + '>' + esc(m.label) + '</label>').join('')}</div>` : '';
+  const withPr = !!p.pr;
+  const badges = '<div class="badges">' + autoChips(p) + '</div>';
+  const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
+  const planFold = '<details class="planfold" id="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
+    '<div class="planview"><div class="mdc" id="planmd">loading plan…</div></div></details>';
+  byId('detail').innerHTML = `
+    <div class="dhead"><div class="dtitle">
+      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>
+      <h2 class="fname">${p.file}</h2>
+      <div class="subtitle">${inline(p.title)}</div></div>
+      <div class="btns" id="actions"></div></div>
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : prTabs(p, 'plan') + badges}
+    <div id="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
+    ${withPr ? badges + lastStep : ''}
+    <div class="metabox"><b>Status:</b>
+      <select id="stSel"><option value="">—</option>
+        ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
+      </select>
+      <b>Tags:</b><span id="tagRow" class="chiprow">
+        ${p.tags.map((t) => '<span class="chip x" data-del="' + escA(t) + '">' + esc(t) + ' ✕</span>').join('')}</span>
+      <input id="tagIn" list="tagOpts" placeholder="+ add tag ⏎" size="12">
+      <datalist id="tagOpts">${TAG_SUGGESTIONS.map((t) => '<option>' + t + '</option>').join('')}</datalist>
+    </div>
+    <div id="sessbox"></div>
+    ${withPr ? planFold : ''}
+    </div>
+    ${mergedLine(p)}
+    ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
+      : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
+    ${withPr ? '' : lastStep}
+    ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
+    ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
+      (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}
+    ${withPr ? '<div id="prview" class="pvpr"></div>' : planFold}`;
+  document.body.classList.remove('review');
+  bindPrTabs(p);
+  byId('planfold').addEventListener('toggle', () =>
+    byId('planfold').open ? planOpen.add(p.key) : planOpen.delete(p.key));
+  byId('stSel').addEventListener('change', () => saveMetaFor(p, byId('stSel').value || null, p.tags));
+  byId('tagIn').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.value.trim())
+      saveMetaFor(p, p.status, [...p.tags, e.target.value.trim()]);
+  });
+  byId('detail').querySelectorAll('[data-del]').forEach((el) =>
+    el.addEventListener('click', () => saveMetaFor(p, p.status, p.tags.filter((t) => t !== el.dataset.del))));
+  byId('detail').querySelectorAll('input[name=m]').forEach((el) =>
+    el.addEventListener('change', () => { pickMode(p, el.value); renderBar(); renderList(); }));
+  byId('detail').querySelectorAll('input[name=fl]').forEach((el) =>
+    el.addEventListener('change', () => laneSaves.set(p.key, { project: p.project, slug: p.slug, lane: el.value })));
+  const editL = byId('editL');
+  if (editL) editL.addEventListener('click', () => openLauncherSetup(p.project));
+  // state-aware actions: primary buttons only; the rest behind "⋯ more"
+  const A = byId('actions');
+  const moreWrap = document.createElement('span');
+  moreWrap.style.cssText = 'display:none;gap:8px;flex-wrap:wrap';
+  const btn = (label, fn, cls, parent) => {
+    const b = document.createElement('button');
+    if (label.html) b.innerHTML = label.html; else b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener('click', fn); (parent || A).appendChild(b);
+    return b;
+  };
+  const stt = p.live ? 'live'
+    : starting(p) ? 'starting'
+    : inLine(p) ? 'inline'
+    : p.run ? (outOf(p) === 'needs-you' ? 'review' : 'stuck')
+    : 'fresh';
+  const rep = () => openLog(p.key, 'report');
+  const log = () => openLog(p.key, 'log');
+  const vsc = () => post('/api/vscode', { project: p.project, slug: p.slug });
+  const clean = () => p.hasPipeline ? cleanupRun(p) : clearRun(p);
+  const launchNow = () => post('/api/launch-generic',
+    { project: p.project, slug: p.slug, launcher: +modeOf(p) }, true);
+  if (notStarted(p)) btn('⚠ Why it didn’t start', () => showLaunchError(p), 'danger');
+  for (const l of (p.run && p.run.links) || []) {
+    // the run's link to its own PR would open this tab: the GitHub button in the bar is the PR on the web
+    if (p.pr && l.url.replace(/[/]+$/, '') === p.pr.url.replace(/[/]+$/, '')) continue;
+    btn(l.label.replace(/^Ticket\s+(?=#)/i, ''), () => openRunLink(p, l.url), 'primary');
+  }
+  if (p.status === 'proposed' && !p.archived && stt === 'fresh') {
+    btn('✓ Confirm: plan it', () => scoutAct(p, 'confirm'), 'primary');
+    btn('✕ Dismiss', () => scoutAct(p, 'dismiss'), 'danger');
+    btn(VSC_OPEN, vsc, null, moreWrap);
+  } else if (stt === 'starting') {
+    btn('⏳ Starting… setting up the worktree', () => {}).disabled = true;
+  } else if (stt === 'inline') {
+    btn('🚦 In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p), () => {}).disabled = true;
+    btn('✕ Remove from line', () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
+  } else if (p.archived) {
+    btn('↩ Unarchive plan', () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
+    btn(VSC_OPEN, vsc, null, moreWrap);
+  } else if (p.hasPipeline) {
+    if (stt === 'live') {
+      // the worktree exists while the run works: its files are open to read in VS Code
+      btn('📋 Report', rep); btn('📄 Log', log); btn(VSC_OPEN, vsc);
+    } else if (stt === 'review') {
+      btn('📋 Report', rep); btn(VSC_OPEN, vsc);
+      // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
+      if (waitsForAnswer(p)) btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
+      btn('📄 Log', log, null, moreWrap);
+      btn('🗑 Clean up run', clean, 'danger', moreWrap);
+    } else if (stt === 'stuck') {
+      btn('📋 Report', rep); btn('📄 Log', log);
+      btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
+      btn(VSC_OPEN, vsc, null, moreWrap);
+      btn('🗑 Clean up run', clean, 'danger', moreWrap);
+    } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
+      if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
+      else {
+        // a held plan cannot launch (the server answers 409): its ▶ Release below comes first
+        if (!p.hold) btn('▶ Launch', async () => {
+          if (!(await laneSaved(p))) return;
+          picked.delete(p.key); renderBar();
+          post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
+        }, 'primary');
+        btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+      }
+    }
+  } else {
+    if (stt === 'live') {
+      btn('📄 Log', log); btn(VSC_OPEN, vsc, null, moreWrap);
+    } else if (stt === 'review') {
+      btn('📄 Log', log); btn(VSC_OPEN, vsc);
+      btn('🗑 Clear run record', clean, 'danger', moreWrap);
+      btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+    } else if (stt === 'stuck') {
+      btn('📄 Log', log);
+      if ((p.launchers || []).length) btn('▶ Launch again', launchNow);
+      btn(VSC_OPEN, vsc, null, moreWrap);
+      btn('🗑 Clear run record', clean, 'danger', moreWrap);
+    } else { // fresh
+      if ((p.launchers || []).length) btn('▶ Launch now', launchNow, 'primary');
+      btn(VSC_OPEN, vsc, null, moreWrap);
+      btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+    }
+  }
+  // ▶ Release on a held plan (also one that ran since); ⏸ Hold on a plan that waits for a run slot (docs/plans-dashboard.md, "Launch queue")
+  if (p.hold || slotWaiting(p))
+    btn(p.hold ? '▶ Release' : '⏸ Hold', () => {
+      // a held plan leaves the ▶ Launch queued pick (the server refuses a batch with a held plan)
+      if (!p.hold && picked.delete(p.key)) renderBar();
+      post('/api/hold', { project: p.project, slug: p.slug, hold: !p.hold }, true);
+    });
+  // "⋯ more" also unfolds status, tags and session history: the plan tab opens on the summary
+  const showMore = (on) => {
+    moreWrap.style.display = on ? 'inline-flex' : 'none';
+    byId('morebox').hidden = !on;
+    mb.textContent = on ? '⋯ less' : '⋯ more';
+  };
+  const mb = btn('⋯ more', () => {
+    moreOpen.has(p.key) ? moreOpen.delete(p.key) : moreOpen.add(p.key);
+    showMore(moreOpen.has(p.key));
+  });
+  A.appendChild(moreWrap);
+  showMore(moreOpen.has(p.key));
+  // AI session history: reopen-the-chat + independent-evaluation commands
+  if (p.sessions && p.sessions.length) {
+    const box = document.createElement('div');
+    box.className = 'metabox';
+    box.style.flexDirection = 'column';
+    box.style.alignItems = 'stretch';
+    const last = p.sessions[p.sessions.length - 1];
+    const addCmd = (label, cmd) => addCopyRow(box, label, cmd);
+    addCmd('Reopen the latest session with its full history (ask it why it did things):',
+      'cd ' + p.wtPath + ' && claude --resume ' + last.id);
+    addCmd('Independent evaluation of what it produced (fresh reviewer, diff + transcript cross-check):',
+      'cd ' + p.wtPath + ' && claude "Critically evaluate the uncommitted work here, produced '
+      + 'by an automated session for the plan ' + p.file + '. Review the full diff for correctness, '
+      + 'convention compliance, and test honesty (do the claimed tests exist and pass?). Then '
+      + 'cross-check the transcript at ' + p.transcriptDir + '/' + last.id + '.jsonl for skipped '
+      + 'steps, unverified claims, or decisions that deviate from the plan. Report findings ranked by severity."');
+    const det = document.createElement('details');
+    const sum = document.createElement('summary');
+    sum.textContent = '🧠 AI session history — ' + p.sessions.length + ' session(s), latest '
+      + new Date(last.mtime).toLocaleString();
+    det.appendChild(sum);
+    det.appendChild(box);
+    byId('sessbox').appendChild(det);
+  }
+  // the PR under the summary: what is loaded now, at once, so a repaint does not jump
+  const prNow = () => ctx.selected === p.key && byId('prview') && (prTab[p.key] || 'plan') === 'plan';
+  const prOld = withPr && (loadPlan || !prData[p.key] || prData[p.key].from !== JSON.stringify(p.pr));
+  if (withPr && prData[p.key]) { drawBarAction(p, 'plan'); drawPr(p); }
+  else if (withPr) byId('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
+  if (prOld) {
+    busy(true);
+    loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
+  }
+  // full plan, folded under "Show the full plan", rendered as markdown
+  if (loadPlan || !planCache[p.key])
+    planCache[p.key] = await (await fetch('/api/plan?project=' + p.project + '&slug=' + p.slug)).text();
+  const pm = byId('planmd');   // gone when another plan or tab opened while the text loaded
+  if (pm && ctx.selected === p.key) pm.innerHTML = md(planCache[p.key]);
+}
+
+// a label and a read-only command with a copy button, under it
+export function addCopyRow(box, label, cmd) {
+  const { copyText } = ctx;
+  const l = document.createElement('div'); l.className = 'dim'; l.style.marginTop = '6px';
+  l.textContent = label; box.appendChild(l);
+  const row = document.createElement('div');
+  row.style.display = 'flex'; row.style.gap = '8px';
+  const inp = document.createElement('input');
+  inp.readOnly = true; inp.value = cmd; inp.style.flex = '1';
+  inp.style.font = '12px ui-monospace,monospace';
+  inp.addEventListener('focus', () => inp.select());
+  const b = document.createElement('button'); b.textContent = 'copy';
+  b.addEventListener('click', async () => {
+    const ok = await copyText(cmd);
+    b.textContent = ok ? '✓' : 'press ⌘C';
+    if (!ok) { inp.focus(); inp.select(); }   // leave it selected to copy by hand
+    setTimeout(() => (b.textContent = 'copy'), 1600);
+  });
+  row.appendChild(inp); row.appendChild(b); box.appendChild(row);
+}

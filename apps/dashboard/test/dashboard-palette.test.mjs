@@ -36,7 +36,7 @@ test('the palette finds actions and plans, open tabs first, archived last, at mo
   const page = await pageText();
   const match = new Function('const projLook = () => ({ short: "" });\n' +
     pageBlock(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', ''), 'const squash =', 'function visiblePlans() {') +
-    pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return paletteMatch;')();
+    pageBlock(readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('export ', ''), '// --- command palette ---', '// --- end palette match ---') + 'return paletteMatch;')();
   const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
     client: 'Example Co', slug, tags: [], archived: false, ...more });
   const plans = [
@@ -91,7 +91,7 @@ test('the palette tells chats from plans: chat words, the 💬 Chats list and th
   const page = await pageText();
   const [match, sections] = new Function('const projLook = () => ({ short: "" });\n' +
     pageBlock(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '').replaceAll('ctx.', ''), 'const squash =', 'function visiblePlans() {') +
-    pageBlock(page, '// --- command palette ---', '// --- end palette match ---') + 'return [paletteMatch, paletteSections];')();
+    pageBlock(readFileSync(new URL('../page/js/shell/palette.js', import.meta.url), 'utf8').replaceAll('export ', ''), '// --- command palette ---', '// --- end palette match ---') + 'return [paletteMatch, paletteSections];')();
   const plan = (slug, more = {}) => ({ key: 'demo/' + slug, file: slug + '.md', title: 'Plan ' + slug, project: 'demo',
     client: 'Example Co', slug, tags: [], archived: false, ...more });
   const chat = (stamp, more = {}) => ({ key: 'demo/chat-' + stamp, kind: 'chat', file: 'chat-' + stamp, slug: 'chat-' + stamp,
