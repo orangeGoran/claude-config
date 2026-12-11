@@ -7,17 +7,25 @@ import { contextProblems } from '../core/router.mjs';
  * Example: { name: 'fleet', routes: fleetRoutes, needs: FLEET_NEEDS,
  * css: ['fleet.css'], page: ['drawer.js'] }.
  */
+import { onboardingRoutes, ONBOARDING_NEEDS } from './settings/routes.mjs';
+import { insightsRoutes, INSIGHTS_NEEDS } from './insights/routes.mjs';
+import { ledgerRoutes, LEDGER_NEEDS } from './checklist/routes.mjs';
 import { fastLaneRoutes, FAST_LANE_NEEDS } from './fast-lane/routes.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './fleet/routes.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './sprints/routes.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './scout/routes.mjs';
 
 export const FEATURES = [
-  { name: 'contracts-jump', page: ['jump-card.js'], oldPage: { 'jump-card.js': 'checklist/jump-card.js' } },
+  { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css'], page: ['panel.js', 'view.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
+  { name: 'contracts-jump', css: ['jump-card.css'], page: ['jump-card.js'], oldPage: { 'jump-card.js': 'checklist/jump-card.js' } },
   { name: 'fast-lane', routes: fastLaneRoutes, needs: FAST_LANE_NEEDS, page: ['page.js'], oldPage: { 'page.js': 'fast-lane.js' } },
   { name: 'fleet', routes: fleetRoutes, needs: FLEET_NEEDS, css: ['fleet.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/fleet.js' } },
+  { name: 'insights', routes: insightsRoutes, needs: INSIGHTS_NEEDS, css: ['insights.css'], page: ['weeks.js', 'speed.js', 'top.js', 'page.js', 'pull-requests.js', 'quality.js', 'projects.js', 'filters.js', 'insights-math.js', 'phases.js', 'panel-kit.js', 'chat-kinds.js'], oldPage: { 'weeks.js': 'stats/weeks.js', 'speed.js': 'stats/speed.js', 'top.js': 'stats/top.js', 'page.js': 'stats/page.js', 'pull-requests.js': 'stats/pull-requests.js', 'quality.js': 'stats/quality.js', 'projects.js': 'stats/projects.js', 'filters.js': 'stats/filters.js', 'insights-math.js': 'insights-math.js', 'phases.js': 'stats/phases.js', 'panel-kit.js': 'stats/panel-kit.js', 'chat-kinds.js': 'stats/chat-kinds.js' } },
+  { name: 'palette', css: ['palette.css'], page: ['palette.js'], oldPage: { 'palette.js': 'shell/palette.js' } },
   { name: 'qa' },
-  { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
+  { name: 'settings', routes: onboardingRoutes, needs: ONBOARDING_NEEDS, css: ['guide.css'], page: ['guide.js', 'tour.js', 'launcher.js', 'panel.js'], oldPage: { 'guide.js': 'setup/guide.js', 'tour.js': 'setup/tour.js', 'launcher.js': 'settings/launcher.js', 'panel.js': 'settings/panel.js' } },
+  { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
+  { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
   { name: 'scout', routes: scoutRoutes, needs: SCOUT_NEEDS, css: ['scout.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/scout.js' } },
 ];
 
