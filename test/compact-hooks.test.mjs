@@ -22,7 +22,7 @@ const HAS_JQ = spawnSync('jq', ['--version']).status === 0;
 const NO_JQ = HAS_JQ ? false : 'jq is not installed';
 
 // a new repo with a package.json and the example answers, rendered with --apply new
-// (a copy of the helper of test/bootstrap-project.test.mjs, which does not export it)
+// (a copy of the helper of test/bootstrap-project-helpers.mjs; kept: see pipeline-diet-3 parent item 14g)
 function bootstrapRepo(edit = (p) => p) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'compact-hooks-render-'));
   const repo = path.join(dir, 'acme-api');
@@ -36,7 +36,7 @@ function bootstrapRepo(edit = (p) => p) {
 }
 
 // runs bash with the CONFIG block and the named functions of the rendered auto-pipeline.sh
-// (a copy of the helper of test/bootstrap-project.test.mjs)
+// (a copy of the helper of test/bootstrap-project-helpers.mjs; kept: see pipeline-diet-3 parent item 14g)
 function pipelineBash(repo, fns, body, env = {}) {
   const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
   const config = src.slice(src.indexOf('# ============================ CONFIG'), src.indexOf('usage() {'));

@@ -17,7 +17,7 @@
 //            project names) and run a headless Claude session there:
 //            /bootstrap-project --collect --unattended <run folder>/task.json
 //   apply    check collect.json and the out/ files (checkCollect()), copy them into the worktree
-//   verify   node --test test/bootstrap-project.test.mjs in the worktree, write the changelog
+//   verify   node --test on every test/bootstrap-project*.test.mjs file in the worktree, write the changelog
 //            entry and run the changelog validator
 //   commit   one commit
 //   push, pr push the branch and open a draft PR (skipped with --no-push), then append the
@@ -311,7 +311,7 @@ export function collectBody({ hash, slug, round, task, result }) {
     '', '## Questions for the owner', '',
     ...(nQ ? result.questions.map((q) => `- [ ] ${flat(q)}`) : ['None.']),
     '', '## Verify', '',
-    '`node --test test/bootstrap-project.test.mjs` passes in the worktree, and `node .claude/scripts/changelog-validate.mjs --base origin/<base>` prints PASS.',
+    '`node --test` on every `test/bootstrap-project*.test.mjs` file passes in the worktree, and `node .claude/scripts/changelog-validate.mjs --base origin/<base>` prints PASS.',
     '', '## After the merge', '',
     `Run \`bash .claude/scripts/auto-pipeline.sh --cleanup ${slug}\`; when it cannot delete the branch after a squash merge, run \`git branch -D auto/${slug}\`.`, ''];
   return L.join('\n');
@@ -338,6 +338,18 @@ export function failedTestNames(out) {
     if (m && m[1] !== 'failing tests:' && !names.includes(m[1])) names.push(m[1]);
   }
   return names;
+}
+
+/**
+ * Gives the bootstrap-project test files of a worktree: each name in <wt>/test that matches
+ * bootstrap-project.test.mjs or bootstrap-project-<part>.test.mjs, sorted, as test/<name>.
+ * Throws when there is no such file or no test folder: a bare node --test runs every test of the worktree.
+ */
+export function bootstrapTestFiles(wt) {
+  const dir = path.join(wt, 'test');
+  const names = existsSync(dir) ? readdirSync(dir).filter((n) => /^bootstrap-project(-[a-z0-9-]+)?\.test\.mjs$/.test(n)).sort() : [];
+  if (!names.length) throw new Error('no test/bootstrap-project*.test.mjs file in the worktree');
+  return names.map((n) => `test/${n}`);
 }
 
 /** Runs a check in the worktree with a timeout. When it fails, it throws with the names of the failed tests, or else the last 5 lines. */
@@ -513,7 +525,8 @@ async function collectInWorktree(c, wave, opt) {
     }
 
     writeStatus(repo, { step: 'verify' });
-    check(wt, ['--test', 'test/bootstrap-project.test.mjs'], VERIFY_TIMEOUT_MS, 'node --test test/bootstrap-project.test.mjs');
+    const files = bootstrapTestFiles(wt);
+    check(wt, ['--test', ...files], VERIFY_TIMEOUT_MS, `node --test ${files.join(' ')}`);
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const entryRel = `changelog.d/${day}-${slug}.yaml`;
     if (existsSync(path.join(wt, entryRel))) throw new Error(`${entryRel} exists: the run does not overwrite a changelog entry`);
