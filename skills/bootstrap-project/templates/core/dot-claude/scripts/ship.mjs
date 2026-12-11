@@ -17,9 +17,13 @@ export function gitIn(args, input, cwd) {
   return execFileSync('git', args, { cwd, input, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
+/** The env template names that ship: they hold no secrets, only the names of the values. */
+export const ENV_TEMPLATES = ['.env.example', '.env.sample', '.env.template', '.env.dist'];
+
 /** Returns the reason a path cannot ship, or null. */
 export function leftOut(p, planFile) {
-  if (p.split('/').some((part) => part.startsWith('.env'))) return 'never ships';
+  const parts = p.split('/');
+  if (parts.some((part, i) => part.startsWith('.env') && !(i === parts.length - 1 && ENV_TEMPLATES.includes(part)))) return 'never ships';
   if (p === '.claude/settings.local.json') return 'never ships';
   if (p.startsWith('.plans/') && p !== `.plans/${planFile}` && p !== `.plans/done/${planFile}`) return 'another plan';
   return null;

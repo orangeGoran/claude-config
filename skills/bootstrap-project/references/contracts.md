@@ -135,7 +135,7 @@ The tree file is `<report dir>/<slug>-tree.txt`; an existing symlink is refused.
 
 Commit and merge require branch `auto/<slug>`.
 
-Commit leaves out `.env*` at any depth, `.claude/settings.local.json`, and paths under `.plans/` except the current plan and its move to `.plans/done/`.
+Commit leaves out `.env*` at any depth (except the templates `.env.example`, `.env.sample`, `.env.template` and `.env.dist`), `.claude/settings.local.json`, and paths under `.plans/` except the current plan and its move to `.plans/done/`.
 
 ## Big-file read log
 

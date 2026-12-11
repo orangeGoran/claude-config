@@ -23,6 +23,8 @@ test('status keeps unusual paths as separate entries', () => {
 
 test('left out paths exclude secrets and other plans', () => {
   for (const p of ['.env.local', 'src/.env.test', '.claude/settings.local.json', '.plans/other.md']) assert.ok(leftOut(p, 'plan.md'));
+  for (const p of ['.env', '.env.example.local', '.env.example/x', 'src/.env.production']) assert.ok(leftOut(p, 'plan.md'), p);
+  for (const p of ['.env.example', 'api/.env.sample', '.env.template', '.env.dist']) assert.equal(leftOut(p, 'plan.md'), null, p);
   for (const p of ['src/file', '.plans/plan.md', '.plans/done/plan.md']) assert.equal(leftOut(p, 'plan.md'), null);
 });
 
