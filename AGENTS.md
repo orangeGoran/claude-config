@@ -104,6 +104,8 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |
 | Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or map or pr-body or sheet> --report <report .md>` |
 | Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |
+| Ship: git facts, tree mark, commit and merge (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge> --report <report .md>` |
+| Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |
 | Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |
 | Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |
 | Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |
@@ -120,6 +122,6 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, --fail-log FILE, test files; default: the npm test files) |
 
-Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it. A pipeline run may use a project row of this table (a row after the standard rows Install to Build, the run-usage rows, the suite-mark rows, the check-slot row, the run-report rows and the lane-check rows, plus the big-file-guard row and the compact-hooks row) only when an allow rule matches it. A row whose entry in `.claude/bootstrap.json` `stack.extraCommands` has `"run": true` gets that rule, and the launch checks it. The standard rows keep their rules.
+Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it. A pipeline run may use a project row of this table (a row after the standard rows Install to Build, the run-usage rows, the suite-mark rows, the check-slot row, the run-report rows, the ship rows and the lane-check rows, plus the big-file-guard row and the compact-hooks row) only when an allow rule matches it. A row whose entry in `.claude/bootstrap.json` `stack.extraCommands` has `"run": true` gets that rule, and the launch checks it. The standard rows keep their rules.
 
 The "Test (full)" and "Test (end to end)" rows run their command in a machine-wide check slot (`.claude/scripts/check-slot.mjs`); the note after each shows the command it runs. Without extra arguments the row can wait for a free slot: start it in the background (Bash `run_in_background: true`, `timeout: 7200000`). With a file filter it runs at once.
