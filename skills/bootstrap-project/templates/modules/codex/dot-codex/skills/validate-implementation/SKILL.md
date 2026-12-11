@@ -156,6 +156,7 @@ When the stack has database migrations, read each added or changed migration as 
 
 ### Checklist
 - [ ] Callers of each changed public symbol still work
+- [ ] Untracked files of the diff read in full
 @@VALIDATOR_RULE_CHECKS@@
 - [ ] Each state change and event happens exactly once
 @@IF HAS_MIGRATIONS@@
@@ -192,7 +193,7 @@ After the fixes, run lint and the tests for the touched files (AGENTS.md, Comman
 
 If the verdict is APPROVE with no findings, the block reads: `Implementation validated clean — no changes required.`
 
-The block must be complete by itself: the branch, each instruction, each evidence citation and failure scenario. Write **no files**. The chat output is the full deliverable: the caller (`/decision-sheet`, or the owner) saves it.
+The block must be complete by itself: the branch, each instruction, each evidence citation and failure scenario. Write **no files**. The chat output is the full deliverable: the caller (`/skill-4-verify` through `codex exec -o`, `/decision-sheet`, or the owner) saves it.
 
 ## Rules
 

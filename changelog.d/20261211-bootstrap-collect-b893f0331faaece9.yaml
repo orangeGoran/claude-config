@@ -1,0 +1,10 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 4 updates that the upgrade runs of the projects found: Cleanup finds the landed commit on origin/<base>; Plan validators flag an unmarked .claude/ or .vscode/ step; Codex implementation check proves untracked files were read and names skill-4-verify as a caller; Ship forbids reset, stash and --no-verify, and commits a duplicate fix after a clean merge.
+internal: |
+  Cleanup finds the landed commit on origin/<base>: A PR merges on GitHub and the local base branch is often behind, so the CLEANED line left out 'shipped in <hash>'. The --status fallback of the same script already reads origin/<base>. (core/dot-claude/scripts/auto-pipeline.sh)
+  Plan validators flag an unmarked .claude/ or .vscode/ step: A headless run cannot write .claude/ or .vscode/ (lesson 10a), so a step without '(owner, by hand)' fails the run when it gets there. The validators now catch it before the run, in the Claude agent and in the Codex plan check alike. (core/dot-claude/agents/plan-validator.md, modules/codex/dot-codex/skills/validate-plan/SKILL.md)
+  Codex implementation check proves untracked files were read and names skill-4-verify as a caller: New plan files are untracked before the pipeline commit, so the checklist must show they were read; skill-4-verify calls this skill through codex exec -o and saves its output, but the skill named only the decision sheet and the owner. (modules/codex/dot-codex/skills/validate-implementation/SKILL.md)
+  Ship forbids reset, stash and --no-verify, and commits a duplicate fix after a clean merge: An unattended ship that resets, stashes or skips the commit hooks can lose work or bypass the workflow guard, and a duplicate fix made after a clean merge must not stay uncommitted when the branch is pushed. (core/dot-claude/skills/skill-5-ship/SKILL.md)

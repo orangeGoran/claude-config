@@ -12,7 +12,7 @@ Ship: $ARGUMENTS
 ## Rules
 
 - **Push only when allowed.** Interactive: the owner asked for `/skill-5-ship` or said "push" in the current message. Unattended: the owner chose the "to PR" mode.
-- Push only the current branch, never @@PROTECTED_BRANCHES@@, never with `--force` or `-f`.
+- Push only the current branch, never @@PROTECTED_BRANCHES@@, never with `--force` or `-f`. Never run `git reset`, `git stash` or `git commit --no-verify`: they can lose work or skip the commit hooks.
 - The PR is always a **draft**. The owner marks it ready and merges it.
 - No AI attribution in commits or the PR body.
 - Run shell commands bare: one command per call, no pipes, `&&`, `$(...)`, redirection or heredocs.
@@ -81,7 +81,7 @@ The order is important. Commit the work **before** you merge the base, and run t
 
 ### Check the auto-merged files
 
-A file without a conflict marker can still be wrong after a merge. List the files that both sides changed. During a merge with conflicts, the two sides are `HEAD` and `MERGE_HEAD`; after a clean merge (git made the merge commit), they are `HEAD^1` and `HEAD^2`. Run `git merge-base <side 1> <side 2>` for `<mb>`, then `git diff --name-only <mb> <side 1>` and `git diff --name-only <mb> <side 2>`, each in its own call. In each file on both lists, use the Grep tool to find a duplicated import, method, function, test block, route, enum member or translation key. Remove the duplicate, and keep the base's copy when both sides added the same helper.
+A file without a conflict marker can still be wrong after a merge. List the files that both sides changed. During a merge with conflicts, the two sides are `HEAD` and `MERGE_HEAD`; after a clean merge (git made the merge commit), they are `HEAD^1` and `HEAD^2`. Run `git merge-base <side 1> <side 2>` for `<mb>`, then `git diff --name-only <mb> <side 1>` and `git diff --name-only <mb> <side 2>`, each in its own call. In each file on both lists, use the Grep tool to find a duplicated import, method, function, test block, route, enum member, translation key or `describe`. Remove the duplicate, and keep the base's copy when both sides added the same helper. During a merge with conflicts, the fix goes into the merge commit. After a clean merge, the merge commit exists already: stage the fixed files by path and commit them with the Step 1.6 rules (for example `fix(<scope>): remove a duplicate after merging <base>`), before the checks of Step 3. Never push with such a fix left uncommitted.
 
 ### Resolve the conflicts
 
