@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync } from 'node:fs';
-import { reportLane } from '../fast-lane.mjs';
+import { reportLane } from '../features/fast-lane/fast-lane.mjs';
 import { openedTickets } from '../conductor.mjs';
 import { runMinutes, planUsage } from '../insights.mjs';
 
@@ -140,7 +140,7 @@ const parseReport = (content) => {
     status: ((content.match(/^## Status:\s*(.+)$/m) || [])[1] || '').trim() || null,
     outcome: OUTCOMES.includes(outcome) ? outcome : null,
     mode: (content.match(/^- \*\*Mode\*\*:\s*([\w-]+)/m) || [])[1] || null,
-    // the lane the run took (fast-lane.mjs): the launcher writes it, and a guard fall back rewrites it
+    // the lane the run took (features/fast-lane/fast-lane.mjs): the launcher writes it, and a guard fall back rewrites it
     lane: reportLane(content),
     links: [...content.matchAll(/^- \*\*Link\*\*:\s*(.+?)\s*\|\s*(https?:\/\/\S+)\s*$/gm)]
       .map((m) => ({ label: m[1].slice(0, 40), url: m[2] })).slice(0, 5),

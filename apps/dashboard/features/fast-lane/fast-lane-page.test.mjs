@@ -1,10 +1,10 @@
-// Unit tests of apps/dashboard/page/js/fast-lane.js, the lane chip and the Lane switch of a plan
+// Unit tests of apps/dashboard/features/fast-lane/page.js, the lane chip and the Lane switch of a plan
 // (a browser module that page/js/main.js imports), with made-up plan rows.
 //
-//   node --test apps/dashboard/test/fast-lane-page.test.mjs
+//   node --test apps/dashboard/features/fast-lane/fast-lane-page.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fastLaneOf, fastLaneChip, fastLaneSwitch, fastLaneSaves } from '../page/js/fast-lane.js';
+import { fastLaneOf, fastLaneChip, fastLaneSwitch, fastLaneSaves } from './page.js';
 
 const FAST = { value: 'fast', why: null, text: 'fast' };
 const FULL = { value: 'full', why: 'R6 risky path: src/auth/jwt.ts', text: 'full (R6 risky path: src/auth/jwt.ts)' };

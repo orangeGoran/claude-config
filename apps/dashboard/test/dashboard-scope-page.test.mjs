@@ -26,7 +26,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   const page = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + (await pageText()) + '\n' + readFileSync(new URL('../page/js/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const scope = scopeHas;
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
@@ -65,7 +65,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const prTabsSrc = readFileSync(new URL('../page/js/pr/tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
-  const scout = readFileSync(new URL('../page/js/drawers/scout.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const lanes = readFileSync(new URL('../page/js/drawers/lanes.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const board = readFileSync(new URL('../page/js/ship/board.js', import.meta.url), 'utf8');
   const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');

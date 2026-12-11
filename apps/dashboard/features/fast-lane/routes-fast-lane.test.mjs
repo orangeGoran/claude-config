@@ -1,16 +1,16 @@
-// Unit tests of apps/dashboard/routes/fast-lane.mjs, the route module of the fast-lane switch (POST /api/fast-lane).
+// Unit tests of apps/dashboard/features/fast-lane/routes.mjs, the route module of the fast-lane switch (POST /api/fast-lane).
 // A fake server context over a temporary folder: the real CTX lives in server.mjs, which listens when it is imported.
 //
-//   node --test apps/dashboard/test/routes-fast-lane.test.mjs
+//   node --test apps/dashboard/features/fast-lane/routes-fast-lane.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fastLaneRoutes, FAST_LANE_NEEDS } from '../routes/fast-lane.mjs';
-import { contextProblems, routeProblems } from '../core/router.mjs';
+import { fastLaneRoutes, FAST_LANE_NEEDS } from './routes.mjs';
+import { contextProblems, routeProblems } from '../../core/router.mjs';
 
-const SRC = readFileSync(new URL('../routes/fast-lane.mjs', import.meta.url), 'utf8');
+const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
 /** A fake context over a new temporary project folder with a plan-meta.json. `done()` removes the folder. */
 const fakeCtx = () => {
@@ -50,10 +50,10 @@ test('FAST_LANE_NEEDS: every ctx.<name> of the module and no other; a missing ke
   } finally { ctx.done(); }
 });
 
-test('routes/fast-lane.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
+test('features/fast-lane/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
   const from = [...SRC.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
-  assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('../')), []);
+  assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('./') && !s.startsWith('../')), []);
 });
 
 test('a fast plan: full stores lane "full" and keeps hold and tags; fast removes the key; an entry with only lane is removed', async () => {

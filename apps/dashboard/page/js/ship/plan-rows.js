@@ -1,6 +1,6 @@
 import { esc } from '../text.js';
 import { slotReason } from '../slot-wait.js';
-import { fastLaneChip } from '../fast-lane.js';
+import { fastLaneChip } from '../../../features/fast-lane/page.js';
 import { scopeHas } from '../shell/scope.js';
 
 let ctx;

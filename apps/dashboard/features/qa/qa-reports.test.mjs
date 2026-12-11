@@ -6,7 +6,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { COPY_DIR, pngBytes, startQaReports } from '../qa-reports.mjs';
+import { COPY_DIR, pngBytes, startQaReports } from './qa-reports.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'qa-reports-test-'));
 const reports = path.join(dir, 'pages'), scratch = path.join(dir, 'scratch');
