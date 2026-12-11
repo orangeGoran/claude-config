@@ -128,7 +128,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
 });
 
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = src.match(/^function revealInSide\(key\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has revealInSide');
   const plan = { key: 'acme/20260101-000000-demo', project: 'acme', title: 'Demo' };
@@ -193,7 +193,7 @@ test('the page: a double-click on a sidebar row keeps its tab and does not queue
   assert.equal(dbl({ key: 'acme/a', at: 1000 }, 'acme/a', 1400), false, '400 ms or more: two clicks');
   assert.equal(dbl({ key: 'acme/a', at: 1000 }, 'acme/b', 1100), false, 'another row');
   assert.equal(dbl({}, 'acme/a', 1100), false);
-  const handler = src.match(/if \(sideDoubleClick\(lastItemClick, key, now\)\) \{[\s\S]*?return;\n\s*\}/);
+  const handler = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '').match(/if \(sideDoubleClick\(lastItemClick, key, now\)\) \{[\s\S]*?return;\n\s*\}/);
   assert.ok(handler, 'the row click handler uses sideDoubleClick');
   assert.match(handler[0], /keepTab\(key\)/);
   assert.ok(!/picked/.test(handler[0]), 'only the box queues a plan');
@@ -226,11 +226,11 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.equal(chip({ number: 7, state: 'OPEN' }), '<span class="chip palpr ok">#7 <small>open</small></span>');
   assert.equal(chip({ number: 182, state: 'MERGED' }), '<span class="chip palpr merged">#182 <small>merged</small></span>');
   // each row puts the number first and does not show the small PR chip again
-  assert.match(src, /<div class="name">\$\{p\.pr \? prNumChip\(p\.pr\) : ''\}/, 'sidebar plan row');
-  assert.match(src, /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
-  assert.match(src, /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
-  assert.ok(!/const stripName = .*prChip\(/.test(src), 'run strip: no second PR chip');
-  assert.match(src, /const stripName = .*\+ fastLaneChip\(p\);$/m, 'run strip: the lane chip, so a run that fell back to full shows it');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /<div class="name">\$\{p\.pr \? prNumChip\(p\.pr\) : ''\}/, 'sidebar plan row');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{autoChips\(\{ \.\.\.p, pr: null \}\)/, 'sidebar plan row: no second PR chip');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const stripName = \(p\) => \(p\.pr \? prNumChip\(p\.pr\) : ''\)/, 'run strip');
+  assert.ok(!/const stripName = .*prChip\(/.test(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '')), 'run strip: no second PR chip');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const stripName = .*\+ fastLaneChip\(p\);$/m, 'run strip: the lane chip, so a run that fell back to full shows it');
   // the run strip names the tickets of a plan and the time a finished run took
   const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
     '\nreturn { minutesText, ticketUrl };')();
@@ -239,10 +239,10 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, 'https://github.com/demo/app/issues/'), 'https://github.com/demo/app/issues/57');
   assert.equal(helpers.ticketUrl({ repo: 'demo/api', number: 9 }, ''), 'https://github.com/demo/api/issues/9');
   assert.equal(helpers.ticketUrl({ repo: null, number: 57 }, ''), '', 'no issues address: no link');
-  assert.match(src, /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\) \+ fastLaneChip\(p\);/, 'run strip: tickets after the name, then the lane chip');
-  assert.match(src, /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
-  assert.match(src, /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
-  assert.match(src, /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\+ p\.file \+ ticketChips\(p\) \+ chatChip\(p\) \+ fastLaneChip\(p\);/, 'run strip: tickets after the name, then the lane chip');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\.join\(''\) \+ repBtn\(p\) \+ tookChip\(p\)\);/, 'finished rows: the run time');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /<div class="name">\$\{w\.pr \? prNumChip\(w\.pr\) : ''\}/, 'worktree row');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{wtChips\(w, true\)\}/, 'worktree row: no second PR chip');
   assert.match(src, /\(p\.pr \? prNumChip\(p\.pr\) : ''\) \+\n\s*projPill\(p\.project\)/, 'palette row');
 });
 

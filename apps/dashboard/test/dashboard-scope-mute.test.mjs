@@ -138,7 +138,7 @@ test('mute: the picker bell, the alert guard and the server callers', async () =
   assert.match(ro, /state = next;\n\s*(\/\/[^\n]*\n\s*)*applyMuteLocal\(state, muteLocal, Date\.now\(\)\);/);
 
   // the 🔕 of a muted project's sidebar header unmutes it, and its click does not fold the card
-  const side = pageBlock(page, 'function renderList(', '\n}\n');
+  const side = pageBlock(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), 'function renderList(', '\n}\n');
   assert.match(side, /sp\.mute \? '<button class="pbtn" data-unmute="/);
   assert.match(side, /querySelectorAll\('\[data-unmute\]'\)\.forEach\(\(el\) =>\n\s*el\.addEventListener\('click', \(e\) => \{\n\s*e\.stopPropagation\(\);\n\s*muteSave\(\[el\.dataset\.unmute\], false\);/);
 

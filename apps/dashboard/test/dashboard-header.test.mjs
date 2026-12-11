@@ -58,12 +58,12 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   assert.equal(of({ bootstrap: 'outdated', bootstrapHash: nh, bootstrapRun: { state: 'pr', pr, prState: 'OPEN' } }), null,
     'a run with no hash is never STALE');
   // the stale row shows its PR chip, like an ok row
-  assert.match(page, /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
   // renderList adds the upgrade rows to the groups of the pick
-  assert.match(page, /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
-  assert.match(page, /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
-  assert.match(page, /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
-  assert.match(page, /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 
 test('the header switch starts at the plan list\'s right edge and keeps its x in Files changed', () => {

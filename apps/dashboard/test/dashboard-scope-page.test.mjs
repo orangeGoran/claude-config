@@ -70,7 +70,10 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
 test('project scope wiring: each view checks the pick where it draws, and the URL and the checklist follow it', async () => {
   const page = await pageText();
   const menu = readFileSync(new URL('../page/js/shell/scope-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  const fn = (name) => pageBlock(['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const listSrc = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const leftMenu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const fn = (name) => pageBlock(name === 'revealInSide' ? leftMenu : ['visiblePlans', 'archivedMatches'].includes(name) ? rows : ['visibleWts', 'renderList'].includes(name) ? listSrc : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
   // sidebar: plans, archived matches, worktrees (all only for revealInSide) and the project heads
   assert.match(fn('visiblePlans'), /&& scopeHas\(projScope, p\.project, state\)\);/);
   assert.match(fn('archivedMatches'), /&& scopeHas\(projScope, p\.project, state\)\)/);

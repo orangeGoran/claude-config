@@ -155,7 +155,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
   assert.match(page, /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
   // archived project chats are only in the 💬 list, not in the sidebar's 📦 Archived
-  assert.match(page, /return \[\.\.\.plans, \.\.\.ups\]\.filter\(\(p\) => p\.archived/);
+  assert.match(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8'), /return \[\.\.\.ctx\.plans, \.\.\.ctx\.ups\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
   assert.match(start, /if \(sheetBusy\) return;/);
@@ -180,8 +180,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(page, /if \(!p \|\| p\.kind === 'chat'\) return;/);
-  assert.match(page, /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
   assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
@@ -285,7 +285,8 @@ test("the page: the chat's session tabs", () => {
 
 test('the page: a PR link in a chat opens the local plan of that PR; another link stays a link', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  const m = src.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const m = rows.match(/^const keyOfPrLink = \(href\) => \{[\s\S]*?\n\};$/m);
   assert.ok(m, 'app.js has keyOfPrLink');
   const plan = { key: 'acme/20260101-000000-demo', pr: { number: 331, url: 'https://github.com/example/acme-api/pull/331' } };
   const wt = { key: 'acme/wt.fix', kind: 'wt', pr: { number: 40, url: 'https://github.com/example/acme-api/pull/40' } };

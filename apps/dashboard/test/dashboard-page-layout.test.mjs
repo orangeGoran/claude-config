@@ -91,9 +91,10 @@ test('the page: a saved Settings or launcher form leaves no fields that appStatu
 });
 
 test('the page: ⏳ Starting shows only starting plans; the waiting group shows the owner\'s start order, then the line by place', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'app.js has ' + re); return m[0]; };
-  const body = [pick(/^const startRank = .*$/m), pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
+  const rows = readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8').replaceAll('export ', '');
+  const body = [rows.match(/^const startRank = .*$/m)[0], pick(/^ {2}const linePos = .*$/m), pick(/^ {2}const startSort = .*$/m),
     pick(/^ {2}const launching = .*$/m), pick(/^ {2}const waiting = .*$/m)].join('\n');
   const starting = (p) => p.launch && p.launch.state === 'starting';
   const inLine = (p) => p.launch && p.launch.state === 'queued';
@@ -114,7 +115,7 @@ test('the page: ⏳ Starting shows only starting plans; the waiting group shows 
 });
 
 test('the page: the run strip has the 🚦 Ready, waiting for a run slot group with slotLabel rows and the Hold / Release button', () => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
+  const src = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = src.match(/^function renderList\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'app.js has renderList');
   const fn = m[0];
@@ -320,19 +321,20 @@ test('the page: Ready for review in Files changed goes back to the plan when Git
 test('the page: the first paint and Back reveal and scroll to the open plan', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
   assert.match(src, /const reveal = !firstPaint && selected;\n\s*if \(reveal\) revealInSide\(selected\);\n\s*renderList\(\);\n\s*if \(reveal\) scrollToSelected\(\);/);
+  const menu = readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   // a plan in the run strip is shown there, not in its project section; a click on a strip row does not scroll
-  assert.match(src, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
+  assert.match(menu, /function scrollToSelected\(\) \{\n[^\n]*\n\s*const strip = byId\('runstrip'\)\.querySelector\('\.rp\.sel'\);\n\s*if \(strip\) \{[\s\S]{0,300}?strip\.scrollIntoView\(\{ block: 'nearest' \}\); return;\n\s*\}/);
   // each run-strip group is a section, so its caption sticks while its rows scroll
-  assert.match(src, /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
-  assert.match(src, /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const stripGroup = \(cls, cap, list, row, extra = \[\], note = ''\) => list\.length \+ extra\.length \? '<div class="sgsec"><div class="cap '/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /selected = el\.dataset\.go; revealInSide\(selected\); renderList\(\); renderDetail\(true\);\n/, 'strip click: no scroll');
   // the row lands below its project's sticky header, measured each time
-  assert.match(src, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
+  assert.match(menu, /function scrollToSelected\(\) \{[\s\S]*?querySelector\('\.phead'\);\n\s*el\.style\.scrollMarginTop = \(head \? head\.offsetHeight/);
   assert.match(src, /addEventListener\('popstate', \(\) => \{\n\s*readUrl\(false\); if \(selected\) revealInSide\(selected\);[^\n]*\n[^\n]*scrollToSelected\(\);/);
 });
 
 test('the page: an outdated project with no GitHub origin keeps the copy-prompt chip', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'app.js'), 'utf8');
-  assert.match(src, /sp\.bootstrap === 'outdated' && sp\.issuesUrl \? bootstrapUpgradeChip\(pr, sp\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /sp\.bootstrap === 'outdated' && sp\.issuesUrl \? bootstrapUpgradeChip\(pr, sp\)/);
 });
 
 test('the page: renderChecklist paints only the newest answer and never a removed group, in the right area or the drawer', async () => {

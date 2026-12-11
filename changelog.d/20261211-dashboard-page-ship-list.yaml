@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page code of the Ship page's left list (the plan tree, the plan rows, the plans view and the
+  folding) moved out of the big dashboard page file into small browser modules. Nothing changes on
+  the screen.
+internal: |
+  New browser modules below `page/js/ship/` that `app.js` imports: `plan-tree.js` (the plan tree
+  rows), `plan-rows.js` (the row status helpers), `plans.js` (`renderList`, `itemHtml`,
+  `modeLabel`, the worktrees section) and `left-menu.js` (the folding state, `revealInSide`,
+  `scrollToSelected`, the group bar). Each gets the page values through an init function with
+  getters. `app.js` went from 8,997 to 8,356 lines. New unit test file: `ship-modules.test.mjs`.
