@@ -13,7 +13,7 @@ export function shipyardRoutes(ctx) {
 
   // the boot id of this server start: the page carries it (PAGE_BOOT), and Shipyard reloads the page when it differs
   const BOOT = process.pid + '-' + Date.now();
-  // the events this server rings on the Mac, so the page skips its own notification of them (serverRings in app.js)
+  // the events this server rings on the Mac, so the page skips its own notification of them (serverRings in main.js)
   const RINGS = (() => {
     const asks = canNotify();
     return { asks, runs: asks && WATCH_MS > 0 };

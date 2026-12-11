@@ -12,7 +12,7 @@ import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 
 const MD_FILE = new URL('../page/js/markdown.js', import.meta.url);
 const TEXT_FILE = new URL('../page/js/text.js', import.meta.url);
-const APP_FILE = new URL('../page/app.js', import.meta.url);
+const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 
 const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
 const PR_ASSET = 'https://github.com/user-attachments/assets/' + PR_ID;
@@ -30,9 +30,9 @@ const code = (file) => readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '
 // the import statement of a module in app.js: { names, app } (names: the imported names, app: the text of app.js)
 const appImport = (mod) => {
   const app = readFileSync(APP_FILE, 'utf8');
-  const re = new RegExp("import \\{([^}]*)\\} from '\\./js/" + mod.replace('.', '\\.') + "';");
+  const re = new RegExp("import \\{([^}]*)\\} from '\\./" + mod.replace('.', '\\.') + "';");
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './js/" + mod + "'");
+  assert.ok(m, "app.js imports './" + mod + "'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), app };
 };
 // app.js after its last import line

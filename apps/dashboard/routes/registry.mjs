@@ -146,7 +146,7 @@ const saveLaunchers = (name, launchers) => {
   saveRegistry(reg);
   return { ok: true };
 };
-/** The most project names that one POST /api/mute takes; the page (MUTE_MAX in app.js) sends larger groups in parts. */
+/** The most project names that one POST /api/mute takes; the page (MUTE_MAX in main.js) sends larger groups in parts. */
 const MUTE_MAX = 100;
 /**
  * Sets `mute: true` (when `on`) or removes `mute` on each registry entry named in `names`, and saves the registry.

@@ -158,7 +158,7 @@ test('keys register listeners and install the Shipyard hooks', async () => {
 });
 
 test('app entry stays small and uses every named import', () => {
-  const source = readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   const imports = [...source.matchAll(/^import \{([^}]+)\} from [^\n]+$/gm)];
   const body = source.replace(/^import \{[^}]+\} from [^\n]+\n?/gm, '');
   const unused = imports.flatMap((match) => match[1].split(',').map((name) => name.trim().split(/\s+as\s+/).pop()))

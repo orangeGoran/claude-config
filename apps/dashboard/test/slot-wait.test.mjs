@@ -9,7 +9,7 @@ import * as slotM from '../page/js/slot-wait.js';
 
 const { slotWaiting, slotReason, slotLabel } = slotM;
 const MOD_FILE = new URL('../page/js/slot-wait.js', import.meta.url);
-const APP_FILE = new URL('../page/app.js', import.meta.url);
+const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 const HOLD = '2026-12-07T12:00:00Z';
 const GATE = 'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)';
 
@@ -24,9 +24,9 @@ const queued = (o) => ({ state: 'queued', at: HOLD, position: 1, reason: null, .
 // the import statement of the module in app.js: { names, rest } (rest: app.js without that statement)
 const appImport = () => {
   const app = readFileSync(APP_FILE, 'utf8');
-  const re = /import \{([^}]*)\} from '\.\/js\/slot-wait\.js';/;
+  const re = /import \{([^}]*)\} from '\.\/slot-wait\.js';/;
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './js/slot-wait.js'");
+  assert.ok(m, "app.js imports './slot-wait.js'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), rest: app.replace(re, '') };
 };
 

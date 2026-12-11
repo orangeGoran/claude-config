@@ -1,5 +1,5 @@
 // The sums of the Insights page. Pure functions (no document, no localStorage).
-// `page/app.js` and `test/insights-math.test.mjs` import them.
+// `page/js/main.js` and `test/insights-math.test.mjs` import them.
 export const INS_DAY = 864e5;
 /** Gives the page of a URL: /insights or /dashboard by the path; on / a query means the Dashboard, else the stored page (first visit: Insights). */
 export function pageFromUrl(pathname, search, stored) {
@@ -273,7 +273,7 @@ export function insToggle(off, names, name) {
   if (o.includes(name)) return o.filter((n) => n !== name);
   return names.filter((n) => !o.includes(n)).length > 1 ? [...o, name] : o;
 }
-// the hues for projects that are only in the run log: PROJ_HUES (a copy: this module imports nothing from app.js), then hues between them (no red, yellow or green)
+// the hues for projects that are only in the run log: PROJ_HUES (a copy: this module imports nothing from main.js), then hues between them (no red, yellow or green)
 export const INS_EXTRA_HUES = [205, 320, 25, 170, 265, 290, 185, 235, 340, 305, 250, 220, 275, 195];
 /**
  * Gives the hue of the k-th project that is only in the run log (k from 0). `used` holds the hues of the registered projects.

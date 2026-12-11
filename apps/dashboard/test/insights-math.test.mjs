@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import * as insM from '../page/js/insights-math.js';
 
 const MOD_FILE = new URL('../page/js/insights-math.js', import.meta.url);
-const APP_FILE = new URL('../page/app.js', import.meta.url);
+const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 
 const INS_NOW = new Date(2026, 10, 26, 23, 59).getTime();
 const daysAgo = (d) => new Date(INS_NOW - d * 864e5).toISOString();
@@ -18,9 +18,9 @@ const insRun = (o) => ({ project: 'demo-api', slug: 'run', launched: null, ended
 // the import statement of the module in app.js: { names, rest } (rest: app.js without that statement)
 const appImport = () => {
   const app = readFileSync(APP_FILE, 'utf8');
-  const re = /import \{([^}]*)\} from '\.\/js\/insights-math\.js';/;
+  const re = /import \{([^}]*)\} from '\.\/insights-math\.js';/;
   const m = re.exec(app);
-  assert.ok(m, "app.js imports './js/insights-math.js'");
+  assert.ok(m, "app.js imports './insights-math.js'");
   return { names: m[1].split(',').map((s) => s.trim()).filter(Boolean), rest: app.replace(re, '') };
 };
 

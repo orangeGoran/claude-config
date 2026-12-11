@@ -1,5 +1,5 @@
 // The plans that are ready to run but wait for a run slot: the run-strip group "🚦 Ready, waiting for a run slot"
-// and its reason text (docs/plans-dashboard.md, "Launch queue"). Pure: page/app.js imports it, test/slot-wait.test.mjs tests it.
+// and its reason text (docs/plans-dashboard.md, "Launch queue"). Pure: page/js/main.js imports it, test/slot-wait.test.mjs tests it.
 
 // all `Waits for:` lines of the plan are met (a non-empty list)
 const waitsMet = (p) => Array.isArray(p.waits) && p.waits.length > 0 && p.waits.every((w) => w.met);

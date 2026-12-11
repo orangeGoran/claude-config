@@ -1,0 +1,10 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The start file of the dashboard page moved next to its modules: page/js/main.js replaces
+  page/app.js. No endpoint goes away; nothing changes for the user.
+internal: |
+  `page.html` loads `/js/main.js`, which the server fills with the same marks as before. `GET /app.js`
+  stays and answers `import '/js/main.js';`. The page-module list leaves out the raw `main.js`.
+  Tests and docs name `page/js/main.js`.

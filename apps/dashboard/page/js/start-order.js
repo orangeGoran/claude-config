@@ -1,4 +1,4 @@
-// The drag and the ↑ ↓ buttons of the Starting list (docs/plans-dashboard.md, "Start order"). Pure; app.js sends the result.
+// The drag and the ↑ ↓ buttons of the Starting list (docs/plans-dashboard.md, "Start order"). Pure; main.js sends the result.
 
 /**
  * Gives a copy of `keys` (the start order of all projects) after the owner moved `key` to just before `target`

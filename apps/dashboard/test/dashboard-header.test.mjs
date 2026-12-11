@@ -69,7 +69,7 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
 
 test('the header switch starts at the plan list\'s right edge and keeps its x in Files changed', () => {
   const dir = path.join(path.dirname(SCRIPT), 'page');
-  const css = pageCss(), js = readFileSync(path.join(dir, 'app.js'), 'utf8'), topMenu = readFileSync(path.join(dir, 'js/shell/top-menu.js'), 'utf8');
+  const css = pageCss(), js = readFileSync(path.join(dir, 'js/main.js'), 'utf8'), topMenu = readFileSync(path.join(dir, 'js/shell/top-menu.js'), 'utf8');
   assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
   // alignHeaderSwitch with made-up boxes: the switch (group right edge + gap) lands on the plan list's right edge
   const src = pageBlock(topMenu, 'function alignHeaderSwitch(', '\n}\n') + '\n}\nreturn alignHeaderSwitch;';
