@@ -2,7 +2,7 @@
 // The tests moved from test/bootstrap-project.test.mjs; the shared helpers are in bootstrap-project-helpers.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
+import { writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { EXAMPLE, node, bootstrapRepo, render } from './bootstrap-project-helpers.mjs';
 
@@ -270,6 +270,34 @@ test('--set refuses to write through a symlink: a repo file or the answers file'
     rmSync(one.dir, { recursive: true, force: true });
     rmSync(two.dir, { recursive: true, force: true });
   }
+});
+
+test('--set writes an answers file outside the repo', () => {
+  const { dir, repo } = pendingRepo(noEntryBody);
+  try {
+    const answers = path.join(dir, 'answers.json');
+    writeFileSync(answers, readFileSync(path.join(repo, ANSWERS)));
+    const result = node('render.mjs', ['.', '--params', '../answers.json', '--set', 'changelog.validateCmd=pnpm changelog:validate'], repo);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(readFileSync(answers, 'utf8')).changelog.validateCmd, 'pnpm changelog:validate');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--set refuses an answers file below a symlinked folder named ..x', () => {
+  const r = pendingRepo(noEntryBody);
+  try {
+    const outside = path.join(r.dir, 'outside-x');
+    mkdirSync(outside);
+    const answers = path.join(outside, 'answers.json');
+    writeFileSync(answers, readFileSync(path.join(r.repo, ANSWERS)));
+    symlinkSync(outside, path.join(r.repo, '..x'));
+    const wasAnswers = readFileSync(answers), agents = readFileSync(path.join(r.repo, 'AGENTS.md'));
+    const result = node('render.mjs', ['.', '--params', '..x/answers.json', '--set', 'changelog.validateCmd=pnpm changelog:validate'], r.repo);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /symlink/);
+    assert.ok(readFileSync(answers).equals(wasAnswers));
+    assert.ok(readFileSync(path.join(r.repo, 'AGENTS.md')).equals(agents));
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test('--set with an old saved hash writes the files and keeps the hash (a template update is still open)', () => {
