@@ -136,6 +136,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 - **Base**: main
 - **Parent**: <`.plans/<file>-parent.md` when the plan belongs to one; else leave this line out>
 - **Tickets**: <the from-pipeline issues this plan works on; leave this line out when there are none>
+- **Lane**: <fast, or full (<reason>): written by Step 5.5>
 
 ## Goal
 
@@ -176,7 +177,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 - `path/to/file` — <new | modified | deleted>: <what changes>
 
-> Every file a step or test edits is listed here: specs, test helpers, lock files, release notes, `AGENTS.md` (Commands section), `docs/roadmap.md` and every doc the plan promises to update. A step that says "document X" with no file here for that edit does not happen.
+> Every file a step or test edits is listed here: specs, test helpers, lock files, release notes, `AGENTS.md` (Commands section), `docs/roadmap.md` and every doc the plan promises to update. A step that says "document X" with no file here for that edit does not happen. One path per item, and only the path in backticks: the lane check (Step 5.5) counts each backtick span with no space as a path, so write function, field and command names in the description without backticks. For the version file, write the item as ``- `<version file>` — modified: the version raise`` when only the version changes; name any other change of it (a dependency, a script).
 
 ## Wiring & registration
 
@@ -268,6 +269,10 @@ Before you show the plan, check it. Fix the plan if any item fails.
 - [ ] No "TBD" or "decide later" is left; each one was raised in the queue
 - [ ] No two steps conflict, and no step contradicts Tests or Affected files
 
+## Step 5.5 — Lane
+
+Run `node .claude/scripts/lane-check.mjs plan .plans/<plan-file>.md`. Exit 0 → write `- **Lane**: fast` in the header. Exit 1 → write `- **Lane**: <its output>` (for example `- **Lane**: full (R6 risky path: src/auth/jwt.ts)`). Exit 2 → write `- **Lane**: full (lane check error: <first line of stderr>)`. Replace a lane line that is there; never write `fast` by hand. The owner can choose the full pipeline at launch.
+
 ## Step 6 — Validate
 
 Run `/skill-auto-validate-plan` on the saved plan yourself. Do not ask first.
@@ -286,6 +291,7 @@ Run `/skill-auto-validate-plan` on the saved plan yourself. Do not ask first.
 
 - **Gate.** Before you write this report, list `.plans/.validations/` (`ls .plans/.validations/`) and look for a decision log `<plan-base>-validation-round-<n>.md` that this session wrote. When there is none and Step 6 gave no skip reason, go back to Step 6 now. Never give the owner "validate" as the next step, except after a skip with its reason.
 - Show the validation status (`READY`, `READY (<Codex|Claude> OFF)`, `OPEN ITEMS` or `BLOCKED`) and its open items, then a short plan summary (after the validation edits).
+- Show the lane line of the plan (after the validation edits).
 - Show the affected files as an ASCII tree grouped by folder, each marked `(new)`, `(modified)` or `(deleted)`.
 - Give a copy-paste staging command for this session's files only (keep the quotes):
 

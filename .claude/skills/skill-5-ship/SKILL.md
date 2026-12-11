@@ -242,6 +242,7 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 
 ## Step 6 — Push and open the PR
 
+0. Unattended, when the report has `- **Lane**: fast`: run `node .claude/scripts/lane-check.mjs diff --base origin/<base>` first, with the Timeline line `fast guard (final): exit <code> — <output>`. Exit 1 or 2 → do not push: the stop of `.claude/skills/skill-auto-pipeline/phase-fast.md` (**Last guard**).
 1. `git push -u origin <current branch>`.
 2. `gh pr create --draft --base <base> --title "<title>" --body-file <abs path to body>`. The title is a Conventional Commits subject for the whole change, for example `feat(orders): add the order export endpoint`. When the branch already has an open PR (`gh pr view --json number,url,state`), update its body instead: `gh pr edit <number> --body-file <abs path to body>`.
 3. If Step 3.5 decided that no entry is necessary: `gh pr edit <number> --add-label no-changelog`.
