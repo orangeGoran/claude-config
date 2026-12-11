@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { worktreesRoutes, WORKTREES_NEEDS } from './routes/worktrees.mjs';
 // Multi-project plans & pipeline dashboard (global, zero deps).
 //
 //   node ~/Workspace/claude-config/apps/dashboard/server.mjs   →  http://127.0.0.1:4899
@@ -24,21 +25,20 @@
 import http from 'node:http';
 import { pageCss } from './page/styles.mjs';
 import {
-  readFileSync, readdirSync, existsSync, openSync, mkdirSync, unlinkSync,
-  writeFileSync, renameSync, statSync, closeSync, readSync, realpathSync, linkSync, rmSync,
+  readFileSync, readdirSync, existsSync, mkdirSync, unlinkSync,
+  writeFileSync, renameSync, statSync, realpathSync, linkSync, rmSync,
 } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { OTHER, inlineHtml, findIssues, readMeta } from '../../scripts/artifact-copies.mjs';
 import { olderVersions } from '../../scripts/page-versions.mjs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, redact, sameConditions, statMemo } from './watch.mjs';
-import { chatRules, localRepos, permissionArgs, prOpenForGrant, CHAT_RULES_RE } from './run-rules.mjs';
+import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from './run-rules.mjs';
 import { cleanOrder, byOrder, firstBlocker, pruneOrder } from './start-order.mjs';
 import { safeGroup, repoOf, triageEvents, ticketKey } from './groups.mjs';
-import { ticketsToRead, ticketQuestions, planQuestions, answerEvents, sortQuestions, pickStale, tickPicks } from './questions.mjs';
+import { ticketsToRead, planQuestions, answerEvents, pickStale, tickPicks } from './questions.mjs';
 import { slotOrder, plansSprintTicket } from './sprints.mjs';
 import { hasMasterMarker } from './plan-tree.mjs';
 import { findRoute, routeProblems, contextProblems } from './router.mjs';
@@ -61,6 +61,8 @@ import { onboardingRoutes, ONBOARDING_NEEDS } from './routes/onboarding.mjs';
 import { registryRoutes, REGISTRY_NEEDS } from './routes/registry.mjs';
 import { shipyardRoutes, SHIPYARD_NEEDS } from './routes/shipyard.mjs';
 import { projectPlansRoutes, PROJECT_PLANS_NEEDS } from './routes/project-plans.mjs';
+import { planActionsRoutes, PLAN_ACTIONS_NEEDS } from './routes/plan-actions.mjs';
+import { ghListsRoutes, GH_LISTS_NEEDS } from './routes/gh-lists.mjs';
 import { projectRunsRoutes, PROJECT_RUNS_NEEDS } from './routes/project-runs.mjs';
 import { projectStateRoutes, PROJECT_STATE_NEEDS } from './routes/project-state.mjs';
 import { watcherRoutes, WATCHER_NEEDS } from './routes/watcher.mjs';
@@ -72,7 +74,6 @@ import {
   conductorSettings,
   ownerDecisions, ownerQuestions, createdTickets, changedParents,
 } from './conductor.mjs';
-import { parseSubPaths, parseJumpLine, jumpSlug, planStamp, recommendJump, jumpPlanText } from './contracts-jump.mjs';
 import { syncLedger, LEDGER, chatTurnLine, appendChatTurn } from './insights.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../skills/browser-usability-test/scripts/qa-icon.mjs';
 
@@ -294,539 +295,29 @@ const groupState = (...args) => projectState.groupState(...args);
 const insightsBody = (...args) => projectState.insightsBody(...args);
 const enqueueMissingSummaries = (...args) => projectState.enqueueMissingSummaries(...args);
 
-// ---------- actions ----------
+const jumpCards = (...args) => planActions.jumpCards(...args);
+const jumpPlanTrusted = (...args) => planActions.jumpPlanTrusted(...args);
+const jumpConfirm = (...args) => planActions.jumpConfirm(...args);
+const archivePlan = (...args) => planActions.archivePlan(...args);
+const unarchivePlan = (...args) => planActions.unarchivePlan(...args);
 
-// ---------- contracts jump: one jump plan for a watched submodule that is behind ----------
-// Guide: docs/plans-dashboard.md, "Contracts jump". Pure helpers: contracts-jump.mjs. The watcher (step 5b) writes
-// watch.json `subs`; the checklist shows one card per watched path; Confirm writes one jump plan, never commits it.
+const gh = (...args) => ghLists.gh(...args);
+const ghProblem = (...args) => ghLists.ghProblem(...args);
+const listOpenPrs = (...args) => ghLists.listOpenPrs(...args);
+const refreshPrList = (...args) => ghLists.refreshPrList(...args);
+const prsFor = (...args) => ghLists.prsFor(...args);
+const prOpenNow = (...args) => ghLists.prOpenNow(...args);
+const refreshTriage = (...args) => ghLists.refreshTriage(...args);
+const triageFor = (...args) => ghLists.triageFor(...args);
+const triageReader = (...args) => ghLists.triageReader(...args);
+const refreshQuestions = (...args) => ghLists.refreshQuestions(...args);
+const questionsFor = (...args) => ghLists.questionsFor(...args);
+const questionsState = (...args) => ghLists.questionsState(...args);
 
-/**
- * Gives the jump plans and jump PRs that block a new recommendation for `subPath` of `proj`:
- * each plan in `plansDir` whose `- **Contracts jump**:` line is `subPath` (`{ slug, archived: false, pr, file }`),
- * and each open jump PR that the watcher read (`{ slug, archived: true, pr }`). Open jump PRs that cannot be read
- * give one `{ slug: null, error }`, so an unknown PR state also blocks.
- */
-const jumpBlockers = (proj, subPath, sub) => {
-  const out = [];
-  let names = [];
-  try { names = readdirSync(proj.plansDir).filter((n) => n.endsWith('.md')); } catch {}
-  const allPrs = (prLists[proj.root] || {}).allByBranch || {};
-  for (const n of names) {
-    const file = path.join(proj.plansDir, n);
-    let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    if (parseJumpLine(text) !== subPath) continue;
-    const slug = n.slice(0, -3);
-    const p = allPrs[planBranch(text) || 'auto/' + slug];
-    out.push({ slug, archived: false, pr: p ? { number: p.number, state: p.state, url: p.url } : null, file });
-  }
-  const jp = sub && sub.jumpPrs;
-  if (jp && jp.error) out.push({ slug: null, error: jp.error });
-  else for (const r of (jp && jp.rows) || []) {
-    const slug = String(r.headRefName).replace(/^auto\//, '');
-    if (out.some((b) => b.slug === slug)) continue;   // the plan file is still there: one blocker
-    out.push({ slug, archived: true, pr: { number: r.number, state: 'OPEN', url: r.url } });
-  }
-  return out;
-};
-
-/** Gives the three commands that push a jump plan file of `proj` to origin/<base>, one per line. */
-const jumpPushText = (proj, base, file, subPath) => [
-  'git add -- ' + path.relative(proj.root, file),
-  'git commit -m "docs(plans): add contracts jump plan for ' + subPath + '"',
-  'git push origin ' + base,
-].join('\n');
-
-/**
- * Gives the Contracts jump card of `subPath` of `proj`: the watcher's last check (watch.json `subs`) and the
- * recommendation of recommendJump(). The fields of the check are null when the path was not checked yet.
- */
-const jumpCard = (proj, subPath) => {
-  const sub = (loadWatch(proj).subs || {})[subPath] || null;
-  const s = sub || {};
-  const rec = recommendJump(sub, jumpBlockers(proj, subPath, sub));
-  return {
-    project: proj.name, path: subPath, base: s.base ?? null, branch: s.branch ?? null, pin: s.pin ?? null, tip: s.tip ?? null,
-    relation: s.relation ?? null, behind: !!s.behind, upstream: s.upstream ?? null, checkedAt: s.checkedAt ?? null,
-    ...rec, error: rec.error || s.error || null,
-  };
-};
-
-/**
- * Gives the `contracts` field of GET /api/ledger: one card per watched path of each project in `stateProjects`,
- * sorted by project and path. Each blocker with a plan file gets `pushed` (origin/<base> has the file; null when
- * the file is outside the root) and `push` (the push commands).
- */
-const jumpCards = async (stateProjects) => {
-  const cards = [];
-  for (const item of stateProjects) {
-    const proj = projByName(item.name);
-    if (!proj) continue;
-    for (const subPath of proj.watchSubmodules) {
-      const card = jumpCard(proj, subPath);
-      for (const b of card.blockers) {
-        const file = b.file;
-        delete b.file;
-        if (!file) continue;
-        const rel = path.relative(proj.root, file);
-        if (rel.startsWith('..') || path.isAbsolute(rel)) { b.pushed = null; b.push = ''; continue; }
-        b.pushed = card.base ? (await gitIn(proj.root, ['cat-file', '-e', 'origin/' + card.base + ':' + rel])).ok : false;
-        b.push = card.base ? jumpPushText(proj, card.base, file, subPath) : '';
-      }
-      cards.push(card);
-    }
-  }
-  return cards.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-};
-
-/** Gives the file of the jump plan records of `proj`: slug → the sha256 of the text that jumpConfirm() wrote (plan 3e D6). */
-const jumpTrustFile = (proj) => path.join(proj.stateDir, 'jump-plans.json');
-/** Gives the jump plan records of `proj` (`{ <slug>: <sha256 hex> }`); a missing or bad file gives {}. */
-const loadJumpTrust = (proj) => {
-  const r = loadJson(jumpTrustFile(proj), null);
-  return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
-};
-/** Saves the sha256 `hash` of the jump plan `slug` of `proj`: a temporary file of this process, then a rename (as conductor.saveGo()). */
-const saveJumpTrust = (proj, slug, hash) => {
-  const f = jumpTrustFile(proj), tmp = f + '.tmp.' + process.pid;
-  mkdirSync(path.dirname(f), { recursive: true });
-  writeFileSync(tmp, JSON.stringify({ ...loadJumpTrust(proj), [slug]: hash }, null, 2) + '\n');
-  renameSync(tmp, f);
-};
-/**
- * Tells if the plan text `text` of the plan `slug` of `proj` is a jump plan that the server wrote, unchanged (plan 3e
- * D6): its `Contracts jump` line names a watched submodule of `proj`, and the sha256 of `text` equals the record that
- * jumpConfirm() saved. Such a plan needs no validation log for dash push and dash launch.
- */
-const jumpPlanTrusted = (proj, slug, text) => {
-  const p = parseJumpLine(text);
-  if (!p || !proj.watchSubmodules.includes(p)) return false;
-  const want = loadJumpTrust(proj)[slug];
-  return typeof want === 'string' && want === createHash('sha256').update(text).digest('hex');
-};
-
-/**
- * Handles POST /api/contracts/jump for `proj` with `b = { path, prs }`. Sync from the card check to the write,
- * so two Confirms cannot both write. Returns null for a path that is not watched, 'bad prs' for a bad `prs`,
- * `{ ok: false, output }` when the card does not allow a jump, else `{ ok: true, slug, file, output }`.
- */
-const jumpConfirm = (proj, b) => {
-  const subPath = String(b.path || '');
-  if (!proj.watchSubmodules.includes(subPath)) return null;
-  const raw = b.prs;
-  if (!Array.isArray(raw) || raw.length > 50 || !raw.every((n) => Number.isInteger(n) && n >= 1 && n <= 9999999)) return 'bad prs';
-  const prs = [...new Set(raw)].sort((x, y) => x - y);
-  const card = jumpCard(proj, subPath);
-  if (card.state === 'unchecked') return { ok: false, output: 'Not checked yet. The watcher checks once a minute.' };
-  if (card.state === 'error') return { ok: false, output: 'Cannot jump: ' + card.error };
-  if (card.state === 'diverged') return { ok: false, output: 'The pin is ahead of origin/' + card.branch + ' or on another line. No jump is offered.' };
-  if (card.state === 'blocked') {
-    const bl = card.blockers[0];
-    return { ok: false, output: bl.slug ? 'A jump plan is on its way: ' + bl.slug + '. Archive it to get a new recommendation.'
-      : 'Cannot read the open PRs of this repo: ' + bl.error + '. No jump is offered until they can be read.' };
-  }
-  if (!card.base) return { ok: false, output: 'no BASE_BRANCH in auto-pipeline.sh' };
-  if (path.resolve(proj.plansDir) !== path.join(proj.root, '.plans'))
-    return { ok: false, output: 'A jump plan must go into ' + onboarding.tilde(path.join(proj.root, '.plans')) + '/: the launcher reads only that folder on origin/' + card.base + '.' };
-  const bad = prs.find((n) => !card.recommended.some((p) => p.number === n));
-  if (bad !== undefined) return { ok: false, output: 'PR #' + bad + ' is not an open, non-draft PR of ' + (card.upstream || 'the upstream') + ' on ' + card.branch + '.' };
-  if (!prs.length && !card.behind) return { ok: false, output: 'Nothing to jump: the pin is not behind origin/' + card.branch + '.' };
-  const now = new Date();
-  const slug = jumpSlug(subPath, planStamp(now));
-  const date = planStamp(now).replace(/^(\d{4})(\d\d)(\d\d)-.*$/, '$1-$2-$3');
-  const text = jumpPlanText({ subPath, branch: card.branch, base: card.base, upstream: card.upstream, prs, pin: card.pin, tip: card.tip, date });
-  const file = path.join(proj.plansDir, slug + '.md');
-  try {
-    mkdirSync(proj.plansDir, { recursive: true });
-    writeFileSync(file, text, { flag: 'wx' });
-  } catch (e) {
-    if (e && e.code === 'EEXIST') return { ok: false, output: 'A plan with this name exists. Try again in one second.' };
-    return { ok: false, output: 'Cannot write ' + onboarding.tilde(file) + ': ' + ((e && e.code) || 'unknown') };
-  }
-  // the trust record of the server's own text (plan 3e D6), only after the write: a refused write (a plan with this
-  // name exists) must not replace the record of that plan. A failed save only costs the exception
-  try { saveJumpTrust(proj, slug, createHash('sha256').update(text).digest('hex')); } catch (e) {
-    console.log('contracts jump ' + proj.name + ': cannot save the jump plan record (' + redact(String((e && e.code) || (e && e.message) || e)) + ')');
-  }
-  const output = [
-    'Wrote ' + path.relative(proj.root, file) + '. ' + (prs.length && card.upstream
-      ? 'It starts by itself when ' + prs.map((n) => '#' + n).join(', ') + (prs.length === 1 ? ' is' : ' are') + ' merged.'
-      : 'Launch it by hand after the push.'),
-    'Push it to origin/' + card.base + ' first, in ' + onboarding.tilde(proj.root) + ', on branch ' + card.base + ':',
-    jumpPushText(proj, card.base, file, subPath),
-  ].join('\n');
-  return { ok: true, slug, file: onboarding.tilde(file), output };
-};
-const archivePlan = async (proj, slug) => {
-  const live = proj.hasPipeline ? await pipelineLive(proj, slug) : genericRunInfo(proj, slug).live;
-  if (live) return { ok: false, output: 'A session for this plan is still running.' };
-  if (proj.hasPipeline && existsSync(worktreeOf(proj, slug)))
-    return { ok: false, output: 'Worktree still exists — run Clean up first, then archive.' };
-  const src = path.join(proj.plansDir, slug + '.md');
-  if (!existsSync(src)) return { ok: false, output: 'Plan file not found.' };
-  mkdirSync(proj.doneDir, { recursive: true });
-  renameSync(src, path.join(proj.doneDir, slug + '.md'));
-  return { ok: true, output: `Moved to ${path.join(proj.doneDir, slug + '.md')} — commit the move if the folder is tracked.` };
-};
-const unarchivePlan = (proj, slug) => {
-  const src = path.join(proj.doneDir, slug + '.md');
-  if (!existsSync(src)) return { ok: false, output: 'Archived plan not found.' };
-  const dst = path.join(proj.plansDir, slug + '.md');
-  if (existsSync(dst)) return { ok: false, output: 'An active plan with this name already exists.' };
-  renameSync(src, dst);
-  return { ok: true, output: 'Moved back to active plans.' };
-};
-
-// ---------- pull requests (gh CLI) ----------
-
-// A plan's PR is the newest one on its pipeline branch, auto/<slug>. One `gh pr list`
-// per project, at most once a minute and never on the 5s poll's critical path:
-// /api/state serves what is cached and the refresh lands on a later tick.
-const PR_TTL = 60000;
-const prLists = {}; // root -> { at, byBranch, loading }
-const gh = (proj, args, input) =>
-  new Promise((resolve) => {
-    const child = execFile('gh', args, { cwd: proj.root, env: ENV, timeout: 30000, maxBuffer: 32 * 1024 * 1024 },
-      (err, stdout, stderr) => resolve(err
-        ? { ok: false, output: String(stderr || err.message).trim() || 'gh failed' }
-        : { ok: true, out: stdout }));
-    if (input != null) child.stdin.end(input);
-  });
-const ghProblem = (out) => /ENOENT/.test(out) ? 'gh is not installed'
-  : /auth login|not logged/i.test(out) ? 'gh is not logged in' : out.split('\n')[0].slice(0, 160);
-// The REST API, not `gh pr list`/`gh pr diff`: those use GraphQL, and when GitHub refuses
-// GraphQL for the account (other tools and agents share it) the PR tabs went blank.
-// The newest 200 PRs, newest first, in the shape `gh pr list --json` gave.
-const PR_JQ = '[.[] | {number, title, url: .html_url, isDraft: .draft, headRefName: .head.ref, headRefOid: .head.sha,' +
-  ' baseRefName: .base.ref, baseRefOid: .base.sha, mergedAt: .merged_at, createdAt: .created_at, closedAt: .closed_at,' +
-  ' state: (if .merged_at then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end)}]';
-const listPrs = async (proj) => {
-  const all = [];
-  for (const page of [1, 2]) {
-    const r = await gh(proj, ['api', 'repos/{owner}/{repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page=' + page, '--jq', PR_JQ]);
-    if (!r.ok) return r;
-    const rows = JSON.parse(r.out);
-    all.push(...rows);
-    if (rows.length < 100) break;
-  }
-  return { ok: true, prs: all };
-};
-// PR_JQ plus the repos of the head and the base: the PR update after a merge leaves out fork PRs
-const OPEN_PR_JQ = PR_JQ.replace(/\}\]$/, ', headRepo: .head.repo.full_name, baseRepo: .base.repo.full_name}]');
-/**
- * Reads every open PR on `base` (up to 10 pages of 100) for the PR update after a merge. Returns `{ ok: true, prs }`
- * only when every page was read and the last page was not full, else `{ ok: false, output }`.
- */
-const listOpenPrs = async (proj, base) => {
-  const prs = [];
-  for (let p = 1; p <= 10; p++) {
-    const r = await gh(proj, ['api', 'repos/{owner}/{repo}/pulls?state=open&base=' + encodeURIComponent(base) + '&per_page=100&page=' + p,
-      '--jq', OPEN_PR_JQ]);
-    if (!r.ok) return { ok: false, output: ghProblem(r.output) };
-    let rows;
-    try { rows = JSON.parse(r.out); } catch { rows = null; }
-    if (!Array.isArray(rows)) return { ok: false, output: 'gh gave no PR data' };
-    prs.push(...rows);
-    if (rows.length < 100) return { ok: true, prs };
-  }
-  return { ok: false, output: 'more than 1000 open PRs' };
-};
-const refreshPrList = (proj) => {
-  const c = prLists[proj.root] = prLists[proj.root] || { at: 0, byBranch: {} };
-  if (c.loading) return c.loading;
-  return c.loading = listPrs(proj).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
-    // byBranch: the plans' auto/ branches; allByBranch: every branch, for the worktrees section
-    const byBranch = {}, allByBranch = {};
-    if (r.ok) for (const p of r.prs) {   // newest first: keep the first PR per branch
-      if (allByBranch[p.headRefName]) continue;
-      const pr = allByBranch[p.headRefName] = { number: p.number, state: p.state, isDraft: p.isDraft, title: p.title,
-        url: p.url, head: p.headRefOid, base: p.baseRefName, baseSha: p.baseRefOid, mergedAt: p.mergedAt || null,
-        createdAt: p.createdAt || null };
-      if (p.headRefName.startsWith('auto/')) byBranch[p.headRefName] = pr;
-    }
-    // flow: every listed PR, for the PR flow of Insights (the times only, no titles or branches)
-    const flow = r.ok ? r.prs.map((p) => ({ state: p.state, createdAt: p.createdAt || null, closedAt: p.closedAt || null })) : c.flow || [];
-    Object.assign(c, { at: Date.now(), flow, byBranch: r.ok ? byBranch : c.byBranch,
-      allByBranch: r.ok ? allByBranch : c.allByBranch || {}, loading: null,
-      error: r.ok ? '' : ghProblem(r.output) });
-  });
-};
-const prsFor = (proj) => {
-  const c = prLists[proj.root];
-  if (!c || Date.now() - c.at > PR_TTL) refreshPrList(proj);
-  return (c && c.byBranch) || {};
-};
-// the PR of a chat's run is open by a fresh, good read of the PR list (run-rules.mjs prOpenForGrant).
-// prsFor() starts a new read only after PR_TTL, and the read takes a few seconds: a list up to
-// 2 × PR_TTL old still counts, so a chat that starts during that read gets the rules too
-const prOpenNow = (proj, slug) => { prsFor(proj); return prOpenForGrant(prLists[proj.root], slug, Date.now(), 2 * PR_TTL); };
-
-// ---------- needs-triage issues (gh CLI) ----------
-// A pipeline run that cannot tell which repo has a defect opens an issue in its own repo with the labels
-// from-pipeline and needs-triage. The checklist shows them in "Needs you now", the watcher notifies each new one.
-// Only projects with a group and a GitHub remote are read. Guide: docs/plans-dashboard.md, "Groups and the checklist".
-
-/** The cache of the open needs-triage issues: lower-case repo -> { at, items, full, error, loading }. */
-const triageLists = {};
-/** The jq filter of the triage read: the issues (not the PRs) of one page, and `full` when the page has 100 rows. */
-const TRIAGE_JQ = '{full: (length == 100), items: [.[] | select(.pull_request | not) | {number, title, url: .html_url, createdAt: .created_at}]}';
-/** Reads the open issues of `proj`'s repo with both labels. Returns { ok: true, items, full } or { ok: false, output }. */
-const listTriage = async (proj) => {
-  const r = await gh(proj, ['api', 'repos/{owner}/{repo}/issues?labels=from-pipeline,needs-triage&state=open&per_page=100', '--jq', TRIAGE_JQ]);
-  if (!r.ok) return r;
-  try {
-    const v = JSON.parse(r.out);
-    if (!v || !Array.isArray(v.items)) return { ok: false, output: 'gh gave no issue list' };
-    return { ok: true, items: v.items, full: !!v.full };
-  } catch { return { ok: false, output: 'gh gave no issue list' }; }
-};
-/** Reads the triage issues of `proj`'s repo into triageLists, one read at a time per repo. A failed read keeps the old items. */
-const refreshTriage = (proj) => {
-  const key = repoOf(proj.issuesUrl).toLowerCase();
-  const c = triageLists[key] = triageLists[key] || { at: 0, items: [], full: false, error: '' };
-  if (c.loading) return c.loading;
-  return c.loading = listTriage(proj).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
-    Object.assign(c, { at: Date.now(), items: r.ok ? r.items : c.items || [], full: r.ok ? r.full : !!c.full,
-      error: r.ok ? '' : ghProblem(r.output), loading: null });
-  });
-};
-/**
- * Gives the cached { items, full, error } of the triage issues of `proj`'s repo, and starts a read when the cache is
- * missing or older than PR_TTL. A project without a group or a GitHub remote gives no items and makes no call.
- */
-const triageFor = (proj) => {
-  if (!proj.group || !repoOf(proj.issuesUrl)) return { items: [], full: false, error: '' };
-  const c = triageLists[repoOf(proj.issuesUrl).toLowerCase()];
-  if (!c || Date.now() - c.at > PR_TTL) refreshTriage(proj);
-  return c ? { items: c.items || [], full: !!c.full, error: c.error || '' } : { items: [], full: false, error: '' };
-};
-/**
- * Tells if `proj` is the project that reads the triage issues of its repo: it has a group and a GitHub remote,
- * and it is the first item of `projects` with a group and the same (lower-case) repo.
- */
-const triageReader = (proj, projects) => {
-  const repo = proj.group && repoOf(proj.issuesUrl);
-  if (!repo) return false;
-  const first = projects.find((p) => p.group && (repoOf(p.issuesUrl) || '').toLowerCase() === repo.toLowerCase());
-  return !!first && first.name === proj.name;
-};
-
-// ---------- PO questions (gh CLI) ----------
-// The finish step of a "to PR" run posts each product question as a comment on the plan's ticket, with the marker
-// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->`; the PO answers with `<n>A` or `<n>B`.
-// Only the watcher reads the comments (watchProject() step 2b); the checklist shows the cache.
-// Pure helpers: questions.mjs. Guide: docs/plans-dashboard.md, "Groups and the checklist".
-
-/** The jq filter of the comment read: one JSON line per comment, the whole body (never cut). */
-const QUESTION_JQ = '.[] | {id, body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, url: .html_url}';
-/** The cache of the ticket comments: ticket key -> { at, rows, error, loading }; `rows` are the rows of the last good read. */
-const questionLists = {};
-/**
- * Reads every comment of the ticket `t` ({ repo, number }) in `proj`'s folder. Returns { ok: true, rows } (oldest first)
- * or { ok: false, output }. A line that is not a JSON object with a string `body` fails the whole read.
- */
-const listQuestions = async (proj, t) => {
-  const r = await gh(proj, ['api', 'repos/' + t.repo + '/issues/' + t.number + '/comments?per_page=100', '--paginate', '--jq', QUESTION_JQ]);
-  if (!r.ok) return r;
-  const rows = [];
-  for (const line of r.out.split('\n')) {
-    if (!line.trim()) continue;
-    let v;
-    try { v = JSON.parse(line); } catch { return { ok: false, output: 'gh gave a bad comment list' }; }
-    if (!v || typeof v !== 'object' || typeof v.body !== 'string') return { ok: false, output: 'gh gave a bad comment list' };
-    rows.push(v);
-  }
-  rows.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || (+a.id || 0) - (+b.id || 0));
-  return { ok: true, rows };
-};
-/** Reads the comments of the ticket `t` into questionLists, one read at a time per ticket. A failed read keeps the old rows. */
-const refreshQuestions = (proj, t) => {
-  const c = questionLists[t.key] = questionLists[t.key] || { at: 0, rows: null, error: '' };
-  if (c.loading) return c.loading;
-  return c.loading = listQuestions(proj, t).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
-    Object.assign(c, { at: Date.now(), rows: r.ok ? r.rows : c.rows || null, error: r.ok ? '' : ghProblem(r.output), loading: null });
-  });
-};
-/**
- * Gives the cached { items, error, at } of the ticket `t`, made from the cached rows with the trusted logins `trusted`.
- * It never starts a read: only the watcher reads.
- */
-const questionsFor = (t, trusted) => {
-  const c = questionLists[t.key];
-  if (!c) return { items: [], error: '', at: 0 };
-  return { items: ticketQuestions(c.rows || [], { key: t.key, url: t.url }, trusted), error: c.error || '', at: c.at };
-};
-/**
- * Gives the `questions` field of GET /api/ledger for `group`: the PO questions on the tickets of the plans of
- * `stateProjects` (the /api/state project objects of the group), from the cache, in the checklist order, with the
- * read errors, `full` (a project has more tickets than QUESTION_TICKETS_MAX), a note and the trusted logins.
- */
-const questionsState = (group, stateProjects) => {
-  const trusted = ledger.loadQuestionSettings(group).trustedLogins;
-  const items = [], errors = [], seen = new Set(), seenErr = new Set();
-  let full = false;
-  for (const p of stateProjects) {
-    const reads = ticketsToRead(p.name, p.issuesUrl, p.plans || [], Date.now(), QUESTION_KEEP_MS);
-    full ||= reads.length > QUESTION_TICKETS_MAX;
-    for (const t of reads.slice(0, QUESTION_TICKETS_MAX)) {
-      const c = questionsFor(t, trusted);
-      for (const q of planQuestions(c.items, t, p.name)) {
-        if (seen.has(q.id)) continue;
-        seen.add(q.id);
-        items.push(q);
-      }
-      // one cache per ticket: a ticket that two projects of the group name shows its read error once (as triage does per repo)
-      if (c.error && !seenErr.has(t.key)) { seenErr.add(t.key); errors.push({ project: p.name, ticket: t.key, error: c.error }); }
-    }
-  }
-  const note = items.length ? ''
-    : !(WATCH_MS > 0) || !holdsLock() ? 'The watcher reads the PO questions; it does not run in this dashboard.'
-      : 'No PO questions on the tickets of this group yet.';
-  return { source: 'github-comments', items: sortQuestions(items), errors, full, note, trusted };
-};
-
-// ---------- worktrees outside the plan pipeline ----------
-// A Claude Code session can make its own worktree (EnterWorktree, claude --worktree), work
-// there and open a PR on any branch. No plan names it, so the plan list never showed it. This
-// lists every worktree of the repo except the main checkout and the pipeline's auto/ runs (those
-// are plans already), with its PR and the sessions that worked in it. Such a session usually
-// runs with the repo root as its cwd and only moves into the worktree, so its transcript is in
-// the root's transcript dir: every event carries the cwd, and a session belongs to each
-// worktree it had as its cwd. Served from a cache like the PR list: the 5s poll never waits for git.
-const WT_TTL = 15000;
-const WT_SESSION_DAYS = 14;        // older transcripts are not read
-const WT_WORKING_MS = 2 * 60 * 1000;   // a transcript written this recently: the agent is working
-const wtLists = {};   // root -> { at, list, loading }
-const wtSlug = (name) => 'wt.' + name;
-// the cwds a transcript had, read on from where the last read stopped (a live one grows each second)
-const transcriptCwds = {};   // file -> { size, cwds: Set, rest }
-const cwdsOf = (file, size) => {
-  const t = transcriptCwds[file] = transcriptCwds[file] && transcriptCwds[file].size <= size
-    ? transcriptCwds[file] : { size: 0, cwds: new Set(), rest: '' };
-  if (t.size === size) return t.cwds;
-  let fd;
-  try {
-    fd = openSync(file, 'r');
-    const buf = Buffer.alloc(size - t.size);
-    readSync(fd, buf, 0, buf.length, t.size);
-    const text = t.rest + buf.toString('utf8');
-    const cut = text.lastIndexOf('\n') + 1;   // a half-written last line is read next time
-    for (const m of text.slice(0, cut).matchAll(/"cwd":"((?:[^"\\]|\\.)*)"/g)) t.cwds.add(JSON.parse('"' + m[1] + '"'));
-    t.rest = text.slice(cut);
-    t.size = size;
-  } catch {} finally { if (fd != null) try { closeSync(fd); } catch {} }
-  return t.cwds;
-};
-// session id -> { id, mtime, dir (where claude --resume finds it) } for each worktree path
-const worktreeSessions = (root, paths) => {
-  const out = Object.fromEntries(paths.map((p) => [p, []]));
-  const since = Date.now() - WT_SESSION_DAYS * 86400000;
-  for (const cwd of [root, ...paths]) {
-    const dir = transcriptDirFor(cwd);
-    let files = [];
-    try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
-    for (const f of files) {
-      let st;
-      try { st = statSync(path.join(dir, f)); } catch { continue; }
-      if (st.mtimeMs < since) continue;
-      const cwds = cwdsOf(path.join(dir, f), st.size);
-      for (const p of paths)
-        if ([...cwds].some((c) => c === p || c.startsWith(p + path.sep)))
-          out[p].push({ id: f.replace(/\.jsonl$/, ''), mtime: st.mtimeMs, dir: cwd });
-    }
-  }
-  for (const p of paths) out[p].sort((a, b) => a.mtime - b.mtime);
-  return out;
-};
-const parseWorktrees = (out) => out.split('\n\n').map((block) => {
-  const w = {};
-  for (const line of block.split('\n')) {
-    const [k, ...v] = line.split(' ');
-    if (k) w[k] = v.join(' ') || true;
-  }
-  return w;
-}).filter((w) => w.worktree);
-// a plan's run worktree whose branch is no longer auto/<slug>: the plan's card shows it already
-const planRunWorktree = (proj, wtPath) => {
-  const name = path.basename(wtPath);
-  return [proj.worktrees, proj.legacyWorktrees].includes(path.dirname(wtPath))
-    && [proj.plansDir, proj.doneDir].some((d) => existsSync(path.join(d, name + '.md')));
-};
-const refreshWorktrees = (proj) => {
-  const c = wtLists[proj.root] = wtLists[proj.root] || { at: 0, list: [] };
-  if (c.loading) return c.loading;
-  return c.loading = (async () => {
-    const r = await gitRaw(proj.root, ['worktree', 'list', '--porcelain']);
-    if (!r.ok) return Object.assign(c, { at: Date.now(), loading: null });
-    // git can print another form of the path than proj.stateDir (a symlink in it): compare real paths
-    const realpathOr = (p) => { try { return realpathSync(p); } catch { return p; } };
-    const updDir = realpathOr(PR_UPDATE_DIR(proj)) + path.sep;
-    const wts = parseWorktrees(r.out).slice(1)   // the first one is the main checkout
-      .map((w) => ({ path: w.worktree, head: w.HEAD || '', branch: typeof w.branch === 'string' ? w.branch.replace(/^refs\/heads\//, '') : '' }))
-      .filter((w) => !w.branch.startsWith('auto/') && existsSync(w.path) && !planRunWorktree(proj, w.path)
-        // the temporary worktrees of the PR update after a merge
-        && !realpathOr(w.path).startsWith(updDir));
-    const sessions = worktreeSessions(proj.root, wts.map((w) => w.path));
-    const list = await Promise.all(wts.map(async (w) => {
-      const [log, st] = await Promise.all([gitRaw(w.path, ['log', '-1', '--format=%s%x00%cI']),
-        gitRaw(w.path, ['status', '--porcelain'])]);
-      const [subject = '', committedAt = ''] = log.ok ? log.out.trim().split('\0') : [];
-      const ss = sessions[w.path];
-      const last = ss.at(-1);
-      return { name: path.basename(w.path), path: w.path, branch: w.branch, head: w.head, subject, committedAt,
-        dirty: st.ok ? st.out.split('\n').filter(Boolean).length : 0,
-        sessions: ss.map((s) => ({ ...s, dir: onboarding.tilde(s.dir) })),
-        agent: !last ? null : Date.now() - last.mtime < WT_WORKING_MS ? 'working' : 'idle',
-        lastActive: last ? new Date(last.mtime).toISOString() : null };
-    }));
-    Object.assign(c, { at: Date.now(), list, loading: null });
-  })();
-};
-const worktreesFor = (proj) => {
-  const c = wtLists[proj.root];
-  if (!c || Date.now() - c.at > WT_TTL) refreshWorktrees(proj);
-  const prs = (prLists[proj.root] || {}).allByBranch || {};
-  return ((c && c.list) || []).map((w) => ({ ...w, slug: wtSlug(w.name), pr: (w.branch && prs[w.branch]) || null }));
-};
-// a worktree item's slug ("wt.<name>") -> that worktree; a plan that names its own branch ->
-// the worktree on that branch, so its PR tab, push and chat work in it; else null
-const extWorktree = (proj, slug) => {
-  const s = String(slug || '');
-  if (s.startsWith('wt.')) return worktreesFor(proj).find((w) => w.slug === s) || null;
-  const b = ownBranch(proj, s);
-  return b ? worktreesFor(proj).find((w) => w.branch === b) || null : null;
-};
-// After a merge, bring the main checkout (never a worktree) up to date, so the merged plan
-// shows in done/ and the local code matches. Fast-forward only, and only on the base branch.
-const gitIn = (root, args) =>
-  new Promise((resolve) => execFile('git', ['-C', root, ...args],
-    { env: { ...ENV, GIT_TERMINAL_PROMPT: '0' }, timeout: 120000 }, (err, stdout, stderr) =>
-      resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
-const pullRoot = async (proj, base) => {
-  const where = onboarding.tilde(proj.root);
-  // a dash push holds the root (plan 3e D8): no git call; the next push fast-forwards local <base> itself
-  const held = dashPush.busyOf(proj.root);
-  if (held.push) return 'Not pulled: a plan push runs in ' + where + '. Pull by hand.';
-  dashPush.busySet(proj.root, { ...held, pulls: held.pulls + 1 });
-  try { return await pullRootNow(proj, base, where); } finally {
-    const now = dashPush.busyOf(proj.root);
-    dashPush.busySet(proj.root, { ...now, pulls: Math.max(0, now.pulls - 1) });
-  }
-};
-// the git part of pullRoot(), while the root counts this pull
-const pullRootNow = async (proj, base, where) => {
-  const br = await gitIn(proj.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (!br.ok) return 'Not pulled: ' + where + ' is not a git repository.';
-  if (!base || br.out !== base)
-    return 'Not pulled: ' + where + ' is on ' + br.out + ', not ' + (base || 'the base branch') + '. Pull by hand.';
-  const r = await gitIn(proj.root, ['pull', '--ff-only']);
-  if (!r.ok) {
-    // stderr also holds fetch progress and hints: keep git's own reason
-    const lines = r.err.split('\n'), why = lines.filter((l) => /^(fatal|error):/.test(l));
-    return 'Not pulled: git pull --ff-only failed in ' + where + ': ' + (why.length ? why : lines.slice(-1)).join(' ') + ' Pull by hand.';
-  }
-  return 'Pulled ' + base + ' in ' + where + (/Already up to date/i.test(r.out) ? ' (it was already up to date).' : '.');
-};
+const worktreesFor = (...args) => worktrees.worktreesFor(...args);
+const extWorktree = (...args) => worktrees.extWorktree(...args);
+const gitIn = (...args) => worktrees.gitIn(...args);
+const pullRoot = (...args) => worktrees.pullRoot(...args);
 
 // ---------- event watcher ----------
 // Every WATCH_MS, with no page open, the server reads the PRs and the runs of each project,
@@ -888,7 +379,6 @@ const addEvents = (...args) => watcherNotify.addEvents(...args);
 const dashUrl = (...args) => watcherNotify.dashUrl(...args);
 const notifyParts = (...args) => watcherNotify.notifyParts(...args);
 const canNotify = (...args) => watcherNotify.canNotify(...args);
-const notifyMac = (...args) => watcherNotify.notifyMac(...args);
 const selQuery = (...args) => watcherNotify.selQuery(...args);
 const noteAsk = (...args) => watcherNotify.noteAsk(...args);
 
@@ -1055,16 +545,19 @@ const planPost = (fn) => async (c) => {
  * The shared server context: the server functions, state and paths that a route module of `routes/` reads.
  * Built once; each module lists its keys in `<AREA>_NEEDS`, and the server does not start when a key is missing.
  */
-const CTX = Object.freeze({ projectPlansNow: () => projectPlans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, triageLists, triageEvents, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, PR_JQ, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), prLists, addEvents, notifyMac,
+const CTX = Object.freeze({ dashPushNow: () => dashPush, projectPlansNow: () => projectPlans, summarizingNow: () => projectState.summarizing, get summaryQueue() { return projectState.summaryQueue; }, onboardingNow: () => onboarding, projectChatNow: () => projectChat, worktreesFor, STATE_CACHE_MS, SUMMARY_MODEL, NO_SUMMARY, loadSummaryStyles, GATE_FRESH_MS, planWaits, planFiles, doneFiles, ownBranch, planTitle, validationRounds, parseReport, outcomeOf, lockState, QUEUE_MS, QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, ORDER_FILE, waitStatus, launchedNow, readUpdatedPrs, prEvents, prMap, repoOf, triageReader, get triageLists() { return ghLists.triageLists; }, triageEvents, ticketsToRead, get questionLists() { return ghLists.questionLists; }, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, once, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, hasMasterMarker, ownerQuestions, ticketKey, byOrder, slotOrder, canAutoLaunch, firstBlocker, autoMode, updateQueuedPrs, pruneOrder, tickPicks, refreshTriage, syncLedger, fullState, watchFile, unlinkSync, get startReady() { return startReady; }, set startReady(value) { startReady = value; }, fleetNow: () => fleet, PR_UPDATE_DIR, SHA, ensureOwnCommand: () => watcherNotify.ensureOwnCommand(), launchNow: () => launch, isRunning, listOpenPrs, saveWatch, notifyParts, selQuery, get PR_JQ() { return ghLists.PR_JQ; }, planBranch, planBase, WATCH_LOCK, pidAlive, get planSessions() { return chat.planSessions; }, get followVscodeCopy() { return chat.followVscodeCopy; }, get defaultSession() { return chat.defaultSession; }, chatLandSeq: () => chatSession.chatLandSeq(), chatLanded: (...args) => chatSession.chatLanded(...args), get CHAT_IMG_TYPES() { return chatActions.CHAT_IMG_TYPES; }, REG_FILE, COLLECT_REPO, expand, loadRegistry, saveRegistry, resolveProject, cleanEntry, json, planPost, safeName, projByName, allProjects, loadJson, tilde: (...args) => onboarding.tilde(...args), HOME, CENTRAL, DASH_REPO, ENV, get WAVE_TEMPLATES() { return onboarding.WAVE_TEMPLATES; }, loadMeta, saveMeta, get loadChat() { return chat.loadChat; }, get saveChat() { return chat.saveChat; }, chatMessage: (...args) => chatActions.chatMessage(...args), archivePlan, ownRepo, ownsWatcher, holdsLock, fence, bootstrapStatus: (...args) => onboarding.bootstrapStatus(...args), bootstrapStatusFresh: (...args) => onboarding.bootstrapStatusFresh(...args), bootstrapRunOf: (...args) => onboarding.bootstrapRunOf(...args), bootstrapUpgrade: (...args) => onboarding.bootstrapUpgrade(...args), get bootstrapCache() { return onboarding.bootstrapCache; }, startBootstrapCollect: (...args) => onboarding.startBootstrapCollect(...args), get prLists() { return ghLists.prLists; }, addEvents, notifyMac: (proj, ...args) => watcherNotify.notifyMac(proj, ...args),
   WATCH_MS, psCommand, pidGone: (...args) => onboarding.pidGone(...args), openInVsCode: (...args) => onboarding.openInVsCode(...args),
   groupChatProj: (...args) => ledger.groupChatProj(...args), groupProjects: (...args) => ledger.groupProjects(...args), groupState, STALE_RUN_MS, conductorSoon: (...args) => conductor.conductorSoon(...args), fileState: (...args) => ledger.fileState(...args), openFolderInVsCode: (...args) => onboarding.openFolderInVsCode(...args), canNotify, mutedNow, eventsFile,
-  gh, ghProblem, PR_TTL, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
+  gh, ghProblem, get PR_TTL() { return ghLists.PR_TTL; }, refreshPrList, prsFor, issuesUrlFor, buttonMerged, pullRoot, loadConductor: (...args) => ledger.loadConductor(...args), sprintsLoad: (group) => sprints.load(group),
   saveQuestionSettings: (...args) => ledger.saveQuestionSettings(...args), gitRaw, localLocks, extWorktree, worktreeOf, pipelineBase, get chats() { return chat.chats; }, get parkedWorking() { return chat.parkedWorking; }, pipelineLive, prUpdateHeld,
   text, chatEnd: (...args) => chatActions.chatEnd(...args), relatedEnv: (...args) => ledger.relatedEnv(...args), pipelineModes, pipelineRunInfo, genericRunInfo, loadRuns, saveRuns, runExitFile, runReportFile, loadSummaries,
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => ledger.saveConductor(...args), leadChatsSetMode: (...args) => conductor.leadChatsSetMode(...args), conductorPush: (...args) => dashPush.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st) => sprints.state(group, st), chatContext: (...args) => chatSession.chatContext(...args), askFile: (...args) => conductor.askFile(...args), get chatFile() { return chat.chatFile; }, waitView: (...args) => chatActions.waitView(...args), waitWhat: (...args) => chatActions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => conductor.goList(...args),
   upgradeSession: (...args) => onboarding.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => chatSession.chatAttach(...args), chatEmit: (...args) => chatSession.chatEmit(...args), historyNow: () => history, ledgerNow: () => ledger, sprintsNow: () => sprints, PORT, applyModeModel: (...args) => chatSession.applyModeModel(...args), chatContextRefresh: (...args) => chatSession.chatContextRefresh(...args), chatEmitState: (...args) => chatSession.chatEmitState(...args), chatRestart: (...args) => chatActions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => chatSession.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => conductor, prOpenNow, chatNow: () => chat, chatSessionNow: () => chatSession, usageNow: () => usage, chatState: (...args) => chatActions.chatState(...args), noteAsk, get PROJECT_CHAT() { return projectChat.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+const worktrees = worktreesRoutes(CTX);
+const ghLists = ghListsRoutes(CTX);
+const planActions = planActionsRoutes(CTX);
 const projectPlans = projectPlansRoutes(CTX);
 const projectRuns = projectRunsRoutes(CTX);
 const projectState = projectStateRoutes(CTX);
@@ -1079,7 +572,7 @@ const projectChat = projectChatRoutes(CTX);
 const chat = chatRoutes(CTX);
 const chatSession = chatSessionRoutes(CTX);
 const chatActions = chatActionsRoutes(CTX);
-const ctxErrs = [...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
+const ctxErrs = [...contextProblems(CTX, WORKTREES_NEEDS, 'worktrees'), ...contextProblems(CTX, GH_LISTS_NEEDS, 'gh-lists'), ...contextProblems(CTX, PLAN_ACTIONS_NEEDS, 'plan-actions'), ...contextProblems(CTX, PROJECT_PLANS_NEEDS, 'project-plans'), ...contextProblems(CTX, PROJECT_RUNS_NEEDS, 'project-runs'), ...contextProblems(CTX, PROJECT_STATE_NEEDS, 'project-state'), ...contextProblems(CTX, WATCHER_NEEDS, 'watcher'), ...contextProblems(CTX, WATCHER_PR_UPDATE_NEEDS, 'watcher-pr-update'), ...contextProblems(CTX, WATCHER_CONDITIONS_NEEDS, 'watcher-conditions'), ...contextProblems(CTX, WATCHER_NOTIFY_NEEDS, 'watcher-notify'), ...contextProblems(CTX, LEDGER_NEEDS, 'ledger'), ...contextProblems(CTX, SCOUT_NEEDS, 'scout'), ...contextProblems(CTX, FLEET_NEEDS, 'fleet'), ...contextProblems(CTX, SPRINTS_NEEDS, 'sprints'),
   ...contextProblems(CTX, GITHUB_NEEDS, 'github'), ...contextProblems(CTX, LAUNCH_NEEDS, 'launch'), ...contextProblems(CTX, FAST_LANE_NEEDS, 'fast-lane'), ...contextProblems(CTX, CONDUCTOR_NEEDS, 'conductor'), ...contextProblems(CTX, DASH_PUSH_NEEDS, 'dash-push'), ...contextProblems(CTX, USAGE_NEEDS, 'usage'), ...contextProblems(CTX, HISTORY_NEEDS, 'history'), ...contextProblems(CTX, CHAT_NEEDS, 'chat'), ...contextProblems(CTX, CHAT_SESSION_NEEDS, 'chat-session'), ...contextProblems(CTX, CHAT_ACTIONS_NEEDS, 'chat-actions'), ...contextProblems(CTX, PROJECT_CHAT_NEEDS, 'project-chat'), ...contextProblems(CTX, ONBOARDING_NEEDS, 'onboarding'), ...contextProblems(CTX, REGISTRY_NEEDS, 'registry'), ...contextProblems(CTX, SHIPYARD_NEEDS, 'shipyard')];
 if (ctxErrs.length) { console.error('Bad server context:\n' + ctxErrs.join('\n')); process.exit(1); }
 const ledger = ledgerRoutes(CTX);
@@ -1143,6 +636,7 @@ const pageRoute = async ({ res }) => {
 };
 
 const ROUTES = [
+  ...worktrees.routes,
   ...projectState.routes,
   ...watcher.routes,
   ...watcherPrUpdate.routes,
