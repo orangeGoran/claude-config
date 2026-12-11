@@ -1,3 +1,4 @@
+import { FEATURE_PAGES } from './features.js';
 import { jumpToBottom, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
 import { initCopy, selectionIn, selectionLive, copyText } from './shell/copy.js';
 import { initDividers } from './files/dividers.js';
@@ -21,9 +22,6 @@ import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initChecklistPanel, showChecklist, renderChecklist, openGroupForm } from './checklist/panel.js';
 import { initChecklistView, ckFolds, ckOpenAttr, ckLeadState, ckChatTabsHtml, checklistHtml, ckShowView, ckShowSprint, ckCondBarHtml } from './checklist/view.js';
-import { initJumpCard, ledgerBody, ckJumpOff, jumpCardHtml, bindJumpCard } from '../../features/contracts-jump/jump-card.js';
-import { initSprints, ckSpan, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintBoxHtml, sprintHistoryHtml } from '../../features/sprints/sprints.js';
-import { initSprintShare, bindSprintBox } from '../../features/sprints/sprint-share.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPrBodySections, savePrSec, prSecIsOpen, prSections, prTaskRender, prBodyHtml } from './pr/body-sections.js';
 import { initMergedCard, mergedLine, paintMergedCard } from './pr/merged-card.js';
@@ -44,8 +42,6 @@ import { initGuide, onbOpenCards, markDetailProject, renderEmptyDetail, openGuid
 import { initTour, startTour } from './setup/tour.js';
 import { initLauncher, openLauncherSetup } from './settings/launcher.js';
 import { initSettings, openSettings, bootstrapUpgradeChip, bootstrapRunButtons, renderUpgradeDetail, renderProjectChatDetail, upgradeStripOf, bootstrapCollectChip, openUpgradeReport } from './settings/panel.js';
-import { initScout, scoutPeek, openScout } from '../../features/scout/drawer.js';
-import { initFleet, openFleet } from '../../features/fleet/drawer.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
@@ -56,9 +52,17 @@ import { BT, esc } from './text.js';
 import { mdState, inline, md, mdLive, foldKeys } from './markdown.js';
 import { moveNext } from './start-order.js';
 import { slotWaiting, slotLabel } from './slot-wait.js';
-import { fastLaneChip, fastLaneSwitch } from '../../features/fast-lane/page.js';
 import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
+
+const emptyFeature = () => '';
+const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
+const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature } = FEATURE_PAGES.sprints || {};
+const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
+const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
+const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature } = FEATURE_PAGES['fast-lane'] || {};
+if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
+if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
 const VSCODE_SVG = '<svg class="vsc-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="#007ACC" d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>';
 // the GitHub mark (its octicon) on every link that opens a PR on GitHub; it takes the text colour

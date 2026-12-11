@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FEATURES, featureRoutes, featureNeeds } from '../features/index.mjs';
 import { pageCss } from '../page/styles.mjs';
-import { featurePageRoutes, OLD_PAGE_PATH } from '../routes/page.mjs';
+import { featurePageExports, featurePageProblems, featurePageRoutes, featurePagesModule, OLD_PAGE_PATH } from '../routes/page.mjs';
 import { findRoute } from '../core/router.mjs';
 
 test('feature builders run once and all context needs are checked', () => {
@@ -159,7 +159,7 @@ const KNOWN_USES = {
 
 test('feature imports outside their folders are listed', () => {
   const dashboard = path.resolve('apps/dashboard');
-  const allowed = new Set(['features/index.mjs', 'page/js/main.js', 'test/dashboard-helpers.mjs'].map((f) => path.join(dashboard, f)));
+  const allowed = new Set(['features/index.mjs', 'test/dashboard-helpers.mjs'].map((f) => path.join(dashboard, f)));
   const seen = new Set();
   const scan = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -197,4 +197,80 @@ test('core files do not import features or commands', () => {
     }
   };
   scan(core);
+});
+
+
+test('feature page export scan finds declarations and named exports', () => {
+  const source = `export function one() {}
+export async function two() {}
+export function* three() {}
+export const four = 1;
+export let five = 1;
+export var six = 1;
+export class Seven {}
+export { eight, nine as ten };`;
+  assert.deepEqual(featurePageExports(source), ['one', 'two', 'three', 'four', 'five', 'six', 'Seven', 'eight', 'ten']);
+});
+
+test('feature page problems list duplicate exports across files', () => {
+  const features = [{ name: 'example', page: ['one.js', 'two.js'] }];
+  const files = { 'one.js': 'export const same = 1;', 'two.js': 'export { other as same };' };
+  const read = (name, file) => { assert.equal(name, 'example'); return files[file]; };
+  assert.deepEqual(featurePageProblems(features, read), ['example: duplicate export same in one.js and two.js']);
+  files['two.js'] = 'export const different = 1;';
+  assert.deepEqual(featurePageProblems(features, read), []);
+  assert.deepEqual(featurePageProblems(FEATURES, (name, file) => readFileSync(new URL(`../features/${name}/${file}`, import.meta.url), 'utf8')), []);
+});
+
+test('generated feature pages contain only listed imports and no throws', () => {
+  const source = featurePagesModule(FEATURES);
+  const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(imports, FEATURES.flatMap(({ name, page = [] }) => page.map((file) => `../../features/${name}/${file}`)));
+  assert.ok(!featurePagesModule(FEATURES.filter((f) => f.name !== 'scout')).includes('../../features/scout/'));
+  assert.ok(!source.includes('throw'));
+});
+
+test('main imports the generated feature module and no feature files', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(source, /import \{ FEATURE_PAGES \} from '\.\/features\.js'/);
+  assert.doesNotMatch(source, /(?:from\s*|import\s*\()(['"])[^'"]*features\//);
+});
+
+
+test('feature page export scan finds every variable across nested values and lines', () => {
+  const source = `export const first = call(1, 2), same = [1, 2];
+export let third =\n  { text: 'a,b', list: [1, 2] },
+  fourth = "a,b";
+export var fifth = 1,
+  sixth = (a, b) => ({ a, b });`;
+  assert.deepEqual(featurePageExports(source), ['first', 'same', 'third', 'fourth', 'fifth', 'sixth']);
+});
+
+test('feature page problems detect duplicates in later variable bindings', () => {
+  const features = [{ name: 'example', page: ['one.js', 'two.js'] }];
+  const files = { 'one.js': 'export const first = 1, same = 2;', 'two.js': 'export const same = 3;' };
+  assert.deepEqual(featurePageProblems(features, (_, file) => files[file]), ['example: duplicate export same in one.js and two.js']);
+});
+
+test('feature page bindings have defaults and missing features hide their buttons', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const lines = source.split('\n').filter((line) => /^const \{.*\} = FEATURE_PAGES/.test(line));
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    assert.match(line, /\|\| \{\};\s*$/, line);
+    const bindings = line.slice(line.indexOf('{') + 1, line.lastIndexOf('} = FEATURE_PAGES'));
+    // Remove nested default expressions before splitting the bindings.
+    let depth = 0, quote = '', escaped = false, part = '';
+    for (const ch of bindings + ',') {
+      if (quote) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+      else if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth--;
+      else if (ch === ',' && !depth) { assert.match(part.trim(), /^[A-Za-z_$][\w$]*\s*=/, line); part = ''; }
+      else if (!depth) part += ch;
+    }
+  }
+  for (const feature of ['scout', 'fleet']) {
+    assert.ok(source.includes(`if (!FEATURE_PAGES.${feature}) document.getElementById('${feature}Btn').hidden = true;`));
+  }
 });

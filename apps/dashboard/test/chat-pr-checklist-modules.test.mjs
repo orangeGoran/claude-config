@@ -226,15 +226,57 @@ test('the Pull request tab renders its tabs row through prTabs', async () => {
 // A getter `get x() { return x; }` in main.js hands a page value to a module. When x moved to a module and main.js
 // neither declares nor imports it, the getter throws "x is not defined" only when the module reads it: the left
 // list's guide link once failed this way (onbOpenCards).
+function missingGetterNames(app) {
+  const known = new Set(['Boolean']);
+  for (const m of app.matchAll(/^import \{([^}]*)\}/gm)) for (const n of m[1].split(',')) if (n.trim()) known.add(n.trim().split(' as ').pop().trim());
+  for (const m of app.matchAll(/^(?:async )?(?:function\*?|const|let|var|class) ([A-Za-z_$][\w$]*)/gm)) known.add(m[1]);
+  for (const line of app.split('\n').filter((l) => /^(?:let|const) /.test(l))) {
+    let depth = 0, quote = '', escaped = false, segment = '';
+    const declaration = line.replace(/^(?:let|const)\s+/, '');
+    const destructured = declaration.startsWith('{');
+    for (const ch of declaration) {
+      if (quote) {
+        segment += ch;
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'" || ch === '`') { quote = ch; segment += ch; }
+      else if ('([{'.includes(ch)) { depth++; segment += ch; }
+      else if (')]}'.includes(ch)) { depth--; segment += ch; }
+      else if (ch === ',' && depth === 0) {
+        const name = segment.match(/^\s*([A-Za-z_$][\w$]*)/);
+        if (name) known.add(name[1]);
+        segment = '';
+      } else segment += ch;
+    }
+    const name = segment.match(/^\s*([A-Za-z_$][\w$]*)/);
+    if (name) known.add(name[1]);
+    if (destructured && /\}\s*=\s*FEATURE_PAGES/.test(declaration)) {
+      const bindings = declaration.slice(1, declaration.lastIndexOf('} = FEATURE_PAGES'));
+      // The defaults can contain nested commas; only depth-zero commas split bindings.
+      let level = 0, part = '', quoted = '', escape = false;
+      for (const ch of bindings + ',') {
+        if (quoted) { part += ch; if (escape) escape = false; else if (ch === '\\') escape = true; else if (ch === quoted) quoted = ''; }
+        else if (ch === '"' || ch === "'" || ch === '`') { quoted = ch; part += ch; }
+        else if ('([{'.includes(ch)) { level++; part += ch; }
+        else if (')]}'.includes(ch)) { level--; part += ch; }
+        else if (ch === ',' && !level) { const m = part.match(/^\s*([A-Za-z_$][\w$]*)/); if (m) known.add(m[1]); part = ''; }
+        else part += ch;
+      }
+    }
+  }
+  const returned = [...app.matchAll(/\bget ([A-Za-z_$][\w$]*)\(\) \{ return ([A-Za-z_$][\w$]*); \}/g)].map((m) => m[2]);
+  return { returned, missing: [...new Set(returned.filter((n) => !known.has(n)))] };
+}
+
+test('getter check rejects names that occur only as object properties', () => {
+  assert.deepEqual(missingGetterNames('const facts = { count: 1, total: 2 };\nget value() { return total; }').missing, ['total']);
+});
+
 test('every getter in main.js returns a name that main.js declares or imports', async () => {
   const { readFileSync } = await import('node:fs');
   const app = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
-  const known = new Set(['Boolean']);   // browser built-ins that a getter may return
-  for (const m of app.matchAll(/^import \{([^}]*)\}/gm)) for (const n of m[1].split(',')) if (n.trim()) known.add(n.trim().split(' as ').pop().trim());
-  for (const m of app.matchAll(/^(?:async )?(?:function\*?|const|let|var|class) ([A-Za-z_$][\w$]*)/gm)) known.add(m[1]);
-  // `let a = null, b = 0;` and `let a, b;` declare every name of the line
-  for (const line of app.split('\n').filter((l) => /^(?:let|const) /.test(l))) for (const m of line.matchAll(/(?:^(?:let|const)\s+|,\s*)([A-Za-z_$][\w$]*)\s*(?=[=,;])/g)) known.add(m[1]);
-  const returned = [...app.matchAll(/\bget ([A-Za-z_$][\w$]*)\(\) \{ return ([A-Za-z_$][\w$]*); \}/g)].map((m) => m[2]);
+  const { returned, missing } = missingGetterNames(app);
   assert.ok(returned.length > 50, 'the getters are found');
-  assert.deepEqual([...new Set(returned.filter((n) => !known.has(n)))], []);
+  assert.deepEqual(missing, []);
 });
