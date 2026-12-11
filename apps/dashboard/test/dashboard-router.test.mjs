@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { ENGINE_STEPS } from '../engines.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
@@ -72,27 +73,30 @@ test('route table: one path with a GET row and a POST row', async () => {
 test('GET and POST /api/engines: defaults, a saved value, and 400 for a bad step or value', async () => {
   const f = path.join(home, '.claude', 'pipeline-dashboard', 'engines.json');
   const engines = async () => (await (await get('/api/engines')).json()).engines;
+  // every step claude, with the given steps changed
+  const all = (over = {}) => ({ ...Object.fromEntries(ENGINE_STEPS.map((s) => [s, 'claude'])), ...over });
   try {
     rmSync(f, { force: true });
     const first = await (await get('/api/engines')).json();
-    assert.deepEqual(first.engines, { 'code-review': 'claude', 'test-review': 'claude' });
-    assert.deepEqual(first.steps, ['code-review', 'test-review']);
+    assert.deepEqual(first.engines, all());
+    assert.deepEqual(first.steps, ['implement', 'test', 'code-review', 'test-review']);
     assert.deepEqual(first.values, ['claude', 'codex']);
     assert.deepEqual(first.valueLabels['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
     assert.equal(first.nearPct, 90);
     assert.equal(typeof first.codex, 'object');
     assert.ok(first.codex && Array.isArray(first.codex.windows));
     assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'test-review': 'codex' } }))),
-      { status: 200, body: { ok: true, engines: { 'code-review': 'claude', 'test-review': 'codex' } } });
+      { status: 200, body: { ok: true, engines: all({ 'test-review': 'codex' }) } });
     assert.equal((await engines())['test-review'], 'codex');
-    // a merge: the step that the POST does not name keeps its saved value
+    // a merge: the steps that the POST does not name keep their saved values
     assert.equal((await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'code-review': 'codex' } }))).status, 200);
-    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' });
-    for (const body of [{ engines: [] }, { engines: { 'test-review': 'gpt' } }, { engines: { implement: 'codex' } }, {}])
+    const saved = all({ 'code-review': 'codex', 'test-review': 'codex' });
+    assert.deepEqual(await engines(), saved);
+    for (const body of [{ engines: [] }, { engines: { 'test-review': 'gpt' } }, { engines: { deploy: 'codex' } }, {}])
       assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify(body))),
         { status: 400, body: { error: 'bad engines' } }, JSON.stringify(body));
-    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' }, 'the 400s saved nothing');
-    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { 'code-review': 'codex', 'test-review': 'codex' });
+    assert.deepEqual(await engines(), saved, 'the 400s saved nothing');
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), saved);
   } finally { rmSync(f, { force: true }); }
 });
 
