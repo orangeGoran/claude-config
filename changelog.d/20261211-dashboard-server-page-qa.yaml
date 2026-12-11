@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard server file is smaller: the code that serves the dashboard page and the QA report
+  server (the report list on port 4898) are now in their own files. Nothing changes for the user.
+internal: |
+  The page serving moved from `apps/dashboard/server.mjs` to `apps/dashboard/routes/page.mjs`
+  (`PAGE_NEEDS`, `pageRoutes(ctx)`), and the QA report server moved to
+  `apps/dashboard/qa-reports.mjs` (`startQaReports(...)`). `server.mjs` went from 1,197 to 799 lines.
+  New unit tests: `routes-page.test.mjs` and `qa-reports.test.mjs`.
