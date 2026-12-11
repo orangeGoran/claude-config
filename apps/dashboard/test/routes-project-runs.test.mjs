@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
-import { projectPlansRoutes } from '../routes/project-plans.mjs';
+import { projectPlansRoutes } from '../features/plans/project-plans.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'runs-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));

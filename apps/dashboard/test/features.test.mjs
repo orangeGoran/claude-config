@@ -58,6 +58,16 @@ test('fast-lane old page URLs re-export the feature module', () => {
   }
 });
 
+test('tabs old page URLs re-export the feature module', () => {
+  const routes = featurePageRoutes(FEATURES, (res, body) => { res.body = body; });
+  for (const prefix of ['/js/', '/page/js/']) {
+    const route = findRoute(routes, 'GET', prefix + 'shell/session-tabs.js');
+    assert.ok(route);
+    const res = {}; route.handler({ res });
+    assert.equal(res.body, "export * from '/features/tabs/session-tabs.js';\n");
+  }
+});
+
 test('sprint old page URLs re-export the feature modules', () => {
   const routes = featurePageRoutes(FEATURES, (res, body) => { res.body = body; });
   for (const prefix of ['/js/', '/page/js/']) {
@@ -121,40 +131,83 @@ test('feature import scan finds multiline, dynamic, export and side-effect impor
 });
 
 const KNOWN_USES = {
-  // The conductor parses sprint tickets.
-  'routes/conductor.mjs': ['sprints'],
+  // The keyboard and palette use live settings and guide bindings.
+  // Page modules and tests still use chat helpers.
+  'page/js/shell/keys.js': ['settings', 'chat'],
+  // Palette actions use the settings and guide.
+  // Palette commands and labels use the tab module at load time.
+  'features/palette/palette.js': ['settings', 'tabs', 'chat'],
+  // The shared page module tests cover settings and guide.
+  'test/page-modules-b.test.mjs': ['settings'],
+  // The legacy CLI forwards to Insights.
+  'insights.mjs': ['insights'],
+  // Shared page test helpers load the Insights math.
+  'test/dashboard-page-helpers.mjs': ['insights'],
+  // Question helpers serve GitHub and watcher lists.
   // GitHub checks sprint ticket overlaps.
-  'routes/github.mjs': ['sprints'],
+  // PR board checks sprint overlaps.
+  'features/pr/routes.mjs': ['sprints', 'checklist'],
+  'routes/gh-lists.mjs': ['checklist'],
+  'features/conductor/routes-conductor.test.mjs': ['checklist'],
+  // The checklist module tests import jump and sprint cards.
+  // Shared page tests cover PR helpers.
+  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'checklist', 'chat', 'pr'],
+  // The dashboard and CLI use conductor constants and pure helpers.
+  // The dashboard starts QA and reads sprint helpers.
+  'server.mjs': ['sprints', 'qa', 'watcher', 'conductor', 'checklist'],
+  'bin/dash.mjs': ['conductor'],
+  // Server routes and feature builders use conductor helpers.
+  // Plan reports read the lane.
+  'features/plans/project-plans.mjs': ['fast-lane', 'conductor'],
+  'features/checklist/routes.mjs': ['conductor'],
+  'routes/page.mjs': ['conductor'],
+  'features/chat/chat-session.mjs': ['conductor'],
+  'features/watcher/watcher-notify.mjs': ['conductor'],
+  'features/sprints/routes.mjs': ['conductor'],
+  // Sprint server tests share the conductor harness.
+  'features/sprints/conductor-sprints-a.test.mjs': ['conductor'],
+  'features/sprints/conductor-sprints-b.test.mjs': ['conductor'],
+  // Feature hook tests share the watcher test harness.
+  'features/contracts-jump/watcher-contracts-jump.test.mjs': ['watcher'],
+  'features/fleet/watcher-fleet.test.mjs': ['watcher'],
+  'features/sprints/watcher-sprints.test.mjs': ['watcher'],
+  'test/watcher-chat.test.mjs': ['watcher'],
+  'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
+  // The watcher route test imports its builder.
+  'test/routes-watcher.test.mjs': ['watcher'],
+  // The conductor parses sprint tickets.
+  'features/conductor/routes.mjs': ['sprints'],
   // GitHub route tests parse sprint references.
-  'test/routes-github.test.mjs': ['sprints'],
-  // Plan actions create jump plans.
-  'routes/plan-actions.mjs': ['contracts-jump'],
+  // PR board tests use sprint references.
+  'features/pr/routes-github.test.mjs': ['sprints'],
+  // The page and server share image URL cases.
+  'test/markdown.test.mjs': ['pr'],
   // The watcher checks upstream contracts.
-  'routes/watcher-conditions.mjs': ['contracts-jump'],
+  'features/watcher/watcher-conditions.mjs': ['contracts-jump'],
   // Project chats stamp plan names.
-  'routes/project-chat.mjs': ['contracts-jump'],
+  'features/chat/project-chat.mjs': ['contracts-jump'],
   // The registry parses contract subpaths.
   'routes/registry.mjs': ['contracts-jump'],
   // Watcher tests create and inspect jump plans.
-  'test/watcher-helpers.mjs': ['contracts-jump'],
-  // The checklist module tests import jump and sprint cards.
-  'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints'],
-  // The launch queue reads the lane when a plan starts.
-  'routes/launch.mjs': ['fast-lane'],
   // Project plan rows read the lane from run reports.
-  'routes/project-plans.mjs': ['fast-lane'],
+  'features/watcher/watcher-helpers.mjs': ['contracts-jump'],
+  'page/js/ship/board.js': ['chat'],
+  // Shared page tests cover plan menu helpers.
+  'test/page-modules-c.test.mjs': ['chat', 'pr', 'launch', 'plans'],
+  // The launch queue reads the lane when a plan starts.
+  'features/launch/routes.mjs': ['fast-lane'],
+  // Dashboard tests import the plan tree.
+  'test/dashboard-plans.test.mjs': ['plans'],
+  // Project run tests build plan state.
+  'test/routes-project-runs.test.mjs': ['plans'],
+  // Shared action test covers jump and archive.
+  'features/plans/routes-plan-actions.test.mjs': ['contracts-jump'],
   // Project run rows read the plan lane and sprint tickets.
   'routes/project-runs.mjs': ['fast-lane', 'sprints'],
   // Project state checks whether the launcher supports the fast lane.
   'routes/project-state.mjs': ['fast-lane'],
-  // The launch bar waits for lane saves.
-  'page/js/ship/launch-bar.js': ['fast-lane'],
-  // Plan rows display the lane chip.
-  'page/js/ship/plan-rows.js': ['fast-lane'],
   // The watcher test checks the lane chip.
   'test/watch.test.mjs': ['fast-lane'],
-  // The dashboard starts QA and reads sprint helpers.
-  'server.mjs': ['qa', 'sprints'],
 };
 
 test('feature imports outside their folders are listed', () => {
@@ -234,6 +287,14 @@ test('main imports the generated feature module and no feature files', () => {
   const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
   assert.match(source, /import \{ FEATURE_PAGES \} from '\.\/features\.js'/);
   assert.doesNotMatch(source, /(?:from\s*|import\s*\()(['"])[^'"]*features\//);
+});
+
+test('main defaults to the dashboard when insights is absent', () => {
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const binding = source.split('\n').find((line) => line.includes('pageFromUrl =') && line.includes('FEATURE_PAGES.insights'));
+  assert.ok(binding);
+  const pageFromUrl = new Function('FEATURE_PAGES', 'emptyFeature', `${binding}\nreturn pageFromUrl;`)({}, () => '');
+  assert.equal(pageFromUrl(), 'dashboard');
 });
 
 

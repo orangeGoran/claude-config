@@ -25,8 +25,8 @@ import { ckSprintParts, sprintItem, sprintPage } from './dashboard-page-helpers.
 
 // the PR body functions of the page, cut out and run with a fake localStorage and the renderer module
 const prPage = (store = {}) => {
-  const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
-  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'files', 'selected-lines.js'), 'utf8');
+  const src = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'body-sections.js'), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
+  const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
   const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [TEXT_SRC.BT, TEXT_SRC.esc, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
@@ -158,7 +158,7 @@ test('the page: an open "Why" fold of the PR text stays open after a repaint', a
   assert.deepEqual(mdM.foldKeys(['Why', 'Why', 'More']), ['Why\n1', 'Why\n2', 'More\n1']);
   assert.deepEqual(mdM.foldKeys([]), []);
   // drawPr opens the remembered folds again and records each toggle
-  const app = (await (await get('/page/js/pr/view.js')).text());
+  const app = (await (await get('/features/pr/view.js')).text());
   const draw = app.slice(app.indexOf('function drawPr('), app.indexOf('\n}\n', app.indexOf('function drawPr(')));
   assert.match(draw, /querySelectorAll\('details\.mdfold'\)/);
   assert.match(draw, /foldKeys\(/);
@@ -207,16 +207,16 @@ test('page modules: /page/js/main.js is the filled page script, sent as JavaScri
   assert.ok((await (await get('/page/js/shell/keys.js')).text()).includes('window.dashboard = {'));
   for (const mark of ["/*@BOOT*/''", '/*@RINGS*/{}', '/*@LEAD_SLUG*/', '/*@EVENTS_HEAD*/', '/*@CHAT_MODES*/[]']) assert.ok(!js.includes(mark), mark + ' is filled');
   assert.match(js, /const PAGE_BOOT = "\d+-\d+";/);
-  // the chat modes are the list of routes/chat.mjs, not an empty or other list
-  const src = /^\s*const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(path.join(path.dirname(SCRIPT), 'routes/chat.mjs'), 'utf8'));
-  assert.ok(src, 'routes/chat.mjs has CHAT_MODES');
+  // the chat modes are the list of features/chat/routes.mjs, not an empty or other list
+  const src = /^\s*const CHAT_MODES = (\[[^\]]*\]);$/m.exec(readFileSync(path.join(path.dirname(SCRIPT), 'features/chat/routes.mjs'), 'utf8'));
+  assert.ok(src, 'features/chat/routes.mjs has CHAT_MODES');
   const modes = JSON.parse(src[1].replace(/'/g, '"'));
   assert.ok(modes.length > 0);
   assert.ok(js.includes('const CHAT_MODES = ' + JSON.stringify(modes) + '.map('), 'main.js gets the chat modes of the server');
 });
 
 test('page modules: the ✕ close button of the side pane is bound with a listener that closes the log', () => {
-  const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, 'js/chat/log.js'), 'utf8');
+  const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, '../features/chat/log.js'), 'utf8');
   assert.match(html, /<div id="logpane"[\s\S]*<button id="logClose">✕ close<\/button>/, 'the side pane has the ✕ button with its id');
   assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'main.js binds it to closeLog()');
 });
@@ -226,7 +226,7 @@ test('page modules: /page/js/insights-math.js is the file on disk, sent as JavaS
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(r.headers.get('cache-control'), 'no-cache');
-  assert.equal(await r.text(), readFileSync(path.join(PAGE_DIR, 'js', 'insights-math.js'), 'utf8'));
+  assert.equal(await r.text(), "export * from '/features/insights/insights-math.js';\n");
 });
 
 test('page modules: one folder level is served with the same headers', async () => {
@@ -333,7 +333,7 @@ test('the page: prBodyHtml opens the sections, folds the block, keeps the saved 
   assert.ok(out.indexOf('1. Ok?') < out.indexOf('1b. after') && out.indexOf('1b. after') < out.indexOf('2. a'));
   assert.ok(!out.includes('hidden'));
   assert.equal(r.count(), 4);
-  // the server's own taskLines() (routes/github.mjs) counts the same boxes, on the lines that hold them
+  // the server's own taskLines() (features/pr/routes.mjs) counts the same boxes, on the lines that hold them
   const lines = body.split('\n');
   assert.deepEqual(taskLines(body).map((t) => lines[t.line].slice(t.at)), ['[ ] 1. Ok?', '[ ] 1b. after the comment', '[x] 2. a', '[ ] 3. b']);
 });

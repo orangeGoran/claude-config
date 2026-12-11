@@ -1,0 +1,145 @@
+  /* a checklist with a sprint table takes the whole width, so the table fits on one line per ticket when the room allows */
+  .ckv:has(.ck-tt-wrap) { max-width:none; }
+  #logbody .ckmain { font-family:-apple-system,sans-serif; font-size:calc(13px * var(--fs)); line-height:1.6; white-space:normal; }
+  .ck-key .dim { font-weight:400; }
+  .ck-head h2 { margin:0 0 2px; }
+  .ck-head { margin-bottom:16px; }
+  .ck-box { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
+  .ck-box h3 { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:calc(14px * var(--fs)); }
+  .ck-box h3 .mini { margin-left:auto; }
+  .ck-ledger { white-space:normal; overflow-wrap:anywhere; }
+  .ck-ledger :is(h1, h2, h3) { margin:10px 0 2px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  .ck-ledger > :first-child, .ck-ledger .md > :first-child { margin-top:0; }
+  .ck-key { font-weight:600; margin-bottom:4px; overflow-wrap:anywhere; }
+  .ck-key code { font-weight:400; }
+  .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
+  /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
+  .ckv .bad, #grperr, #boarderr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
+  .ck-row > a { overflow-wrap:anywhere; }
+  .ck-row .chip { flex:none; }
+  .ck-push { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:calc(11.5px * var(--fs)); }
+  /* the cards of the checklist (sprint, Needs you now, conductor): a header row, filter pills, sections with a colored
+     title, bordered lists of rows, and a footer */
+  .ck-sdot { width:8px; height:8px; border-radius:50%; background:var(--dim); flex:none; display:inline-block; }
+  .ck-sdot.ok { background:var(--ok); } .ck-sdot.warn { background:var(--accent); } .ck-sdot.bad { background:var(--bad); }
+  .ck-sdot.run { background:var(--run); } .ck-sdot.dim { background:var(--dot); }
+  .ck-pills { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:10px 0 0; }
+  .ck-pills-l { display:flex; flex-wrap:wrap; gap:6px; }
+  .ck-pills-r { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-pill { border-radius:99px; padding:2px 10px; font-size:calc(12px * var(--fs)); }
+  .ck-pill.cur { border-color:var(--accent); color:var(--accent); }
+  .ck-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-sec { margin:12px 0 0; }
+  .ck-sec-h { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin:0 0 4px; }
+  .ck-sec-hint { color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-list > * + * { border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-list > .bad, .ck-list > .hint { padding:4px 6px; margin:0; }
+  .ckv .ck-views { margin:0 0 14px; }
+  /* the Now view: nothing that needs you, and the one sprint line under Needs you now */
+  .ck-calm { color:var(--dim); }
+  .ck-nowsp { border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-bottom:14px; }
+  .ck-nowsp-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-nowsp-next { margin-top:4px; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; overflow-wrap:anywhere; }
+  .ck-nowsp-next .ck-nx-who { margin-left:auto; }
+  /* "Needs you now": title with a count, pills, Answer cards, then one bordered list per action */
+  .ck-you-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ck-you-h h3 { margin:0; }
+  .ck-cnt { font-size:calc(10px * var(--fs)); font-weight:400; color:var(--dim); border:1px solid var(--line); border-radius:99px; padding:1px 7px; }
+  .ck-you-scope { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-you .ck-pills { margin-top:8px; }
+  .ck-ask { border-left:3px solid var(--warn); padding:4px 8px; margin:10px 0 0; overflow-wrap:anywhere; }
+  .ck-ask-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-ask-top .ppill { margin:0; }
+  .ck-ask-top .mini { margin-left:auto; }
+  .ck-lead-wait { margin:6px 0 2px; }
+  .ck-lead-wait code { display:block; white-space:pre-wrap; max-height:8em; overflow:auto; }
+  .ck-lead-btns { display:flex; gap:6px; margin-top:6px; }
+  .ck-badge { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line); }
+  .ck-badge.warn { color:var(--warn); border-color:var(--warn); }
+  .ck-ask-at { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-ask-sum { margin:6px 0 0; }
+  .ck-ask-sum .md p { margin:0 0 4px; }
+  .ck-ask-foot { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:10px; margin-top:6px; }
+  .ck-ask-more > summary { cursor:pointer; color:var(--link); font-size:calc(12.5px * var(--fs)); }
+  .ck-ask-more[open] > summary { margin-bottom:4px; }
+  .ck-ask-more .md p { margin:0 0 6px; }
+  .ck-yrow { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto; align-items:center; gap:8px; padding:3px 4px; border-radius:6px; }
+  .ck-yrow:hover { background:var(--hover); }
+  .ck-yrow .ppill { margin:0; }
+  .ck-yt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .ck-ytag .chip { white-space:nowrap; }
+  .ck-ybtns { display:flex; gap:6px; }
+  .ck-sprint-ask .ck-yt { white-space:normal; }
+  .ck-pr { text-decoration:none; white-space:nowrap; }
+  .ck-review { color:var(--ok); border-color:var(--ok); }
+  .ck-triage .ck-yt { white-space:normal; }
+  /* the conductor card: state and switch on top, lead chats and started plans in sections, settings and counts in the footer */
+  .ck-cond-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ck-cond-st, .ck-lead-st { color:var(--dim); font-size:calc(12px * var(--fs)); display:inline-flex; align-items:center; gap:6px; }
+  .ck-lead-st.bad { color:var(--bad); }
+  .ck-switch { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  .ck-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .ck-switch i { position:relative; width:32px; height:18px; border-radius:99px; background:var(--line); flex:none; transition:background .15s; }
+  .ck-switch i::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--fg); transition:left .15s; }
+  .ck-switch input:checked + i { background:var(--ok); }
+  .ck-switch input:checked + i::after { left:16px; }
+  .ck-switch input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-set { margin:0; }
+  .ck-set > summary { cursor:pointer; color:var(--fg); }
+  /* the conductor bar above the conductor chat */
+  .ckcond { padding:6px 10px; border-bottom:1px solid var(--line); background:var(--bg); flex-shrink:0; font-size:calc(12.5px * var(--fs)); max-height:45vh; overflow:auto; }
+  .ck-cond-name { display:inline-flex; align-items:center; gap:6px; }
+  .ck-cond-n { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-cond-more > summary { cursor:pointer; color:var(--dim); margin-top:2px; }
+  .ck-cond-more .ck-go { margin:4px 0; }
+  .ck-rounds { display:flex; align-items:center; gap:8px; margin:6px 0 0; }
+  /* the token limit field: styled as the launch queue number field, as wide as its number */
+  .ck-rounds input[type=number] { width:5.5em; background:var(--input); border:1px solid var(--line); border-radius:6px; padding:3px 6px; color:var(--fg); font:inherit; }
+  .ck-lead .ck-yt { color:var(--fg); }
+  .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr) auto; }
+  .ck-gorow > details, .ck-go-none { padding:0 4px 4px; font-size:calc(12px * var(--fs)); }
+  .ck-go-none { color:var(--dim); }
+  .ck-gorow > details > summary { cursor:pointer; color:var(--link); }
+  .ck-gorow ul { margin:4px 0 0; padding-left:18px; }
+  /* the trusted PO logins field of the Questions box: it fits the drawer at 390 px */
+  @media (max-width: 600px) { .ck-wide { display:none; } }
+  /* a narrow card: the state of a started plan goes under its name */
+  @media (max-width: 600px) { .ck-go .ck-yrow { grid-template-columns:auto minmax(0, 1fr); } .ck-go .ck-yrow > :last-child { grid-column:1 / -1; justify-self:start; } }
+  .ck-go .chip { white-space:normal; }
+  /* the folded parts: goals and questions */
+  .ck-fold > summary { cursor:pointer; list-style:none; }
+  .ck-fold > summary::-webkit-details-marker { display:none; }
+  .ck-fold > summary h3 { margin:0; }
+  .ck-fold > summary h3::before { content:"▸"; color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .ck-fold[open] > summary h3::before { content:"▾"; }
+  .ck-fold[open] > summary { margin-bottom:8px; }
+  /* the chat tabs above a conductor or lead chat: which chat shows, and the state of each */
+  .ckchats { display:flex; flex-wrap:wrap; gap:2px; padding:6px 8px 0; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--bg); }
+  .cktab { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0;
+           background:transparent; color:var(--dim); font:inherit; font-size:calc(12px * var(--fs)); cursor:pointer; margin-bottom:-1px; }
+  .cktab:hover { color:var(--fg); }
+  .cktab.cur { background:var(--panel); border-color:var(--line); color:var(--fg); font-weight:600; }
+  .cktab .ppill { margin:0; }
+  .ckdot { width:8px; height:8px; border-radius:50%; background:var(--dot); flex:none; }
+  .ckdot.idle { background:var(--ok); } .ckdot.busy { background:var(--run); } .ckdot.asks { background:var(--bad); }
+  .cktab .ckdot.busy { box-shadow:0 0 7px var(--run); animation:pulse 1.5s ease-in-out infinite; }
+  .cktab-st { font-size:calc(10.5px * var(--fs)); font-weight:600; padding:0 6px; border-radius:8px; }
+  .cktab-st.busy { color:var(--run); background:color-mix(in srgb, var(--run) 14%, transparent); }
+  .cktab-st.asks { color:var(--bad); background:color-mix(in srgb, var(--bad) 14%, transparent); }
+  @media (prefers-reduced-motion: reduce) { .cktab .ckdot.busy { animation:none; } }
+  .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
+  .sc-steps > li[data-stag]:hover { background:var(--sel); }
+  .sc-skip.res summary { color:var(--ok); }
+  .sc-hist { width:100%; border-collapse:collapse; font-size:calc(12px * var(--fs)); font-variant-numeric:tabular-nums; }
+  .sc-hist td { padding:5px 6px; border-top:1px solid var(--line); }
+  .sc-hist tr:first-child td { border-top:0; }
+  .sc-hist tr { cursor:pointer; } .sc-hist tr:hover td { background:var(--sel); } .sc-hist tr.on td { background:var(--sel); font-weight:600; }
+  .sc-hist .bad { color:var(--bad); } .sc-hist .okc { color:var(--ok); }
+  .sc-pager { display:flex; gap:10px; align-items:center; justify-content:center; margin-top:8px; }
+  .setup .hint code { color:var(--fg); }
+  @media (max-width: 440px) { #logpane { min-width:0 !important; width:100% !important; } #lsplit { display:none; } }
+  .sc-checks th { text-align:left; font-weight:600; color:var(--dim); padding:4px 6px; font-size:calc(11.5px * var(--fs)); }
+  .sc-checks tr { cursor:default; } .sc-checks td[data-stag] { cursor:pointer; text-decoration:underline dotted; }
+  .sc-checks tr.muted td { color:var(--dim); } .sc-mute { color:var(--warn); white-space:nowrap; }
+  .sc-mkeys { margin-top:10px; } .sc-mkeys ul { list-style:none; margin:4px 0 0; padding:0; }
+  .sc-mkeys li { display:flex; gap:8px; justify-content:space-between; align-items:center; padding:3px 0; }

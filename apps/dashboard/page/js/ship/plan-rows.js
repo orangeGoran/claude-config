@@ -1,6 +1,5 @@
 import { esc } from '../text.js';
 import { slotReason } from '../slot-wait.js';
-import { fastLaneChip } from '../../../features/fast-lane/page.js';
 import { scopeHas } from '../shell/scope.js';
 
 let ctx;
@@ -51,7 +50,7 @@ export const autoChips = (p) => {
   else if (p.run) c += '<span class="chip ' + ctx.OUT_CLASS[ctx.outOf(p)] +
     '">' + esc(String(p.run.status || ctx.outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
   if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held</span>';
-  c += fastLaneChip(p);
+  c += (ctx.fastLaneChip || (() => ''))(p);
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + ctx.escA('Starts by itself when: ' + p.waits.map((w) =>

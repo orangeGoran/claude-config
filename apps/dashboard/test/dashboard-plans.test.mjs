@@ -90,7 +90,7 @@ test('/api/state gives each plan its parent and each parent its done/total count
 
 test('plan tree: children nest under a folded parent, the open plan and what a fold hides show', async () => {
   const page = await pageText();
-  const { planRows, kidChips, treeGuides } = await import('../page/js/ship/plan-tree.js');
+  const { planRows, kidChips, treeGuides } = await import('../features/plans/plan-tree.js');
   const it = (slug, parent, more = {}) => ({ slug, key: 'demo/' + slug, parent: parent || null, ...more });
   const items = [it('top'), it('mid', 'top'), it('c2', 'mid', { live: true }), it('c1', 'mid', { chatWaits: 1 }),
     it('d', 'top'), it('orphan', 'gone'), it('x', 'y'), it('y', 'x'), it('self', 'self')];
@@ -141,7 +141,7 @@ test('plan tree: children nest under a folded parent, the open plan and what a f
   assert.doesNotMatch(allDone, /kidfold/);
   assert.equal(kidChips({ key: 'demo/a' }, { shown: 0, hidden: null }, false), '');
   // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
-  assert.match(readFileSync(new URL('../page/js/ship/left-menu.js', import.meta.url), 'utf8'), /localStorage\.getItem\('dash-folded-parents'/);
+  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /localStorage\.getItem\('dash-folded-parents'/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
 });
@@ -235,18 +235,18 @@ test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons'
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'PR OPEN — https://example.test/pr/1' } }), false);
   assert.equal(waits({ run: { outcome: 'needs-you', status: 'COMMITTED — READY TO PUSH' } }), false);
   assert.equal(waits({ run: null }), false);
-  const detail = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const review = detail.slice(detail.indexOf("} else if (stt === 'review') {"), detail.indexOf("} else if (stt === 'stuck') {"));
   assert.match(review, /if \(waitsForAnswer\(p\)\) btn\('⟳ Resume', \(\) => post\('\/api\/resume'/);
 });
 
 
 test('the page: the plan view draws the Lane switch, a pick saves, and the batch launch keeps the plans whose pick did not save', () => {
-  const src = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /\$\{p\.live \? '' : launcherModes\}\$\{pipelineModes\}\$\{fastLaneSwitch\(p\)\}/, 'the switch follows "Where to stop"');
   assert.match(src, /querySelectorAll\('input\[name=fl\]'\)\.forEach\(\(el\) =>\n\s+el\.addEventListener\('change', \(\) => laneSaves\.set\(p\.key, \{ project: p\.project, slug: p\.slug, lane: el\.value \}\)\)\);/,
     'a Lane pick posts through the save queue');
-  const launchSrc = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'ship', 'launch-bar.js'), 'utf8');
+  const launchSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'launch', 'launch-bar.js'), 'utf8');
   assert.match(launchSrc, /for \(const p of all\) if \(await laneSaved\(p\)\) items\.push\(p\); else unsaved\.add\(p\.key\);/, '#launchbtn skips a plan whose pick did not save');
   assert.match(launchSrc, /for \(const k of \[\.\.\.picked\]\) if \(!unsaved\.has\(k\)\) picked\.delete\(k\);/, 'such a plan stays ticked');
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8'), /hasPipeline: proj\.hasPipeline, fastLaunch: !!proj\.fastLaunch,/, 'the state mapping carries fastLaunch');
@@ -254,7 +254,7 @@ test('the page: the plan view draws the Lane switch, a pick saves, and the batch
 
 
 test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
-  const src = readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
     'a held plan gets no ▶ Launch (the server answers 409); a launch waits for the saved lane pick');
   assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? '▶ Release' : '⏸ Hold', \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);

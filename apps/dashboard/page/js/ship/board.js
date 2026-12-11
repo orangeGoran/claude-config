@@ -2,7 +2,7 @@ import { scopeHas } from '../shell/scope.js';
 import { esc } from '../text.js';
 import { mdState, inline } from '../markdown.js';
 import { starting, inLine, notStarted, dotClass, autoChips, matchesQ } from './plan-rows.js';
-import { planIssues } from '../chat/stream.js';
+import { planIssues } from '../../../features/chat/stream.js';
 import { setPage } from '../shell/router.js';
 
 let ctx, byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, STATUSES, escA, projPill, picked, queuedLabel, find, scoutAct, renderBar;

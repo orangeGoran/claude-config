@@ -1,14 +1,12 @@
-import { tourState, endTour, tourGo } from '../setup/tour.js';
-import { guideState } from '../setup/guide.js';
-import { tabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } from './palette.js';
-import { switchSession, nextSession, closeSession, reopenSession, IS_MAC } from './session-tabs.js';
+import { tourState, endTour, tourGo } from '../../../features/settings/tour.js';
+import { guideState } from '../../../features/settings/guide.js';
 import { scopeRecentShown } from './scope.js';
 import { scopeRecent, setProjScope } from './scope-menu.js';
-import { newKeyOf, openNewSession } from '../chat/new-session.js';
-import { focusChat } from '../chat/panel.js';
+import { newKeyOf, openNewSession } from '../../../features/chat/new-session.js';
+import { focusChat } from '../../../features/chat/panel.js';
 import { boardCol } from '../ship/board.js';
 import { starting } from '../ship/plan-rows.js';
-import { openSettings, settingsDirty } from '../settings/panel.js';
+import { openSettings, settingsDirty } from '../../../features/settings/panel.js';
 import { openUrl } from './router.js';
 
 export let nativeMenu = false;
@@ -49,15 +47,17 @@ document.addEventListener('keydown', (e) => {
 /** Registers global keys and the Mac app hooks. */
 export function initKeys(ctx) {
 const { byId, chatDraft, chatImgs, PAGE_BOOT } = ctx;
+const { switchSession, nextSession, closeSession, reopenSession, IS_MAC } = ctx.tabs;
+const { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } = ctx.palette;
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
   !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open;
-keysOwnedNow = keysOwned;   // the key / of the checklist search reads it (page/js/checklist/peek.js)
+keysOwnedNow = keysOwned;   // the key / of the checklist search reads it (features/checklist/peek.js)
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
   if (keysOwned()) return;
   // the Ctrl+Tab switcher owns the keys while Ctrl is held
-  if (tabSw) {
+  if (getTabSw()) {
     if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.shiftKey); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); return tabSwStep(e.key === 'ArrowUp'); }
     if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); return tabSwEnd(true); }

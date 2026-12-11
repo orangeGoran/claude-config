@@ -3,15 +3,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
-import * as diff from '../page/js/files/diff.js';
-import { initDividers } from '../page/js/files/dividers.js';
+import * as diff from '../features/pr/diff.js';
+import { initDividers } from '../features/pr/dividers.js';
 import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
-import * as launch from '../page/js/ship/launch-bar.js';
-import * as log from '../page/js/chat/log.js';
+import * as launch from '../features/launch/launch-bar.js';
+import * as log from '../features/chat/log.js';
 import { noteClamp } from '../page/js/shell/sticky-note.js';
-import { groupOffer } from '../page/js/ship/left-menu.js';
+import { groupOffer } from '../features/plans/left-menu.js';
 import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';
 
 async function globals(values, fn) {
@@ -99,7 +99,7 @@ test('router writes and reads the selected file and clears absent selection', as
   const history = Object.fromEntries(['pushState', 'replaceState'].map((method) => [method, (_s, _t, url) => {
     calls.push(method); const parsed = new URL(url, 'https://example.test'); location.pathname = parsed.pathname; location.search = parsed.search;
   }]));
-  const ctx = { selected: 'demo-app/plan', prTab: { 'demo-app/plan': 'files' }, prFile: { 'demo-app/plan': 'src/a.js' }, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: 'old' };
+  const ctx = { pageFromUrl: () => 'dashboard', selected: 'demo-app/plan', prTab: { 'demo-app/plan': 'files' }, prFile: { 'demo-app/plan': 'src/a.js' }, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: 'old' };
   await globals({ location, history, localStorage: { getItem: () => null } }, () => {
     router.routerState.pageNow = 'dashboard'; router.initRouter(ctx); router.syncUrl();
     assert.deepEqual(calls, ['pushState']);
@@ -112,9 +112,42 @@ test('router writes and reads the selected file and clears absent selection', as
 test('queue label counts plans outside the selected project', () => {
   const { byId } = nodes();
   const plans = [{ key: 'a', project: 'demo-app' }, { key: 'b', project: 'demo-web' }], picked = new Set(['a', 'b']);
-  launch.initLaunchBar({ byId, picked, find: (key) => plans.find((p) => p.key === key), projScope: 'demo-app', state: [] });
+  launch.initLaunchBar({ fastLaneSaves: () => null, byId, picked, find: (key) => plans.find((p) => p.key === key), projScope: 'demo-app', state: [] });
   assert.equal(launch.queuedLabel(), '2 queued (1 in other projects)');
   picked.clear(); assert.equal(launch.queuedLabel(), '0 queued');
+});
+
+test('the launch bar keeps the fast refresh time live for main.js, and main.js has working fallbacks', () => {
+  const { byId } = nodes();
+  let refreshed = 0;
+  launch.initLaunchBar({ fastLaneSaves: () => null, byId, picked: new Set(), find: () => null, projScope: '', state: [], refresh: () => { refreshed++; } });
+  assert.equal(launch.fastUntilNow(), 0);
+  const before = Date.now();
+  launch.afterLaunch();
+  assert.ok(launch.fastUntilNow() >= before + 15000, 'afterLaunch moves the time that main.js reads');
+  assert.equal(refreshed, 1);
+  // main.js reads the time through the function (a destructured copy keeps 0), and its fallbacks have the shapes the callers use
+  const main = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /const fast = Date\.now\(\) < fastUntilNow\(\) \|\|/);
+  assert.doesNotMatch(main, /\bfastUntil\b/);
+  assert.match(main, /fastLaneSaves = \(\) => \(\{ set: async \(\) => true, ready: async \(\) => true \}\)/);
+  assert.match(main, /collapsedProjects = new Set\(\)/);
+  assert.match(main, /foldedParents = new Set\(\)/);
+});
+
+test('the log keeps its back action live for main.js (the Escape key goes back, not closed)', () => {
+  const { byId } = nodes();
+  log.initLog({ byId, logKey: 'demo-app/plan', selectionIn: () => false });
+  const back = () => 'back';
+  log.setBack(back);
+  assert.equal(log.drawerBackNow(), back, 'setBack changes what main.js reads');
+  assert.equal(byId('backBtn').style.display, '');
+  log.setBack(null);
+  assert.equal(log.drawerBackNow(), null);
+  // main.js reads it through the function: a destructured copy of drawerBack keeps null
+  const main = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /get drawerBack\(\) \{ return drawerBackNow\(\); \}/);
+  assert.match(main, /drawerBackNow = \(\) => null/);
 });
 
 test('log loads escaped rows, requests updates, and reset starts a fresh load', async () => {
@@ -150,7 +183,7 @@ test('keys register listeners and install the Shipyard hooks', async () => {
   const window = {};
   await globals({ document, window }, () => {
     initEscapeKeys({ byId });
-    initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [] });
+    initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [], tabs: {}, palette: {} });
     assert.deepEqual(listeners, ['keydown', 'keydown']);
     for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
     assert.deepEqual(window.dashboard.appStatus(), { needs: 0, working: 0, typing: false, boot: 'demo' });
