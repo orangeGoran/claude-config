@@ -105,7 +105,7 @@ test('CODEX_STEP_TIMEOUT: a whole number stays, any other value becomes 5400', (
 test('codex chain: implement and test on Codex, both done → one Claude session (verify), the lines in order', { skip: NO_JQ }, (t) => {
   const s = chainSetup({ git: true });
   cleanup(t, s);
-  const r = s.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_TEST: TEST_DONE } });
+  const r = s.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: TEST_DONE } });
   assert.equal(execs(r), 2, r.codex.join('\n'));
   const a = args(r);
   assert.equal(a[0], 'exec');
@@ -134,12 +134,23 @@ test('codex chain: implement and test on Codex, both done → one Claude session
   assert.deepEqual(files.filter((f) => f.endsWith('.log')), [`${CHAIN_SLUG}.log`]);
 });
 
-test('codex chain: an incomplete result → fallback with its reason and the launch prompt for Claude', { skip: NO_JQ }, (t) => {
+test('codex chain: an incomplete result with a changed file → fallback with its reason and the resume prompt for Claude', { skip: NO_JQ }, (t) => {
   const s = chainSetup({ git: true });
   cleanup(t, s);
   const noSteps = IMPL_DONE.replace(/## Steps\n- Step 1[^\n]*\n- Step 2[^\n]*\n/, '');
-  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: noSteps } });
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: noSteps, FAKE_CODEX_EDIT: 'notes.txt' } });
   assert.match(r.out, /implement engine: codex → claude \(incomplete result: ## Steps\)/);
+  assert.equal(r.prompts.length, 1, r.prompts.join('\n'));
+  assert.ok(r.prompts[0].startsWith(`${s.base} ${LAUNCH_RESUME}`), r.prompts[0]);
+});
+
+test('codex chain: a done implement result with no changed file → fallback no change and the launch prompt (#112)', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE } });
+  assert.match(r.out, /implement engine: codex → claude \(no change\)/);
+  assert.doesNotMatch(r.out, /implement engine: codex$/m);
+  assert.doesNotMatch(r.out, /^## Implementation$/m);
   assert.deepEqual(r.prompts, [s.base]);
 });
 
@@ -158,7 +169,7 @@ test('codex chain: a test result with a sandbox line → the Claude test session
   const s = chainSetup({ git: true });
   cleanup(t, s);
   const sandbox = TEST_DONE.replace('- scoped: 2 test files, 14 passed', '- scoped: 1 test files, 3 passed\n- sandbox: test/orders.test.mjs — listen EPERM');
-  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_TEST: sandbox } });
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: sandbox } });
   assert.match(r.out, /test engine: codex → claude \(sandbox: test\/orders\.test\.mjs\)/);
   assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
 });
@@ -183,7 +194,7 @@ test('codex chain: a usage-limit message with a non-zero exit → fallback quota
   assert.deepEqual(r.prompts, [s.base]);
   const s2 = chainSetup({ git: true });
   cleanup(t, s2);
-  const r2 = s2.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, AUTO_PIPELINE_ENGINE_TEST: '', FAKE_CODEX_IMPLEMENT: IMPL_DONE,
+  const r2 = s2.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, AUTO_PIPELINE_ENGINE_TEST: '', FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt',
     FAKE_CODEX_SAY: 'note: the rate limit is fine', FAKE_TEST: 'TESTED;;' } });
   assert.match(r2.out, /^- [^\n]*implement engine: codex$/m);
   assert.doesNotMatch(r2.out, /quota or rate limit/);

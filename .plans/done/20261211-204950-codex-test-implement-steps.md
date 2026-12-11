@@ -52,6 +52,7 @@ Example, end to end:
 - The switch labels: `implement` and `test`, each `Claude (today)` / `Codex` (the parent's 1A rule: the text says what runs; the stored values stay `claude` / `codex`). Card order: implement, test, code-review, test-review (the order of the pipeline).
 - A test step also stays on Claude when the handoff file has an open owner question of the Implement phase: `needs-decision.md` (with the decision-sheet module, its item 1, the policy) runs only in a Claude session.
 - The launcher runs the post-edit lint once per changed file after the step, as the hook runs once per edit. A repo with a type check in `post-edit-lint.sh` pays one type check per changed file; the formatter rewrites the files, as the hook does.
+- Ticket against plan (#112 lessons): option B (a Codex implement step that changed no file falls back to Claude with the reason `no change`, and the Codex skill texts get "You MUST change files", one unit at a time and the other #112 lessons), from the owner's answer in the plan chat. Decided by the owner.
 
 ## Hard rules
 

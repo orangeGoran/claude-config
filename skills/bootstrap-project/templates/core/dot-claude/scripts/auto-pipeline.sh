@@ -1093,6 +1093,11 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
     fi
     return 0
   fi
+  if [ "$1" = implement ] && [ -z "$CODEX_CHANGED" ] && ! grep -q '^## Result: failed' "$last" 2>/dev/null; then
+    # exit 0 and a done block are no proof of work: Codex can read the plan and stop with no change (#112);
+    # a failed block keeps its own reason (finish below gives it)
+    CODEX_REASON="no change"; return 0
+  fi
   line=""
   if [ -f "$lint" ]; then
     line="$( cd "$2" && sh -c '"$@"; exit $?' "$tag" node "$step_js" finish --phase "$1" --report "$3" --out "$last" --handoff "$6" \

@@ -20,6 +20,22 @@ Read `.claude/skills/skill-2-implement/SKILL.md` and follow it, with these repla
 - **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree.
 - **The step gate** (`workflow-complete-step.sh`). Do not run it: a pipeline run on `auto/<slug>` needs no step flags.
 
+## Do the work
+
+- **You MUST change files in this session.** A final message with no changed file is a failure: the launcher gives the step to Claude.
+- **One unit at a time.** Split a big plan step into small units (one section, one function, one file part). Do one unit, run its scoped test, then the next unit.
+- **Do not stop because of dependencies.** List what the unit uses, move or change those parts first, then the unit. An open question is only for a choice that the plan must make, not for work that is big.
+- **Follow the pattern.** When a test blocks the pattern of the plan (for example a test that checks the keys of a context), update only that test's expected values. Never build a second path around the pattern.
+- **Do not weaken a guard.** Never copy a shared helper and point a guard test at the copy. Never remove or relax an assertion to make a test pass.
+- **After a text replacement over many files:** check that each file name in a changed line exists, and that lines that describe the old state are unchanged.
+- **A move must also keep the runtime behaviour:**
+  - A value that changes after load (`export let`) does not survive a copy or a re-export: export a getter function.
+  - An object spread (`{ ...mod }`) drops getters and setters: check the source for `get` and `set` first.
+  - Read a context value (`ctx.x`) inside the handler, not at module level.
+  - A fallback for a missing export returns the same kind of value as the real export (a string, a Set, an object with its methods).
+  - After the move, search for the old file paths and run the tests of each moved file.
+- **Tests you know already.** Do not run the full suite to see where you are. Run the scoped tests of the files you change.
+
 ## Limits
 
 These limits add to the limits of the skill.

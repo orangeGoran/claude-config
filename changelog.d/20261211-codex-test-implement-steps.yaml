@@ -6,7 +6,7 @@ summary: |
   Codex instead of Claude. The engine card in Settings has four rows now: implement, test, and
   the two review steps. Claude stays the default. A test step with a browser test or an AI
   output check, every step of a fast run, and a resume stay on Claude. When Codex is missing,
-  out of quota, times out, fails or cannot run a test in its sandbox, the same step runs on
+  out of quota, times out, fails, changes no file or cannot run a test in its sandbox, the same step runs on
   Claude, and the run report says which engine ran. Projects get this with their bootstrap
   upgrade.
 internal: |

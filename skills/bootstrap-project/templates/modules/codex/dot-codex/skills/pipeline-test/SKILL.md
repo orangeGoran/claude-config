@@ -22,6 +22,14 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **AskUserQuestion or "tell the owner".** Write only `## Result: failed — owner question (<one line>)`. The Claude test session asks it, so the question reaches **Needs decision**.
 - **The `Skill` tool and subagents.** Not available. Do the work yourself.
 
+## Do the work
+
+- **Test each behaviour of the plan's Tests section.** Take a test file of the same kind in the repo as the pattern, and write tests of the same depth.
+- **Test a function that is not exported through its public path.** Never skip it because it is not exported.
+- **Do not weaken a guard.** Never copy a shared helper and point a guard test at the copy. Never remove or relax an assertion to make a test pass.
+- **The `- scoped:` line is the run of all the scoped files of the gate,** not only the last file that you fixed. Run the gate again after the last fix.
+- **Do not run the full suite to see where you are.** The pipeline runs it.
+
 ## Limits
 
 These limits add to the limits of the skill.
