@@ -70,17 +70,21 @@ Partially accepted:
 Rejected:
 - F2: <why it is not a problem — evidence: file:line or rule>
 
+Needs owner decision:
+- F4: <the decision, in one line>
+
 Status: <for example: all blocking items resolved; plan ready for another validation>
 ```
 
-Keep the reply plain and self-contained. The reviewer has no access to this conversation.
+Leave out a section that has no items. Keep the reply plain and self-contained. The reviewer has no access to this conversation.
 
 ### 6. Save the round (required, last action)
 
 Every reconciliation writes a **new numbered round file**. Never overwrite an earlier round.
 
 - `<base>` is the target plan's basename without `.md`. For an implementation target with no single plan, use the plan that `.plans/.workflow-state/` tracks (its folder name), else the current branch name with `/` replaced by `-`.
-- `ls .plans/.validations/` to find the next free `<n>` for `<base>-external-<n>.md`. If the folder does not exist, run `mkdir -p .plans/.validations` and use `<n>` = 1.
+- `<kind>` is `validation-codex` when the reviewer is Codex (`plan-lanes.mjs` counts `<base>-validation-codex-<n>.md` as Codex rounds), else `external`.
+- `ls .plans/.validations/` to find the next free `<n>` for `<base>-<kind>-<n>.md` (count the older `<base>-codex-<n>.md` files too). If the folder does not exist, run `mkdir -p .plans/.validations` and use `<n>` = 1.
 - Write the file with the Write tool (no heredoc), with this content:
 
 ```markdown
