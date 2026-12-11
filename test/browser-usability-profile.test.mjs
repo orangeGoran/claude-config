@@ -252,6 +252,27 @@ test('launch({ signIn: false }) opens a signed-out page, and close() saves its l
   }
 });
 
+test('publish() links a report in a store project folder named ..cache, and still no report one folder above the store', async () => {
+  const oldPort = process.env.QA_REPORTS_PORT;
+  const server = http.createServer((req, res) => { res.writeHead(200); res.end('ok'); });
+  await new Promise((ok) => server.listen(0, ok));
+  try {
+    const port = server.address().port;
+    process.env.QA_REPORTS_PORT = String(port);
+    const { publish } = await import('../skills/browser-usability-test/scripts/publish.mjs');
+    const file = path.join(store, '..cache', 'reports', 'r.html');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'report');
+    assert.deepEqual(await publish(file), { url: `http://localhost:${port}/..cache/r.html`, file, served: true });
+    assert.equal((await publish(path.join(path.dirname(store), 'reports', 'r.html'))).url, null);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((ok) => server.close(ok));
+    if (oldPort === undefined) delete process.env.QA_REPORTS_PORT;
+    else process.env.QA_REPORTS_PORT = oldPort;
+  }
+});
+
 test('cleanup.mjs removes every untracked vite.qa.config.* (also vite.qa.config.build.mts) and the .vite-qa-* caches', () => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'qa-cleanup-test-'));
   try {
