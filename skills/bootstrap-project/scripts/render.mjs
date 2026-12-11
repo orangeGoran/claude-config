@@ -528,6 +528,8 @@ const CODEX_RUN_ALLOW = [...CODEX_ALLOW, 'Bash($HOME/.local/bin/codex exec*)', '
 const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
 // the run-report commands of finish and ship: in the shared allow list and in the run overlay
 const RUN_REPORT_RULE = 'Bash(node .claude/scripts/run-report.mjs *)';
+// Read the ship facts and tree mark in every run.
+const SHIP_READ_RULES = ['Bash(node .claude/scripts/ship.mjs preflight *)', 'Bash(node .claude/scripts/ship.mjs case *)'];
 // the "Test (full)" and "Test (end to end)" rows run through the check slot: in the shared allow list and in the run overlay
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 // the fast-lane check of /skill-1-plan and /skill-auto-validate-plan (chats): in the shared allow list only
@@ -667,6 +669,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |',
     '| Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or map or pr-body or sheet> --report <report .md>` |',
     '| Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |',
+    '| Ship: git facts, tree mark, commit and merge (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge> --report <report .md>` |',
+    '| Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |',
     '| Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |',
     '| Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |',
@@ -705,6 +709,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(node .claude/scripts/run-usage.mjs *)', 'Bash(node --test .claude/scripts/run-usage.selftest.mjs)',
     SUITE_MARK_RULE, 'Bash(node --test .claude/scripts/suite-mark.selftest.mjs)',
     RUN_REPORT_RULE, 'Bash(node --test .claude/scripts/run-report.selftest.mjs)',
+    ...SHIP_READ_RULES, 'Bash(node --test .claude/scripts/ship.selftest.mjs)',
     'Bash(node --test .claude/scripts/compact-hooks.selftest.mjs)',
     'Bash(node --test .claude/scripts/big-file-guard.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
@@ -743,6 +748,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   runExtra.push(SUITE_MARK_RULE);
   // the report lines and the finish PR body of a run (skill-6-finish, skill-5-ship)
   runExtra.push(RUN_REPORT_RULE);
+  runExtra.push(...SHIP_READ_RULES);
   // the check slot of the "Test (full)" and "Test (end to end)" rows; the launch preflight checks it
   runExtra.push(CHECK_SLOT_RULE);
   // the guard of the fast run (phase-fast.md, skill-5-ship Step 6); the launch preflight checks it

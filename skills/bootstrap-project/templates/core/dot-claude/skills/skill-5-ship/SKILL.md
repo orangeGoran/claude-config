@@ -20,10 +20,14 @@ Ship: $ARGUMENTS
 - **Unattended:** never use AskUserQuestion. Every "stop" below sets the report status `BLOCKED: <one-line reason>`, writes the details under `## Diagnosis`, pushes nothing, and ends the session. When a command is denied, write the exact command in the diagnosis. Do not suggest "add an allow rule" without checking `.claude/settings.json` first: a deny rule wins over every allow rule.
 - **Report lines by script.** Unattended with `--report`, write each Timeline line of this skill with `node .claude/scripts/run-report.mjs timeline --report <report> --line '<text>'` (several `--line` options in one call; single quotes, no `'`, backtick, `$` or `|` inside). Exit 2 → write it by hand, and add the Timeline line `run-report: failed (<first line of its error>)`. The status lines (`## Status:`, `PR:`) and the other report sections stay hand edits.
 
+- **Git facts by script.** Unattended with `--report`, run the fixed git work of Steps 1 and 2 with `node .claude/scripts/ship.mjs` (one call per step, below). Exit 2 → run the same call once more (each command reads the state first, so a second call never merges twice); exit 2 again → do the step by hand, as written, and add the Timeline line `ship.mjs: failed (<first line of its error>)`. The push and `gh pr create` stay your own calls.
+
 @@REPORTING_RULES@@
 @@REPORTING_RULES_AFTER_PR@@
 
 ## Step 1 — Preflight
+
+Unattended: one call `node .claude/scripts/ship.mjs preflight --report <report> --base <base> --plan <plan-file>` gives items 1 to 3 (`branch:`, `merge in progress:`, `conflicts:`, `status:`), the commits of Step 1.6 item 5 (`commits:`) and the plan check of Step 1.6 item 1 (`plan done:`). Read them from its output, and do not run those commands again. When `merge in progress:` names a hash, run `node .claude/scripts/ship.mjs merge --report <report> --base <base>` before you resolve anything: it prints `merge: in progress`, `conflicts:`, `mb:` and `both changed:` (from `HEAD` and `MERGE_HEAD`), and Step 3 uses that `both changed:` line after you commit the merge.
 
 1. `git branch --show-current`. Stop if it is @@PROTECTED_BRANCHES@@.
 2. **A merge in progress.** `git rev-parse -q --verify MERGE_HEAD`. When it prints a hash, an earlier run stopped during a merge, or the owner merged by hand. Do not read this from the text of `git status`: the text changes with the git version and the language. Do not start a new merge. Resolve the files of `git diff --name-only --diff-filter=U` as **Resolve the conflicts** says (Step 2), and keep the files the owner already staged as they are. Then continue at its "commit the merge" item.
@@ -71,6 +75,8 @@ The order is important. Commit the work **before** you merge the base, and run t
 5. `git log --oneline origin/<base>..HEAD`. Stop if there are no commits to ship.
 
 ## Step 2 — Merge the base branch
+
+Unattended: one call `node .claude/scripts/ship.mjs merge --report <report> --base <base>` (keep `--base` last) does Step 1 item 2, items 1 and 2, and writes the Timeline line. Its `merge:` line is the outcome: `up to date`, `clean <sha> …` (check the `both changed:` files for duplicates, below), `conflicts` or `in progress` (resolve the `conflicts:` files below, with `mb:` as `<mb>`), `refused` (stop, and name the `refused:` files). Exit 1 `nothing to ship` → stop as Step 1.6 item 5 says.
 
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.
@@ -139,6 +145,8 @@ Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, ty
 
 **After a merge that brought commits** (both modes). First find the merge of the base: `git rev-list --merges origin/<base>..HEAD` lists the merge commits of the branch, newest first. For each, in that order, run `git merge-base --is-ancestor <m>^2 origin/<base>`. The first one that exits 0 merged the base: note its hash as `<merge>`. A merge whose second parent is not on the base (a merge of another branch) is not `<merge>`. No such merge → there is no `<merge>`. This paragraph applies when Step 2 merged commits, and also when Step 2 printed "Already up to date" and `<merge>` exists: a retry after an earlier attempt merged. A stopped attempt left no proof that its checks passed, so the retry runs them again; a check that changes a tracked file is handled as after a merge that brought new commits (below). Run these checks in this order, each as a bare command. Each failure is a stop, as above, except a failed Final run (unattended with `--report`), which gets its Fix round and its fix commit before the push. A check that changes a tracked file gets its follow-up commit only after the last check passed.
 
+Unattended: take `<merge>` from the `merge commit:` line and the files of both sides from the `both changed:` line of the `ship.mjs merge` output; do not run those commands again. After `merge: conflicts` or `in progress`, `<merge>` is the merge commit that you made with `git commit --no-edit`, and the `both changed:` line of that output stands.
+
 @@IF HAS_REFRESH@@
 - The "Refresh (after a merge)" command (AGENTS.md, **Commands**). It brings generated or built inputs (a build output, submodules) to the merged tree before the checks.
 @@END@@
@@ -154,6 +162,8 @@ When a check changes a tracked file (for example a lint fix or a formatter):
 @@IF MOD_CHANGELOG@@
 
 ## Step 3.5 — Changelog entry
+
+Unattended: run `ship.mjs preflight` once more after the checks of Step 3 (the merge and a fix commit can change the facts) and take the `changelog entry:` line from that output.
 
 When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`):
 
@@ -380,6 +390,8 @@ Any row fails → do not push, and do not open or update the PR. Unattended: sta
 @@END@@
 
 ## Step 6 — Push and open the PR
+
+Unattended: take the `pr:` line from a `ship.mjs preflight` output that you took after the checks of Step 3 (run it now when you have none). `pr: none` → create; `pr: <n> OPEN …` → edit; `pr: unknown (…)` → run `gh pr view --json number,url,state` yourself, as item 2 says.
 
 0. Unattended, when the report has `- **Lane**: fast`: run `node .claude/scripts/lane-check.mjs diff --base origin/<base>` first, with the Timeline line `fast guard (final): exit <code> — <output>`. Exit 1 or 2 → do not push: the stop of `.claude/skills/skill-auto-pipeline/phase-fast.md` (**Last guard**).
 1. `git push -u origin <current branch>`.
