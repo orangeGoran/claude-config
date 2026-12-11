@@ -1,7 +1,7 @@
 import { initLeftMenu, collapsedProjects, foldedParents, saveCollapsed, saveFoldedParents, revealInSide, scrollToSelected, groupFold, groupFoldNext, groupBarHtml } from './js/ship/left-menu.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './js/ship/plans.js';
 import { ROW0, planRows, kidChips, treeGuides } from './js/ship/plan-tree.js';
-import { initPlanRows, starting, notStarted, inLine, lineWhy, goWaits, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './js/ship/plan-rows.js';
+import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './js/ship/plan-rows.js';
 import { initInsightsPage, renderInsights } from './js/stats/page.js';
 import { insState, initInsightsFilters, loadInsights, insPrKey } from './js/stats/filters.js';
 import { scopeHas, scopeFor, scopeRecentShown, scopeValid, scopeFromUrl, scopeToUrl, scopeOpenSwitch, alertMuted, applyMuteLocal } from './js/shell/scope.js';
