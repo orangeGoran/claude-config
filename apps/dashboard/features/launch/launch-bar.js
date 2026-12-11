@@ -62,6 +62,8 @@ byId('launchbtn').addEventListener('click', async () => {
 // show the launch at once, then check every second while anything is still starting
 export let fastUntil = 0;
 export function afterLaunch() { fastUntil = Date.now() + 15000; refresh(); }
+// main.js reads the time through this function: a copy of `fastUntil` would keep its first value
+export const fastUntilNow = () => fastUntil;
 export function showLaunchError(p) {
   if (!p || !p.launch) return;
   ctx.logKey = null;

@@ -41,14 +41,14 @@ import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
 
 const emptyFeature = () => '';
-const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = emptyFeature, foldedParents = emptyFeature, saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
+const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
 const {  initDividers  = emptyFeature,  initDiff = emptyFeature, parseDiff = emptyFeature, fullHunks = emptyFeature, diffHtml = emptyFeature, drawFiles  = emptyFeature,  initPrView = emptyFeature, drawPr  = emptyFeature,  initWorktreeView = emptyFeature, renderWtDetail  = emptyFeature,  initImageView  = emptyFeature,  initPrBodySections = emptyFeature, savePrSec = emptyFeature, prSecIsOpen = emptyFeature, prSections = emptyFeature, prTaskRender = emptyFeature, prBodyHtml  = emptyFeature,  initMergedCard = emptyFeature, mergedLine = emptyFeature, paintMergedCard  = emptyFeature,  initMonaco = emptyFeature, monoTheme = emptyFeature, drawFilesView  = emptyFeature,  initNotPushed = emptyFeature, loadLocal = emptyFeature, localOn = emptyFeature, viewFiles = emptyFeature, localStrip = emptyFeature, bindStrip = emptyFeature, localSoon = emptyFeature, chatJump  = emptyFeature,  initSelectedLines = emptyFeature, setChatSel = emptyFeature, paintSel = emptyFeature, chatPickFromEditor = emptyFeature, loadPr = emptyFeature, renderLocalTab = emptyFeature, renderPrTab = emptyFeature, drawBarAction = emptyFeature, busy = emptyFeature, prAct = emptyFeature, closePr = emptyFeature, splitPrBody  = emptyFeature } = FEATURE_PAGES.pr || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
 const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature } = FEATURE_PAGES.sprints || {};
-const { initLaunchBar = emptyFeature, saveMetaFor = emptyFeature, queuedLabel = emptyFeature, renderBar = emptyFeature, laneSaved = emptyFeature, fastUntil = emptyFeature, afterLaunch = emptyFeature, showLaunchError = emptyFeature, cleanupRun = emptyFeature, clearRun = emptyFeature, archive = emptyFeature, moveNext = emptyFeature } = FEATURE_PAGES.launch || {};
+const { initLaunchBar = emptyFeature, saveMetaFor = emptyFeature, queuedLabel = emptyFeature, renderBar = emptyFeature, laneSaved = emptyFeature, fastUntilNow = () => 0, afterLaunch = emptyFeature, showLaunchError = emptyFeature, cleanupRun = emptyFeature, clearRun = emptyFeature, archive = emptyFeature, moveNext = emptyFeature } = FEATURE_PAGES.launch || {};
 const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
 const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
-const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = emptyFeature } = FEATURE_PAGES['fast-lane'] || {};
+const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = () => ({ set: async () => true, ready: async () => true }) } = FEATURE_PAGES['fast-lane'] || {};
 if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
 if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
@@ -756,7 +756,7 @@ byId('side').innerHTML = '<div class="dim" style="padding:14px">loading plans…
 refresh();
 let lastTick = Date.now();
 setInterval(() => {
-  const fast = Date.now() < fastUntil || plans.some(starting);
+  const fast = Date.now() < fastUntilNow() || plans.some(starting);
   if (!fast && Date.now() - lastTick < 5000) return;
   lastTick = Date.now(); refresh();
 }, 1000);

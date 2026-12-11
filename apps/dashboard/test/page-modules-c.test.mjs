@@ -117,6 +117,24 @@ test('queue label counts plans outside the selected project', () => {
   picked.clear(); assert.equal(launch.queuedLabel(), '0 queued');
 });
 
+test('the launch bar keeps the fast refresh time live for main.js, and main.js has working fallbacks', () => {
+  const { byId } = nodes();
+  let refreshed = 0;
+  launch.initLaunchBar({ fastLaneSaves: () => null, byId, picked: new Set(), find: () => null, projScope: '', state: [], refresh: () => { refreshed++; } });
+  assert.equal(launch.fastUntilNow(), 0);
+  const before = Date.now();
+  launch.afterLaunch();
+  assert.ok(launch.fastUntilNow() >= before + 15000, 'afterLaunch moves the time that main.js reads');
+  assert.equal(refreshed, 1);
+  // main.js reads the time through the function (a destructured copy keeps 0), and its fallbacks have the shapes the callers use
+  const main = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /const fast = Date\.now\(\) < fastUntilNow\(\) \|\|/);
+  assert.doesNotMatch(main, /\bfastUntil\b/);
+  assert.match(main, /fastLaneSaves = \(\) => \(\{ set: async \(\) => true, ready: async \(\) => true \}\)/);
+  assert.match(main, /collapsedProjects = new Set\(\)/);
+  assert.match(main, /foldedParents = new Set\(\)/);
+});
+
 test('log loads escaped rows, requests updates, and reset starts a fresh load', async () => {
   const { byId } = nodes(), urls = [];
   const response = { first: 0, total: 1, items: [{ i: 0, k: 'raw', text: '<Ana>' }] };
