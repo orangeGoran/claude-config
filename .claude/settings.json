@@ -33,6 +33,8 @@
       "Bash(node .claude/scripts/run-usage.mjs *)",
       "Bash(node .claude/scripts/suite-mark.mjs *)",
       "Bash(node .claude/scripts/run-report.mjs *)",
+      "Bash(node .claude/scripts/ship.mjs preflight *)",
+      "Bash(node .claude/scripts/ship.mjs case *)",
       "Bash(node .claude/scripts/check-slot.mjs *)",
       "Bash(node .claude/scripts/lane-check.mjs *)",
       "Bash(npm test*)",

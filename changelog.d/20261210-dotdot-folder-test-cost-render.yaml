@@ -1,0 +1,8 @@
+kind: fixed
+audience: internal
+scope: scripts
+summary: |
+  Paths below folders whose names start with two dots now stay inside the repo.
+internal: |
+  The test cost report keeps the folder in file names, and bootstrap refuses to write answers
+  through a symlinked folder whose name starts with two dots.
