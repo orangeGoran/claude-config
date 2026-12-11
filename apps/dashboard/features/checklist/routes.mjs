@@ -13,7 +13,8 @@ export const LEDGER_NEEDS = ['json', 'CENTRAL', 'loadJson', 'allProjects', 'grou
 
 /** Gives the ledger routes and shared group helpers. */
 export function ledgerRoutes(ctx) {
-  const { json, CENTRAL, loadJson, allProjects, groupState, triageFor, tilde, STALE_RUN_MS, questionsState, jumpCards, chats, loadChat, chatContext, askFile, chatFile, waitView, waitWhat, ASK_BUTTONS, goList, openFolderInVsCode, safeName, projByName } = ctx;
+  // the chat keys are read at call time: the chat feature can be built after this one
+  const { json, CENTRAL, loadJson, allProjects, groupState, triageFor, tilde, STALE_RUN_MS, questionsState, jumpCards, chatContext, askFile, waitView, waitWhat, ASK_BUTTONS, goList, openFolderInVsCode, safeName, projByName } = ctx;
 // ---------- group ledger: one ledger.md and one checklist per group of projects ----------
 // Guide: docs/plans-dashboard.md, "Groups and the checklist". Pure helpers: groups.mjs.
 
@@ -202,8 +203,8 @@ const ledgerState = async (group) => {
  */
 const conductorState = async (group) => {
   const s = loadConductor(group), gp = groupChatProj(group);
-  const ch = chats.get('group:' + group + '/' + CONDUCTOR_SLUG);
-  const a = gp ? loadChat(gp, CONDUCTOR_SLUG) : {};
+  const ch = ctx.chats.get('group:' + group + '/' + CONDUCTOR_SLUG);
+  const a = gp ? ctx.loadChat(gp, CONDUCTOR_SLUG) : {};
   let context = null;
   try { context = gp ? chatContext(gp, CONDUCTOR_SLUG, ch, a) : null; } catch {}
   // a queue file that cannot be read (EACCES, EISDIR) counts as empty here: the checklist must still load
@@ -219,9 +220,9 @@ const conductorState = async (group) => {
   const leads = members.flatMap((p) => {
     const lp = leadChatProj(p.name);
     return LEAD_SLUGS.flatMap((slug) => {
-      const lc = chats.get('lead:' + p.name + '/' + slug);
+      const lc = ctx.chats.get('lead:' + p.name + '/' + slug);
       let has = slug === LEAD_SLUG || !!lc;
-      if (!has && lp) try { has = existsSync(chatFile(lp, slug)); } catch {}
+      if (!has && lp) try { has = existsSync(ctx.chatFile(lp, slug)); } catch {}
       // the permission cards of the slot for its "asks you" card. `buttons`: Allow / Deny show there only for an
       // ASK_BUTTONS tool (Bash) whose whole command shows unchanged; a file tool, a question or a plan gets Open only
       const waits = lc ? [...lc.waits].map(([id, r]) => {
