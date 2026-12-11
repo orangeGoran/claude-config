@@ -68,6 +68,7 @@ Example, end to end:
 - Browser check: a test dashboard from the worktree in headless Chromium: no page error, the plan list shows the plans, `/features/fleet/drawer.js` is 200 `text/javascript`, `/api/fleet` is 200, the fleet CSS is in the page, and `/app.js` answers `import '/page/js/main.js';`.
 - `server.mjs` is 797 lines.
 - Codex review round 1: 1 MUST FIX (the old URL `/js/drawers/fleet.js` answered 404) and 1 SHOULD FIX (the import guard saw only one-line imports). Fixed: a feature entry can name the old URLs of its page files (`oldPage`), and each old URL answers `export * from '/features/<name>/<file>';`, so one module instance stays; the guard scans the whole file for static, multi-line and dynamic imports. The old-URL test fails without the fix.
+- Codex review round 2: 2 SHOULD FIX in the guard (it missed side-effect imports such as `import '../features/fleet/drawer.js';`, and it did not check the `oldPage` values). Fixed: the scan also finds side-effect imports, and each `oldPage` value must have the form the page route serves (`OLD_PAGE_PATH`, exported by `routes/page.mjs`) and must not be a file that is still in `page/js/`. Each new check fails without its fix.
 
 ## Open items
 

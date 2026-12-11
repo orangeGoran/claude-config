@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FEATURES, featureRoutes, featureNeeds } from '../features/index.mjs';
 import { pageCss } from '../page/styles.mjs';
-import { featurePageRoutes } from '../routes/page.mjs';
+import { featurePageRoutes, OLD_PAGE_PATH } from '../routes/page.mjs';
 import { findRoute } from '../router.mjs';
 
 test('feature builders run once and all context needs are checked', () => {
@@ -47,6 +47,11 @@ test('feature page routes serve only listed files with valid names', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the old page path form accepts nested module paths and refuses others', () => {
+  for (const ok of ['drawers/fleet.js', 'fleet.js', 'a/b/c-1.js']) assert.ok(OLD_PAGE_PATH.test(ok), ok);
+  for (const bad of ['drawers/fleet_legacy.js', '../fleet.js', '/drawers/fleet.js', 'drawers/fleet.mjs', 'Drawers/fleet.js']) assert.ok(!OLD_PAGE_PATH.test(bad), bad);
+});
+
 test('feature entries and folders match and listed files exist', () => {
   const dir = new URL('../features/', import.meta.url);
   const folders = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -55,8 +60,10 @@ test('feature entries and folders match and listed files exist', () => {
   for (const { name, css, page, oldPage = {} } of FEATURES) {
     assert.ok(statSync(new URL(`${name}/`, dir)).isDirectory());
     for (const file of [...css, ...page]) assert.ok(readFileSync(new URL(`${name}/${file}`, dir)) instanceof Buffer);
-    for (const file of Object.keys(oldPage)) {
+    for (const [file, old] of Object.entries(oldPage)) {
       assert.ok(page.includes(file));
+      assert.ok(OLD_PAGE_PATH.test(old), `${name}: old page path ${old} has a form the page route serves`);
+      assert.throws(() => statSync(new URL(`../page/js/${old}`, import.meta.url)), `${name}: old page path ${old} is not a file of page/js/`);
       assert.ok(readFileSync(new URL(`${name}/${file}`, dir)) instanceof Buffer);
     }
   }
@@ -73,15 +80,15 @@ test('fleet assets are included and served', () => {
 });
 
 function featureImports(source, file, folder) {
-  const paths = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/g;
-  return [...source.matchAll(paths)].map((match) => match[1] || match[2])
+  const paths = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm;
+  return [...source.matchAll(paths)].map((match) => match[1] || match[2] || match[3])
     .filter((name) => name.startsWith('.') && path.resolve(path.dirname(file), name).startsWith(folder));
 }
 
-test('feature import scan finds multiline, dynamic and export imports', () => {
+test('feature import scan finds multiline, dynamic, export and side-effect imports', () => {
   const folder = path.resolve('/example/features/sample') + path.sep;
   const file = '/example/page/view.js';
-  for (const source of ["import {\n thing\n} from '../features/sample/drawer.js';", "import('../features/sample/drawer.js')", "export { thing } from '../features/sample/drawer.js';"])
+  for (const source of ["import {\n thing\n} from '../features/sample/drawer.js';", "import('../features/sample/drawer.js')", "export { thing } from '../features/sample/drawer.js';", "import '../features/sample/drawer.js';"])
     assert.deepEqual(featureImports(source, file, folder), ['../features/sample/drawer.js']);
   assert.deepEqual(featureImports("// features/sample/drawer.js\nconst text = 'features/fleet/drawer.js';", file, folder), []);
 });

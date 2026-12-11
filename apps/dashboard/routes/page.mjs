@@ -26,6 +26,9 @@ export function pageModuleRoutes(modules, sendJs) {
 }
 
 /** Makes routes for the JavaScript files listed by features. */
+// The form of an old page module path below page/js/ that a feature entry names in oldPage (e.g. drawers/fleet.js).
+export const OLD_PAGE_PATH = /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/;
+
 export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL('../features/', import.meta.url))) {
   return features.flatMap(({ name, page, oldPage = {} }) => {
     if (!/^[a-z0-9-]+$/.test(name)) return [];
@@ -35,7 +38,7 @@ export function featurePageRoutes(features, sendJs, dir = fileURLToPath(new URL(
         const url = `/features/${name}/${file}`;
         const routes = [{ method: 'GET', path: url, handler: ({ res }) => sendJs(res, src) }];
         const old = oldPage[file];
-        if (typeof old === 'string' && /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/.test(old)) {
+        if (typeof old === 'string' && OLD_PAGE_PATH.test(old)) {
           const shim = `export * from '${url}';\n`;
           routes.push({ method: 'GET', path: `/js/${old}`, handler: ({ res }) => sendJs(res, shim) });
         }
