@@ -29,7 +29,7 @@ Read `.claude/skills/skill-2-implement/SKILL.md` and follow it, with these repla
 - **Do not weaken a guard.** Never copy a shared helper and point a guard test at the copy. Never remove or relax an assertion to make a test pass.
 - **After a text replacement over many files:** check that each file name in a changed line exists, and that lines that describe the old state are unchanged.
 - **A move must also keep the runtime behaviour:**
-  - A value that changes after load (`export let`) does not survive a copy or a re-export: export a getter function.
+  - A value that changes after load (`export let`) does not survive a copy (a generated object, a spread, a `const` that reads it once): export a getter function. A live ES re-export keeps the binding.
   - An object spread (`{ ...mod }`) drops getters and setters: check the source for `get` and `set` first.
   - Read a context value (`ctx.x`) inside the handler, not at module level.
   - A fallback for a missing export returns the same kind of value as the real export (a string, a Set, an object with its methods).
@@ -42,6 +42,7 @@ These limits add to the limits of the skill.
 
 - Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
 - Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit a path that matches a `rules.protectedPaths` glob of `.claude/bootstrap.json`: the launcher refuses it.
 - Never edit the plan file.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
 - You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it.

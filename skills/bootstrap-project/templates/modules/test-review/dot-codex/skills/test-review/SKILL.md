@@ -23,6 +23,7 @@ These limits add to the limits of the skill.
 
 - Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
 - Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit a path that matches a `rules.protectedPaths` glob of `.claude/bootstrap.json`: the verify step refuses it.
 - Never edit production code, except the temporary revert edit of a check (put back byte for byte, as the skill says).
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
 - On macOS, the sandbox makes each `git` command print lines such as `git: error: couldn't create cache file '/tmp/xcrun_db-…'`. These lines are harmless noise: when the normal output follows them, the command worked.
