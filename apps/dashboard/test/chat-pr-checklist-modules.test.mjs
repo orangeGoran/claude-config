@@ -82,6 +82,133 @@ test('Monaco file view shows an escaped error without loading the editor', async
   } finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
 });
 
+// monaco.js calls `new ResizeObserver` when it loads: set the stub first, then import it
+const loadMonacoModule = async () => {
+  const old = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} };
+  try { return await import('../features/pr/monaco.js'); }
+  finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
+};
+test('saveClosedGroups saves the folded groups as main.js reads them, and never throws', async () => {
+  const { saveClosedGroups } = await loadMonacoModule();
+  const calls = [];
+  saveClosedGroups(new Set(['local']), () => ({ setItem: (k, v) => calls.push([k, v]) }));
+  assert.deepEqual(calls, [['dash-closed-groups', '["local"]']]);
+  assert.equal(new Set(JSON.parse(calls[0][1])).has('local'), true);
+  assert.doesNotThrow(() => saveClosedGroups(new Set(['pr']), () => ({ setItem: () => { throw new Error('quota'); } })));
+  assert.doesNotThrow(() => saveClosedGroups(new Set(['pr']), () => { throw new Error('SecurityError'); }));
+});
+
+test('monaco.js reads byId and closedGroups only through ctx, and the fold saves through saveClosedGroups', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /(?<!ctx\.)\bbyId\(/);
+  assert.doesNotMatch(src, /(?<!ctx\.)\bclosedGroups\b/);
+  // the save comes right after the fold toggles the group, so it saves the new state
+  assert.match(src, /ctx\.closedGroups\.has\(g\) \? ctx\.closedGroups\.delete\(g\) : ctx\.closedGroups\.add\(g\);\n\s*saveClosedGroups\(ctx\.closedGroups, \(\) => localStorage\);/);
+});
+
+// A fake page for drawFilesView: each element keeps its listeners and its focus count, and v.innerHTML keeps the
+// drawn HTML. Every file is binary, so no editor loads and no request goes out.
+const fakeEl = (extra = {}) => {
+  const on = {};
+  return { style: {}, dataset: {}, innerHTML: '', textContent: '', scrollTop: 0, focused: 0, on,
+    addEventListener: (name, fn) => { (on[name] ||= []).push(fn); }, focus() { this.focused++; }, setSelectionRange() {},
+    querySelector: () => null, querySelectorAll: () => [], ...extra };
+};
+async function drawFakeFiles(files, closedDirs, lists = {}) {
+  const monaco = await loadMonacoModule();
+  const pdbody = fakeEl(), els = {};
+  els.prview = fakeEl({ querySelector: (sel) => (sel === '.pdbody' ? pdbody : null), querySelectorAll: (sel) => lists[sel] || [] });
+  const p = { key: 'ex/demo', project: 'example-app', slug: 'demo', pr: { number: 7 } };
+  const viewed = {}, isViewed = (_p, f) => !!(viewed.k && viewed.k[f.path] === f.hash);
+  const ctx = { byId: (id) => (els[id] ||= fakeEl()), esc, escA, prDiff: { [p.key]: { files } }, prLocal: { [p.key]: { fresh: {} } },
+    viewFiles: () => files, localStrip: () => '', prFile: {}, syncUrl() {}, prClosedDirs: { [p.key]: new Set(closedDirs) },
+    prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed, isRecheck: () => false,
+    marksText: () => '', diffSplit: false, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: viewed, prRecheck: {},
+    saveViewed() {}, saveRecheck() {} };
+  monaco.initMonaco(ctx);
+  monaco.drawFilesView(p);
+  return { els, viewed, html: els.prview.innerHTML };
+}
+const binFile = (path, where) => ({ path, where, st: 'M', hunks: [], binary: true, add: 1, del: 0, n: 1, hash: 'h-' + path });
+
+test('the file list moves the focus with the arrow keys and gives no page error', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const { els } = await drawFakeFiles([binFile('src/a.js'), binFile('src/b.js')], []);
+    const rowA = fakeEl(), rowB = fakeEl();
+    els.ptree.querySelectorAll = (sel) => (sel === '.pf' ? [rowA, rowB] : []);
+    const keydown = els.ptree.on.keydown[0];
+    globalThis.document.activeElement = rowA;
+    keydown({ key: 'ArrowDown', preventDefault() {} });
+    assert.equal(rowB.focused, 1);
+    globalThis.document.activeElement = rowB;
+    keydown({ key: 'ArrowUp', preventDefault() {} });
+    assert.equal(rowA.focused, 1);
+    globalThis.document.activeElement = rowA;
+    keydown({ key: 'ArrowUp', preventDefault() {} });   // up from the first row goes to the search box
+    assert.equal(els.pfq.focused, 1);
+  } finally { globalThis.document = before; }
+});
+
+test('a folder in both groups folds and marks viewed only in its own group', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const files = [binFile('src/a.js', 'local'), binFile('src/b.js', 'pr')];
+    const box = fakeEl({ dataset: { seendir: 'src', seengrp: 'local' }, checked: true });
+    const prBox = fakeEl({ dataset: { seendir: 'src', seengrp: 'pr' }, checked: true });
+    const { html, viewed } = await drawFakeFiles(files, ['local:src'], { '[data-seendir]': [box, prBox] });
+    // the folded "src" of "Not in the PR yet" hides a.js; the "src" of the PR group stays open and shows b.js
+    assert.match(html, /data-dir="local:src"><span class="chev">▸/);
+    assert.match(html, /data-dir="pr:src"><span class="chev">▾/);
+    assert.doesNotMatch(html, /data-file="src\/a\.js"/);
+    assert.match(html, /data-file="src\/b\.js"/);
+    assert.match(html, /data-seendir="src" data-seengrp="local"/);
+    box.on.change[0]();
+    assert.deepEqual(viewed.k, { 'src/a.js': 'h-src/a.js' });
+    // the redraw of the boxes counts each group alone: b.js of the PR group is not viewed
+    assert.equal(box.checked, true);
+    assert.equal(prBox.checked, false);
+  } finally { globalThis.document = before; }
+});
+
+test('a click on a file group folds it and saves the folded groups', async () => {
+  const before = globalThis.document, beforeStore = globalThis.localStorage, saved = [];
+  globalThis.document = { activeElement: null };
+  globalThis.localStorage = { setItem: (k, v) => saved.push([k, v]) };
+  try {
+    const row = fakeEl({ dataset: { grp: 'local' } });
+    await drawFakeFiles([binFile('src/a.js', 'local'), binFile('src/b.js', 'pr')], [], { '[data-grp]': [row] });
+    row.on.click[0]();
+    assert.deepEqual(saved, [['dash-closed-groups', '["local"]']]);
+  } finally {
+    globalThis.document = before;
+    if (beforeStore === undefined) delete globalThis.localStorage; else globalThis.localStorage = beforeStore;
+  }
+});
+
+test('monaco.js encodes the project and the head sha in the whole-file URLs', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /=' \+ p\.(project|slug|pr\.head)\b/);
+  assert.match(src, /'\/api\/pr-file\?project=' \+ encodeURIComponent\(p\.project\) \+ '&sha=' \+ encodeURIComponent\(p\.pr\.head\)/);
+  // the PR diff and the PR read of the same Files changed flow encode the project too
+  for (const file of ['diff.js', 'selected-lines.js']) {
+    const other = await readFile(new URL('../features/pr/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(other, /=' \+ p\.(project|slug|pr\.number)\b/, file);
+    assert.match(other, /project=' \+ encodeURIComponent\(p\.project\) \+ '&number=' \+ encodeURIComponent\(p\.pr\.number\)/, file);
+  }
+  // the side pane (log, report) and the plan text read the plan with the same two names
+  for (const file of ['chat/log.js', 'plans/plan-detail.js']) {
+    const other = await readFile(new URL('../features/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(other, /=' \+ p\.(project|slug)\b/, file);
+    assert.match(other, /project=' \+ encodeURIComponent\(p\.project\) \+ '&slug=' \+ encodeURIComponent\(p\.slug\)/, file);
+  }
+});
+
 test('PR chips show draft and merged states and file marks', () => {
   tabs.initPrTabs({ esc, prViewed: { 'local:a': { 'file.js': 'h1' } }, prRecheck: { 'local:a': { 'other.js': true } } });
   assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
@@ -222,6 +349,29 @@ test('the Pull request tab renders its tabs row through prTabs', async () => {
     assert.match(els.detail.innerHTML, /<div class="prtabsrow"><div class="prtabs">tabs 900 pr<\/div>/);
     assert.deepEqual(drawn, ['pr 900']);
   } finally { globalThis.document = before; }
+});
+
+test('the PR read and the PR diff send a project name with reserved characters encoded', async () => {
+  // a made-up project name with each character that would cut or change the query string
+  const p = { key: 'odd/demo', project: 'ex ample&x=1#y', slug: 'demo', file: 'demo.md', title: 'Demo', pr: { number: 900, head: 'abc' } };
+  const urls = [], beforeFetch = globalThis.fetch, beforeDoc = globalThis.document;
+  globalThis.fetch = async (url) => { urls.push(url); return { json: async () => ({ ok: true, diff: '', pr: { state: 'OPEN', number: 900 } }) }; };
+  globalThis.document = { addEventListener() {}, body: { classList: { toggle() {} } } };
+  try {
+    const els = {}, byId = (id) => (id === 'ract' ? null : (els[id] ||= { id, innerHTML: '', dataset: {}, addEventListener() {} })), noop = () => {};
+    // no PR data yet: the Pull request tab reads it from the server
+    const ops = new Proxy({ byId, esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, prData: {}, prTabs: () => '',
+      answer: (r) => r.json() }, { get: (t, k) => (k in t ? t[k] : noop), has: () => true });
+    selected.initSelectedLines(ops);
+    await selected.renderPrTab(p, 'pr', false);
+    const diff = await import('../features/pr/diff.js');
+    diff.initDiff({ prDiff: {}, drawFilesView: noop, loadLocal: async () => false, byId: () => null, lastPrDraw: 'x' });
+    await diff.drawFiles(p, false);
+    assert.deepEqual(urls, ['/api/pr?project=ex%20ample%26x%3D1%23y&number=900', '/api/pr-diff?project=ex%20ample%26x%3D1%23y&number=900']);
+  } finally {
+    if (beforeFetch === undefined) delete globalThis.fetch; else globalThis.fetch = beforeFetch;
+    globalThis.document = beforeDoc;
+  }
 });
 
 // A getter `get x() { return x; }` in main.js hands a page value to a module. When x moved to a module and main.js
