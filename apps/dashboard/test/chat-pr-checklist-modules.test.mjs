@@ -108,6 +108,101 @@ test('monaco.js reads byId and closedGroups only through ctx, and the fold saves
   assert.match(src, /ctx\.closedGroups\.has\(g\) \? ctx\.closedGroups\.delete\(g\) : ctx\.closedGroups\.add\(g\);\n\s*saveClosedGroups\(ctx\.closedGroups, \(\) => localStorage\);/);
 });
 
+// #208: Monaco cancels its own diff work on a repaint and rejects with this error; its stack starts in the CDN script
+const CDN = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
+const monacoCancel = () => Object.assign(new Error('Canceled'), { name: 'Canceled',
+  stack: 'Error: Canceled\n    at x (' + CDN + '/vs/editor/editor.main.js:1:1)' });
+// the real Node.prototype.appendChild throws "Illegal invocation" unless `this` is the head, so the fake records it
+const fakeHead = () => {
+  const got = [], self = [];
+  return { got, self, appendChild(node) { got.push(node); self.push(this); return node; } };
+};
+
+test('corsMonacoScripts sets crossorigin only on scripts under the Monaco CDN base, and adds every node', async () => {
+  const { corsMonacoScripts } = await loadMonacoModule();
+  const head = fakeHead();
+  corsMonacoScripts(head, CDN);
+  const main = { tagName: 'SCRIPT', src: CDN + '/vs/editor/editor.main.js' };
+  assert.equal(head.appendChild(main), main);
+  assert.equal(main.crossOrigin, 'anonymous');
+  const others = [{ tagName: 'SCRIPT', src: 'https://example.test/x.js' }, { tagName: 'SCRIPT', src: CDN + '-other/x.js' },
+    { tagName: 'SCRIPT' }, { tagName: 'LINK', href: CDN + '/vs/editor/editor.main.css' }];
+  for (const node of others) {
+    assert.equal(head.appendChild(node), node);
+    assert.equal(node.crossOrigin, undefined, JSON.stringify(node));
+  }
+  assert.deepEqual(head.got, [main, ...others]);
+  assert.ok(head.self.every((s) => s === head), 'the real appendChild runs with the head as this');
+});
+
+test('corsMonacoScripts wraps a head once and ignores a missing head', async () => {
+  const { corsMonacoScripts } = await loadMonacoModule();
+  const head = fakeHead();
+  corsMonacoScripts(head, CDN);
+  const wrapped = head.appendChild;
+  corsMonacoScripts(head, CDN);
+  assert.equal(head.appendChild, wrapped, 'a second call does not wrap the wrapper');
+  head.appendChild({ tagName: 'SCRIPT', src: CDN + '/vs/loader.js' });
+  assert.equal(head.got.length, 1);
+  assert.doesNotThrow(() => corsMonacoScripts(undefined, CDN));
+});
+
+test('isMonacoCancel is true only for the Monaco Canceled error whose first frame is Monaco', async () => {
+  const { isMonacoCancel } = await loadMonacoModule();
+  assert.equal(isMonacoCancel(monacoCancel()), true);
+  const page = '    at y (http://127.0.0.1:4899/page/js/main.js:1:1)';
+  const named = (message, stack) => Object.assign(new Error(message), { name: 'Canceled', ...(stack === undefined ? {} : { stack }) });
+  assert.equal(isMonacoCancel(new Error('boom')), false);
+  assert.equal(isMonacoCancel(new Error('Canceled')), false);
+  assert.equal(isMonacoCancel(named('Canceled by user', monacoCancel().stack)), false);
+  assert.equal(isMonacoCancel(named('Canceled', 'Error: Canceled\n' + page)), false);
+  assert.equal(isMonacoCancel(named('Canceled', 'Error: Canceled\n' + page + '\n    at x (' + CDN + '/vs/editor/editor.main.js:1:1)')), false);
+  // WebKit (the Shipyard app) writes a frame as fn@url, with no "at " and no header line
+  assert.equal(isMonacoCancel(named('Canceled', 'CancellationError@' + CDN + '/vs/editor/editor.main.js:1:1\n@' + CDN + '/vs/editor/editor.main.js:2:2')), true);
+  assert.equal(isMonacoCancel(named('Canceled', 'y@http://127.0.0.1:4899/page/js/main.js:1:1\nx@' + CDN + '/vs/editor/editor.main.js:1:1')), false);
+  assert.equal(isMonacoCancel(named('Canceled', 'promiseReactionJob@[native code]\nx@' + CDN + '/vs/editor/editor.main.js:1:1')), false);
+  // a WebKit frame name can hold a space (global code, module code): it is still the first frame
+  assert.equal(isMonacoCancel(named('Canceled', 'global code@http://127.0.0.1:4899/page/js/main.js:1:1\nx@' + CDN + '/vs/editor/editor.main.js:1:1')), false);
+  assert.equal(isMonacoCancel(named('Canceled', 'module code@http://127.0.0.1:4899/page/js/main.js:1:1\nx@' + CDN + '/vs/editor/editor.main.js:1:1')), false);
+  for (const value of ['Canceled', null, undefined]) {
+    assert.doesNotThrow(() => isMonacoCancel(value));
+    assert.equal(isMonacoCancel(value), false);
+  }
+});
+
+test('watchMonacoCancel hides only the Monaco Canceled error, once per window', async () => {
+  const { watchMonacoCancel } = await loadMonacoModule();
+  const fakeWin = () => { const on = {}; return { on, addEventListener: (name, fn) => { (on[name] ||= []).push(fn); } }; };
+  const fire = (fn, key, value) => { let hidden = false; fn({ [key]: value, preventDefault: () => { hidden = true; } }); return hidden; };
+  const win = fakeWin();
+  watchMonacoCancel(win);
+  watchMonacoCancel(win);
+  assert.equal(win.on.unhandledrejection.length, 1);
+  assert.equal(win.on.error.length, 1);
+  const [rej] = win.on.unhandledrejection, [err] = win.on.error;
+  assert.equal(fire(rej, 'reason', monacoCancel()), true);
+  assert.equal(fire(rej, 'reason', new Error('boom')), false);
+  assert.equal(fire(rej, 'reason', undefined), false);
+  assert.equal(fire(err, 'error', monacoCancel()), true);
+  assert.equal(fire(err, 'error', new TypeError('x')), false);
+  const other = fakeWin();
+  watchMonacoCancel(other);
+  assert.equal(other.on.unhandledrejection.length, 1);
+  assert.equal(other.on.error.length, 1);
+});
+
+test('loadMonaco adds the guard and the CORS wrapper before it makes the loader tag, with crossorigin before src', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function loadMonaco()'), src.indexOf('export function monoTheme'));
+  const at = (text) => { const i = fn.indexOf(text); assert.ok(i >= 0, text); return i; };
+  const make = at("document.createElement('script')");
+  assert.ok(at('watchMonacoCancel(window)') < make);
+  assert.ok(at('corsMonacoScripts(document.head, MONACO)') < make);
+  assert.ok(make < at("sc.crossOrigin = 'anonymous'"));
+  assert.ok(at("sc.crossOrigin = 'anonymous'") < at("sc.src = MONACO + '/vs/loader.js'"));
+});
+
 // A fake page for drawFilesView: each element keeps its listeners and its focus count, and v.innerHTML keeps the
 // drawn HTML. Every file is binary, so no editor loads and no request goes out.
 const fakeEl = (extra = {}) => {
@@ -116,7 +211,7 @@ const fakeEl = (extra = {}) => {
     addEventListener: (name, fn) => { (on[name] ||= []).push(fn); }, focus() { this.focused++; }, setSelectionRange() {},
     querySelector: () => null, querySelectorAll: () => [], ...extra };
 };
-async function drawFakeFiles(files, closedDirs, lists = {}) {
+async function drawFakeFiles(files, closedDirs, lists = {}, extraCtx = {}) {
   const monaco = await loadMonacoModule();
   const pdbody = fakeEl(), els = {};
   els.prview = fakeEl({ querySelector: (sel) => (sel === '.pdbody' ? pdbody : null), querySelectorAll: (sel) => lists[sel] || [] });
@@ -126,7 +221,7 @@ async function drawFakeFiles(files, closedDirs, lists = {}) {
     viewFiles: () => files, localStrip: () => '', prFile: {}, syncUrl() {}, prClosedDirs: { [p.key]: new Set(closedDirs) },
     prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed, isRecheck: () => false,
     marksText: () => '', diffSplit: false, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: viewed, prRecheck: {},
-    saveViewed() {}, saveRecheck() {} };
+    saveViewed() {}, saveRecheck() {}, ...extraCtx };
   monaco.initMonaco(ctx);
   monaco.drawFilesView(p);
   return { els, viewed, html: els.prview.innerHTML };
@@ -137,7 +232,12 @@ test('the file list moves the focus with the arrow keys and gives no page error'
   const before = globalThis.document;
   globalThis.document = { activeElement: null };
   try {
-    const { els } = await drawFakeFiles([binFile('src/a.js'), binFile('src/b.js')], []);
+    const { els, html } = await drawFakeFiles([binFile('src/a.js'), binFile('src/b.js')], []);
+    // the file list divider has its ARIA value, also with no window (widthShare() gives 0)
+    const tsplit = html.match(/<div class="tsplit"[^>]*>/)[0];
+    assert.match(tsplit, /aria-valuemin="0"/);
+    assert.match(tsplit, /aria-valuemax="100"/);
+    assert.match(tsplit, /aria-valuenow="0"/);
     const rowA = fakeEl(), rowB = fakeEl();
     els.ptree.querySelectorAll = (sel) => (sel === '.pf' ? [rowA, rowB] : []);
     const keydown = els.ptree.on.keydown[0];
@@ -151,6 +251,19 @@ test('the file list moves the focus with the arrow keys and gives no page error'
     keydown({ key: 'ArrowUp', preventDefault() {} });   // up from the first row goes to the search box
     assert.equal(els.pfq.focused, 1);
   } finally { globalThis.document = before; }
+});
+
+test('the file list divider starts at the saved file list width as a share of the window width', async () => {
+  const before = globalThis.document, hadWidth = 'innerWidth' in globalThis, width = globalThis.innerWidth;
+  globalThis.document = { activeElement: null };
+  globalThis.innerWidth = 1000;
+  try {
+    const { html } = await drawFakeFiles([binFile('src/a.js')], [], {}, { treeWidth: 250 });
+    assert.match(html.match(/<div class="tsplit"[^>]*>/)[0], /aria-valuenow="25"/);
+  } finally {
+    globalThis.document = before;
+    if (hadWidth) globalThis.innerWidth = width; else delete globalThis.innerWidth;
+  }
 });
 
 test('a folder in both groups folds and marks viewed only in its own group', async () => {

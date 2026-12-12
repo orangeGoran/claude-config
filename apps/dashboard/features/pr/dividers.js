@@ -1,3 +1,5 @@
+import { setDividerValue, widthShare } from '../../page/js/shell/divider-value.js';
+
 /** Sets up the Files changed dividers and sprint table observers. */
 export function initDividers(byId) {
 // Two dividers in Files changed, both dragged, both remembered in this browser: the file
@@ -14,11 +16,25 @@ const layoutSplit = (w) => {
   const g = ln ? ln.offsetWidth : 46, room = w.clientWidth - 2 * g;
   col.style.width = Math.round(room * diffRatio) + 'px';
   bar.style.left = Math.round(g + room * diffRatio) + 'px';
+  setDividerValue(bar, diffRatio);
 };
 const splitObs = new ResizeObserver((es) => es.forEach((e) => layoutSplit(e.target)));
 new MutationObserver(() => document.querySelectorAll('.dwrap:not([data-obs])').forEach((w) => {
   w.dataset.obs = '1'; splitObs.observe(w);
 })).observe(document.body, { childList: true, subtree: true });
+// The file list divider tells its position (the file list's share of the window width) to screen
+// readers. Only the file list on screen is observed: a redraw of Files changed drops the old one.
+const treeObs = new ResizeObserver((es) => es.forEach((e) => setDividerValue(
+  e.target.parentElement && e.target.parentElement.querySelector('.tsplit'), widthShare(e.target.offsetWidth))));
+let shownTree = null;
+new MutationObserver(() => {
+  if (shownTree && !shownTree.isConnected) { treeObs.unobserve(shownTree); shownTree = null; }
+  document.querySelectorAll('#ptree:not([data-obs])').forEach((t) => {
+    t.dataset.obs = '1';
+    if (shownTree) treeObs.unobserve(shownTree);
+    shownTree = t; treeObs.observe(t);
+  });
+}).observe(document.body, { childList: true, subtree: true });
 /** Shows the sprint table in the wrap `w` as a full table when all its columns fit the room, else as stacked cards (.stack). */
 const fitSprintTable = (w) => {
   const t = w.querySelector('.ck-tt');
