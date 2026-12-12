@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as alerts from '../page/js/alerts/alerts.js';
-import * as guide from '../page/js/setup/guide.js';
-import * as panel from '../page/js/settings/panel.js';
+import * as guide from '../features/settings/guide.js';
+import * as panel from '../features/settings/panel.js';
 
 const esc = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const nodes = new Map();

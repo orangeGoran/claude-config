@@ -7,14 +7,14 @@
 // Exit codes: 0 done (pushed, or nothing to push), 2 conflicts left for the agent (the merge stays open),
 // 1 stop (the reason is printed; the merge stays as it is, never aborted).
 // The last line is `RESULT: <pushed|up-to-date|conflicts|stopped>`. The version rules are the ones of the
-// dashboard's PR update (apps/dashboard/pr-update.mjs); this script imports them through its real path.
+// dashboard's PR update (apps/dashboard/core/pr-update.mjs); this script imports them through its real path.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
   targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion,
-} from '../../apps/dashboard/pr-update.mjs';
+} from '../../apps/dashboard/core/pr-update.mjs';
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock'];
 const MARKER = /^(<{7}( |$)|={7}$|>{7}( |$))/m;
@@ -156,6 +156,7 @@ function publish({ branch, parent, pr, versionCase }) {
     if (st.out !== 'OPEN') stop(`PR #${pr.number} is ${st.out}: no push, a push would make the deleted branch again`);
   }
   const c = changelogCommand(parent, pr ? pr.labels : []);
+  if (c) initSubmodules();
   if (!c) say('changelog check: not available');
   else {
     const r = c.shell ? run(c.shell, [], { shell: true }) : run(c.cmd, c.args);
@@ -186,7 +187,21 @@ function publish({ branch, parent, pr, versionCase }) {
   return 'pushed';
 }
 
-/** For the up-to-date path: 'step' when an unpushed merge of the parent made a version step, else 'keep'. */
+/**
+ * Checks out the submodules that this checkout never initialized (a new worktree has empty submodule folders),
+ * so a changelog check that loads code from a submodule (for example `contracts/`) can run. It does not touch
+ * a submodule that is already checked out. It stops when the checkout fails.
+ */
+function initSubmodules() {
+  if (!existsSync('.gitmodules')) return;
+  const paths = git('submodule', 'status').out.split('\n')
+    .filter((l) => l.startsWith('-')).map((l) => l.slice(1).trim().split(/\s+/)[1]).filter(Boolean);
+  if (!paths.length) return;
+  say('Submodules not checked out: ' + paths.join(', ') + ' → git submodule update --init');
+  must(git('submodule', 'update', '--init', '--', ...paths), 'git submodule update --init');
+}
+
+/** For the up-to-date path:'step' when an unpushed merge of the parent made a version step, else 'keep'. */
 function unpushedMergeCase(branch) {
   const merges = git('log', '--merges', '--format=%H', 'HEAD', '--not', '--remotes=origin').out.split('\n').filter(Boolean);
   for (const m of merges) {

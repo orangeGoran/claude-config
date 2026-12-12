@@ -23,13 +23,14 @@ After the bootstrap, the repo has these files. "Module" files exist only when th
 | `.claude/scripts/lane-check.mjs`, `lane-check.selftest.mjs` | core | Checks the fast-lane rules R1–R6 on a plan (`plan`) or on the change of a branch (`diff`) against `pipeline.fastLane`; writes nothing |
 | `.claude/scripts/run-report.mjs`, `run-report.selftest.mjs` | core | Writes the Timeline and `## Finish` lines and the `## File map` lines of a run report with the real time and file hashes, and rebuilds the finish PR body from the live body, the decision sheet and the report; writes only the report and the `--out` file |
 | `.claude/scripts/ship.mjs`, `ship.selftest.mjs` | core | Prints the git facts of the ship, takes the tree mark and the "which case" of the decision sheet, makes the one commit of the plan and merges the base, for pipeline runs on `auto/<slug>` only |
+| `.claude/scripts/codex-step.mjs`, `codex-step.selftest.mjs` | core | The tree mark, the hook checks and the bookkeeping of a Codex implement or test step; `auto-pipeline.sh` calls it, only with the codex module and a `codex` switch |
 | `.claude/scripts/compact-hooks.mjs`, `compact-hooks.selftest.mjs` | core | The compaction hooks of a pipeline run (`pre`: the summary instructions; `post`: the plan, the report, the phase, the `Step` lines and the handoff file after the compaction); write only Timeline lines of the report |
 | `.claude/scripts/big-file-guard.mjs`, `big-file-guard.selftest.mjs` | core | The Read hook of a pipeline run: refuses a whole read of a file over 800 lines and a range over 200 lines, gives the File map line of the report, and logs each read of such a file to the machine-wide big-file read log |
 | `.claude/skills/staging-review` | core | Only with `git.tickets.board.reviewStatus`, `git.staging` and `project.remote`: moves a ticket from `board.status` to `board.reviewStatus` when all its PRs are on staging |
 | `.plans/.gitkeep`, `.plans/done/.gitkeep`, `.plans/.validations/.gitkeep` | core | |
 | `.plans/<timestamp>-check-the-pipeline-end-to-end.md` | core | Only when the repo has no plan yet |
 | the parent plan (`rules.parentPlan`) | core | A skeleton (Goals, Architecture, Phases, Open decisions), only when the file does not exist |
-| `.codex/skills/validate-plan`, `validate-implementation` | codex | |
+| `.codex/skills/validate-plan`, `validate-implementation`, `pipeline-implement`, `pipeline-test` | codex | |
 | `changelog.d/{README,AGENTS,CLAUDE}.md`, `.claude/skills/changelog-entry`, `.claude/scripts/changelog-validate.mjs`, `.github/workflows/changelog-gate.yml` | changelog | The gate checks each entry (`summary` and `internal` always, `customer` in every language when customers see it) and the one-step version raise. With `changelog.validateCmd`, the project's own validator replaces `changelog-validate.mjs` |
 | `.claude/skills/decision-sheet`, `.claude/skills/skill-6-finish`, `.claude/decision-policy.md`, `.github/workflows/decision-sheet.yml` | decision-sheet | The policy file comes from `policy` in bootstrap.json; a run reads it, never edits it |
 | `.claude/skills/test-review`, `.claude/agents/test-reviewer.md` | test-review | |

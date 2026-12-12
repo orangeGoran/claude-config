@@ -23,7 +23,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 test('the run strip shows bootstrap upgrade runs: running, failed or waiting on you (upgradeStripOf)', async () => {
-  const page = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'settings', 'panel.js'), 'utf8');
+  const page = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   const m = /^export function upgradeStripOf\(sp\) \{[\s\S]*?\n\}$/m.exec(page);
   assert.ok(m, 'the page has upgradeStripOf');
   const of = new Function(m[0].replace(/^export /, '') + '\nreturn upgradeStripOf;')();
@@ -100,10 +100,10 @@ test('the header switch starts at the plan list\'s right edge and keeps its x in
   // Files changed keeps the main header (switch, usage) and its bar has no second switch
   assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
   assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
-  assert.match(readFileSync(new URL('../page/js/ship/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
+  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
   assert.match(readFileSync(path.join(dir, 'js/pr/tabs.js'), 'utf8').replaceAll('ctx.', ''), /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
   // the branch status line sits right above the chat box, under the waits
-  const bind = pageBlock(readFileSync(path.join(dir, 'js/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
+  const bind = pageBlock(readFileSync(path.join(dir, '../features/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
   assert.ok(bind.indexOf('id="cwaits"') < bind.indexOf('id="csyncl"') && bind.indexOf('id="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
 });
 

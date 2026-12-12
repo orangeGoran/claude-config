@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { ENGINE_STEPS } from '../engines.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
@@ -72,27 +73,30 @@ test('route table: one path with a GET row and a POST row', async () => {
 test('GET and POST /api/engines: defaults, a saved value, and 400 for a bad step or value', async () => {
   const f = path.join(home, '.claude', 'pipeline-dashboard', 'engines.json');
   const engines = async () => (await (await get('/api/engines')).json()).engines;
+  // every step claude, with the given steps changed
+  const all = (over = {}) => ({ ...Object.fromEntries(ENGINE_STEPS.map((s) => [s, 'claude'])), ...over });
   try {
     rmSync(f, { force: true });
     const first = await (await get('/api/engines')).json();
-    assert.deepEqual(first.engines, { 'code-review': 'claude', 'test-review': 'claude' });
-    assert.deepEqual(first.steps, ['code-review', 'test-review']);
+    assert.deepEqual(first.engines, all());
+    assert.deepEqual(first.steps, ['implement', 'test', 'code-review', 'test-review']);
     assert.deepEqual(first.values, ['claude', 'codex']);
     assert.deepEqual(first.valueLabels['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
     assert.equal(first.nearPct, 90);
     assert.equal(typeof first.codex, 'object');
     assert.ok(first.codex && Array.isArray(first.codex.windows));
     assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'test-review': 'codex' } }))),
-      { status: 200, body: { ok: true, engines: { 'code-review': 'claude', 'test-review': 'codex' } } });
+      { status: 200, body: { ok: true, engines: all({ 'test-review': 'codex' }) } });
     assert.equal((await engines())['test-review'], 'codex');
-    // a merge: the step that the POST does not name keeps its saved value
+    // a merge: the steps that the POST does not name keep their saved values
     assert.equal((await rtSend('POST', '/api/engines', JSON.stringify({ engines: { 'code-review': 'codex' } }))).status, 200);
-    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' });
-    for (const body of [{ engines: [] }, { engines: { 'test-review': 'gpt' } }, { engines: { implement: 'codex' } }, {}])
+    const saved = all({ 'code-review': 'codex', 'test-review': 'codex' });
+    assert.deepEqual(await engines(), saved);
+    for (const body of [{ engines: [] }, { engines: { 'test-review': 'gpt' } }, { engines: { deploy: 'codex' } }, {}])
       assert.deepEqual(await rtAnswer(await rtSend('POST', '/api/engines', JSON.stringify(body))),
         { status: 400, body: { error: 'bad engines' } }, JSON.stringify(body));
-    assert.deepEqual(await engines(), { 'code-review': 'codex', 'test-review': 'codex' }, 'the 400s saved nothing');
-    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), { 'code-review': 'codex', 'test-review': 'codex' });
+    assert.deepEqual(await engines(), saved, 'the 400s saved nothing');
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')), saved);
   } finally { rmSync(f, { force: true }); }
 });
 
@@ -156,7 +160,7 @@ test('route table: no handler reads the path (the if-chain is gone)', () => {
   assert.match(src, /const routeErrs = routeProblems\(ROUTES\);\nif \(routeErrs\.length\) \{ console\.error\('Bad route table:\\n' \+ routeErrs\.join\('\\n'\)\); process\.exit\(1\); \}/,
     'the server checks its own table at startup and exits 1 on a problem');
   // the old chain picked push or discard in one line; each row now calls its own function (a swap would push on Discard)
-  const github = readFileSync(path.join(path.dirname(SCRIPT), 'routes', 'github.mjs'), 'utf8');
+  const github = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'routes.mjs'), 'utf8');
   const row = (p) => pageBlock(github, "path: '" + p + "'", '}) },');
   assert.match(row('/api/local-push'), /await localPush\(proj, b\.slug, b\)/);
   assert.doesNotMatch(row('/api/local-push'), /localDiscard/);
@@ -164,25 +168,25 @@ test('route table: no handler reads the path (the if-chain is gone)', () => {
   assert.doesNotMatch(row('/api/local-discard'), /localPush/);
 });
 
-test('route table: the PR, board and local changes rows live in routes/github.mjs, not in server.mjs', () => {
+test('route table: the PR, board and local changes rows live in features/pr/routes.mjs, not in server.mjs', () => {
   const src = readFileSync(SCRIPT, 'utf8');
   for (const name of ['readBoard', 'prDetail', 'runPrAction', 'localFor']) assert.doesNotMatch(src, new RegExp('const ' + name + ' '), name);
   for (const p of ['/api/pr', '/api/pr-diff', '/api/pr-image', '/api/pr-file', '/api/local', '/api/local-file', '/api/board',
     '/api/pr-refresh', '/api/pr-action', '/api/local-push', '/api/local-discard', '/api/questions/trusted'])
     assert.ok(!src.includes("path: '" + p + "'"), p);
-  assert.ok(src.includes('...github.routes'));
-  assert.ok(src.includes('githubRoutes(CTX)'));
+  assert.ok(src.includes('...FEATURES.flatMap((entry) => features[entry.name]?.routes || [])'));
+  assert.ok(!src.includes('githubRoutes(CTX)'));
 });
 
-test('the launch queue and the run actions live in routes/launch.mjs: server.mjs only calls launch.*', () => {
+test('the launch queue and the run actions live in features/launch/routes.mjs: server.mjs calls features.launch', () => {
   const src = readFileSync(SCRIPT, 'utf8');
   for (const decl of ['const startFromLine', 'const runLauncher', 'const launchGeneric', 'const cleanup =', 'const runLanes'])
     assert.ok(!src.includes(decl), decl);
   for (const p of ['/api/launch', '/api/unqueue', '/api/resume', '/api/cleanup', '/api/lanes'])
     assert.ok(!src.includes("path: '" + p + "'"), p);
-  for (const call of ['...launch.routes', 'launch.queueTick', 'launch.busy()'])
+  for (const call of ['...FEATURES.flatMap', 'features.launch.queueTick', 'features.launch.busy()'])
     assert.ok(src.includes(call), call);
-  assert.ok(readFileSync(new URL('../routes/watcher.mjs', import.meta.url), 'utf8').includes('launch.withStartLock('));
+  assert.ok(readFileSync(new URL('../features/watcher/watcher.mjs', import.meta.url), 'utf8').includes('launch.withStartLock('));
   assert.match(src, /^const planWaits = /m, 'planWaits() stays in server.mjs');
   assert.match(src, /^const runTestTick = /m, 'the test tick stays in server.mjs');
 });

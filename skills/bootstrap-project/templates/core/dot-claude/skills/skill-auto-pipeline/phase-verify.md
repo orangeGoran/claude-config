@@ -2,6 +2,8 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 
 ## Phases
 
+**After a Codex test step** (the Timeline line `test engine: codex`, and no `codex test re-run:` line yet): for each Timeline line `codex hook checks: lint errors in <n> files (<lint file>)` with no later `codex lint fixed` line (the implement step and the test step each have their own lint file), fix the files of its lint file first; then write `codex lint fixed`; then run the Scoped gate of `unit-suite.md` with the gate `codex test re-run`. A failure counts toward the failure budget of the core; still failing → `FAILED: test`.
+
 3. **Verify** — invoke `/skill-4-verify <plan-file> --unattended`, plus each engine option that the run got (`--code-review-engine=codex`, `--test-review-engine=codex`). It runs the `/code-review` loop (max 2 rounds) and the rule audit (hard rules, contracts, doc comments, tests, secrets, security, plan scope).
 @@IF CODEX_IN_VERIFY@@
    - Each round of the loop is one Claude review, then one Codex review of the code that Claude's fixes left (max 2 rounds: Claude, Codex, Claude, Codex). It fixes the valid findings of both. Codex OFF (missing, not logged in, quota) never fails the phase: write one Timeline line with the reason. With `--code-review-engine=codex`, each round is one Codex review only; a round with Codex OFF runs the Claude review in its place.

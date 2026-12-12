@@ -3,15 +3,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { engineCardHtml, codexUsageText, changedEngines } from '../page/js/engine-card.js';
-import { ENGINE_VALUE_LABELS } from '../engines.mjs';
+import { ENGINE_VALUE_LABELS, ENGINE_STEPS, ENGINE_LABELS } from '../engines.mjs';
 
 const base = {
-  steps: ['code-review', 'test-review'],
-  labels: { 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' },
+  steps: ENGINE_STEPS,
+  labels: ENGINE_LABELS,
   values: ['claude', 'codex'],
   valueLabels: ENGINE_VALUE_LABELS,
   nearPct: 90,
-  engines: { 'code-review': 'claude', 'test-review': 'codex' },
+  engines: { implement: 'codex', test: 'claude', 'code-review': 'claude', 'test-review': 'codex' },
   codex: { windows: [] },
 };
 // the select of one step, with its options
@@ -23,9 +23,22 @@ test('engineCardHtml: the foot text shows the nearPct of the server', () => {
   assert.match(h, /Engine per pipeline step \(all projects\)/);
 });
 
+test('engineCardHtml: the foot text names the steps that stay on Claude', () => {
+  const h = engineCardHtml(base);
+  assert.ok(h.includes('Codex runs with full access, limited to the worktree by its skill. A test step with a browser test, and every step of a fast run, stay on Claude.'), h);
+});
+
 test('engineCardHtml: one select per step, the saved value selected, the option labels per step', () => {
   const h = engineCardHtml(base);
-  assert.equal(h.match(/<select data-engine=/g).length, 2);
+  assert.deepEqual([...h.matchAll(/<select data-engine="([^"]+)"/g)].map((m) => m[1]), ['implement', 'test', 'code-review', 'test-review']);
+  assert.match(h, /<span class="flabel">implement<\/span>/);
+  assert.match(h, /<span class="flabel">test<\/span>/);
+  const im = selectOf(h, 'implement')[1];
+  assert.match(im, /<option value="claude">Claude \(today\)<\/option>/);
+  assert.match(im, /<option value="codex" selected>Codex<\/option>/);
+  const te = selectOf(h, 'test')[1];
+  assert.match(te, /<option value="claude" selected>Claude \(today\)<\/option>/);
+  assert.match(te, /<option value="codex">Codex<\/option>/);
   assert.match(h, /<span class="flabel">verify › test-review<\/span>/);
   assert.match(h, /<span class="flabel">verify › code-review<\/span>/);
   const tr = selectOf(h, 'test-review')[1];
@@ -60,7 +73,7 @@ test('changedEngines: only the steps that differ from the saved value, for the m
 });
 
 test('the settings save posts changedEngines, not the whole form', () => {
-  const src = readFileSync(new URL('../page/js/settings/panel.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../features/settings/panel.js', import.meta.url), 'utf8');
   assert.match(src, /post\('\/api\/engines', \{ engines: changedEngines\(JSON\.parse\(enginesSaved\), engines\) \}\)/);
 });
 
