@@ -528,6 +528,7 @@ const chatOperations = {
   get chatAnswered() { return chatAnswered; },
   get markAnswered() { return markAnswered; },
   get renderList() { return renderList; },
+  get renderChatSide() { return renderChatSide; },
   get escA() { return escA; },
   get esc() { return esc; },
   get projPill() { return projPill; },

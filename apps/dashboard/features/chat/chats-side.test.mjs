@@ -125,7 +125,7 @@ test('chatsCount: conductors, sprint leads and 💬 Chats rows; 📦 Archived ne
 });
 
 // a small fake page for the drawing and the clicks
-function fakeSide({ state = projects(), pcs = [], scope = '', selected = null } = {}) {
+function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, answered = new Set() } = {}) {
   const handlers = {};
   const el = (id) => ({ id, value: '', innerHTML: '', textContent: '', className: '', hidden: false, title: '',
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; } });
@@ -135,7 +135,7 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null } 
     byId: (id) => els[id], escA: (x) => String(x).replace(/"/g, '&quot;'), selectionIn: () => page.selecting,
     openSession: (k) => page.calls.push(['openSession', k]), openNewSession: () => page.calls.push(['new']),
     showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]), ckShowSprint: (body, name) => page.calls.push(['ckShowSprint', body.id, name]),
-    chatAnswered: new Set(), get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
+    chatAnswered: answered, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
     set ckChat(v) { page.ckChat = v; }, set ckChatGroup(v) { page.ckChatGroup = v; },
   });
   return page;
@@ -180,6 +180,20 @@ test('renderChatSide: draws the list only in the Chats view, keeps a selection a
   p.selecting = false;
   p.handlers['chatq.input']();
   assert.match(p.els.chatlist.innerHTML, /No chat matches\./);
+  sideState.view = 'plans';
+});
+
+test('renderChatSide: a row reads the shared answered Set, so a paint after the chat is read shows it idle (F9)', () => {
+  sideState.view = 'chats';
+  const answered = new Set(['solo/q1']);
+  const p = fakeSide({ pcs: [pc('q1', 'solo')], answered });
+  const dot = () => (p.els.chatlist.innerHTML.match(/data-key="solo\/q1"[\s\S]*?class="csdot (\w+)"/) || [])[1];
+  renderChatSide();
+  assert.equal(dot(), 'answered', 'the agent answered: the row dot says answered');
+  // chatBind() in panel.js: markAnswered(key, false) takes the key out of the same Set, then ctx.renderChatSide()
+  answered.delete('solo/q1');
+  renderChatSide();
+  assert.equal(dot(), 'idle', 'after the read the next paint shows the row idle');
   sideState.view = 'plans';
 });
 
@@ -236,8 +250,9 @@ test('a row click opens its item: the chat as a tab, the conductor, lead and spr
     ['openSession', 'solo/q1'],
     ['showChecklist', 'demo-group', null],
     ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-1' }],
-    ['ckShowSprint', 'detail', 'sprint-7'],
+    // a sprint row picks its group before it shows the sprint, so the sprint paint loads the ledger of that group (F4)
     ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-1' }],
+    ['ckShowSprint', 'detail', 'sprint-7'],
   ]);
   assert.equal(p.ckChatGroup, 'demo-group');
   p.handlers['chatNew.click']();
@@ -259,6 +274,10 @@ test('the page: the side view markup, the wiring and the CSS', () => {
   const apply = board.slice(board.indexOf('export function applyView('), board.indexOf('export function showBoard('));
   assert.match(apply, /document\.body\.classList\.toggle\('chatmid', !boardOn && find\(selected\)\?\.kind === 'chat'\);/);
   assert.match(apply, /ctx\.renderChatSide\?\.\(\);/);
+  // opening an answered chat marks it read and paints the Chats rows at once, not at the next state tick (F9);
+  // a text check: chatBind() needs the whole chat DOM, and the run-time paint is proved by the answered-Set test above
+  assert.match(read('./panel.js'), /markAnswered\(p\.key, false\); renderList\(\); ctx\.renderChatSide\(\);/);
+  assert.match(main, /const chatOperations = \{[\s\S]*?get renderChatSide\(\) \{ return renderChatSide; \}/);
   assert.match(read('../../page/js/shell/keys.js'), /for \(const g of ctx\.chatGroups\(ctx\.state\)\)/, 'appStatus() reads chatGroups(state)');
   const css = pageCss();
   assert.ok(css.includes('body.chatmid #chat { flex:1 1 0; min-height:0; width:auto !important;'));

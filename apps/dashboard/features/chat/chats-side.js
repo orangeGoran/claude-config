@@ -188,7 +188,8 @@ function openRow(b) {
   if (kind === 'chat') return ctx.openSession(key);
   if (kind === 'conductor') { ctx.ckChat = null; return ctx.showChecklist(group); }
   if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group); }
-  if (kind === 'sprint') { ctx.ckShowSprint(ctx.byId('detail'), sprint); return ctx.showChecklist(group); }
+  // the group first: ckShowSprint() paints the checklist of the group picked now, so a pick of the old group would load its ledger
+  if (kind === 'sprint') { ctx.showChecklist(group); return ctx.ckShowSprint(ctx.byId('detail'), sprint); }
 }
 
 /**

@@ -66,7 +66,8 @@ function holdChatLock() {
 function chatBind(p) {
   if (ctx.ch) ctx.ch.es.close();
   const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), sent: [] };
-  if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); }
+  // the chat is read now: the plan list and the 💬 Chats rows drop its "answered" mark at once, not at the next state tick
+  if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); ctx.renderChatSide(); }
   const C = byId('chat');
   if (ctx.chatW) C.style.width = ctx.chatW + 'px';
   C.innerHTML =
