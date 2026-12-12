@@ -265,6 +265,14 @@ test('bindCkSearch: a pause of 150 ms repaints, a finished word repaints at once
   } finally { mock.timers.reset(); }
 });
 
+test('the sprint confirm row: its 2 parts get 2 grid columns (text, buttons), and 1 column at 600 px or less', () => {
+  const css = read('./cards.css');
+  // the 4 columns of .ck-yrow put the text in an auto column, and the Confirm button left the card at 390 and 1440 px
+  assert.match(css, /\.ck-yrow\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\) auto; \}/);
+  assert.match(css, /\.ck-sprint-ask \.ck-ybtns \{[^}]*flex-wrap:wrap/);
+  assert.match(css, /@media \(max-width: 600px\) \{ \.ck-yrow\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\); \}/);
+});
+
 test('the page wiring of the peek and the search', () => {
   const html = read('../../page/page.html');
   assert.ok(html.indexOf('<dialog id="peekdlg"') > html.indexOf('id="boarddlg"'), 'the peek dialog follows the board form');

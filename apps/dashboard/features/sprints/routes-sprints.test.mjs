@@ -515,6 +515,26 @@ test('state: an ended sprint gets its report, with the start and end times of it
   done(ctx);
 });
 
+test('state with liveOnly: only the proposed, active and paused sprints, no report, no event log read, no missing entry', () => {
+  let reads = 0;
+  const ctx = fakeCtx({ eventsFile: () => { reads++; return path.join(ctx.dir, 'none.jsonl'); } });
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'a-new', 'proposed');
+  writeSprint(ctx, 'b-held', 'paused', ['#50 Other']);
+  writeSprint(ctx, 'old', 'ended', ['#60 Done work']);
+  // an active plan whose Sprint line names a sprint with no file gives a `missing` entry, but not with liveOnly
+  const st = [{ name: 'acme-web', group: 'acme', plans: [{ slug: 'p', title: 'P', sprint: 'gone' }] }];
+  const live = s.state('acme', st, { liveOnly: true });
+  assert.deepEqual(live.map((x) => [x.name, x.status]), [['b-held', 'paused'], ['a-new', 'proposed']]);
+  assert.ok(live.every((x) => !('report' in x)));
+  assert.equal(reads, 0, 'liveOnly does not read the sprint event log');
+  const all = s.state('acme', st);
+  assert.ok(all.some((x) => x.name === 'old' && x.status === 'ended' && x.report), 'with no option the ended sprint stays, with its report');
+  assert.ok(all.some((x) => x.name === 'gone' && x.status === 'missing'));
+  assert.equal(reads, 1);
+  done(ctx);
+});
+
 test('state: with no event log, an ended sprint ends at its file time and has no start', () => {
   const ctx = fakeCtx({ eventsFile: () => path.join(ctx.dir, 'none.jsonl') });
   const s = sprintsRoutes(ctx);

@@ -71,9 +71,13 @@
   .ck-ybtns { display:flex; gap:6px; }
   .ck-sprint-ask { grid-template-columns:minmax(0, 1fr) auto; }
   .ck-sprint-ask .ck-yt { white-space:normal; }
+  /* the sprint confirm row has two parts: the text, then its buttons; the buttons wrap and never leave the card (two classes, so .ck-go .ck-yrow does not win) */
+  .ck-yrow.ck-sprint-ask { grid-template-columns:minmax(0, 1fr) auto; }
+  .ck-sprint-ask .ck-ybtns { flex-wrap:wrap; justify-content:flex-end; }
   .ck-sprint-ask .ck-confirm { grid-column:1 / -1; margin:2px 0 0; }
   /* a narrow card: the Confirm, Edit and Discard buttons go under the sprint text */
   @media (max-width: 600px) { .ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { flex-wrap:wrap; } }
+  @media (max-width: 600px) { .ck-yrow.ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { justify-content:flex-start; } }
   .ck-pr { text-decoration:none; white-space:nowrap; }
   .ck-review { color:var(--ok); border-color:var(--ok); }
   .ck-triage .ck-yt { white-space:normal; }

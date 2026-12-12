@@ -19,6 +19,8 @@
   .actbtn #chatsN { position:absolute; top:2px; right:0; margin:0; padding:0 4px; font-size:calc(10px * var(--fs)); line-height:1.4; }
   /* ⌘B or 🗂: the plan list and its divider hide; the plan view takes the width */
   body.sidehide aside, body.sidehide #asplit { display:none; }
+  /* 💬: the Chats view (#chatside, features/chat/chats-side.css) takes the place of the plan list parts */
+  body.sidechats aside > .filters, body.sidechats aside > .sidescroll, body.sidechats aside > .launchbar { display:none; }
   @media (max-width:600px) {
     /* the base.css limit does not count the icon bar */
     aside { max-width:calc(100vw - 80px - 48px * var(--fs)); }

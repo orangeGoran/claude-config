@@ -4,9 +4,15 @@ import path from 'node:path';
 import { fastLaunchOf } from '../features/fast-lane/fast-lane.mjs';
 import { groupSummary, buildChain } from '../core/groups.mjs';
 import { LEDGER, CHAT_LEDGER, readLedger, insightsRuns, insightsChats, planCounts, planStamps } from '../insights.mjs';
+import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by project state. */
-export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'projectPlansNow', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles'];
+export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'projectPlansNow', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles', 'ledgerNow', 'sprintsState', 'sprintBrief'];
+
+// The texts of the chatsInfo errors that were logged once: a file that keeps failing does not log on every state build.
+const logged = new Set();
+/** Logs `text` once per server run. */
+const logOnce = (text) => { if (!logged.has(text)) { logged.add(text); console.log(text); } };
 
 /** Makes the project state and summary functions from the server context. */
 export function projectStateRoutes(ctx) {
@@ -56,11 +62,17 @@ const fullState = async (keep = () => true) => {
         .filter((w) => !Object.values(projectPlans.planBranches[proj.root] || {}).includes(w.branch)) : [],
     });
   }
-  // the group bar in the sidebar shows the counts of its group's chain (the same chain as GET /api/ledger)
+  // the group bar in the sidebar shows the counts of its group's chain (the same chain as GET /api/ledger);
+  // the Chats side view shows the conductor, the lead chats and the live sprints of each group (chatsInfo, one object per group)
   const now = Date.now();
   for (const g of new Set(out.map((p) => p.group).filter(Boolean))) {
     const sum = groupSummary(buildChain(groupProjects(g, out), now, STALE_RUN_MS));
-    for (const p of out) if (p.group === g) p.groupInfo = sum;
+    let chats = { conductor: null, leads: [] };
+    try { chats = ctx.ledgerNow().groupChats(g); } catch (e) { logOnce('chats ' + g + ': ' + redact(String(e.message || e))); }
+    let sprints = [];
+    try { sprints = ctx.sprintsState(g, out, { liveOnly: true }).map(ctx.sprintBrief); } catch (e) { logOnce('sprints ' + g + ': ' + redact(String(e.message || e))); }
+    const chatsInfo = { group: g, ...chats, sprints };
+    for (const p of out) if (p.group === g) { p.groupInfo = sum; p.chatsInfo = chatsInfo; }
   }
   return out;
 };

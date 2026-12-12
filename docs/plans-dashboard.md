@@ -328,9 +328,29 @@ A narrow bar of icons is at the left edge of the page, in every view. The icons 
 **Plans** shows or hides the side bar (the plan list). ⌘B on macOS and Ctrl+B on other systems do the same, also when a text box has the focus. **Plans** shows "pressed" while the side bar shows.
 When the side bar is hidden, the plan and the chat use the full width. The browser keeps this choice (`localStorage` key `dash-side-hide`), also after a reload.
 Stats, the Board and Files changed hide the side bar by themselves. In these views, **Plans** or ⌘B leaves the view and shows the side bar: Stats opens the Dashboard, the Board closes, and Files changed goes back to the plan.
-**Chats** lists every chat (see [New session](#new-session)); its count shows the chats that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), and **Settings** opens Settings.
+**Chats** shows the [Chats side view](#chats-side-view) in the side bar, in the place of the plan list; its count shows the chats of the project pick that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), and **Settings** opens Settings.
 On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it beside the plan, and a click on a plan row opens the plan and hides the side bar again. A narrow screen does not save the choice.
 Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan list goes away, and the plan uses the full width. You press ⌘B again: the list comes back. You reload the page: the list stays as you left it. In a window of 600 px or less, the list starts hidden after a reload.
+
+## Chats side view
+
+**Chats** in the icon bar shows every chat of the [project pick](#project-picker) in the side bar, in the place of the plan list. **Plans** brings the plan list back. A click on the icon of the view that shows hides the side bar, as ⌘B does. The browser keeps the view (`localStorage` key `dash-side-view`), also after a reload.
+The list has four groups, in this order:
+
+- **☑ Conductors**: the conductor of each group of the pick. Its line shows `asks you: <the first line of its question>` while it waits for you.
+- **🏁 Sprints**: each live sprint, with its tickets (`3/8 tickets · due 2026-12-20 18:00 · active`) and a bar. The lead chats of its projects are indented under it.
+- **💬 Chats**: the project chats, and the lead chats that are not under a sprint.
+- **📦 Archived**: the archived project chats, folded. A click opens the fold.
+
+Each row has a dot: red `asks you`, blue `working…`, green `answered` (the agent finished while the chat was not open), an empty ring `idle`, and a faint dot `off` (a conductor that does not run). Inside a group, the rows that ask come first, then the rows that work, then answered, then idle. Project chats are newest first.
+The search box finds a chat by its title, its project, its group, its sprint and the conductor's question. A sprint that matches shows all its leads; a lead that matches shows its sprint. A search opens 📦 Archived.
+**＋ New** opens the [new-session sheet](#new-session).
+A click on a row opens it: a project chat opens in a tab and fills the middle area; a conductor, a lead chat or a sprint opens the [checklist](#groups-and-the-checklist) of its group, with that chat (or that sprint) open. The open project chat is marked in the list.
+An open project chat fills the middle area: its title strip is at the top, and the transcript and the message box fill the rest. **‹ Back** in the title strip closes the chat and keeps its tab (Esc on an open item does the same, except while the focus is in the chat). A plan, an upgrade chat and the checklist keep their chat in the right panel.
+The 💬 count follows the project pick: the conductors, the leads and the chats of the pick that ask you (red), or else those that work (blue). 📦 Archived never counts.
+On a narrow screen (600 px or less), a tap on a chat row opens it and hides the side bar again.
+The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }] }`. A project with no group has no `chatsInfo`.
+Example: Ana picks the group `demo-group`. The conductor asks "Merge PR 12?", so 💬 shows a red 2 (with a lead chat that asks too). She clicks 💬: the conductor row shows `asks you: Merge PR 12?`. She clicks it: the checklist of `demo-group` opens with the conductor chat on the right.
 
 ## Tabs and keyboard shortcuts
 
@@ -356,7 +376,7 @@ When the open plan's PR is merged, a card on the right says so. On a window of 6
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleSideBar()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleFleet()`, `toggleTestLine()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()`, `appStatus()` and `openUrl(href)`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleSideBar()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleFleet()`, `toggleTestLine()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()`, `appStatus()` and `openUrl(href)`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden. `needs` and `working` count the plans, their chats, the project chats, the conductors and the lead chats of all projects.
 
 Known limits:
 
@@ -370,17 +390,17 @@ Known limits:
 
 ## New session
 
-One key opens the new-session sheet: ⌃N in a browser on macOS, Alt+N in a browser on Windows and Linux (their browsers keep Ctrl+N for a new window), and ⌘N in Shipyard (Tabs → New Session…). "New session" in the ⌘K palette opens it too. In the ⌘K palette and the 💬 list, the **＋ New chat** row opens it on **Ask about the project** with the words you typed in the search box. Esc or a click outside closes it.
+One key opens the new-session sheet: ⌃N in a browser on macOS, Alt+N in a browser on Windows and Linux (their browsers keep Ctrl+N for a new window), and ⌘N in Shipyard (Tabs → New Session…). "New session" in the ⌘K palette and **＋ New** in the [Chats side view](#chats-side-view) open it too. In the ⌘K palette chat list, the **＋ New chat** row opens it on **Ask about the project** with the words you typed in the search box. Esc or a click outside closes it.
 The sheet has two choices. It opens on the choice you used last in this browser. To start a ready plan, use **▶ Launch** on the board or in the plan view.
 
-- **Ask about the project**: pick a project, type a question, and click **Start chat** (or ⌘Enter; Ctrl+Enter on Windows and Linux). A new project chat starts and opens in a tab, with the cursor in its message box. You can paste or drop up to 10 images in the box: they go with the first message. A question can be only an image.
+- **Ask about the project**: pick a project, type a question, and click **Start chat** (or ⌘Enter; Ctrl+Enter on Windows and Linux). A new project chat starts and opens in a tab, fills the middle area, and has the cursor in its message box. You can paste or drop up to 10 images in the box: they go with the first message. A question can be only an image.
 - **New plan**: the same form. The chat sends `/skill-1-plan <your text>`, so the agent asks its questions in that chat and saves the plan in `.plans/`. A `/skill-1-plan` that you type at the start is sent only once. The plan file shows as a new card at the next refresh; the chat stays a project chat. A project with no `.claude/skills/skill-1-plan/SKILL.md` cannot be picked here: set it up with `/bootstrap-project` first.
 
 The project list follows the [project picker](#project-picker): it lists the projects of the pick, with the project of the open plan first.
 A project chat is a Claude session in the repo root of its project (the main checkout, not a worktree). It is not a plan: it has no plan file, no card on the board and no run. Its state is in `~/.claude/pipeline-dashboard/state/<project>/ask/chat-<YYYYMMDD-HHMMSS>.json`.
 A project chat starts in the mode you picked last in the chat panel. After the start, the mode picker of the chat panel works as in every chat.
-A project chat shows in three places: a tab (its title is the first line of your first message), a row in the ⌘K palette and the 💬 list (with `Question` or `New plan`, its status and its age), and its detail (when it started, and **📦 Archive chat**). The **Chats** button in the [icon bar](#icon-bar-and-side-bar) (or "Chats: show all" in the palette) lists every chat of every project, archived ones last, and its box searches only the chats. Its count shows the chats that ask you (red), or else the chats that work. With the 🔔 on, it rings "The agent answered" and "The agent asks for permission", as a plan chat does.
-The sidebar shows no project chats: it holds only plans and worktrees. **📦 Archive chat** closes the chat's tab and moves the chat to the **Archived** section of the 💬 list. It is refused while the agent works (a turn or a background task): stop it or wait for the answer first. The 💬 list and ⌘K find an archived chat in **Archived**; open it and click **↩ Unarchive** to bring it back. The transcript is never deleted.
+A project chat shows in four places: a tab (its title is the first line of your first message), a row in the [Chats side view](#chats-side-view), a row in the ⌘K palette (with `Question` or `New plan`, its status and its age), and its title strip (‹ Back, when it started, and **📦 Archive chat**). "Chats: show all" in the palette lists every chat of every project, archived ones last, and its box searches only the chats. With the 🔔 on, it rings "The agent answered" and "The agent asks for permission", as a plan chat does.
+The sidebar shows no project chats: it holds only plans and worktrees. **📦 Archive chat** closes the chat's tab and moves the chat to **📦 Archived** in the Chats side view. It is refused while the agent works (a turn or a background task): stop it or wait for the answer first. The Chats side view and ⌘K find an archived chat in **Archived**; open it and click **↩ Unarchive** to bring it back. The transcript is never deleted.
 
 Known limits:
 
@@ -429,7 +449,7 @@ Links to other sites (GitHub, QA reports, `vscode:` links) open in the default b
 
 When a chat agent asks for permission, the dashboard server rings one notification. For `Bash`, when the notification can show the full command, the notification has **Allow** and **Deny** buttons. The target must be 1 to 120 plain characters, with no line break, no link and no secret. A button answers the ask, also while the window is hidden or Shipyard is not running. Allow asks you to unlock the Mac first. When the answer fails (for example, you answered in the page already), Shipyard opens the plan. A file tool ask (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) shows the tool and the file path, with no buttons: Allow would also approve the new content, which the notification cannot show. Other asks (for example `WebFetch`, AskUserQuestion, or a plan to approve) show only the tool name and have no buttons. A click opens the plan. Each ask rings once, also after a server restart. macOS hides the text on the lock screen when System Settings → Notifications → Show previews is "When unlocked".
 
-The Dock icon shows a badge with the number of plans that need you (the Board column "Needs you", and each chat that asks).
+The Dock icon shows a badge with the number of items that need you (the Board column "Needs you", each chat that asks, each conductor that asks and each lead chat that asks).
 
 Shipyard keeps the Mac awake (not the display) while a run or a chat works, and lets it sleep when nothing works. Pipeline runs keep the Mac awake already (`caffeinate -i`); Shipyard adds it for chats.
 
@@ -444,7 +464,7 @@ Known limits:
 - The Allow and Deny buttons answer on the dashboard that the app opens. An ask of a test dashboard on another port also gets the buttons, but its answer fails there, so Shipyard opens the plan.
 - Build and install builds for the domain of the installed dashboard (`caddy-site.caddy`), else https://shipyard.test. An app that you built with `--url` for another domain opens that default after Build and install; build it again by hand with `--url`.
 - The watcher rings a run outcome only when it changed between two watcher ticks (one minute apart). A run that ends with the same outcome as before inside one minute (for example, a resumed run that fails again at once) rings no macOS notification; the page shows its card and plays its sound.
-- The Dock badge and keep awake count plans, their chats and the project chats. A conductor chat (a group's checklist) is not in them.
+- The Dock badge and keep awake count plans, their chats, the project chats, the conductors and the lead chats.
 - The server reports to the page which events it rings only for its own watcher. When a second server runs with the watcher off, its page rings the run outcomes itself, and the same outcome can ring twice.
 
 ## Alerts
@@ -540,7 +560,7 @@ Example: the templates hash becomes `3f9c0a11d2e4b876`. Three projects are outda
 
 ## Chat with the agent
 
-A plan with a Claude session always has a chat panel on the right of Files changed and the plan; there is no button to open or close it (drag its left edge to resize it). It works like the Claude Code panel in VS Code. The panel talks to the Claude session that ran the plan, in the plan's own folder (its worktree, or the repo root for a generic project), so the agent has its whole history: the plan, the files it read and what it decided. Ask why it did something, or tell it to do something, for example "merge develop into this branch". The panel stays open when you change files or tabs. Drag its left edge to resize it (double-click puts it back). This browser remembers whether it is open and how wide it is.
+A project chat fills the middle area (see [Chats side view](#chats-side-view)); the conductor and lead chats are in the right panel beside the checklist. A plan with a Claude session always has a chat panel on the right of Files changed and the plan; there is no button to open or close it (drag its left edge to resize it). It works like the Claude Code panel in VS Code. The panel talks to the Claude session that ran the plan, in the plan's own folder (its worktree, or the repo root for a generic project), so the agent has its whole history: the plan, the files it read and what it decided. Ask why it did something, or tell it to do something, for example "merge develop into this branch". The panel stays open when you change files or tabs. Drag its left edge to resize it (double-click puts it back). This browser remembers whether it is open and how wide it is.
 
 - **Sidebar status**: the plan's row in the sidebar (and in the strips at the top) shows what its chat is doing: `💬 working…` while the agent works, `🔐 asks you` while it waits for a permission answer, and `💬 answered` when it finished while that chat was not open. `answered` stays until you open that plan's chat; this browser remembers it across reloads.
 - **History**: the panel shows the session's transcript: the run first, then the chat. Each tool call is one line (for example `Edit src/x.ts`); click it to see its input and result. A subagent's report is one line with its title (for example `Subagent report: Test review`); click it to read the report. Older messages load when you scroll up.

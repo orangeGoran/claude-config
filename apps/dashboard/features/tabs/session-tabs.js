@@ -156,7 +156,7 @@ export const tabControlOf = (el) => !el || !el.dataset ? null : el.dataset.goTab
   : el.dataset.closeTab != null ? ['data-close-tab', el.dataset.closeTab] : null;
 /** Gives the tab-strip button that tabControlOf() named, or null when the strip has none. */
 export const findTabControl = (c) => !c ? null
-  : [...byId('stabs').querySelectorAll('[' + c[0] + ']')].find((el) => el.getAttribute(c[0]) === c[1]) || null;
+  : [...ctx.byId('stabs').querySelectorAll('[' + c[0] + ']')].find((el) => el.getAttribute(c[0]) === c[1]) || null;
 let stabsShownSel = null;   // the open tab that the strip last scrolled into view
 /** Draws the tab strip from the shown tabs. The tab of the open plan is marked. */
 export function drawSessionTabs() {

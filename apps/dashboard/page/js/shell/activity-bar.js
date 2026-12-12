@@ -32,8 +32,19 @@ export function sidePressed(hidden, blocked) {
   return !hidden && !blocked;
 }
 
-/** The hidden state of the plan list in this page. */
-export const sideState = { hidden: false };
+/**
+ * Gives what one click on the icon of the side view `view` ('plans' or 'chats') does (D6): 'hide' when that view shows
+ * now (cur), the side bar is not hidden and no view hides it (blocked: 'insights', 'board', 'review' or ''); else 'show'.
+ */
+export function sideClick(view, cur, hidden, blocked) {
+  return !hidden && !blocked && view === cur ? 'hide' : 'show';
+}
+
+/** The saved key of the side view: 'plans' or 'chats' (missing: 'plans'). */
+const VIEW_KEY = 'dash-side-view';
+
+/** The state of the side bar in this page: hidden, and the view it shows ('plans' or 'chats'). */
+export const sideState = { hidden: false, view: 'plans' };
 
 let ctx;
 const narrow = () => matchMedia('(max-width:600px)').matches;
@@ -44,16 +55,20 @@ function blockedNow() {
   if (document.body.classList.contains('review')) return 'review';
   return '';
 }
-/** Sets the aria-pressed value of 🗂. */
+/** Sets the aria-pressed value of 🗂 and 💬: only the icon of the side view that shows is pressed. */
 function paintPressed() {
-  const btn = ctx.byId('actPlans');
-  if (btn) btn.setAttribute('aria-pressed', String(sidePressed(sideState.hidden, blockedNow())));
+  const on = sidePressed(sideState.hidden, blockedNow());
+  const plans = ctx.byId('actPlans'), chats = ctx.byId('chatsBtn');
+  if (plans) plans.setAttribute('aria-pressed', String(on && sideState.view === 'plans'));
+  if (chats) chats.setAttribute('aria-pressed', String(on && sideState.view === 'chats'));
 }
-/** Shows or hides the plan list from sideState, paints 🗂 and lines up the header switch at once. */
+/** Shows or hides the side bar from sideState, shows its view, paints 🗂 and 💬 and lines up the header switch at once. */
 function applySide() {
   document.body.classList.toggle('sidehide', sideState.hidden);
+  document.body.classList.toggle('sidechats', sideState.view === 'chats');
   paintPressed();
   alignHeaderSwitch();
+  if (sideState.view === 'chats' && ctx.renderChatSide) ctx.renderChatSide();
 }
 /**
  * Leaves the views that hide the plan list: Stats opens the Dashboard (which can bring back the Board or Files changed
@@ -80,24 +95,44 @@ export function toggleSideBar() {
   }
 }
 
-/** Shows the plan list for this page and saves nothing; it leaves a view that hides the list first. The tour calls it. */
+/**
+ * Shows the plan list for this page and saves nothing; it leaves a view that hides the list first. The tour calls it.
+ * The Chats view hides the plan list and the launch bar that the tour points at, so it shows the Plans view.
+ */
 export function showSideBar() {
   leaveBlocking();
   sideState.hidden = false;
+  sideState.view = 'plans';
   applySide();
 }
 
-/** Wires the icon bar. operations: byId, openSettings, leaveBoard and the getter boardOn. */
+/**
+ * Shows the side view `view` ('plans' or 'chats') for a click on its icon (D6): a click on the icon of the view that
+ * shows hides the side bar (as ⌘B does); else it saves the view, leaves a view that hides the side bar and shows it.
+ */
+export function showSideView(view) {
+  if (sideClick(view, sideState.view, sideState.hidden, blockedNow()) === 'hide') return toggleSideBar();
+  sideState.view = view;
+  try { localStorage.setItem(VIEW_KEY, view); } catch {}
+  leaveBlocking();
+  sideState.hidden = false;
+  applySide();
+  if (!narrow()) { try { localStorage.removeItem(SIDE_KEY); } catch {} }
+}
+
+/** Wires the icon bar. operations: byId, openSettings, leaveBoard, renderChatSide and the getter boardOn. */
 export function initActivityBar(operations) {
   ctx = operations;
   const { byId } = ctx;
   let saved = null;
   try { saved = localStorage.getItem(SIDE_KEY); } catch {}
+  try { sideState.view = localStorage.getItem(VIEW_KEY) === 'chats' ? 'chats' : 'plans'; } catch { sideState.view = 'plans'; }
   sideState.hidden = sideStartHidden(saved, narrow());
   applySide();
-  // Stats, the Board and Files changed set a body class: 🗂 follows them
+  // Stats, the Board and Files changed set a body class: 🗂 and 💬 follow them
   new MutationObserver(paintPressed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  byId('actPlans').addEventListener('click', () => toggleSideBar());
+  byId('actPlans').addEventListener('click', () => showSideView('plans'));
+  byId('chatsBtn').addEventListener('click', () => showSideView('chats'));
   byId('actSettings').addEventListener('click', () => ctx.openSettings());
   // ⌘, Ctrl or Shift opens the link in a new tab or window, as the browser does
   const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
@@ -115,6 +150,12 @@ export function initActivityBar(operations) {
   byId('side').addEventListener('click', (e) => {
     if (!narrow()) return;
     if (!e.target.closest('.item[data-key]') || e.target.dataset.check) return;
+    sideState.hidden = true;
+    applySide();
+  });
+  // the same for a chat row of the Chats view
+  byId('chatlist')?.addEventListener('click', (e) => {
+    if (!narrow() || !e.target.closest('[data-chat-row]')) return;
     sideState.hidden = true;
     applySide();
   });

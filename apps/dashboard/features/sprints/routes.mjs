@@ -218,12 +218,15 @@ export function sprintsRoutes(ctx) {
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
+   * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
+   * `missing` entry, and no read of the sprint event log (sprintTimes()) and no report (sprintReport()). The Chats side view
+   * of GET /api/state uses it.
    */
-  const sprintsState = (group, st, { all = false } = {}) => {
+  const sprintsState = (group, st, { all = false, liveOnly = false } = {}) => {
     const now = Date.now();
     const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
     const saved = loadSprintState(group), notes = loadSprintNotes(group), marks = loadSprintDone(group);
-    const files = loadSprints(group);
+    const files = liveOnly ? loadSprints(group).filter((s) => LIVE_STATUSES.includes(s.sprint.status)) : loadSprints(group);
     const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
     // a done plan of an ended sprint is history, not a warning: only the plans that can still run count; a parent plan
@@ -245,7 +248,7 @@ export function sprintsRoutes(ctx) {
       };
     });
     const have = new Set(files.map((s) => s.name));
-    for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
+    if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
         goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
     const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
