@@ -345,7 +345,7 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
     assert.ok(text.includes('Never edit the plan file.'));
     // the "Test (one file)" row writes its ticket in the test line pool: named as the one allowed write outside the worktree
     assert.ok(text.includes('The "Test (one file)" row** runs `check-slot.mjs one`'), `${p}: the one-file row and the test line`);
-    assert.ok(text.includes('Only exception: the ticket that the "Test (one file)" row writes in `~/.cache/claude-check-slots/`.'), `${p}: the Limits exception`);
+    assert.ok(text.includes('The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.'), `${p}: the Limits exception`);
     assert.doesNotMatch(text, /@@/);
   }
   assert.match(readF(on.repo, '.claude/scripts/auto-pipeline.sh'), /"\$cli" exec/);
