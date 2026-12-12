@@ -187,17 +187,19 @@ export function checkParams(p) {
     // a line break ends a command too (a CI `run:` line, a settings.json rule)
     if (c && /[;&|<>`$"'\\\n\r]/.test(String(c).replace(/<[a-z-]+>/g, ''))) errs.push(`command "${c}" has a shell operator, a quote or a "$"; give one bare command`);
   }
-  // check-slot.mjs: the suite commands may hold <workers>, <shard> and <shards>, the other commands none of them
+  // check-slot.mjs (the test line): the suite commands may hold <workers>, <shard> and <shards>,
+  // testScoped only <workers> and <file>, the other commands none of <workers>, <shard>, <shards>
   const SLOT_MARKS = ['<workers>', '<shard>', '<shards>'];
+  const LINE_MARKS = { test: SLOT_MARKS, testE2e: SLOT_MARKS, testScoped: ['<workers>', '<file>'] };
   const SLOT_KEYS = { full: 'test', e2e: 'testE2e' };
   const sc = p.stack?.commands || {};
   for (const [k, c] of Object.entries(sc)) {
     if (typeof c !== 'string') continue;
     const marks = c.match(/<[a-z-]+>/g) || [];
-    if (Object.values(SLOT_KEYS).includes(k)) {
-      if (marks.some((m) => !SLOT_MARKS.includes(m))) errs.push(`stack.commands.${k} may use only the marks <workers>, <shard>, <shards>`);
+    if (Object.hasOwn(LINE_MARKS, k)) {
+      if (marks.some((m) => !LINE_MARKS[k].includes(m))) errs.push(`stack.commands.${k} may use only the marks ${LINE_MARKS[k].join(', ')}`);
       if (c.includes('check-slot.mjs')) errs.push(`stack.commands.${k} may not call check-slot.mjs`);
-    } else if (marks.some((m) => SLOT_MARKS.includes(m))) errs.push(`stack.commands.${k} may not use <workers>, <shard> or <shards> (only test and testE2e)`);
+    } else if (marks.some((m) => SLOT_MARKS.includes(m))) errs.push(`stack.commands.${k} may not use <workers>, <shard> or <shards> (only test, testScoped and testE2e)`);
   }
   const shards = p.pipeline?.shards;
   if (shards !== undefined) {
@@ -530,7 +532,7 @@ const SUITE_MARK_RULE = 'Bash(node .claude/scripts/suite-mark.mjs *)';
 const RUN_REPORT_RULE = 'Bash(node .claude/scripts/run-report.mjs *)';
 // Read the ship facts and tree mark in every run.
 const SHIP_READ_RULES = ['Bash(node .claude/scripts/ship.mjs preflight *)', 'Bash(node .claude/scripts/ship.mjs case *)'];
-// the "Test (full)" and "Test (end to end)" rows run through the check slot: in the shared allow list and in the run overlay
+// the three test rows run through the test line (check-slot.mjs): in the shared allow list and in the run overlay
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 // the fast-lane check of /skill-1-plan and /skill-auto-validate-plan (chats): in the shared allow list only
 const LANE_CHECK_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
@@ -679,11 +681,11 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
     '| Codex step: mark, check, stays and finish (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish>` |',
     '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |'];
-  // the two suite rows run their command in a machine-wide check slot; the note shows the real command
-  const slotSuite = { 'Test (full)': 'full', 'Test (end to end)': 'e2e' };
+  // the three test rows run their command in the machine-wide test line; the note shows the real command
+  const slotSuite = { 'Test (full)': 'full', 'Test (one file)': 'one <file>', 'Test (end to end)': 'e2e' };
   const cell = (k, v) => {
     if (!str(v)) return NA;
-    return slotSuite[k] ? `${code(`node .claude/scripts/check-slot.mjs ${slotSuite[k]}`)} (runs ${code(str(v))} in a check slot)` : code(str(v));
+    return slotSuite[k] ? `${code(`node .claude/scripts/check-slot.mjs ${slotSuite[k]}`)} (runs ${code(str(v))} in the test line)` : code(str(v));
   };
   const commandsMd = '| What | Command |\n| --- | --- |\n' +
     [...commandRows.map(([k, v]) => `| ${k} | ${cell(k, v)} |`), ...usageRows, ...extraRows].join('\n');
@@ -752,7 +754,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // the report lines and the finish PR body of a run (skill-6-finish, skill-5-ship)
   runExtra.push(RUN_REPORT_RULE);
   runExtra.push(...SHIP_READ_RULES);
-  // the check slot of the "Test (full)" and "Test (end to end)" rows; the launch preflight checks it
+  // the test line of the three test rows; the launch preflight checks it
   runExtra.push(CHECK_SLOT_RULE);
   // the guard of the fast run (phase-fast.md, skill-5-ship Step 6); the launch preflight checks it
   runExtra.push(LANE_CHECK_RULE);
