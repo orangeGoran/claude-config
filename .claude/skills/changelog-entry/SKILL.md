@@ -8,13 +8,15 @@ Write the changelog entry for the current change: $ARGUMENTS
 
 Run every shell command bare: one command per call, no pipes, `&&`, redirection or heredocs. Headless runs auto-deny compound commands.
 
+`<base ref>` is `origin/<base>` when a pipeline run follows this skill (its `--base`), else `origin/main`.
+
 ## Step 1 — Is an entry necessary?
 
 Look at what changed. Run each command alone:
 
-- `git diff --stat origin/main...HEAD`
+- `git diff --stat <base ref>...HEAD`
 - `git status --short`
-- `git diff --name-only --diff-filter=A origin/main...HEAD -- changelog.d`
+- `git diff --name-only --diff-filter=A <base ref>...HEAD -- changelog.d`
 
 If the last command lists a file, the branch has an entry already. Do not add a second one. Show it, run the check (Step 4), and stop.
 

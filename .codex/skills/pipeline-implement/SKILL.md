@@ -17,7 +17,8 @@ Read `.claude/skills/skill-2-implement/SKILL.md` and follow it, with these repla
 - **The `Skill` tool and subagents.** Not available. Do the work yourself.
 - **The scoped run** (Step 3 item 3). A run that the machine stops is not a failure: the output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. Do not fix the code for it. Write the file under `## Summary` as `sandbox: <file>`; the Claude test session runs it.
 - **A "Test (one file)" row that is "not available yet".** Run no scoped run, and write that under `## Summary`.
-- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree.
+- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree, and the pipeline runs the full suite.
+- **The "Test (one file)" row** runs `check-slot.mjs one`: it waits in the machine's test line and writes its ticket in `~/.cache/claude-check-slots/`. That write is the one write outside the worktree that is allowed (Limits). When the folder cannot be written, the row runs the command at once (`[check-slot] no line (pool: …)`); that is not a failure.
 - **The step gate** (`workflow-complete-step.sh`). Do not run it: a pipeline run on `auto/<slug>` needs no step flags.
 
 ## Do the work
@@ -29,7 +30,7 @@ Read `.claude/skills/skill-2-implement/SKILL.md` and follow it, with these repla
 - **Do not weaken a guard.** Never copy a shared helper and point a guard test at the copy. Never remove or relax an assertion to make a test pass.
 - **After a text replacement over many files:** check that each file name in a changed line exists, and that lines that describe the old state are unchanged.
 - **A move must also keep the runtime behaviour:**
-  - A value that changes after load (`export let`) does not survive a copy or a re-export: export a getter function.
+  - A value that changes after load (`export let`) does not survive a copy (a generated object, a spread, a `const` that reads it once): export a getter function. A live ES re-export keeps the binding.
   - An object spread (`{ ...mod }`) drops getters and setters: check the source for `get` and `set` first.
   - Read a context value (`ctx.x`) inside the handler, not at module level.
   - A fallback for a missing export returns the same kind of value as the real export (a string, a Set, an object with its methods).
@@ -42,9 +43,10 @@ These limits add to the limits of the skill.
 
 - Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
 - Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit a path that matches a `rules.protectedPaths` glob of `.claude/bootstrap.json`: the launcher refuses it.
 - Never edit the plan file.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
-- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it.
+- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. Only exception: the ticket that the "Test (one file)" row writes in `~/.cache/claude-check-slots/`.
 - Stop a process only by its PID, and only a process that you started. Never use `pkill` or `killall`.
 - Never write to the network: no `git push`, no `gh` command that writes, no upload. Read-only calls (a package registry, the AI call of the plan's AI output check) are allowed.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.

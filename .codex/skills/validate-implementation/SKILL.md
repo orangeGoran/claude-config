@@ -65,6 +65,14 @@ A finding is each place where the code breaks or skips one of these rules:
 - Registration gaps: a new module, entity, route or event that is not added to the place where the project registers it (the plan's **Wiring & registration** section, `AGENTS.md`).
 - HTTP setup (a global pipe, filter, guard, middleware, prefix or CSRF check) changed in one caller, for example in one test or one entry point, instead of in the shared app setup that the server and the tests both use.
 
+### Moves (code moved, split or renamed)
+First find a move, over the same diff that the Input section reads (committed, staged, unstaged and untracked work). Run each command alone: `git merge-base <base> HEAD` (record it as `<merge-base>`), then `git diff --find-renames --name-status <merge-base>` and `git diff --numstat <merge-base>`; take the untracked files from the `git ls-files --others --exclude-standard` of the Input section. A candidate is an `R` or `D` line, or a new or untracked file when the same diff has a file (in any folder) with 10 or more removed lines. A move is a candidate whose removed code reappears in a new file. With no move, write `no move` in the checklist line. With a move, check each item by name:
+- An `export let` (a value that changes after load) that a consumer reaches through a copy (a generated object, a spread, a `const` that reads it once): it keeps its first value. Fix: export a getter function. A live ES re-export (`export { x } from`, `export * from`) keeps the binding and is no finding.
+- An object spread (`{ ...mod }`) of a module or an object with `get`/`set`: it reads each getter once and drops the setter. A finding only when a consumer needs the live value or the setter. Fix: keep the object, or copy the property descriptors.
+- A context value (`ctx`) read at module level (`const { x } = ctx` outside a handler): keys filled later are undefined. Fix: read it inside the handler.
+- A fallback for a missing or removed export that returns another kind of value than the real export (a string for a Set, a plain object for an object with methods). Fix: return the same kind of value.
+- An old path after the move (each old path, and its base name without the extension) that a test, an import, a doc or a config still names. Fix: point it at the new path.
+
 ### Performance
 - N+1 queries: a query inside a loop where one query with `IN (...)` or a join is enough.
 - Queries without a limit on tables that grow; loading full rows where two columns are enough; filtering or sorting on a large table by a column with no index.
@@ -116,6 +124,7 @@ A finding is each place where the code breaks or skips one of these rules:
 - [ ] Tests for logic changes respected
 - [ ] Docs: current state only respected
 - [ ] Each state change and event happens exactly once
+- [ ] Moves: export let behind a copy (not a live re-export), object spread of get/set, ctx at module level, fallback kind, old paths (or no move)
 - [ ] No N+1 or unbounded queries added
 - [ ] Changed behavior has tests
 - [ ] Release note present (or `no-changelog` justified)
