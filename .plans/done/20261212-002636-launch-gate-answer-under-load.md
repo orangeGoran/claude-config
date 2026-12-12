@@ -28,6 +28,7 @@
 - **The load tool gets an opt-in gate loop.** `state-load.mjs load` measures `/api/launch-gate` only with `--max-gate-ms=<n>`, so the old command keeps its output and its exit rules. Reason: the ticket asks to measure the gate under load; an opt-in flag breaks no caller.
 - **One env-number rule.** The two new variables use the rule of `envMs()` in `apps/dashboard/server.mjs` (empty or not a finite number ≥ 0 gives the default; `'0'` stays 0). The plan moves `envMs()` to a new `apps/dashboard/core/env.mjs` so the server and the route module share it, with an optional upper limit (a value over the limit gives the default, so a timer cannot overflow). Reason: the repo rule "make a sibling shared, do not copy it"; the route module cannot import `server.mjs` (it listens when imported).
 - **The watcher test servers wait long.** `envFor()` sets `DASH_GATE_ANSWER_MS: '120000'`, so a loaded test machine never gets a `checking: true` answer in a test that reads `gate.running`. Reason: the tests check the gate count, not the bound.
+- Settings gate check: option B (⚙ Settings reads only the config; `GET /api/launch-gate` runs no gate check, `?check=1` adds it for the tests and a manual check; the gate hint line, the 3 s bound, the shared check and the follow-up reads are removed), from the owner's answer in the plan chat. Decided by the owner.
 
 ## Hard rules
 
