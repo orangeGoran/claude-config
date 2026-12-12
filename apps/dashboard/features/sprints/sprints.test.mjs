@@ -166,7 +166,10 @@ test('sprintBaseProblem: the Sprint and Base lines must agree with the long spri
   assert.equal(p(head('- **Sprint**: quick', '- **Base**: main')), null);
   assert.equal(p(head('- **Sprint**: quick', '- **Base**: sprint/quick')), baseText('quick'));
   assert.equal(p(head('- **Sprint**: quick', '- **Base**: sprint/demo')), baseText('demo'));
-  assert.equal(p(head('- **Sprint**: old', '- **Base**: sprint/old')), baseText('old'));
+  assert.equal(p(head('- **Sprint**: old', '- **Base**: sprint/old')), 'the long sprint old is ended: a plan with Base sprint/old runs only while it is proposed, active or paused');
+  assert.equal(p(head('- **Sprint**: quick', '- **Base**: sprint/old')), baseText('old'));
+  assert.equal(sprintBaseProblem([sp('bad', 'long', '')], head('- **Sprint**: bad', '- **Base**: sprint/bad')),
+    'the long sprint bad is without a good Status line: a plan with Base sprint/bad runs only while it is proposed, active or paused');
   assert.equal(p(head('- **Base**: sprint/demo')), baseText('demo'));
   assert.equal(p(head('- **Base**: main')), null);
   assert.equal(p(head()), null);

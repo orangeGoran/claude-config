@@ -336,6 +336,30 @@ test('feature page bindings have defaults and missing features hide their button
   }
 });
 
+test('each feature page binding of main.js is an export of that feature', () => {
+  // a binding with no export falls back to its default, and the page loses that part with no error
+  const source = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  const lines = source.split('\n').filter((line) => /^const \{.*\} = FEATURE_PAGES\.[\w-]+ \|\| \{\};/.test(line));
+  assert.ok(lines.length > 0);
+  const missing = [];
+  for (const line of lines) {
+    const name = line.match(/FEATURE_PAGES\.([\w-]+)/)[1];
+    const feature = FEATURES.find((f) => f.name === name);
+    assert.ok(feature, name);
+    const exported = new Set((feature.page || []).flatMap((file) => featurePageExports(readFileSync(new URL(`../features/${name}/${file}`, import.meta.url), 'utf8'))));
+    let depth = 0, quote = '', escaped = false, part = '';
+    for (const ch of line.slice(line.indexOf('{') + 1, line.lastIndexOf('} = FEATURE_PAGES')) + ',') {
+      if (quote) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+      else if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth--;
+      else if (ch === ',' && !depth) { const key = part.split('=')[0].trim(); if (!exported.has(key)) missing.push(name + '.' + key); part = ''; }
+      else if (!depth) part += ch;
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 test('the gap between the panels keeps the width of panel-frame.css after the feature CSS', () => {
   const css = pageCss();
   const last = (prop) => [...css.matchAll(/(?:^|\})\s*\.csplit\s*\{([^}]*)\}/g)].map((m) => m[1].match(new RegExp('(?:^|;|\\s)' + prop + '\\s*:\\s*([^;]+)'))?.[1].trim()).filter(Boolean).at(-1);

@@ -71,6 +71,7 @@
   .ck-ybtns { display:flex; gap:6px; }
   .ck-sprint-ask { grid-template-columns:minmax(0, 1fr) auto; }
   .ck-sprint-ask .ck-yt { white-space:normal; }
+  .ck-sprint-ask .ck-confirm { grid-column:1 / -1; margin:2px 0 0; }
   /* a narrow card: the Confirm, Edit and Discard buttons go under the sprint text */
   @media (max-width: 600px) { .ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { flex-wrap:wrap; } }
   .ck-pr { text-decoration:none; white-space:nowrap; }

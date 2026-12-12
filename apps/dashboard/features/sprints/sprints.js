@@ -587,4 +587,4 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
  * `body`, after each paint of the checklist.
  */
 
-export { ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };
+export { ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

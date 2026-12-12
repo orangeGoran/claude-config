@@ -423,6 +423,22 @@ test('setStatus with the watcher lock sends sprint-confirmed and wakes the condu
   done(ctx);
 });
 
+test('setStatus: the confirm event of a long sprint names the kind', () => {
+  const ctx = fakeCtx({ holdsLock: () => true });
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('long-next', { kind: 'long' })).code, 200);
+  assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status: 'active' }).code, 200);
+  assert.deepEqual(ctx.calls.events[0].list, [{ type: 'sprint-confirmed', sprint: 'long-next', kind: 'long' }]);
+  // only Confirm names the kind: Pause, Resume and End of a long sprint do not make the conductor run sprint-branch
+  for (const status of ['paused', 'active', 'ended']) assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status }).code, 200);
+  assert.deepEqual(ctx.calls.events.slice(1).map((e) => e.list), [
+    [{ type: 'sprint-paused', sprint: 'long-next' }],
+    [{ type: 'sprint-resumed', sprint: 'long-next' }],
+    [{ type: 'sprint-ended', sprint: 'long-next' }],
+  ]);
+  done(ctx);
+});
+
 test('setStatus: Pause an active sprint, Resume it, End a paused one, each with its event; wrong moves give 409', () => {
   const ctx = fakeCtx({ holdsLock: () => true });
   const s = sprintsRoutes(ctx);

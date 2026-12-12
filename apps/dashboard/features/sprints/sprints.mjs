@@ -86,7 +86,12 @@ export function sprintBaseProblem(sprints, planText) {
   if (inLong && base !== sprintBranchName(name)) return 'the plan is in the long sprint ' + name + ': its Base line must be ' + sprintBranchName(name);
   if (base && base.startsWith('sprint/')) {
     const x = base.slice('sprint/'.length);
-    if (name !== x || !longOf(x)) return 'Base ' + base + ' needs a Sprint line that names ' + x + ', a long sprint that is proposed, active or paused';
+    if (name !== x || !longOf(x)) {
+      // the plan names its long sprint, but that sprint ended: say so, not that the Sprint line is missing
+      const own = name === x ? (sprints || []).find((y) => y && y.name === x && y.sprint && y.sprint.kind === 'long') : null;
+      if (own) return 'the long sprint ' + x + ' is ' + (own.sprint.status || 'without a good Status line') + ': a plan with Base ' + base + ' runs only while it is proposed, active or paused';
+      return 'Base ' + base + ' needs a Sprint line that names ' + x + ', a long sprint that is proposed, active or paused';
+    }
   }
   return null;
 }

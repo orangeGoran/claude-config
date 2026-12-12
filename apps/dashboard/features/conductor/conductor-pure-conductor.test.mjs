@@ -197,6 +197,7 @@ test('eventLine: the sprint events', () => {
   const base = { at: at(14, 0), project: 'group:acme', sprint: 'lang-demo' };
   const cases = [
     [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner'],
+    [{ type: 'sprint-confirmed', kind: 'long' }, '14:00 group:acme sprint lang-demo confirmed by the owner (long sprint: branch sprint/lang-demo)'],
     [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
     [{ type: 'sprint-paused' }, '14:00 group:acme sprint lang-demo paused by the owner'],
     [{ type: 'sprint-resumed' }, '14:00 group:acme sprint lang-demo resumed by the owner'],

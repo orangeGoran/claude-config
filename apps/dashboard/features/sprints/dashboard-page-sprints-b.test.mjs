@@ -44,6 +44,13 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   const long = t.checklistHtml(base({ sprints: [future({ status: 'proposed', kind: 'long' })] }));
   assert.ok(long.includes('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00 · long · sprint/lang-demo</span>'));
   assert.ok(!h.includes('· long ·'), 'a short sprint row has no long marker');
+  // the Confirm row says what Confirm does, as the Next card does; the long sentence only for a long sprint; none with errors
+  const you1 = (x) => x.slice(x.indexOf('Needs you now'), x.indexOf('<div class="ck-view" data-ckv="sprint"'));
+  assert.ok(you1(h).includes('<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets'));
+  assert.ok(!you1(h).includes('It is a long sprint'));
+  assert.ok(you1(long).includes('It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group'));
+  assert.ok(!you1(err).includes('ck-confirm'), 'a sprint with errors gets no Confirm info');
+  assert.match(pageCss(), /\.ck-sprint-ask \.ck-confirm \{ grid-column:1 \/ -1; margin:2px 0 0; \}/);
   // the Confirm row has two columns (text, buttons); at 600 px or less the buttons go under the text, so none is cut off at 390 px
   const css = pageCss();
   assert.match(css, /\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\) auto; \}/);

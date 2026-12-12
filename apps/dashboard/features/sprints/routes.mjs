@@ -355,7 +355,9 @@ export function sprintsRoutes(ctx) {
     if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
-        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name }]);
+        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first
+        const kind = type === 'sprint-confirmed' && s.sprint.kind === 'long' ? { kind: 'long' } : {};
+        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name, ...kind }]);
         ctx.conductorSoon(group);
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
     }
