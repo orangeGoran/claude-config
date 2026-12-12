@@ -480,7 +480,7 @@ run_commands() {
   for c in ${PREFLIGHT_CMDS[@]+"${PREFLIGHT_CMDS[@]}"}; do echo "$c"; done
   # the suite marks of the test, verify and ship steps
   echo "node .claude/scripts/suite-mark.mjs check full --report x.md"
-  # the check slot of the full test rows (test, verify, ship)
+  # the test line of the full test rows (test, verify, ship)
   echo "node .claude/scripts/check-slot.mjs full"
   # the ship script of the document and ship steps
   echo "node .claude/scripts/ship.mjs case --report x.md --base x"

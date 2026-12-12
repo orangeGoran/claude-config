@@ -686,7 +686,7 @@ test('the Codex test-review skill renders with the test-review module and names 
   try {
     const s = readF(repo, '.codex/skills/test-review/SKILL.md');
     for (const x of ['.claude/skills/test-review/SKILL.md', '.claude/agents/test-reviewer.md', 'Baseline first', 'INVALID (sandbox: network)',
-      'INVALID (sandbox: baseline failed)', 'INVALID (sandbox: check slot)', 'Test review: OFF', 'git commit', 'bare']) {
+      'INVALID (sandbox: baseline failed)', 'INVALID (sandbox: check slot)', '`[check-slot] no line (pool: …)`', 'Test review: OFF', 'git commit', 'bare']) {
       assert.ok(s.includes(x), x);
     }
     assert.match(s, /^name: test-review$/m);
