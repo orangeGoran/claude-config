@@ -13,7 +13,7 @@ export async function refresh() {
   try { await refreshOnce(); } finally { ctx.ticking = false; }
 }
 export async function refreshOnce() {
-  const { connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, scopeFor, knownPr, byLastActive, detailTyping, drawScopeBtn, drawChatsBtn, drawScopeMenu, checkAlerts, revealInSide, renderList, scrollToSelected, tabsPrune, find, drawSessionTabs, paletteOpen, paletteDraw, detailSig, renderDetail, renderEmptyDetail, renderBoard, routerState, projLook, insState, insPrKey, renderInsights, openGuide, renderBar, paintSync, loadLog, renderChecklist } = ctx;
+  const { connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, scopeFor, knownPr, byLastActive, detailTyping, drawScopeBtn, renderChatSide, drawScopeMenu, checkAlerts, revealInSide, renderList, scrollToSelected, tabsPrune, find, drawSessionTabs, paletteOpen, paletteDraw, detailSig, renderDetail, renderEmptyDetail, renderBoard, routerState, projLook, insState, insPrKey, renderInsights, openGuide, renderBar, paintSync, loadLog, renderChecklist } = ctx;
   const { saveScope, saveTabs } = ctx;
   // This used to be a bare unguarded await on fetch('/api/state'). A rejected
   // fetch (the server restarts under launchd --watch) or any non-200 made the very
@@ -85,7 +85,7 @@ export async function refreshOnce() {
     // don't clobber the pane (and steal focus) while the user is typing or ticking in it; a clicked radio (the Lane switch) is no typing
     const typing = byId('detail').contains(document.activeElement) && detailTyping(document.activeElement);
     drawScopeBtn();   // the picker label and the ⚡ button follow the state
-    drawChatsBtn();
+    renderChatSide();   // the 💬 count and the open Chats side view follow the state
     if (byId('scopemenu').matches(':popover-open')) drawScopeMenu();   // an open picker list keeps its counts current
     checkAlerts();
     // a link with ?sel= opens a plan that may sit in a folded project or far down the list

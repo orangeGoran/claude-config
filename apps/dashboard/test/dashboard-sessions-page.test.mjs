@@ -136,11 +136,18 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
-  // the Chats button of the icon bar (an SVG line icon) opens the palette with only the chats
-  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="All chats"><svg class="actico"[^>]*aria-hidden="true">[\s\S]*?<\/svg><span id="chatsN"/);
+  // the Chats button of the icon bar (an SVG line icon) opens the Chats side view; ⌘K "Chats: show all" still opens the palette chat list
+  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="Chats"><svg class="actico"[^>]*aria-hidden="true">[\s\S]*?<\/svg><span id="chatsN"/);
+  const actBar = readFileSync(fileURLToPath(new URL('../page/js/shell/activity-bar.js', import.meta.url)), 'utf8');
+  assert.match(actBar, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => showSideView\('chats'\)\);/);
   const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');
-  assert.match(topMenu, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
+  assert.doesNotMatch(topMenu, /chatsBtn/, 'the top menu no longer binds 💬');
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
+  // ‹ Back in the head of a project chat closes it (goHome) and keeps its tab
+  const settingsPanel = readFileSync(new URL('../features/settings/panel.js', import.meta.url), 'utf8');
+  assert.match(settingsPanel, /<button type="button" id="pcBack" class="pcback" title="Close the chat\. Its tab stays in the top bar\.">‹ Back<\/button>/);
+  assert.match(settingsPanel, /byId\('pcBack'\)\.addEventListener\('click', \(\) => goHome\(\)\);/);
+  assert.match(page, /'No chats yet\. Press ＋ New in 💬 Chats, or '/);
   assert.match(page, /const acts = onlyChats \? \[\] :/);
   // every palette row starts with its kind
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);

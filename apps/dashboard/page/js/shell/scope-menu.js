@@ -65,7 +65,7 @@ export function scopeSet(v) {
     if (wp && !scopeHas(v, wp.project, ctx.state)) for (const k of ['sel', 'tab', 'file']) q.delete(k);
     routerState.dashSearch = '?' + q;
   }
-  drawScopeBtn(); ctx.renderList(); ctx.drawSessionTabs(); ctx.renderBoard(); ctx.renderBar();
+  drawScopeBtn(); ctx.renderList(); ctx.drawSessionTabs(); ctx.renderBoard(); ctx.renderBar(); ctx.renderChatSide();
   if (routerState.pageNow === 'insights' && ctx.insData) ctx.renderInsights();   // the chips and every panel but Quota follow the pick
 }
 /**

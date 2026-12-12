@@ -1,14 +1,4 @@
 let ctx;
-/** Draws the count on the 💬 Chats button of the icon bar: the chats that ask you (red), else the chats that work. */
-export function drawChatsBtn() {
-  const live = ctx.pcs.filter((c) => !c.archived);
-  const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
-  const n = asks || working;
-  ctx.byId('chatsN').textContent = n ? String(n) : '';
-  ctx.byId('chatsN').className = 'chip ' + (asks ? 'bad' : 'live');
-  ctx.byId('chatsN').hidden = !n;
-  ctx.byId('chatsBtn').title = 'All chats (' + live.length + ')' + (asks ? ', ' + asks + ' ask you' : '') + (working ? ', ' + working + ' working' : '');
-}
 
 /** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
 function paintHdClock() {
@@ -69,7 +59,7 @@ const usagePeek = async () => {
 /** Wires the shared header to the page operations. */
 export function initTopMenu(operations) {
   ctx = operations;
-  const { byId, post, openSearch } = ctx;
+  const { byId, post } = ctx;
   paintHdClock();
   setInterval(paintHdClock, 10000);
   // the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
@@ -78,7 +68,6 @@ export function initTopMenu(operations) {
   window.addEventListener('resize', alignHeaderSwitch);
   alignHeaderSwitch();
   byId('dashCodeBtn').addEventListener('click', () => post('/api/vscode-dash', {}));
-  byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
   usagePeek();
   setInterval(usagePeek, 60000);
   // the ⋯ menu opens under its button, and a pick in it closes it
