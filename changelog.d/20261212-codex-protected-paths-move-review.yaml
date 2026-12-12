@@ -1,0 +1,23 @@
+kind: changed
+audience: internal
+scope: pipeline
+summary: |
+  After a Codex implement or test step, the pipeline now also refuses a change of a path that
+  the project protects (its `rules.protectedPaths` list), not only a change under `.claude/`,
+  `.vscode/` or `.codex/`. The code review and the test review now check code that moved by
+  name: a changing value behind a copy, an object spread that drops getters and setters, a
+  context value read at load time, a fallback of the wrong kind, and old paths that are still
+  named. Projects get this with their bootstrap upgrade.
+internal: |
+  The `codex-step.mjs` template gets `protectedPatterns(root)` (reads `rules.protectedPaths` of
+  `.claude/bootstrap.json` with `globToRegExp` of `lane-check.mjs`; no file or a non-object root
+  gives no globs, bad JSON makes `mark` exit 2 before Codex runs and `check` exit 2, or exit 1 when
+  Codex changed that file, with the committed globs for the other paths) and an
+  optional pattern list for `isProtected()` (a pattern that matches a parent folder also counts);
+  `check` refuses a matching changed path. `skill-4-verify` gets a "Move check"
+  subagent pass in round 1 of Step 1 (both variants) with a move gate over the work tree against
+  the merge base, and its Codex test-review hook check names the globs. The Codex
+  `validate-implementation` skill gets a "Moves" section and checklist line; the
+  `test-reviewer` agent counts move behaviors and two new WEAK examples. The Codex
+  `pipeline-implement`, `pipeline-test` and `test-review` skills name `rules.protectedPaths` in
+  their limits.

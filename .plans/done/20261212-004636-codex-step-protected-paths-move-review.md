@@ -49,7 +49,8 @@ Item 3 of the parent plan, ticket #205 (follow-up of #112 and PR #201). Two gaps
 
 ## Contracts
 
-- `codex-step.mjs check` (caller: the `codex_step()` function of the `auto-pipeline.sh` template): same options and exit codes; exit 1 now also for a changed path that matches a `rules.protectedPaths` glob; exit 2 also for a `.claude/bootstrap.json` that is not valid JSON. The Diagnosis line keeps the form `- codex changed <paths>.`
+- `codex-step.mjs check` (caller: the `codex_step()` function of the `auto-pipeline.sh` template): same options and exit codes; exit 1 now also for a changed path that matches a `rules.protectedPaths` glob; exit 2 also for a `.claude/bootstrap.json` that is not valid JSON (exit 1 when that file is itself one of the changed paths: Codex broke it, so it is a protected change). The Diagnosis line keeps the form `- codex changed <paths>.`
+- `codex-step.mjs mark`: exit 2 and no mark file for a `.claude/bootstrap.json` that is not valid JSON, so the launcher falls back to Claude (`mark failed`) before Codex runs.
 - `rules.protectedPaths` of `.claude/bootstrap.json` (reference: `skills/bootstrap-project/references/contracts.md`): a new reader, no change of the format.
 - `isProtected()` of codex-step.mjs: a new optional second argument (the RegExp list); a call with one argument works as today.
 
