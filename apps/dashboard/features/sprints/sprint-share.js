@@ -115,7 +115,25 @@ async function copySprint(card, kind) {
   const r = await ctx.post('/api/clipboard-image', { png: url.slice(url.indexOf(',') + 1) });
   return !!(r && r.ok);
 }
+/**
+ * Binds the buttons of the sprint cards in `body` for the group `group`: the name copy, Copy image and Copy text,
+ * the sprint actions, Mark done, the filter pills and the conductor buttons of the Next card.
+ */
 function bindSprintBox(body, group) {
+  // a click (or Enter or Space) on a sprint name copies the name; the name says the result for 1.2 s
+  body.querySelectorAll('[data-sprint-name]').forEach((el) => {
+    const copy = async () => {
+      const nm = el.querySelector('.ck-sp-nm');
+      if (!nm || el.dataset.busy) return;
+      el.dataset.busy = '1';
+      let ok = false;
+      try { ok = await ctx.copyText(el.dataset.sprintName); } catch {}
+      nm.textContent = ok ? 'Copied ✓' : 'Copy failed';
+      setTimeout(() => { nm.textContent = el.dataset.sprintName; delete el.dataset.busy; }, 1200);
+    };
+    el.addEventListener('click', copy);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copy(); } });
+  });
   // Copy image / Copy text of a sprint table; the button says the result for 1.5 s
   body.querySelectorAll('[data-sprint-copy]').forEach((b) => b.addEventListener('click', async () => {
     const label = b.textContent, card = b.closest('.ck-sprint');

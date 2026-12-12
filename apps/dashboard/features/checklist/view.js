@@ -263,7 +263,6 @@ function sprintPillsHtml(list, now, cur) {
  */
 function ckShowSprint(body, name) {
   ctx.ckSprintPick = name;
-  ckFolds.delete('sp:' + name);   // a selected sprint opens, also when it was folded before
   ctx.ckView = 'sprint';
   try { localStorage.setItem('dash-ck-view', 'sprint'); } catch {}
   body._ck = null;

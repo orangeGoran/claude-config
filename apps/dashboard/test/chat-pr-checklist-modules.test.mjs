@@ -259,6 +259,23 @@ test('sprint copy action formats the visible table as text', async () => {
   assert.equal(button.textContent, 'Copied ✓');
 });
 
+test('a click on a sprint name copies the name and says so', async () => {
+  const on = {}, copied = [];
+  const nm = { textContent: 'lang-demo' };
+  const name = { dataset: { sprintName: 'lang-demo' }, querySelector: (sel) => sel === '.ck-sp-nm' ? nm : null, addEventListener: (ev, fn) => { on[ev] = fn; } };
+  share.initSprintShare({ copyText: async (text) => { copied.push(text); return true; } });
+  share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-name]' ? [name] : [] }, 'example-team');
+  await on.click();
+  assert.deepEqual(copied, ['lang-demo']);
+  assert.equal(nm.textContent, 'Copied ✓');
+  await on.click();
+  assert.equal(copied.length, 1, 'a second click while it says Copied does nothing');
+  delete name.dataset.busy;
+  let prevented = false;
+  await on.keydown({ key: 'Enter', preventDefault: () => { prevented = true; } });
+  assert.ok(prevented && copied.length === 2, 'Enter copies too');
+});
+
 test('jump card renders selected recommendations and escapes titles', () => {
   jump.initJumpCard({ esc, escA, projPill: esc });
   const item = { project: 'example-app', path: 'contract', state: 'batch', pin: '12345678', tip: 'abcdef12', recommended: [{ number: 7, title: '<b>change</b>' }] };

@@ -59,14 +59,14 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(pos('a1') >= 0 && pos('a1') < pos('z') && pos('z') < pos('p1') && pos('old') === -1, 'pill order');
   // the Sprint view shows only the selected sprint: the first pill by default, else the owner's pick while it is live
   assert.ok(ord.includes('<button class="ck-spp cur" role="listitem" data-ckspr="a1"'), 'the first pill is selected');
-  assert.ok(ord.includes('data-ckfold="sp:a1" open') && !ord.includes('data-ckfold="sp:z"') && !ord.includes('data-ckfold="sp:p1"'), 'only the card of a1');
+  assert.ok(ord.includes('data-sprint-name="a1"') && !ord.includes('data-sprint-name="z"') && !ord.includes('data-sprint-name="p1"'), 'only the card of a1');
   assert.ok(!ord.includes('ck-sp-grp') && !ord.includes('ck-sp-count'), 'no group headings and no count line');
   t.setPick('z');
   const picked = t.checklistHtml(base({ sprints: [future({ name: 'z', status: 'paused' }), future({ name: 'a1' })] }));
-  assert.ok(picked.includes('<button class="ck-spp cur" role="listitem" data-ckspr="z"') && picked.includes('data-ckfold="sp:z" open') && !picked.includes('data-ckfold="sp:a1"'),
-    'a picked paused sprint shows alone and open');
+  assert.ok(picked.includes('<button class="ck-spp cur" role="listitem" data-ckspr="z"') && picked.includes('data-sprint-name="z"') && !picked.includes('data-sprint-name="a1"'),
+    'a picked paused sprint shows alone');
   t.setPick('gone');
-  assert.ok(t.checklistHtml(base({ sprints: [future({ name: 'a1' })] })).includes('data-ckfold="sp:a1" open'), 'a pick that is not live falls back to the first pill');
+  assert.ok(t.checklistHtml(base({ sprints: [future({ name: 'a1' })] })).includes('data-sprint-name="a1"'), 'a pick that is not live falls back to the first pill');
   t.setPick('');
   // no sprints field: no Sprints box and no history, but the Sprint view (goals, questions) and a "no active sprint" card
   const c = t.checklistHtml(base());
@@ -468,7 +468,7 @@ test('the page: the search shows every live sprint with a match, only the matchi
   assert.ok(h.includes('Language picker') && !h.includes('MUST bug') && !h.includes('Language support'), 'only the matching row');
   assert.ok(h.includes('<td class="ck-tk-n">2</td>'), 'the row keeps its number');
   assert.ok(!h.includes('ck-nx') && !h.includes('ck-pills'), 'no Next card, no filter pills');
-  assert.ok(h.includes('<details class="ck-box ck-sprint ck-spf" open>') && !h.includes('data-ckfold="sp:lang-demo"'), 'open, fold not saved');
+  assert.ok(h.includes('<div class="ck-box ck-sprint ck-spf">') && !h.includes('data-ckfold="sp:lang-demo"'), 'an open card, no fold');
   const c = t.sprintBoxHtml(list, now, [], null, 'lang-demo', 'codex');
   assert.ok(c.includes('Codex steps') && !c.includes('Language picker'), 'the pick does not apply');
   assert.equal(t.sprintBoxHtml(list, now, [], null, 'lang-demo', '   '), t.sprintBoxHtml(list, now, [], null, 'lang-demo'), 'spaces are no query');
