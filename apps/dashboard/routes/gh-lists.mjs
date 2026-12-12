@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { prOpenForGrant } from '../core/run-rules.mjs';
 import { repoOf } from '../core/groups.mjs';
-import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions } from '../features/checklist/questions.mjs';
+import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions, subIssueQuestions, mergeQuestions, parseMarker, MEMBER_ASSOCIATIONS } from '../features/checklist/questions.mjs';
 
 export const GH_LISTS_NEEDS = ['ENV', 'ledgerNow', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_MS', 'holdsLock'];
 
@@ -143,14 +143,21 @@ const triageReader = (proj, projects) => {
 };
 
 // ---------- PO questions (gh CLI) ----------
-// The finish step of a "to PR" run posts each product question as a comment on the plan's ticket, with the marker
-// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->`; the PO answers with `<n>A` or `<n>B`.
-// Only the watcher reads the comments (watchProject() step 2b); the checklist shows the cache.
+// The finish step of a "to PR" run opens one sub-issue of the plan's ticket per product question, with the marker
+// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->` in its body; the PO answers with `<n>A` or `<n>B`
+// on the sub-issue. Older questions (and the fallback of an old gh) are ticket comments with the same marker.
+// One ticket read reads both: the ticket comments, the sub-issue list, and the comments of each question sub-issue
+// that has comments. Only the watcher reads (watchProject() step 2b); the checklist shows the cache.
 // Pure helpers: questions.mjs. Guide: docs/plans-dashboard.md, "Groups and the checklist".
 
 /** The jq filter of the comment read: one JSON line per comment, the whole body (never cut). */
 const QUESTION_JQ = '.[] | {id, body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, url: .html_url}';
-/** The cache of the ticket comments: ticket key -> { at, rows, error, loading }; `rows` are the rows of the last good read. */
+/**
+ * The cache of the ticket reads: ticket key -> { at, rows, subs, noSubs, held, error, loading }; `rows` (the ticket
+ * comments) and `subs` (the sub-issues with their replies) are the rows of the last good read; `noSubs` is true when the
+ * sub-issue list gave HTTP 404 and was taken as empty; `held` is null or project name -> the saved sub-issue ids that
+ * the watcher keeps after such a 404 (set by watchProject() step 2b, cleared by a good read).
+ */
 const questionLists = {};
 /**
  * Reads every comment of the ticket `t` ({ repo, number }) in `proj`'s folder. Returns { ok: true, rows } (oldest first)
@@ -170,22 +177,81 @@ const listQuestions = async (proj, t) => {
   rows.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || (+a.id || 0) - (+b.id || 0));
   return { ok: true, rows };
 };
-/** Reads the comments of the ticket `t` into questionLists, one read at a time per ticket. A failed read keeps the old rows. */
+/** The jq filter of the sub-issue read: one JSON line per sub-issue, the whole body (never cut), its repo from `repository_url`. */
+const SUB_JQ = '.[] | {number, repo: (.repository_url | split("/repos/") | .[1]), body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, updatedAt: .updated_at, state, comments, url: .html_url}';
+const isStr = (v) => typeof v === 'string';
+/** Tells if `v` is a good row of the sub-issue list (the SUB_JQ shape). */
+const goodSub = (v) => !!v && typeof v === 'object' && isStr(v.body) && Number.isInteger(v.number) && v.number > 0
+  && isStr(v.repo) && /^[^/\s]+\/[^/\s]+$/.test(v.repo) && Number.isInteger(v.comments) && v.comments >= 0
+  && (v.state === 'open' || v.state === 'closed') && isStr(v.user) && isStr(v.association) && isStr(v.createdAt) && isStr(v.url);
+/**
+ * Reads the sub-issues of the ticket `t` ({ repo, number }) in `proj`'s folder. Returns { ok: true, rows } (sorted by
+ * number), { ok: false, notFound: true, output } when GitHub answers HTTP 404, or { ok: false, output }. A line that is
+ * not a good row fails the whole read.
+ */
+const listSubIssues = async (proj, t) => {
+  const r = await gh(proj, ['api', 'repos/' + t.repo + '/issues/' + t.number + '/sub_issues?per_page=100', '--paginate', '--jq', SUB_JQ]);
+  if (!r.ok) return /HTTP 404/.test(r.output) ? { ok: false, notFound: true, output: r.output } : r;
+  const rows = [];
+  for (const line of r.out.split('\n')) {
+    if (!line.trim()) continue;
+    let v;
+    try { v = JSON.parse(line); } catch { return { ok: false, output: 'gh gave a bad sub-issue list' }; }
+    if (!goodSub(v)) return { ok: false, output: 'gh gave a bad sub-issue list' };
+    rows.push(v);
+  }
+  rows.sort((a, b) => a.number - b.number);
+  return { ok: true, rows };
+};
+/**
+ * Reads the ticket `t` once: its comments, its sub-issues, and the comments of each question sub-issue (a member body
+ * with a marker) that has comments; no reply comes from the cache. Returns { ok: true, rows, subs, noSubs } or
+ * { ok: false, output }. Any failed call fails the whole read; a sub-issue list with HTTP 404 counts as empty only
+ * when the cache `c` has no sub-issue rows (a GitHub with no sub-issues).
+ */
+const readTicket = async (proj, t, c) => {
+  const r = await listQuestions(proj, t);
+  if (!r.ok) return r;
+  const s = await listSubIssues(proj, t);
+  let noSubs = false, list = [];
+  if (s.ok) list = s.rows;
+  else if (s.notFound && !(c.subs && c.subs.length)) noSubs = true;
+  else return s;
+  const subs = [];
+  for (const row of list) {
+    if (!MEMBER_ASSOCIATIONS.includes(row.association) || !parseMarker(row.body)) continue;
+    let replies = [];
+    if (row.comments > 0) {
+      const rr = await listQuestions(proj, { repo: row.repo, number: row.number });
+      if (!rr.ok) return rr;
+      replies = rr.rows;
+    }
+    subs.push({ repo: row.repo, number: row.number, key: row.repo + '#' + row.number, url: row.url, state: row.state,
+      comments: row.comments, replies,
+      row: { id: 'sub-' + row.number, body: row.body, user: row.user, association: row.association, createdAt: row.createdAt, url: row.url } });
+  }
+  return { ok: true, rows: r.rows, subs, noSubs };
+};
+/** Reads the ticket `t` into questionLists, one read at a time per ticket. A failed read keeps the old rows and sub-issues. */
 const refreshQuestions = (proj, t) => {
-  const c = questionLists[t.key] = questionLists[t.key] || { at: 0, rows: null, error: '' };
+  const c = questionLists[t.key] = questionLists[t.key] || { at: 0, rows: null, subs: null, noSubs: false, error: '' };
   if (c.loading) return c.loading;
-  return c.loading = listQuestions(proj, t).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
-    Object.assign(c, { at: Date.now(), rows: r.ok ? r.rows : c.rows || null, error: r.ok ? '' : ghProblem(r.output), loading: null });
+  return c.loading = readTicket(proj, t, c).catch((e) => ({ ok: false, output: String(e.message) })).then((r) => {
+    if (r.ok) Object.assign(c, { at: Date.now(), rows: r.rows, subs: r.subs, noSubs: r.noSubs, held: null, error: '', loading: null });
+    else Object.assign(c, { at: Date.now(), rows: c.rows || null, subs: c.subs || null, noSubs: !!c.noSubs, error: ghProblem(r.output), loading: null });
   });
 };
 /**
- * Gives the cached { items, error, at } of the ticket `t`, made from the cached rows with the trusted logins `trusted`.
- * It never starts a read: only the watcher reads.
+ * Gives the cached { items, error, at } of the ticket `t`, made from the cached sub-issues and comment rows with the
+ * trusted logins `trusted` (a sub-issue item wins over a comment item with the same id). It never starts a read:
+ * only the watcher reads.
  */
 const questionsFor = (t, trusted) => {
   const c = questionLists[t.key];
   if (!c) return { items: [], error: '', at: 0 };
-  return { items: ticketQuestions(c.rows || [], { key: t.key, url: t.url }, trusted), error: c.error || '', at: c.at };
+  const ticket = { key: t.key, url: t.url };
+  return { items: mergeQuestions(subIssueQuestions(c.subs || [], ticket, trusted), ticketQuestions(c.rows || [], ticket, trusted)),
+    error: c.error || '', at: c.at };
 };
 /**
  * Gives the `questions` field of GET /api/ledger for `group`: the PO questions on the tickets of the plans of
@@ -202,8 +268,11 @@ const questionsState = (group, stateProjects) => {
     full ||= reads.length > QUESTION_TICKETS_MAX;
     for (const t of reads.slice(0, QUESTION_TICKETS_MAX)) {
       const c = questionsFor(t, trusted);
+      // the ids that the watcher holds after a sub-issue list with HTTP 404 (watchProject() step 2b): a comment item
+      // with such an id must not stand in for the saved sub-issue answer
+      const held = new Set(Object.values(questionLists[t.key]?.held || {}).flat());
       for (const q of planQuestions(c.items, t, p.name)) {
-        if (seen.has(q.id)) continue;
+        if (seen.has(q.id) || held.has(q.id)) continue;
         seen.add(q.id);
         items.push(q);
       }
@@ -214,7 +283,7 @@ const questionsState = (group, stateProjects) => {
   const note = items.length ? ''
     : !(WATCH_MS > 0) || !holdsLock() ? 'The watcher reads the PO questions; it does not run in this dashboard.'
       : 'No PO questions on the tickets of this group yet.';
-  return { source: 'github-comments', items: sortQuestions(items), errors, full, note, trusted };
+  return { source: 'github', items: sortQuestions(items), errors, full, note, trusted };
 };
 
 return { routes: [], PR_TTL, PR_JQ, prLists, triageLists, questionLists, gh, ghProblem, listOpenPrs, refreshPrList, prsFor, prOpenNow, refreshTriage, triageFor, triageReader, refreshQuestions, questionsFor, questionsState };

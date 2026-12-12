@@ -42,6 +42,8 @@ const freePort = () => new Promise((resolve, reject) => {
 //   comments-<n>.json   the comment rows of issue n, in the QUESTION_JQ shape (one JSON line each; default: none)
 //   raw-comments-<n>    the exact output of the comments call of issue n
 //   fail-comments-<n>   the comments call of issue n fails with the file's text
+//   subs-<n>.json  the sub-issue rows of issue n, in the SUB_JQ shape (one JSON line each; default: none)
+//   fail-subs-<n>  the sub-issue call of issue n fails with the file's text
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
@@ -68,6 +70,10 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
 } else if (a[0] === 'api' && /\\/issues\\?/.test(a[1])) {
   if (fs.existsSync(f('fail-issues'))) fail('fail-issues');
   process.stdout.write(read('issues.json', '{"full":false,"items":[]}'));
+} else if (a[0] === 'api' && /\\/issues\\/\\d+\\/sub_issues\\?/.test(a[1])) {
+  const n = a[1].match(/\\/issues\\/(\\d+)\\//)[1];
+  if (fs.existsSync(f('fail-subs-' + n))) fail('fail-subs-' + n);
+  process.stdout.write(JSON.parse(read('subs-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
 } else if (a[0] === 'api' && /\\/issues\\/\\d+\\/comments\\?/.test(a[1])) {
   const n = a[1].match(/\\/issues\\/(\\d+)\\//)[1];
   if (fs.existsSync(f('fail-comments-' + n))) fail('fail-comments-' + n);

@@ -5,7 +5,7 @@ TLDR: the owner's standing answers for the decisions of a pipeline run. `skill-a
 ## Project values
 
 @@IF HAS_PO@@
-- Product owner (PO) on GitHub: `@@POLICY_PO@@`. A product question goes to the PO as a comment on the plan's ticket, with the PO as assignee.
+- Product owner (PO) on GitHub: `@@POLICY_PO@@`. A product question goes to the PO as a sub-issue of the plan's ticket, with the PO as assignee.
 @@END@@
 @@IFNOT HAS_PO@@
 - Product owner (PO) on GitHub: none (`policy.po.assignee` is empty). A product question stays in the decision sheet of the PR.
@@ -30,10 +30,10 @@ Find the kind of each decision in this table, from the top row down. The first r
 | `production data` | The plan does not name it, and the run added data loss, a deletion or a migration in production (for example a dropped column, an `UPDATE` backfill, `NOT NULL` on an existing column), or an open question has an option that would do so | Ask the owner | Needs you |
 | `oscillating loop` | A review finding undoes an earlier fix of the same code | Ask the owner; change no code | Needs you |
 | `deferred finding` | A valid finding that the review loop left open (the loop cap, no clear fix), a test-review item that `--fix` did not fix, or open browser-test findings | Fix it in one more round, with scoped tests and a revert check | Decided by policy |
-| `product choice` | A UI, product or accessibility choice, or a behavior change for existing users, also when the plan is silent about it. Not a breaking change for a customer, a manual deploy step, a new configuration key or a changed default that the plan does not name: those are `no rule` | Ship option A; ask the PO on the plan's ticket (what, why, A shipped, B), with the PO as assignee | Decided by policy |
+| `product choice` | A UI, product or accessibility choice, or a behavior change for existing users, also when the plan is silent about it. Not a breaking change for a customer, a manual deploy step, a new configuration key or a changed default that the plan does not name: those are `no rule` | Ship option A; ask the PO in a sub-issue of the plan's ticket (what, why, A shipped, B), with the PO as assignee | Decided by policy |
 | `backend gap` | The app needs data or behavior that the API does not give | Open a backend issue with the project values above | Decided by policy |
 | `older defect` | A defect in code that this branch did not cause | Fix it when the fix is small and in a file that the PR changes; else open a follow-up ticket | Decided by policy |
-| `release coupling` | This PR needs another PR first (for example a backend PR) | State the rule in the PR; do not ask | Decided by policy |
+| `release coupling` | This PR needs another PR first (for example a backend PR) | State the rule in the PR, and post one for-information line on the plan's ticket; do not ask | Decided by policy |
 | `choice nobody planned` | A code convention where the plan is silent, or one side of a merge conflict. Not a breaking change for a customer, a manual deploy step, a new configuration key, a changed default, or a place where the plan and the code do not match: those are `no rule` | Keep what was built (option A) | Decided by policy |
 | `no rule` | Every other decision, for example a breaking change for a customer, a manual deploy step or a new `.env.example` key that the plan does not name, or a required browser test that did not run | Ask the owner | Needs you |
 
