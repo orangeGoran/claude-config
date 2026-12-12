@@ -19,12 +19,12 @@ The clickable demo (made-up data): `http://localhost:4898/plans-dashboard/artifa
 
 ## Example, end to end
 
-1. Goran opens the dashboard with the pick `shipyard`. The icon bar shows 🗂 (on), 💬 with a blue `1` (one chat works), ⚓ (on), 📊 and ⚙.
-2. He presses ⌘B. The plan list hides, and the checklist takes the full width. ⌘B again brings it back.
-3. He types `codex` in the search box of the checklist. Only the sprint `pipeline-diet-3` stays, with the two plans that match.
-4. He clicks `Codex or Claude per pipeline step`. The plan slides in over the checklist and shows `pipeline-diet-3 · plan 6 of 8 ‹ ›`. He presses `]` and sees plan 7. Esc closes the peek, and plan 7 blinks in the checklist.
-5. He clicks 💬 and picks `what is the status of the conductor parent plan?`. The chat fills the middle area with its title, **📦 Archive**, the messages and the message box. The Conductor stays on the right. The chat gets a tab in the top bar.
-6. He clicks ⚓. The checklist shows again. The chat tab stays in the top bar.
+1. Ana Example opens the dashboard with the pick `shipyard`. The icon bar shows 🗂 (on), 💬 with a blue `1` (one chat works), ⚓ (on), 📊 and ⚙.
+2. Ana presses ⌘B. The plan list hides, and the checklist takes the full width. ⌘B again brings it back.
+3. Ana types `codex` in the search box of the checklist. Only the sprint `pipeline-diet-3` stays, with the two plans that match.
+4. Ana clicks `Codex or Claude per pipeline step`. The plan slides in over the checklist and shows `pipeline-diet-3 · plan 6 of 8 ‹ ›`. She presses `]` and sees plan 7. Esc closes the peek, and plan 7 blinks in the checklist.
+5. Ana clicks 💬 and picks `what is the status of the conductor parent plan?`. The chat fills the middle area with its title, **📦 Archive**, the messages and the message box. The Conductor stays on the right. The chat gets a tab in the top bar.
+6. Ana clicks ⚓. The checklist shows again. The chat tab stays in the top bar.
 
 ## Decisions taken by the owner (2026-12-11, in the chat)
 
