@@ -76,6 +76,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/test-line-guard.mjs\""
+          },
+          {
+            "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/scripts/workflow-guard.sh\""
           }
         ]
