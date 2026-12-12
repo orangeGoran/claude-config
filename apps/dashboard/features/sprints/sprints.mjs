@@ -6,12 +6,15 @@
 export const SPRINT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 const SPRINT_LINE_RE = /^\s*[-*]\s*\*\*Sprint\*\*:\s*(.+?)\s*$/;
-const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else)\*\*:\s*(.*?)\s*$/;
+const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else|Kind)\*\*:\s*(.*?)\s*$/;
+const BASE_LINE_RE = /^\s*[-*]\s*\*\*Base\*\*:(.*)$/;
 const TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
 const REF_RE = /^(?:([\w.-]+\/[\w.-]+))?#(\d{1,7})$/;
 const STATUSES = ['proposed', 'active', 'paused', 'ended'];
 /** The statuses of a sprint that still owns its tickets: a paused sprint keeps them until it ends. */
 export const LIVE_STATUSES = ['proposed', 'active', 'paused'];
+/** The kinds of a sprint: `short` runs on the base branch (the default), `long` runs on the branch `sprint/<name>`. */
+export const KINDS = ['short', 'long'];
 const MAX_TICKETS = 50, MAX_CHECKPOINTS = 20, MAX_HOLDS = 20;
 const TEXT_MAX = 1000, ITEM_MAX = 300;
 
@@ -35,6 +38,60 @@ export function parseSprintLine(content) {
     if (!m) continue;
     const name = m[1].replace(/`/g, '').trim().toLowerCase();
     return safeSprintName(name) ? name : null;
+  }
+  return null;
+}
+
+/** Gives the branch of the long sprint `name`: `sprint/<name>`. Example: `lang-demo` gives `sprint/lang-demo`. */
+export function sprintBranchName(name) {
+  return 'sprint/' + name;
+}
+
+/**
+ * Gives the values of every `- **Base**:` line of a plan header (the lines before the first `## ` line, outside ```
+ * fences), with backticks and spaces taken off. An empty line value gives ''. No line gives [].
+ */
+function planBaseValues(content) {
+  const out = [];
+  let fence = false;
+  for (const line of String(content || '').split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    const m = line.match(BASE_LINE_RE);
+    if (m) out.push(m[1].replace(/`/g, '').trim());
+  }
+  return out;
+}
+
+/**
+ * Tells why the `- **Sprint**:` and `- **Base**:` header lines of the plan `planText` do not agree with the sprint kinds
+ * (D4 of the long sprint plan), or null when they agree. `sprints` are the loadSprints() items `{ name, sprint }`; a
+ * sprint counts as long when its kind is `long` and its status is proposed, active or paused (LIVE_STATUSES).
+ * A plan that names a long sprint `<s>` needs `Base: sprint/<s>`; a plan with `Base: sprint/<x>` needs a Sprint line
+ * that names the long sprint `<x>`. For such a plan, two header Base lines with different values or an empty value
+ * give `the plan's Base header line is not one good value`. A plan with no sprint and no sprint base gives null.
+ * Example: `Sprint: demo` (long, active) and `Base: main` gives `the plan is in the long sprint demo: its Base line must be sprint/demo`.
+ */
+export function sprintBaseProblem(sprints, planText) {
+  const name = parseSprintLine(planText);
+  const longOf = (n) => (sprints || []).some((x) => x && x.name === n && x.sprint
+    && x.sprint.kind === 'long' && LIVE_STATUSES.includes(x.sprint.status));
+  const values = planBaseValues(planText);
+  const inLong = !!name && longOf(name);
+  const sprintBase = values.some((v) => v.startsWith('sprint/'));
+  if (!inLong && !sprintBase) return null;
+  if (values.some((v) => v === '' || v !== values[0])) return "the plan's Base header line is not one good value";
+  const base = values.length ? values[0] : null;
+  if (inLong && base !== sprintBranchName(name)) return 'the plan is in the long sprint ' + name + ': its Base line must be ' + sprintBranchName(name);
+  if (base && base.startsWith('sprint/')) {
+    const x = base.slice('sprint/'.length);
+    if (name !== x || !longOf(x)) {
+      // the plan names its long sprint, but that sprint ended: say so, not that the Sprint line is missing
+      const own = name === x ? (sprints || []).find((y) => y && y.name === x && y.sprint && y.sprint.kind === 'long') : null;
+      if (own) return 'the long sprint ' + x + ' is ' + (own.sprint.status || 'without a good Status line') + ': a plan with Base ' + base + ' runs only while it is proposed, active or paused';
+      return 'Base ' + base + ' needs a Sprint line that names ' + x + ', a long sprint that is proposed, active or paused';
+    }
   }
   return null;
 }
@@ -69,14 +126,15 @@ const refMatches = (r, key) => (r.repo ? String(key).toLowerCase() === refKey(r)
 
 /**
  * Reads a sprint file (docs/plans-dashboard.md, "Sprints"). Returns
- * `{ status, priority, deadline, deadlineText, everythingElse, goal, tickets: [{ ref, repo, number, label, projects }],
- * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. The header lines come before the first `## ` line;
+ * `{ status, priority, deadline, deadlineText, everythingElse, kind, goal, tickets: [{ ref, repo, number, label, projects }],
+ * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. `kind` is `short` (no Kind line) or `long` (KINDS).
+ * The header lines come before the first `## ` line;
  * lines inside ``` fences do not count anywhere. The deadline is one more checkpoint, last, with all tickets.
  * `errors` holds one plain sentence per problem; a file with errors still gives all the parts it could read.
  */
 export function parseSprint(text) {
   const out = {
-    status: null, priority: null, deadline: null, deadlineText: null, everythingElse: 'waits',
+    status: null, priority: null, deadline: null, deadlineText: null, everythingElse: 'waits', kind: 'short',
     goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [],
   };
   const head = {};
@@ -108,6 +166,11 @@ export function parseSprint(text) {
     const ee = head['Everything else'].toLowerCase();
     if (ee === 'waits' || ee === 'runs') out.everythingElse = ee;
     else err('the Everything else line is not waits or runs');
+  }
+  if ('Kind' in head) {
+    const kind = head.Kind.toLowerCase();
+    if (KINDS.includes(kind)) out.kind = kind;
+    else err('the Kind line is not short or long');
   }
   const textOf = (k) => (sections[k] || []).map((l) => l.trim()).filter(Boolean).join(' ');
   const bullets = (k) => (sections[k] || []).map((l) => l.match(/^\s*[-*]\s+(.*?)\s*$/)).filter(Boolean).map((m) => m[1]).filter(Boolean);
@@ -180,7 +243,8 @@ const lineOk = (v, max) => typeof v === 'string' && v.length <= max && !/[\r\n]/
 
 /**
  * Builds the text of a new sprint file from the fields of `POST /api/sprint` (`name`, `goal`, `deadline`, `tickets`,
- * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`), with the status `proposed`.
+ * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`, `kind`), with the status `proposed`. `kind` (KINDS,
+ * null or empty = `short`) writes the line `- **Kind**: long` after the Everything else line only for `long`.
  * Returns the text, or `{ error: 'bad <field>' }` for a field that is not a string (or a list of strings), is too long,
  * has a line end or a ``` fence, or (goal and cut) starts with `#`.
  */
@@ -198,13 +262,15 @@ export function sprintText(f) {
   if (!Number.isInteger(f.priority) || f.priority < 1 || f.priority > 99) return { error: 'bad priority' };
   const ee = f.everythingElse == null ? 'waits' : f.everythingElse;
   if (ee !== 'waits' && ee !== 'runs') return { error: 'bad everythingElse' };
+  const kind = f.kind == null || f.kind === '' ? 'short' : f.kind;
+  if (!KINDS.includes(kind)) return { error: 'bad kind' };
   const t = (s) => s.trim();
   return [
     '# Sprint: ' + f.name, '',
     '- **Status**: proposed',
     '- **Priority**: ' + f.priority,
     '- **Deadline**: ' + f.deadline,
-    '- **Everything else**: ' + ee, '',
+    '- **Everything else**: ' + ee, ...(kind === 'long' ? ['- **Kind**: long'] : []), '',
     '## Goal', '', t(f.goal), '',
     '## Tickets', '', ...f.tickets.map((x, i) => (i + 1) + '. ' + t(x)), '',
     '## Checkpoints', '', ...(f.checkpoints || []).map((x) => '- ' + t(x)), ...((f.checkpoints || []).length ? [''] : []),

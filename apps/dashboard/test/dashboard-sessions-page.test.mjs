@@ -49,7 +49,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
   assert.match(settings, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
   // the launch queue's "Runs at the same time" field and the engine selects count as an edit too
-  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\| JSON\.stringify\(engines\) !== enginesSaved;/);
+  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\| JSON\.stringify\(engines\) !== enginesSaved \|\|\s*\(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
   assert.match(settings, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);
@@ -136,8 +136,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
-  // the 💬 Chats button of the icon bar opens the Chats side view; ⌘K "Chats: show all" still opens the palette chat list
-  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="Chats">[\s\S]*?<span id="chatsN"/);
+  // the Chats button of the icon bar (an SVG line icon) opens the Chats side view; ⌘K "Chats: show all" still opens the palette chat list
+  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="Chats"><svg class="actico"[^>]*aria-hidden="true">[\s\S]*?<\/svg><span id="chatsN"/);
   const actBar = readFileSync(fileURLToPath(new URL('../page/js/shell/activity-bar.js', import.meta.url)), 'utf8');
   assert.match(actBar, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => showSideView\('chats'\)\);/);
   const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');

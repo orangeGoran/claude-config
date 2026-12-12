@@ -11,7 +11,7 @@
           --chrome:#16191d; color-scheme:dark; }
   :root[data-theme="light"] { --bg:#f6f8fa; --panel:#ffffff; --card:#ffffff; --line:#e1e4e8;
           --fg:#24292e; --dim:#586069; --ok:#116329; --run:#0366d6; --warn:#9a6700; --bad:#cb2431;
-          --accent:#b5532f; --accentfg:#fff; --link:#0366d6; --input:#fafbfc; --hover:#ebf0f4; --sel:#e2e5e9;
+          --accent:#b5532f; --accentfg:#fff; --link:#005cc5; --input:#fafbfc; --hover:#ebf0f4; --sel:#e2e5e9;
           --btn:#e1e4e8; --dot:#d1d5da; --codebg:#f6f8fa; --codechip:#e1e4e8; --thbg:#f6f8fa;
           --logfg:#444d56; --stfg:#b5532f; --addbg:#34d05822; --delbg:#d73a4922;
           --gitM:#005cc5; --gitA:#116329; --gitD:#cb2431; --merge:#5a32a3; --mergefg:#fff;

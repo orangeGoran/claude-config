@@ -30,7 +30,8 @@ export function slotWaiting(p) {
  * A held plan: "⏸ held by you". A plan in line: its start order, its busy chat, the last gate check
  * ("last check: <slotWhy>"), its `launch.reason`, else "starts at the next check".
  * A go plan: its `go.held`, its start order, its busy chat, the last gate check, else "starts at the next watcher check".
- * A plan with met `Waits for:` lines: its paused sprint ("sprint <name> is paused"), its busy chat, the last gate check,
+ * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its paused sprint
+ * ("sprint <name> is paused"), its busy chat, the last gate check,
  * else "starts at the next watcher check".
  */
 export function slotReason(p) {
@@ -40,6 +41,8 @@ export function slotReason(p) {
     return orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || p.launch.reason || 'starts at the next check';
   }
   if (goWaits(p)) return (p.go && p.go.held) || orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
+  // the watcher does not start a plan whose Sprint and Base lines do not agree with a long sprint (D4)
+  if (p.sprintBaseHold) return p.sprintBaseHold;
   // the watcher does not start a plan of a paused sprint by its Waits for lines (docs/plans-dashboard.md, "Sprints")
   if (p.sprintPaused) return 'sprint ' + p.sprint + ' is paused';
   return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
@@ -47,7 +50,7 @@ export function slotReason(p) {
 
 /**
  * Gives the row text of a waiting plan: the way it waits, then its reason.
- * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/14)".
+ * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/10)".
  * A held plan that waits in no other way gives "⏸ held by you".
  */
 export function slotLabel(p) {

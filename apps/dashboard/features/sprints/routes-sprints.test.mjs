@@ -6,15 +6,17 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, unlinkSync, renameSync, linkSync,
-  appendFileSync, statSync,
+  appendFileSync, statSync, chmodSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
-import { sprintText } from './sprints.mjs';
+import { sprintText, parseSprint } from './sprints.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
+// sprint-branch.mjs reads the same context (sprintBranch(ctx, …)): the NEEDS scan reads both files
+const BRANCH_SRC = readFileSync(new URL('./sprint-branch.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -92,8 +94,9 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...SRC.matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
+  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow']) assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
 
@@ -103,12 +106,12 @@ test('features/sprints/routes.mjs imports only Node built-ins and repo files (AG
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the nine /api/sprint rows, with no duplicate', () => {
+test('routes: the ten /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/ticket',
-    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open',
+    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open', 'POST /api/sprint/branch',
   ]);
   assert.deepEqual(routeProblems(routes), []);
   done(ctx);
@@ -181,6 +184,220 @@ test('propose: a new file, a replace, a past deadline and a bad group', () => {
   done(ctx);
 });
 
+test('propose: kind long writes a long sprint; a bad kind gives 400 bad kind and no file', () => {
+  const ctx = fakeCtx();
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('long-demo', { kind: 'long' })).code, 200);
+  assert.equal(parseSprint(readFileSync(path.join(sprintsOf(ctx), 'long-demo.md'), 'utf8')).kind, 'long');
+  assert.deepEqual(s.propose(proposeBody('bad-demo', { kind: 'x' })), { code: 400, body: { error: 'bad kind' } });
+  assert.equal(existsSync(path.join(sprintsOf(ctx), 'bad-demo.md')), false);
+  // a replace with no kind keeps long; an explicit short changes it
+  const kindOf = () => parseSprint(readFileSync(path.join(sprintsOf(ctx), 'long-demo.md'), 'utf8')).kind;
+  assert.equal(s.propose(proposeBody('long-demo', { goal: 'Demo 2' })).body.replaced, true);
+  assert.equal(kindOf(), 'long');
+  assert.equal(s.propose(proposeBody('long-demo', { kind: 'short' })).code, 200);
+  assert.equal(kindOf(), 'short');
+  done(ctx);
+});
+
+/**
+ * A fake context for POST /api/sprint/branch: group acme with the pipeline repos acme-api (base develop) and acme-web
+ * (base main) in a temporary folder, a root lock map as in dash push, and git fakes that record their calls.
+ * `git(root, args)` answers each call; with no `git`, any git call throws. `owner` false: not the conductor owner.
+ */
+const branchCtx = ({ git = null, owner = true, pipeline = true, busy = {} } = {}) => {
+  const calls = [];
+  const locks = new Map(Object.entries(busy));
+  const free = { push: false, pulls: 0 };
+  const run = (kind) => async (root, args) => {
+    calls.push({ kind, project: path.basename(root), args });
+    if (!git) throw new Error('the test must not call git');
+    return git(kind, path.basename(root), args);
+  };
+  const ctx = fakeCtx({
+    gitIn: run('gitIn'),
+    gitRaw: run('gitRaw'),
+    pipelineBase: (p) => (p.name === 'acme-api' ? 'develop' : 'main'),
+    conductorNow: () => ({ ownsConductors: () => owner, NOT_OWNER: 'not the owner (test)' }),
+    dashPushNow: () => ({
+      busyOf: (root) => locks.get(path.basename(root)) || free,
+      busySet: (root, v) => locks.set(path.basename(root), v),
+      pushCause: (err, branch) => 'the push of ' + branch + ' was refused',
+    }),
+  });
+  ctx.allProjects = () => ['acme-api', 'acme-web'].map((name) => ({ name, group: 'acme', hasPipeline: pipeline, root: path.join(ctx.dir, 'repos', name) }));
+  for (const n of ['acme-api', 'acme-web']) mkdirSync(path.join(ctx.dir, 'repos', n), { recursive: true });
+  return { ctx, calls, locks };
+};
+/** A long sprint file `name` of group acme with status `status` (sprintText() with kind long). */
+const writeLong = (ctx, name, status, kind = 'long') => {
+  const text = sprintText({ name, goal: 'Demo', deadline: at(1), tickets: ['#41 Language'], priority: 1, kind });
+  assert.equal(typeof text, 'string');
+  mkdirSync(sprintsOf(ctx), { recursive: true });
+  writeFileSync(path.join(sprintsOf(ctx), name + '.md'), text.replace('- **Status**: proposed', '- **Status**: ' + status));
+};
+/** git fakes of a repo with no sprint branch on origin: every step works, ls-remote says missing (code 2). */
+const goodGit = (over = {}) => (kind, project, args) => {
+  const key = args[0];
+  if (over[key]) { const r = over[key](project, args); if (r) return r; }
+  if (kind === 'gitRaw') return { ok: false, code: 2, out: '', err: '' };
+  if (key === 'rev-parse') return { ok: true, out: 'abc123' + project, err: '' };
+  return { ok: true, out: '', err: '' };
+};
+
+test('branch: the refusals, in order, with no git call', async () => {
+  const { ctx, calls } = branchCtx();
+  const s = sprintsRoutes(ctx);
+  assert.deepEqual(await s.branch({ group: 'nope', name: 'demo' }), { code: 400, body: { error: 'bad group' } });
+  assert.deepEqual(await s.branch({ group: 'acme', name: '../x' }), { code: 400, body: { error: 'bad name' } });
+  // ACME is read as acme: the next check (the missing sprint) answers
+  assert.deepEqual(await s.branch({ group: 'ACME', name: 'demo' }), { code: 404, body: { error: 'sprint not found' } });
+  writeLong(ctx, 'prop', 'proposed');
+  assert.deepEqual(await s.branch({ group: 'acme', name: 'prop' }), { code: 409, body: { error: 'sprint prop is proposed: only an active or paused sprint gets its branches' } });
+  writeLong(ctx, 'old', 'ended');
+  assert.equal((await s.branch({ group: 'acme', name: 'old' })).code, 409);
+  writeLong(ctx, 'quick', 'active', 'short');
+  assert.deepEqual(await s.branch({ group: 'acme', name: 'quick' }), { code: 409, body: { error: 'sprint quick is short: only a long sprint gets a branch' } });
+  writeLong(ctx, 'broken', 'active');
+  const f = path.join(sprintsOf(ctx), 'broken.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace('- **Priority**: 1', '- **Priority**: x'));
+  const br = await s.branch({ group: 'acme', name: 'broken' });
+  assert.equal(br.code, 409);
+  assert.match(br.body.error, /^the sprint has errors: /);
+  // a bad Kind line reads as short: its error answers, not "is short"
+  writeLong(ctx, 'typo', 'active');
+  const tf = path.join(sprintsOf(ctx), 'typo.md');
+  writeFileSync(tf, readFileSync(tf, 'utf8').replace('- **Kind**: long', '- **Kind**: lng'));
+  assert.deepEqual(await s.branch({ group: 'acme', name: 'typo' }), { code: 409, body: { error: 'the sprint has errors: the Kind line is not short or long' } });
+  writeLong(ctx, 'demo', 'active');
+  assert.deepEqual(calls, []);
+  done(ctx);
+});
+
+test('branch: a group with no pipeline repo gives 409; a dashboard that does not own the conductors gives ok false', async () => {
+  const a = branchCtx({ pipeline: false });
+  writeLong(a.ctx, 'demo', 'active');
+  assert.deepEqual(await sprintsRoutes(a.ctx).branch({ group: 'acme', name: 'demo' }), { code: 409, body: { error: 'the group has no pipeline repo' } });
+  done(a.ctx);
+  const b = branchCtx({ owner: false });
+  writeLong(b.ctx, 'demo', 'active');
+  assert.deepEqual(await sprintsRoutes(b.ctx).branch({ group: 'acme', name: 'demo' }), { code: 200, body: { ok: false, output: 'not the owner (test)' } });
+  assert.deepEqual(a.calls.concat(b.calls), []);
+  done(b.ctx);
+});
+
+test('branch: made in each repo with a create-only push from origin/<base>; the lock is free after', async () => {
+  const { ctx, calls, locks } = branchCtx({ git: goodGit() });
+  writeLong(ctx, 'demo', 'paused');   // a paused long sprint is accepted
+  const r = await sprintsRoutes(ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r, { code: 200, body: { ok: true, branch: 'sprint/demo', repos: [
+    { project: 'acme-api', base: 'develop', result: 'made' }, { project: 'acme-web', base: 'main', result: 'made' }] } });
+  const api = calls.filter((c) => c.project === 'acme-api').map((c) => c.args);
+  assert.deepEqual(api, [
+    ['fetch', '-q', 'origin', '+refs/heads/develop:refs/remotes/origin/develop'],
+    ['ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/sprint/demo'],
+    ['rev-parse', 'refs/remotes/origin/develop'],
+    ['push', '--force-with-lease=refs/heads/sprint/demo:', 'origin', 'abc123acme-api:refs/heads/sprint/demo'],
+    ['fetch', '-q', 'origin', '+refs/heads/sprint/demo:refs/remotes/origin/sprint/demo'],
+  ]);
+  for (const n of ['acme-api', 'acme-web']) assert.equal(locks.get(n).push, false, n);
+  done(ctx);
+});
+
+test('branch: an existing branch, a lost race, an unreadable origin, a failed push and a busy root', async () => {
+  // the branch is on origin already: exists, no push
+  let t = branchCtx({ git: goodGit({ 'ls-remote': () => ({ ok: true, code: 0, out: 'x', err: '' }) }) });
+  writeLong(t.ctx, 'demo', 'active');
+  let r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.result), ['exists', 'exists']);
+  assert.ok(!t.calls.some((c) => c.args[0] === 'push'));
+  done(t.ctx);
+  // the race: missing at the first read, the push fails, the second read finds it → exists
+  const seen = {};
+  t = branchCtx({ git: goodGit({
+    'ls-remote': (p) => { seen[p] = (seen[p] || 0) + 1; return seen[p] === 1 ? { ok: false, code: 2, out: '', err: '' } : { ok: true, code: 0, out: 'x', err: '' }; },
+    push: () => ({ ok: false, out: '', err: 'stale info' }),
+  }) });
+  writeLong(t.ctx, 'demo', 'active');
+  r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body, { ok: true, branch: 'sprint/demo', repos: [
+    { project: 'acme-api', base: 'develop', result: 'exists' }, { project: 'acme-web', base: 'main', result: 'exists' }] });
+  done(t.ctx);
+  // ls-remote 128 (no access): cannot read origin, no push
+  t = branchCtx({ git: goodGit({ 'ls-remote': () => ({ ok: false, code: 128, out: '', err: 'secret-path' }) }) });
+  writeLong(t.ctx, 'demo', 'active');
+  r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.equal(r.body.ok, false);
+  assert.deepEqual(r.body.repos.map((x) => x.cause), ['cannot read origin', 'cannot read origin']);
+  assert.ok(!t.calls.some((c) => c.args[0] === 'push'));
+  assert.ok(!JSON.stringify(r).includes('secret-path'));
+  done(t.ctx);
+  // a refused push that is no race: the fixed cause of pushCause(), no git output
+  t = branchCtx({ git: goodGit({ push: () => ({ ok: false, out: '', err: 'secret-path refused' }) }) });
+  writeLong(t.ctx, 'demo', 'active');
+  r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.cause), ['the push of sprint/demo was refused', 'the push of sprint/demo was refused']);
+  for (const n of ['acme-api', 'acme-web']) assert.equal(t.locks.get(n).push, false, n);
+  done(t.ctx);
+  // a failed fetch of the base: cannot fetch origin/<base>
+  t = branchCtx({ git: goodGit({ fetch: (p) => (p === 'acme-api' ? { ok: false, out: '', err: 'secret-path' } : null) }) });
+  writeLong(t.ctx, 'demo', 'active');
+  r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.cause || x.result), ['cannot fetch origin/develop', 'made']);
+  done(t.ctx);
+  // a busy root (a pull runs): failed with no git call in that repo; the lock keeps its pull
+  t = branchCtx({ git: goodGit(), busy: { 'acme-api': { push: false, pulls: 1 } } });
+  writeLong(t.ctx, 'demo', 'active');
+  r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.cause || x.result), ['a git step of acme-api runs: try again', 'made']);
+  assert.ok(!t.calls.some((c) => c.project === 'acme-api'));
+  assert.deepEqual(t.locks.get('acme-api'), { push: false, pulls: 1 });
+  assert.equal(t.locks.get('acme-web').push, false);
+  done(t.ctx);
+});
+
+// root ignores file modes, so the no-access folder cannot be made there
+test('branch: a .claude folder with no access is not a missing bootstrap.json: failed, no git call there', { skip: process.getuid && process.getuid() === 0 }, async () => {
+  const t = branchCtx({ git: goodGit() });
+  writeLong(t.ctx, 'demo', 'active');
+  const dot = path.join(t.ctx.dir, 'repos', 'acme-api', '.claude');
+  mkdirSync(dot, { recursive: true });
+  writeFileSync(path.join(dot, 'bootstrap.json'), JSON.stringify({ git: { staging: 'sprint/demo' } }));
+  chmodSync(dot, 0o000);
+  try {
+    const r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+    assert.deepEqual(r.body.repos.map((x) => x.cause || x.result), ['cannot read .claude/bootstrap.json of acme-api', 'made']);
+    assert.equal(r.body.ok, false);
+    assert.ok(!t.calls.some((c) => c.project === 'acme-api'));
+  } finally {
+    chmodSync(dot, 0o755);
+    done(t.ctx);
+  }
+});
+
+test('branch: a bootstrap.json that is a JSON array, or whose git value is not an object, is unread: failed, no git call there', async () => {
+  for (const text of ['[1]', '{"git":"x"}', '{"git":["sprint/demo"]}']) {
+    const t = branchCtx({ git: goodGit() });
+    writeLong(t.ctx, 'demo', 'active');
+    const dot = path.join(t.ctx.dir, 'repos', 'acme-api', '.claude');
+    mkdirSync(dot, { recursive: true });
+    writeFileSync(path.join(dot, 'bootstrap.json'), text);
+    const r = await sprintsRoutes(t.ctx).branch({ group: 'acme', name: 'demo' });
+    assert.deepEqual(r.body.repos.map((x) => x.cause || x.result), ['cannot read .claude/bootstrap.json of acme-api', 'made'], text);
+    assert.equal(r.body.ok, false, text);
+    assert.ok(!t.calls.some((c) => c.project === 'acme-api'), text);
+    done(t.ctx);
+  }
+});
+
+test('POST /api/sprint/branch: the row sends the { code, body } of branch()', async () => {
+  const { ctx } = branchCtx();
+  const row = sprintsRoutes(ctx).routes.find((r) => r.path === '/api/sprint/branch');
+  await row.handler({ res: 'R', b: { group: 'nope', name: 'demo' } });
+  assert.deepEqual(ctx.calls.json.map((c) => [c.code, c.obj]), [[400, { error: 'bad group' }]]);
+  done(ctx);
+});
+
 test('setStatus with no watcher lock sends no event; discard refuses an active sprint', () => {
   const ctx = fakeCtx();
   const s = sprintsRoutes(ctx);
@@ -203,6 +420,22 @@ test('setStatus with the watcher lock sends sprint-confirmed and wakes the condu
   assert.equal(ctx.calls.events.length, 1);
   assert.deepEqual(ctx.calls.events[0].list, [{ type: 'sprint-confirmed', sprint: 'next-demo' }]);
   assert.deepEqual(ctx.calls.soon, ['acme']);
+  done(ctx);
+});
+
+test('setStatus: the confirm event of a long sprint names the kind', () => {
+  const ctx = fakeCtx({ holdsLock: () => true });
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('long-next', { kind: 'long' })).code, 200);
+  assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status: 'active' }).code, 200);
+  assert.deepEqual(ctx.calls.events[0].list, [{ type: 'sprint-confirmed', sprint: 'long-next', kind: 'long' }]);
+  // only Confirm names the kind: Pause, Resume and End of a long sprint do not make the conductor run sprint-branch
+  for (const status of ['paused', 'active', 'ended']) assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status }).code, 200);
+  assert.deepEqual(ctx.calls.events.slice(1).map((e) => e.list), [
+    [{ type: 'sprint-paused', sprint: 'long-next' }],
+    [{ type: 'sprint-resumed', sprint: 'long-next' }],
+    [{ type: 'sprint-ended', sprint: 'long-next' }],
+  ]);
   done(ctx);
 });
 

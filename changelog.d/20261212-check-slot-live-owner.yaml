@@ -1,0 +1,12 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  In bootstrapped projects, a test run whose laptop slept for more than 2 hours keeps its place
+  in the test line. Before, another run could delete its ticket after the wake and start on the
+  same cores. Projects get this with their bootstrap upgrade.
+internal: |
+  `isStale()` in `check-slot.mjs` checks the owner first: a live owner with the same start time
+  keeps its ticket at any file age. The 2-hour rule now applies only when the owner is gone or
+  not proven (after 2 hours, a file with no `start` value is not proven). The grace of a fresh
+  file never reaches past 2 hours. `references/contracts.md` states the new stale rule.

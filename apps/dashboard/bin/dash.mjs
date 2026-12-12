@@ -3,7 +3,7 @@
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, asks the owner, sets the
 // validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
-// a sprint, adds a ticket to a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
+// a sprint, adds a ticket to a sprint, makes the sprint branches of a long sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
 // "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -19,12 +19,13 @@
 //   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
+//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -47,12 +48,13 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs]
+  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
+  node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -124,6 +126,7 @@ const ledger = async (rest) => {
     const tk = s.tickets || [];
     const next = (s.checkpoints || []).find((c) => !c.reached);
     out.push('sprint ' + s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
+      + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : '')
       + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
       + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));
   }
@@ -274,7 +277,7 @@ const rounds = async (rest) => {
 };
 
 // the flags of propose-sprint: the repeatable ones keep their order
-const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse' };
+const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse', '--kind': 'kind' };
 const SPRINT_LISTS = { '--ticket': 'tickets', '--checkpoint': 'checkpoints', '--hold': 'holds' };
 
 const proposeSprint = async (rest) => {
@@ -286,6 +289,7 @@ const proposeSprint = async (rest) => {
     if (v === undefined || (!Object.hasOwn(SPRINT_FLAGS, f) && !Object.hasOwn(SPRINT_LISTS, f))) bad();
     if (Object.hasOwn(SPRINT_LISTS, f)) body[SPRINT_LISTS[f]].push(v);
     else if (f === '--priority') { if (!/^\d{1,2}$/.test(v)) bad(); body.priority = +v; }
+    else if (f === '--kind') { if (v !== 'short' && v !== 'long') bad(); body.kind = v; }
     else body[SPRINT_FLAGS[f]] = v;
   }
   if (!body.goal || !body.deadline || !body.tickets.length) bad();
@@ -305,7 +309,9 @@ const sprint = async (rest) => {
   if (!group || !name || rest.length > 2) bad();
   const d = await call('/api/sprint?group=' + encodeURIComponent(group) + '&name=' + encodeURIComponent(name));
   const s = d.sprint;
-  const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?'),
+  // a long sprint names its branch: the conductor reads the kind here before it runs sprint-branch
+  const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
+    + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : ''),
     'goal: ' + (s.goal || '')];
   for (const t of s.tickets || []) {
     // the open plans by name; the done ones only as a count (a ticket can have many from earlier work)
@@ -363,6 +369,18 @@ const sprintAdd = async (rest) => {
   console.log('added ' + d.ref + ' at ' + d.position);
 };
 
+// sprint-branch (long sprint plan D7): one line per repo, also when a repo failed; then exit 1 when one failed
+const sprintBranchCmd = async (rest) => {
+  const [group, name] = rest;
+  if (!group || !name || rest.length !== 2) bad();
+  const d = await call('/api/sprint/branch', { method: 'POST', body: { group, name } });
+  // only the "not the owner" answer has no repos
+  if (!d || !Array.isArray(d.repos)) { refused(d); fail('refused'); }
+  console.log(d.repos.map((r) => r.project + ': ' + (r.result === 'made' ? 'made ' + d.branch + ' from origin/' + r.base
+    : r.result === 'exists' ? d.branch + ' exists' : 'failed: ' + (r.cause || 'unknown'))).join('\n'));
+  if (d.ok === false) process.exit(1);
+};
+
 const board = async (rest) => {
   const [group, ...words] = rest;
   if (!group) bad();
@@ -386,7 +404,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();
