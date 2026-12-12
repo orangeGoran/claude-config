@@ -1,0 +1,21 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  In bootstrapped projects, a Claude hook now stops a test command that does not go through the
+  machine-wide test line, for example a bare `node --test` or `npm test`. The hook names the test
+  row to run in its place, with the same test files when it can. The Codex skills name only the
+  test rows, and the Codex implement, test and test-review steps wait in the test line too.
+  Projects get this with their bootstrap upgrade; `CHECK_SLOT_GUARD=0` turns the hook off.
+internal: |
+  New core script `.claude/scripts/test-line-guard.mjs` (with a self-test): a PreToolUse hook
+  (matcher Bash) that `render.mjs` puts in `.claude/settings.json` of every project, before the
+  step-gate `workflow-guard.sh`. It splits the command into segments (heredoc bodies dropped,
+  `bash -c`, `eval`, `$(...)` and backticks one level deep), matches the project test rows and a
+  list of known runners, and exits 2 with a text that names `check-slot.mjs one <files>`, `full`
+  or `e2e`; a runner that no row runs gets a "no row" text. Calls of `check-slot.mjs`, the fixed
+  core self-test rows and the non-test rows pass; it fails open. New fixed Commands row and allow
+  rule for its self-test. The plan validators flag a test command outside the line. Codex:
+  `pipeline-implement` and `pipeline-test` run the "Test (one file)" row and write only the line
+  folder outside the worktree; the Codex test review gets `~/.cache/claude-check-slots` as its
+  one writable root. `references/contracts.md` has a new section "Test line guard".

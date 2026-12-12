@@ -675,6 +675,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |',
     '| Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |',
     '| Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |',
+    '| Test test-line-guard.mjs | `node --test .claude/scripts/test-line-guard.selftest.mjs` |',
     '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |',
     '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
@@ -716,6 +717,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     ...SHIP_READ_RULES, 'Bash(node --test .claude/scripts/ship.selftest.mjs)',
     'Bash(node --test .claude/scripts/compact-hooks.selftest.mjs)',
     'Bash(node --test .claude/scripts/big-file-guard.selftest.mjs)',
+    'Bash(node --test .claude/scripts/test-line-guard.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     LANE_CHECK_RULE, 'Bash(node --test .claude/scripts/lane-check.selftest.mjs)',
     'Bash(node --test .claude/scripts/codex-step.selftest.mjs)',
@@ -738,10 +740,12 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(git push --force*)', 'Bash(git push -f*)', 'Bash(gh repo create*)', 'Bash(gh repo delete*)',
     ...arr(r.protectedPaths).flatMap((pp) => [`Edit(${pp})`, `Write(${pp})`]),
   ];
+  // the test-line hook is in every project: it blocks a test runner command outside the test line
+  // (check-slot.mjs) in chats and pipeline runs. With step-gate on, the commit guard comes second.
+  const TEST_LINE_HOOK = { type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/scripts/test-line-guard.mjs"' };
+  const WORKFLOW_HOOK = { type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.claude/scripts/workflow-guard.sh"' };
   const hooks = {};
-  if (moduleOn(p, 'step-gate')) {
-    hooks.PreToolUse = [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.claude/scripts/workflow-guard.sh"' }] }];
-  }
+  hooks.PreToolUse = [{ matcher: 'Bash', hooks: [TEST_LINE_HOOK, ...(moduleOn(p, 'step-gate') ? [WORKFLOW_HOOK] : [])] }];
   if (moduleOn(p, 'post-edit-lint')) {
     hooks.PostToolUse = [{ matcher: 'Edit|Write|NotebookEdit', hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/.claude/scripts/post-edit-lint.sh"' }] }];
   }

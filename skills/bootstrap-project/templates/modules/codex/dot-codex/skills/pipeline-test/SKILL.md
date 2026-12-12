@@ -1,6 +1,6 @@
 ---
 name: pipeline-test
-description: The Test step of a pipeline run, run on Codex. Follows the repo's Claude skill-3-test with a few replacements for Codex (no report writes, no subagents, no Claude hooks, full access limited to the worktree). It writes the missing unit tests of the plan, runs the scoped fix loop and the scoped gate, and ends with one result block that the launcher reads (codex-step.mjs finish). The launcher runs it when the test engine is codex and the plan has no browser test.
+description: The Test step of a pipeline run, run on Codex. Follows the repo's Claude skill-3-test with a few replacements for Codex (no report writes, no subagents, no Claude hooks, full access limited to the worktree and the test line folder). It writes the missing unit tests of the plan, runs the scoped fix loop and the scoped gate, and ends with one result block that the launcher reads (codex-step.mjs finish). The launcher runs it when the test engine is codex and the plan has no browser test.
 ---
 
 # Pipeline test (Codex)
@@ -10,7 +10,7 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 ## Replacements
 
 - **Step 0.** Take the scope from the plan: its **Tests** section and the files of the branch (`git diff --name-only origin/<base>`).
-- **The scoped gate.** Run `node .claude/scripts/suite-mark.mjs scope full --base origin/<base>` (it reads only git), then the "Test (one file)" row with its files. Do not run `suite-mark.mjs check`, `start` or `record`: they write the report.
+- **The scoped gate.** Run `node .claude/scripts/suite-mark.mjs scope full --base origin/<base>` (it reads only git), then the "Test (one file)" row of `AGENTS.md`, Commands, with its files (`node .claude/scripts/check-slot.mjs one <files>`); each run of the fix loop uses the same row. Do not run `suite-mark.mjs check`, `start` or `record`: they write the report.
 - **No scoped run.** `scope full` exits 1 or 2, or the "Test (one file)" row is "not available yet" → write only `## Result: failed — no scoped run (<reason>)`. The Claude test session takes the full-run path.
 - **The step gate** (`workflow-complete-step.sh`). Do not run it.
 - **End-to-end tests and "Test (end to end)".** Do not run them. List each end-to-end test file under `## Test runs` as `- sandbox: <file> — end-to-end`.
@@ -18,7 +18,9 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **Step 2b.1 (AI output).** Run it as the skill says, with the real AI. Put its table under `## Summary`. When the real AI cannot run (no key, the service is down), write only `## Result: failed — AI output (<reason>)`: the Claude test session reports it.
 - **A port or permission failure.** The output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. It is not a failure of the code: do not fix it. Write `- sandbox: <file> — <marker>` under `## Test runs`.
 - **Tests still failing after the fix loop.** Write `- failed: <file> — <one line>` under `## Test runs`, and `## Result: failed — tests failing`.
-- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree, and the pipeline runs the full suite.
+- **Test commands.** Run tests only through the "Test (one file)" row. Never run a test runner bare (`node --test`, `npm test`, `vitest`): every test run waits in the machine-wide test line.
+- **A run that did not end.** When the "Test (one file)" row stopped before it ended (your own command limit, or a stop) and its output shows `[check-slot] in line:` with no `started after` line, the test did not run: never write a `- failed:` line for it. Write `- sandbox: <file> — test line wait` under `## Test runs`: the Claude test session runs it.
+- **"Test (full)".** Never run it: the Claude test session runs the full suite.
 - **The "Test (one file)" row** runs `check-slot.mjs one`: it waits in the machine's test line and writes its ticket in `~/.cache/claude-check-slots/`. That write is the one write outside the worktree that is allowed (Limits). When the folder cannot be written, the row runs the command at once (`[check-slot] no line (pool: …)`); that is not a failure.
 - **`run_in_background`.** Run the command and wait for it.
 - **AskUserQuestion or "tell the owner".** Write only `## Result: failed — owner question (<one line>)`. The Claude test session asks it, so the question reaches **Needs decision**.
@@ -41,7 +43,7 @@ These limits add to the limits of the skill.
 - Never edit the plan file.
 - Change production code only in the fix loop, as `skill-3-test` allows.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
-- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. Only exception: the ticket that the "Test (one file)" row writes in `~/.cache/claude-check-slots/`.
+- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.
 - Stop a process only by its PID, and only a process that you started. Never use `pkill` or `killall`.
 - Never write to the network: no `git push`, no `gh` command that writes, no upload. Read-only calls (a package registry, the AI call of the plan's AI output check) are allowed.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
