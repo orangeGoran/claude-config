@@ -355,6 +355,26 @@ export function sprintView(name, sprint, rows, saved, now, marks) {
 }
 
 /**
+ * Gives the short form of one sprint of sprintsState() for the Chats side view:
+ * `{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }`.
+ * `ticketsDone` counts the tickets that are done. `projects` is the sorted list of the `@project` words of the
+ * tickets and the projects of their plans, each once.
+ * Example: 4 tickets, 1 done, one with `@acme-api` → `ticketsDone: 1, ticketsTotal: 4, projects: ['acme-api']`.
+ */
+export function sprintBrief(s) {
+  const tickets = Array.isArray(s.tickets) ? s.tickets : [];
+  const projects = new Set();
+  for (const t of tickets) {
+    for (const p of t.projects || []) projects.add(p);
+    for (const p of t.plans || []) if (p.project) projects.add(p.project);
+  }
+  return {
+    name: s.name, status: s.status, priority: s.priority ?? null, deadline: s.deadline ?? null, deadlineText: s.deadlineText ?? null,
+    ticketsDone: tickets.filter((t) => t.done).length, ticketsTotal: tickets.length, projects: [...projects].sort(),
+  };
+}
+
+/**
  * Gives the report of the sprint view `view` (sprintView()) for the history: `{ startedAt, endedAt, plans, merged,
  * minutes, tokens, cost, top }`. Its plans are the plans of its tickets and the rows of `rows` (planRows()) whose Sprint
  * line names it, each once; a parent plan does not count (it never runs). `usage(key)` gives `{ tokens, cost }` of the

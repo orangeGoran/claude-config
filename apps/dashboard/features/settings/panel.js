@@ -1,9 +1,9 @@
 import { openLauncherSetup } from './launcher.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 let ctx;
-let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm;
+let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
 /** Wires the settings panel to the page operations. */
-export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
+export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
 // --- settings panel: edit the project registry from the app ---
 // the "bootstrap update" chip of an outdated project: it starts the unattended upgrade
 // (POST /api/bootstrap-upgrade) and then shows the state of that run
@@ -66,17 +66,19 @@ export function renderUpgradeDetail(p, loadPr0) {
     loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
   }
 }
-/** Shows a project chat of the ⌘N sheet: its kind, when it started, and Archive (or Unarchive). The chat panel beside it is the chat. */
+/** Shows a project chat of the ⌘N sheet: ‹ Back, its kind, when it started, and Archive (or Unarchive). The chat panel under it is the chat. */
 export function renderProjectChatDetail(p) {
   byId('detail').innerHTML = `
     <div class="dhead"><div class="dtitle">
+      <button type="button" id="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
       <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
       <h2 class="fname pctitle">${esc(p.title)}</h2>
       <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
       <div class="btns" id="actions">${p.archived
-        ? '<button id="pcArch" data-arch="0" title="Show this chat in the Chats section of ' + escA(p.project) + ' again">↩ Unarchive</button>'
-        : '<button id="pcArch" data-arch="1" title="Take this chat out of the sidebar. A search finds it in 📦 Archived; the transcript stays.">📦 Archive chat</button>'}</div></div>`;
+        ? '<button id="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">↩ Unarchive</button>'
+        : '<button id="pcArch" data-arch="1" title="Move this chat to 📦 Archived in 💬 Chats. The transcript stays.">📦 Archive chat</button>'}</div></div>`;
   document.body.classList.remove('review');
+  byId('pcBack').addEventListener('click', () => goHome());
   byId('pcArch').addEventListener('click', async () => {
     const archived = byId('pcArch').dataset.arch === '1';
     const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived });

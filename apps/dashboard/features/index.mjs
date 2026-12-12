@@ -37,7 +37,7 @@ export const FEATURES = [
   { name: 'settings', routes: onboardingRoutes, needs: ONBOARDING_NEEDS, css: ['guide.css'], page: ['guide.js', 'tour.js', 'launcher.js', 'panel.js'], oldPage: { 'guide.js': 'setup/guide.js', 'tour.js': 'setup/tour.js', 'launcher.js': 'settings/launcher.js', 'panel.js': 'settings/panel.js' } },
   { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
-  { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css'], page: ['composer.js', 'log.js', 'new-session.js', 'panel.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
+  { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'composer.js', 'log.js', 'new-session.js', 'panel.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
   { name: 'conductor', routes: conductorRoutes, needs: CONDUCTOR_NEEDS },
   { name: 'watcher', routes: watcherRoutes, needs: WATCHER_NEEDS },
   { name: 'scout', routes: scoutRoutes, needs: SCOUT_NEEDS, css: ['scout.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/scout.js' } },

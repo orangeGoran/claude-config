@@ -106,14 +106,22 @@ function useNativeMenu() { nativeMenu = true; document.documentElement.classList
 /**
  * Gives what Shipyard reads every 5 s, also while its window is hidden; it only reads and changes nothing.
  * needs: the plans in the Board column "Needs you", plus the plans whose chat asks (in another column), plus the
- * project chats (⌘N) that ask; working: live or starting runs, busy plan chats and busy project chats; typing: true when the page holds unsent work (a text field, on screen
+ * project chats (⌘N) that ask, plus each conductor that asks (once) and each lead chat that asks (chatGroups(state), all
+ * projects); working: live or starting runs, busy plan chats, busy project chats, busy conductors and busy lead chats; typing: true when the page holds unsent work (a text field, on screen
  * or not, that is not read-only or disabled and differs from the value the page drew it with, except the sticky note
  * #notetext and the search filters (#q, #palq, the project picker's filter: type=search), which are not work; a chat
  * draft or pasted image of any plan; open Settings with unsaved rows); boot: the boot id of the server that served this page.
  */
 function appStatus() {
-  const needs = ctx.plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length + ctx.pcs.filter((c) => c.chatWaits > 0).length;
-  const working = ctx.plans.filter((p) => p.live || starting(p) || p.chatting).length + ctx.pcs.filter((c) => c.chatting).length;
+  let needs = ctx.plans.filter((p) => boardCol(p) === 'needs' || p.chatWaits > 0).length + ctx.pcs.filter((c) => c.chatWaits > 0).length;
+  let working = ctx.plans.filter((p) => p.live || starting(p) || p.chatting).length + ctx.pcs.filter((c) => c.chatting).length;
+  // the conductors and lead chats of every group (the Shipyard Dock badge and keep awake)
+  for (const g of ctx.chatGroups(ctx.state)) {
+    const c = g.conductor;
+    if (c && (c.asks || c.ask)) needs++;
+    if (c && c.busy) working++;
+    for (const l of g.leads || []) { if (l.asks) needs++; if (l.busy) working++; }
+  }
   const skip = new Set(['q', 'palq', 'notetext']);
   const fields = [...document.querySelectorAll('textarea, input:not([type]), input[type=text]')];
   // a field off screen counts too (a closed form can hold unsent text); a filter keeps its old value in a closed

@@ -2,6 +2,13 @@
   #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:70vw; padding:0; overflow:hidden;
           display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
   #chat[hidden], .csplit[hidden] { display:none; }
+  /* a project chat fills the middle (body.chatmid, applyView() in page/js/ship/board.js): its head on top, the chat below
+     at full width; the inline width of setChatWidth() stays for the plan view */
+  body.chatmid .mainrow { flex-direction:column; }
+  body.chatmid #detail { flex:0 0 auto; max-height:40%; overflow:auto; padding-bottom:14px; }
+  body.chatmid #chat { flex:1 1 0; min-height:0; width:auto !important; max-width:none; margin-top:6px; }
+  body.chatmid #csplit { display:none; }
+  body.chatmid #toasts, body.chatmid #mergedcard { right:16px; }
   /* no width or margin here: feature CSS loads after the core CSS, and the gap width is in page/js/shell/panel-frame.css */
   .csplit { cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }

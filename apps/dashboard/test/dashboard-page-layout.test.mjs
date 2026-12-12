@@ -27,17 +27,31 @@ test('the page: appStatus() counts what needs you and what works, and sees unsen
   const src = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function appStatus\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has appStatus()');
+  // the real chatGroups() of features/chat/chats-side.js, cut from its text (a test/ file imports no new feature)
+  const cg = readFileSync(new URL('../features/chat/chats-side.js', import.meta.url), 'utf8').match(/^export function chatGroups\(projects\) \{[\s\S]*?\n\}$/m);
+  assert.ok(cg, 'chats-side.js has chatGroups()');
+  const chatGroups = new Function(cg[0].replace('export ', '') + '\nreturn chatGroups;')();
   // a stand-in field: value and defaultValue as the page drew it
   const field = (id, value, defaultValue = '', more = {}) => ({ id, value, defaultValue, readOnly: false, disabled: false, type: 'text', ...more });
-  const run = ({ plans = [], pcs = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
+  const run = ({ plans = [], pcs = [], state = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
     // the stand-in honours the selector for search inputs: a search field is found only when the selector asks for it
     const document = { querySelectorAll: (sel) => fields.filter((f) => f.type !== 'search' || sel.includes('input[type=search]')) };
     const byId = (id) => (id === 'logpane' ? { classList: { contains: () => settingsOpen } } : id === 'saveReg' ? (settingsOpen ? {} : null) : null);
     const boardCol = (p) => (p.needs ? 'needs' : p.failed ? 'failed' : 'todo');
     const starting = (p) => !!p.starting;
-    return new Function('plans', 'pcs', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
-      m[0] + '\nreturn appStatus();')(plans, pcs, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
+    return new Function('plans', 'pcs', 'state', 'chatGroups', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
+      m[0] + '\nreturn appStatus();')(plans, pcs, state, chatGroups, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
   };
+  // the conductors and lead chats of a group count too (D8): a conductor that asks counts once, a busy lead works
+  const group = { chatsInfo: { group: 'acme-group', conductor: { on: true, live: true, busy: false, asks: true, ask: { at: '2026-12-11T10:00:00Z', text: 'Merge PR 12?' } },
+    leads: [{ project: 'acme', lead: 'lead-1', live: true, busy: true, asks: false }], sprints: [] } };
+  const base = run({ plans: [{ needs: true }, { live: true }] });
+  const withGroup = run({ plans: [{ needs: true }, { live: true }], state: [{ name: 'acme', ...group }, { name: 'northwind', ...group }] });
+  assert.equal(withGroup.needs, base.needs + 1, 'the conductor that asks counts once, also with two projects in its group');
+  assert.equal(withGroup.working, base.working + 1, 'the busy lead chat counts');
+  const leadAsks = run({ state: [{ name: 'acme', chatsInfo: { group: 'g', conductor: null, leads: [{ project: 'acme', lead: 'lead-2', busy: false, asks: true }], sprints: [] } }] });
+  assert.equal(leadAsks.needs, 1, 'a lead chat that asks needs you');
+  assert.equal(leadAsks.working, 0);
   const s = run({ plans: [{ needs: true }, { live: true }, { chatting: true }, { starting: true }, {}, { failed: true, chatWaits: 1 }] });
   assert.equal(s.needs, 2, 'the Needs you column, plus a chat that asks in another column');
   assert.equal(s.working, 3);
