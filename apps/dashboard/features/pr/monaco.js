@@ -6,6 +6,15 @@ export function initMonaco(operations) { ctx = operations; }
 // the diff (fullHunks), so no second gh call. Offline it fails once and the table above stays.
 const MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
 let monaco = null, monacoLoad = null, monacoFailed = false, monoEd = null;
+/**
+ * Saves the folded file groups of Files changed in the key `dash-closed-groups`, which main.js reads at start.
+ * A blocked store (reading localStorage throws) or a full store does not stop the fold.
+ * @param {Iterable<string>} groups the folded groups, for example new Set(['local'])
+ * @param {() => Storage} getStore gives the store, for example () => localStorage
+ */
+export function saveClosedGroups(groups, getStore) {
+  try { getStore().setItem('dash-closed-groups', JSON.stringify([...groups])); } catch {}
+}
 function loadMonaco() {
   if (monacoLoad) return monacoLoad;
   // the workers come from the CDN too; a data: URL lets them start from this page's origin
@@ -239,7 +248,7 @@ export function drawFilesView(p) {
     cur.loading = true;
     fetch(cur.src === 'local'
       ? '/api/local-file?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug) + '&path=' + encodeURIComponent(cur.path)
-      : '/api/pr-file?project=' + p.project + '&sha=' + p.pr.head + '&path=' + encodeURIComponent(cur.path))
+      : '/api/pr-file?project=' + encodeURIComponent(p.project) + '&sha=' + encodeURIComponent(p.pr.head) + '&path=' + encodeURIComponent(cur.path))
       .then((r) => r.json()).catch((e) => ({ output: String(e) })).then((r) => {
         cur.loading = false;
         cur.full = r.ok ? ctx.fullHunks(cur, r.text) : null;
@@ -338,7 +347,7 @@ export function drawFilesView(p) {
     }
   });
   ctx.byId('ptree').addEventListener('keydown', (e) => {
-    const rows = [...byId('ptree').querySelectorAll('.pf')];
+    const rows = [...ctx.byId('ptree').querySelectorAll('.pf')];
     const i = rows.indexOf(document.activeElement);
     if (i < 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -421,7 +430,7 @@ export function drawFilesView(p) {
       if (fileQ()) return;
       const g = el.dataset.grp;
       ctx.closedGroups.has(g) ? ctx.closedGroups.delete(g) : ctx.closedGroups.add(g);
-      try { localStorage.setItem('dash-closed-groups', JSON.stringify([...closedGroups])); } catch {}
+      saveClosedGroups(ctx.closedGroups, () => localStorage);
       repaintTree('grp', g);
     }));
   };

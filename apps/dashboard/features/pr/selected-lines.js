@@ -111,7 +111,7 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 async function loadPr(p) {
-  const r = await answer(await fetch('/api/pr?project=' + p.project + '&number=' + p.pr.number));
+  const r = await answer(await fetch('/api/pr?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number)));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
   if (ctx.selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
   paintSync();

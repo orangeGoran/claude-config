@@ -82,6 +82,45 @@ test('Monaco file view shows an escaped error without loading the editor', async
   } finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
 });
 
+// monaco.js calls `new ResizeObserver` when it loads: set the stub first, then import it
+const loadMonacoModule = async () => {
+  const old = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} };
+  try { return await import('../features/pr/monaco.js'); }
+  finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
+};
+test('saveClosedGroups saves the folded groups as main.js reads them, and never throws', async () => {
+  const { saveClosedGroups } = await loadMonacoModule();
+  const calls = [];
+  saveClosedGroups(new Set(['local']), () => ({ setItem: (k, v) => calls.push([k, v]) }));
+  assert.deepEqual(calls, [['dash-closed-groups', '["local"]']]);
+  assert.equal(new Set(JSON.parse(calls[0][1])).has('local'), true);
+  assert.doesNotThrow(() => saveClosedGroups(new Set(['pr']), () => ({ setItem: () => { throw new Error('quota'); } })));
+  assert.doesNotThrow(() => saveClosedGroups(new Set(['pr']), () => { throw new Error('SecurityError'); }));
+});
+
+test('monaco.js reads byId and closedGroups only through ctx, and the fold saves through saveClosedGroups', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /(?<!ctx\.)\bbyId\(/);
+  assert.doesNotMatch(src, /(?<!ctx\.)\bclosedGroups\b/);
+  // the save comes right after the fold toggles the group, so it saves the new state
+  assert.match(src, /ctx\.closedGroups\.has\(g\) \? ctx\.closedGroups\.delete\(g\) : ctx\.closedGroups\.add\(g\);\n\s*saveClosedGroups\(ctx\.closedGroups, \(\) => localStorage\);/);
+});
+
+test('monaco.js encodes the project and the head sha in the whole-file URLs', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /=' \+ p\.(project|slug|pr\.head)\b/);
+  assert.match(src, /'\/api\/pr-file\?project=' \+ encodeURIComponent\(p\.project\) \+ '&sha=' \+ encodeURIComponent\(p\.pr\.head\)/);
+  // the PR diff and the PR read of the same Files changed flow encode the project too
+  for (const file of ['diff.js', 'selected-lines.js']) {
+    const other = await readFile(new URL('../features/pr/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(other, /=' \+ p\.(project|slug|pr\.number)\b/, file);
+    assert.match(other, /project=' \+ encodeURIComponent\(p\.project\) \+ '&number=' \+ encodeURIComponent\(p\.pr\.number\)/, file);
+  }
+});
+
 test('PR chips show draft and merged states and file marks', () => {
   tabs.initPrTabs({ esc, prViewed: { 'local:a': { 'file.js': 'h1' } }, prRecheck: { 'local:a': { 'other.js': true } } });
   assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
