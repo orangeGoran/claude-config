@@ -1,5 +1,7 @@
-  /* chat panel: right of the page, beside the diff or the plan, its width dragged and remembered */
-  #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:70vw; padding:0; overflow:hidden;
+  /* chat panel: right of the page, beside the diff or the plan, its width dragged and remembered. The chat does not
+     shrink, so its max-width also follows its row (100%): the plan list takes room left of the row, and a chat at 70vw
+     went past the right edge of the window. The row keeps the divider (6px) and 320px for the page */
+  #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px)); padding:0; overflow:hidden;
           display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
   #chat[hidden], .csplit[hidden] { display:none; }
   /* no width or margin here: feature CSS loads after the core CSS, and the gap width is in page/js/shell/panel-frame.css */
