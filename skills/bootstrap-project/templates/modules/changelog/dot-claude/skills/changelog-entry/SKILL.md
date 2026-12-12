@@ -13,13 +13,15 @@ Write the changelog entry for the current change: $ARGUMENTS
 
 Run every shell command bare: one command per call, no pipes, `&&`, redirection or heredocs. Headless runs auto-deny compound commands.
 
+`<base ref>` is `origin/<base>` when a pipeline run follows this skill (its `--base`), else `origin/@@BASE_BRANCH@@`.
+
 ## Step 1 — Is an entry necessary?
 
 Look at what changed. Run each command alone:
 
-- `git diff --stat origin/@@BASE_BRANCH@@...HEAD`
+- `git diff --stat <base ref>...HEAD`
 - `git status --short`
-- `git diff --name-only --diff-filter=A origin/@@BASE_BRANCH@@...HEAD -- changelog.d`
+- `git diff --name-only --diff-filter=A <base ref>...HEAD -- changelog.d`
 
 @@IF HAS_VERSION_BUMP@@
 If the last command lists a file, the branch has an entry already. Do not add a second one. Show it, confirm the version raise (Step 3b), run the check (Step 4), and stop.
@@ -82,14 +84,14 @@ Rules:
 
 ## Step 3b — Raise the version
 
-Raise `version` in `@@CHANGELOG_VERSION_FILE@@` by exactly one step from the version on `origin/@@BASE_BRANCH@@`:
+Raise `version` in `@@CHANGELOG_VERSION_FILE@@` by exactly one step from the version on `<base ref>`:
 
 - **patch** (`1.4.2` → `1.4.3`): a fix.
 - **minor** (`1.4.2` → `1.5.0`): a feature, or a new optional field.
 - **major** (`1.4.2` → `2.0.0`): a breaking change: a removed or renamed endpoint or field, a new required request field, a changed status code, a stricter access rule.
 - **While the version is `0.x`**, a breaking change raises **minor** (`0.7.3` → `0.8.0`), never `1.0.0`. Then the `internal` note starts with `BREAKING:` and says what callers must change. Only the owner decides when the version becomes `1.0.0`.
 
-The branch has raised it already when `git diff origin/@@BASE_BRANCH@@...HEAD -- @@CHANGELOG_VERSION_FILE@@` shows a `version` line. Do not raise it twice.
+The branch has raised it already when `git diff <base ref>...HEAD -- @@CHANGELOG_VERSION_FILE@@` shows a `version` line. Do not raise it twice.
 @@END@@
 
 ## Step 4 — Check

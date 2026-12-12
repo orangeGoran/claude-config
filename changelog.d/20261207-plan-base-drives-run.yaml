@@ -1,0 +1,20 @@
+kind: added
+audience: both
+scope: pipeline
+summary: |
+  A plan can now run on a sprint branch. When the plan's `- **Base**:` line
+  names `sprint/<name>`, the run starts from `origin/sprint/<name>`, the review
+  compares with it and the PR goes to it. A plan with no Base line runs on the
+  base branch, as before. Any other Base value skips the plan with a reason.
+internal: |
+  `auto-pipeline.sh` reads the plan base (`plan_base_line`, `run_base_of`,
+  `base_problem`) and writes `- **Base**: <branch>` into the run report. The
+  resume, `--chat-rules`, `--status`, `--cleanup`, `plan-lanes.mjs` and the
+  dashboard `localTarget()` read that line; a report without it means
+  `BASE_BRANCH`. `RUN_BASE` goes into the run settings, the Codex steps and the
+  between-session suite. The skills get `--base origin/<base>`:
+  `/skill-4-verify` has a new `--base <ref>` option, and `/decision-sheet`
+  turns a bare `sprint/<name>` into `origin/sprint/<name>`. Projects get the
+  new templates with `/bootstrap-project --upgrade`.
+customer:
+  en: A plan whose Base line names a sprint branch now runs on that branch and opens its PR against it.
