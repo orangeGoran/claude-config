@@ -24,7 +24,7 @@ import { routes as conductorRoutes, NEEDS as CONDUCTOR_NEEDS } from './conductor
 import { routes as watcherRoutes, NEEDS as WATCHER_NEEDS } from './watcher/index.mjs';
 
 export const FEATURES = [
-  { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css'], page: ['panel.js', 'view.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
+  { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css', 'peek.css'], page: ['panel.js', 'view.js', 'peek.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
   { name: 'contracts-jump', routes: contractsJumpRoutes, needs: CONTRACTS_JUMP_NEEDS, css: ['jump-card.css'], page: ['jump-card.js'], oldPage: { 'jump-card.js': 'checklist/jump-card.js' } },
   { name: 'fast-lane', routes: fastLaneRoutes, needs: FAST_LANE_NEEDS, page: ['page.js'], oldPage: { 'page.js': 'fast-lane.js' } },
   { name: 'fleet', routes: fleetRoutes, needs: FLEET_NEEDS, css: ['fleet.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/fleet.js' } },

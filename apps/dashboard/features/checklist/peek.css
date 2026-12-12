@@ -1,0 +1,22 @@
+/* the plan peek: a sheet at the right edge over a dark area */
+#peekdlg.peek { position:fixed; inset:0 0 0 auto; margin:0; padding:0; height:100vh; max-height:100vh; width:min(760px, 100vw); max-width:100vw; border:0; border-left:1px solid var(--line); background:var(--bg); color:var(--fg); overflow:auto; box-shadow:-12px 0 24px #0006; animation:pk-in .18s ease-out; }
+#peekdlg::backdrop { background:#0008; }
+@keyframes pk-in { from { transform:translateX(30px); opacity:.4; } }
+.pk-in { min-height:100%; box-sizing:border-box; padding:14px 22px; }
+.pk-top { display:flex; align-items:center; gap:8px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--line); }
+.pk-pos { color:var(--dim); font-size:13px; }
+.pk-sp { flex:1; }
+.pk-file { font-size:12px; margin-bottom:4px; }
+.pk-title { margin:4px 0 8px; }
+.pk-meta { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+/* the checklist search */
+.ck-q { width:100%; max-width:360px; margin-top:8px; background:var(--input); color:var(--fg); border:1px solid var(--line);
+  border-radius:8px; padding:4px 10px; font-size:calc(12px * var(--fs)); box-sizing:border-box; }
+.ck-q-n { color:var(--dim); font-size:12px; margin-top:4px; }
+/* the row the owner came from blinks once when the peek closes */
+tr.ck-blink td { animation:ck-blink 1.2s ease-out 1; }
+@keyframes ck-blink { from { background:color-mix(in srgb, var(--accent) 35%, transparent); } to { background:transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  #peekdlg.peek { animation:none; }
+  tr.ck-blink td { animation:none; outline:2px solid var(--accent); }
+}

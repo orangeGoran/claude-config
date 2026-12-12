@@ -439,3 +439,72 @@ test('the page: a clicked button that starts a request shows a spinner and takes
   assert.match(css, /button\.loading\.iconload > svg \{ visibility:hidden; \}/);
   assert.match(css, /button\.loading\.iconload::after \{ position:absolute; inset:0; margin:auto; \}/);
 });
+
+test('the page: only a plan link of a sprint table row opens the peek (data-peek-sprint)', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const a42 = sprintItem().tickets[1].plans[0];
+  const base = { group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [{ ref: '#42', plans: [a42] }], untracked: [] }, questions: { items: [] } };
+  const h = t.checklistHtml({ ...base, sprints: [sprintItem()] });
+  assert.ok(h.includes('<a href="#" data-peek-sprint="lang-demo" data-sopen="acme-api/a42"'), 'the sprint row link');
+  assert.ok(h.includes('<a class="ck-yt" href="#" data-sopen="acme-api/a42"'), 'the Needs you now link opens the full page');
+  assert.equal(h.split('data-peek-sprint=').length - 1, 1, 'only the table row has the attribute');
+  // an ended sprint with a plan that names it: the warning card's table opens the full page, the history opens the peek
+  const ended = sprintItem({ status: 'ended', others: [{ project: 'acme-api', slug: 'a99', title: 'Old plan' }] });
+  const box = t.sprintBoxHtml([ended], now);
+  assert.ok(box.includes('<a href="#" data-sopen="acme-api/a42"') && !box.includes('data-peek-sprint'), box);
+  assert.ok(t.sprintHistoryHtml([ended], now).includes('<a href="#" data-peek-sprint="lang-demo" data-sopen="acme-api/a42"'));
+});
+
+test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const other = sprintItem({ name: 'other', tickets: [{ ref: '#60', label: 'Codex steps', projects: [], done: false, alsoIn: [], plans: [] }] });
+  const list = [sprintItem(), other];
+  const h = t.sprintBoxHtml(list, now, [], null, 'lang-demo', 'picker');
+  assert.ok(h.includes('lang-demo') && !h.includes('>other<'), 'only the card with a hit');
+  // the card head can name #41 (its missed checkpoint): the rows are checked by their labels
+  assert.ok(h.includes('Language picker') && !h.includes('MUST bug') && !h.includes('Language support'), 'only the matching row');
+  assert.ok(h.includes('<td class="ck-tk-n">2</td>'), 'the row keeps its number');
+  assert.ok(!h.includes('ck-nx') && !h.includes('ck-pills'), 'no Next card, no filter pills');
+  assert.ok(h.includes('<details class="ck-box ck-sprint ck-spf" open>') && !h.includes('data-ckfold="sp:lang-demo"'), 'open, fold not saved');
+  const c = t.sprintBoxHtml(list, now, [], null, 'lang-demo', 'codex');
+  assert.ok(c.includes('Codex steps') && !c.includes('Language picker'), 'the pick does not apply');
+  assert.equal(t.sprintBoxHtml(list, now, [], null, 'lang-demo', '   '), t.sprintBoxHtml(list, now, [], null, 'lang-demo'), 'spaces are no query');
+  // a search hides the warning cards, Held by this sprint, the errors and the footer
+  const fix = sprintItem({ name: 'gone', status: 'ended', others: [{ project: 'acme-api', slug: 'a99', title: 'Old plan' }] });
+  const noisy = sprintItem({ errors: ['Bad line 4'] });
+  const go = [{ project: 'acme-api', slug: 'a77', held: 'waits for sprint lang-demo (priority)' }];
+  const plain = t.sprintBoxHtml([noisy, fix], now, go, null, null);
+  for (const s of ['ck-sp-fix', 'Held by this sprint', 'Bad line 4', 'ck-sp-foot']) assert.ok(plain.includes(s), 'without a query: ' + s);
+  const found = t.sprintBoxHtml([noisy, fix], now, go, null, null, 'picker');
+  for (const s of ['ck-sp-fix', 'Held by this sprint', 'Bad line 4', 'ck-sp-foot']) assert.ok(!found.includes(s), 'with a query: no ' + s);
+  assert.equal(t.sprintBoxHtml([fix], now, go, null, null, 'picker'), '', 'only a warning card: nothing to show');
+  // the history: open with a hit, '' without one
+  const ended = sprintItem({ status: 'ended' });
+  const hist = t.sprintHistoryHtml([ended], now, 'picker');
+  assert.ok(hist.startsWith('<details class="ck-box ck-hist" open>') && !hist.includes('data-ckfold="hist"'), hist.slice(0, 200));
+  assert.equal(t.sprintHistoryHtml([ended], now, 'codex'), '');
+});
+
+test('the page: checklistHtml with a query shows the Sprint view, the box with the query and the match line', () => {
+  const t = sprintPage();
+  const base = { group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
+    chain: { tickets: [], untracked: [] }, questions: { items: [] }, sprints: [sprintItem()] };
+  t.setView('now');
+  try {
+    t.setQuery('picker ');
+    const h = t.checklistHtml(base);
+    assert.ok(h.includes('<div class="ck-view" data-ckv="sprint">') && h.includes('<div class="ck-view" data-ckv="now" hidden>'), 'the Sprint view shows');
+    assert.ok(h.includes('id="ckq"') && h.includes('value="picker "'), 'the box keeps the text as typed');
+    assert.ok(h.includes('<div class="ck-q-n">1 ticket matches · Esc clears</div>'));
+    t.setQuery('bug');
+    assert.ok(t.checklistHtml(base).includes('2 tickets match'));
+    t.setQuery('nothing-here');
+    assert.ok(t.checklistHtml(base).includes('No ticket matches “nothing-here”.'));
+    t.setQuery('');
+    const n = t.checklistHtml(base);
+    assert.ok(!n.includes('ck-q-n') && n.includes('<div class="ck-view" data-ckv="now">'), 'no query: the picked Now view');
+  } finally { t.setQuery(''); }
+});
