@@ -24,7 +24,7 @@ You run the **Test** step: `/skill-1-plan` → `/skill-2-implement` → `/skill-
 - A plan file: read its **@@PLAN_TESTS@@** section (unit tests, end-to-end tests, harness constraints, AI output), its **Browser test** section and its **@@PLAN_VERIFY@@** section. That is the scope.
 - A pattern: test only the matching files.
 - `all`: every test command the repo has.
-- Nothing: use `git diff --name-only @@BASE_BRANCH@@...HEAD` and `git status --porcelain`. If the scope is still unclear, ask (interactive) or test the changed packages (unattended).
+- Nothing: use `git diff --name-only <base ref>...HEAD` (`<base ref>` is `origin/<base>` when `--base` is given, else `@@BASE_BRANCH@@`) and `git status --porcelain`. If the scope is still unclear, ask (interactive) or test the changed packages (unattended).
 
 ## Step 1 — Write the missing tests
 
@@ -66,7 +66,7 @@ Every failure in this skill (a scoped loop or the evidence gate) gets one layer 
 | Backend | The server, API or data code gives a wrong answer (status, field, scope) | In the plan's scope: fix the code. Outside it: keep the test failing and record a defect with the expected result, its source and the file:line |
 | Environment | A service that is down, a port in use, a missing env value, a rate limit, a crash with a signal | Fix the cause (start the service, set the value), then run again. Never add a pause or a retry to the test code |
 
-- **A failure in a file this change did not touch is a regression from this change until you show otherwise.** First check the shared code, fixtures and helpers that the change touched. Call it "not from this change" only with evidence, for example the same failure on `@@BASE_BRANCH@@` without the change.
+- **A failure in a file this change did not touch is a regression from this change until you show otherwise.** First check the shared code, fixtures and helpers that the change touched. Call it "not from this change" only with evidence, for example the same failure on `<base ref>` (`origin/<base>` when `--base` is given, else `@@BASE_BRANCH@@`) without the change.
 
 ### 2a — Unit tests
 

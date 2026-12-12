@@ -132,7 +132,7 @@ test('decision 3B: in "to PR" mode the decision sheet runs before the one commit
     assert.ok(i5 >= 0 && i6 >= 0 && i5 < i6, `${i5} ${i6}`);
     const item5 = pipe.slice(i5, i6);
     for (const want of ['--fix', 'decision sheet: done', 'tree: <mark>', 'decision sheet: gate failed', 'FAILED: decision sheet', 'do not commit',
-      'git log --format=%s <base>..HEAD', '**After the commit**', 'without `--fix`', 'DOCUMENTED', 'COMMITTED — READY TO PUSH', '- HH:MM:SS — ']) {
+      'git log --format=%s origin/<base>..HEAD', '**After the commit**', 'without `--fix`', 'DOCUMENTED', 'COMMITTED — READY TO PUSH', '- HH:MM:SS — ']) {
       assert.ok(item5.includes(want), want);
     }
     const commit = between(pipe, '6. **Commit**', '**commit mode:**');
@@ -577,7 +577,7 @@ test('the launcher text: --fast parse, the Lane line, the fast arg on launch and
     const script = path.join(repo, '.claude/scripts/auto-pipeline.sh');
     const src = readFileSync(script, 'utf8');
     assert.ok(src.includes('    --fast) FAST="yes" ;;'));
-    const launch = between(src, 'git -C "$REPO" worktree add', 'start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg"');
+    const launch = between(src, 'git -C "$REPO" worktree add', 'start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg"');
     assert.ok(launch.includes('run_lane="$(launch_lane "$FAST" "$wt/.plans/$plan_base")"'));
     // fast_arg is reset in each pass of the plan loop, so a fast plan does not make the next plan fast
     assert.ok(launch.includes('  fast_arg=""\n  if [ "$run_lane" = fast ]; then\n'), 'launch: fast_arg reset before the lane branch');
