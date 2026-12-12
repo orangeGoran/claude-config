@@ -360,6 +360,53 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
   assert.equal(bashN(path.join(off.repo, '.claude/scripts/auto-pipeline.sh')), 0);
 });
 
+test('rendering: the protected paths and the move checks in the Codex skills, skill-4-verify and the test reviewer', (t) => {
+  const on = bootstrapRepo((p) => { p.pipeline.codexInVerify = true; return p; });
+  cleanup(t, on);
+  const read = (f) => readF(on.repo, f);
+  for (const f of ['.codex/skills/pipeline-implement/SKILL.md', '.codex/skills/pipeline-test/SKILL.md', '.codex/skills/test-review/SKILL.md']) {
+    const text = read(f);
+    assert.ok(text.includes('Never edit a path that matches a `rules.protectedPaths` glob'), f);
+    assert.ok(text.includes('Never edit a file under `.claude/`, `.vscode/` or `.codex/`.'), f);
+    assert.doesNotMatch(text, /@@/, f);
+  }
+  const impl = read('.codex/skills/pipeline-implement/SKILL.md');
+  assert.ok(impl.includes('live ES re-export'));
+  assert.ok(!impl.includes('a copy or a re-export'));
+  const vi = read('.codex/skills/validate-implementation/SKILL.md');
+  const moves = between(vi, '### Moves', '### Performance');
+  for (const w of ['export let', '`get`/`set`', 'ctx', 'fallback', 'old path', 'live ES re-export', '10 or more removed lines', 'git merge-base <base> HEAD']) {
+    assert.ok(moves.includes(w), `validate-implementation Moves: ${w}`);
+  }
+  assert.ok(!moves.includes('<base>...HEAD'));
+  assert.match(vi, /^- \[ \] Moves: export let behind a copy/m);
+  assert.doesNotMatch(vi, /@@/);
+  const verifyChecks = (v, label) => {
+    assert.ok(v.includes('### Move check (subagent, Grep and Read only)'), label);
+    for (const w of ['`git merge-base develop HEAD`', '`git ls-files --others --exclude-standard`', '`git diff --find-renames --name-status <merge-base>`',
+      'live ES re-export', '10 or more removed lines', 'move check: no move']) assert.ok(v.includes(w), `${label}: ${w}`);
+    const move = v.slice(v.indexOf('### Move check'), v.indexOf('## Step 2'));
+    for (const w of ['In round 1 only', 'an `export let`', '`get`/`set`', '`const { x } = ctx`', 'a fallback for a missing or removed export',
+      'an old path', '`git diff <merge-base> -- <candidate sources>`']) assert.ok(move.includes(w), `${label} move check: ${w}`);
+    assert.match(v, /^\| 1 \| Code review \|.*`move check: <n> hits, <n> fixed` or `move check: no move` \|$/m, `${label}: row 1`);
+    assert.doesNotMatch(v, /@@/, label);
+  };
+  const v = read('.claude/skills/skill-4-verify/SKILL.md');
+  verifyChecks(v, 'codex in verify');
+  assert.ok(v.includes('`rules.protectedPaths` glob of `.claude/bootstrap.json`'));
+  const tr = read('.claude/agents/test-reviewer.md');
+  assert.ok(tr.includes('Exception: when code moved'));
+  assert.ok(tr.includes('old path'));
+  assert.ok(tr.includes('cannot see a stale `export let`'));
+  assert.ok(tr.includes('passes because it is skipped or not in the run'));
+  assert.doesNotMatch(tr, /@@/);
+  const off = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  cleanup(t, off);
+  const vOff = readF(off.repo, '.claude/skills/skill-4-verify/SKILL.md');
+  verifyChecks(vOff, 'codex off');
+  assert.doesNotMatch(between(vOff, '## Step 1', '## Step 2'), /Codex/);
+});
+
 test('the phase files hold the Codex rules; the core does not', (t) => {
   const c = bootstrapRepo();
   cleanup(t, c);
