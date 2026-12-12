@@ -42,6 +42,7 @@ export function launchRoutes(ctx) {
   const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
+  const GATE_SHARE_MAX_MS = 60 * 1000;       // GET /api/launch-gate: a gate check this old is not shared any more (it can hang)
 
   // ---------- actions ----------
 
@@ -353,11 +354,16 @@ export function launchRoutes(ctx) {
   };
   // the result of the last gate check in this server, for the reason in a queued row
   let lastGate = null;
+  // the number of the newest gate check that started, and of the check that wrote lastGate
+  let gateSeq = 0, lastGateSeq = 0;
   /**
    * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, memFree, lastStartAt, rowsBy }`.
    * `lastStartAt` is read first, so a start in any server during the awaits shows as a changed value later.
+   * The result goes into lastGate only when no check that started later wrote lastGate first,
+   * so a slow old check never replaces a newer result.
    */
   const gateNow = async (projects) => {
+    const seq = ++gateSeq;
     const start = performance.now();
     const lastStartAt = loadLast();
     const rowsBy = new Map();
@@ -368,10 +374,11 @@ export function launchRoutes(ctx) {
     const machineMs = Math.round(performance.now() - tm);
     const maxRuns = loadGate();
     const g = gateCheck({ running, maxRuns, ...m, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now() });
-    lastGate = { ...g, running, maxRuns, ...m, lastStartAt, at: Date.now() };
+    const result = { ...g, running, maxRuns, ...m, lastStartAt, at: Date.now() };
+    if (seq > lastGateSeq) { lastGate = result; lastGateSeq = seq; }
     const total = Math.round(performance.now() - start);
     if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, machineMs, times));
-    return { ...lastGate, rowsBy };
+    return { ...result, rowsBy };
   };
   /**
    * Gives the log line of a slow gate check: the total time, the time of the machine read, and the 3 slowest projects
@@ -384,18 +391,20 @@ export function launchRoutes(ctx) {
   };
   /** Gives the gate fields that GET /api/launch-gate shows of a gate check `g`: `{ open, reason, running, load, cores, memFree }`, or null for null. */
   const gateView = (g) => g ? { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree } : null;
-  // the gate check of the GET requests that runs now; GET requests that come while it runs share it
-  let gateGet = null;
+  // the gate check of the GET requests that runs now, and the time (ms) it started; GET requests that come while it runs share it
+  let gateGet = null, gateGetAt = 0;
   /**
    * Gives the gate check of a GET request: the check that runs now for an earlier GET, else a new check of `projects`.
-   * A finished check is never shared. A failed check is logged one time here (`launch queue: …`) and rejects for each request.
+   * A finished check is never shared. A check that started GATE_SHARE_MAX_MS or more ago is not shared either
+   * (it can hang, for example in a child process), so a GET then starts a new check; the old check can still end.
+   * A failed check is logged one time here (`launch queue: …`) and rejects for each request.
    */
   const gateForGet = (projects) => {
-    if (!gateGet) {
+    if (!gateGet || Date.now() - gateGetAt >= GATE_SHARE_MAX_MS) {
       const p = gateNow(projects)
         .catch((e) => { console.log('launch queue: ' + redact(e.message || e)); throw e; })
         .finally(() => { if (gateGet === p) gateGet = null; });
-      gateGet = p;
+      gateGet = p; gateGetAt = Date.now();
     }
     return gateGet;
   };

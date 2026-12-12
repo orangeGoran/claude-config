@@ -247,6 +247,51 @@ test('GET /api/launch-gate: GET requests during one check share it; a finished c
   });
 });
 
+test('GET /api/launch-gate: a shared check that runs 60 s or more is not shared any more; a GET starts a new check', async () => {
+  // a frozen clock: the age of the check is exactly `shift`, so the test proves the limit of 60000 ms itself
+  const realNow = Date.now, base = realNow();
+  let shift = 0;
+  Date.now = () => base + shift;
+  try {
+    await withGate({ DASH_GATE_ANSWER_MS: '30' }, async ({ get, held }) => {
+      held.on = true;
+      assert.equal((await get()).obj.checking, true);
+      shift = 59000;
+      assert.equal((await get()).obj.checking, true);
+      assert.equal(held.calls, 1, 'a check younger than 60 s is shared');
+      shift = 60000;
+      assert.equal((await get()).obj.checking, true);
+      assert.equal(held.calls, 2, 'a check of 60 s is not shared: a new check starts');
+      assert.equal((await get()).obj.checking, true);
+      assert.equal(held.calls, 2, 'the new check is shared');
+    });
+  } finally { Date.now = realNow; }
+});
+
+test('gateNow: an older check that ends after a newer one does not replace the newer result in lastGate', async () => {
+  await withGate({}, async ({ ctx, l }) => {
+    const waits = [];
+    ctx.listPlans = () => new Promise((resolve) => waits.push(resolve));
+    const projects = ctx.allProjects();
+    const gateFile = path.join(ctx.dir, 'launch-gate.json');
+    const older = l.gateNow(projects);
+    const newer = l.gateNow(projects);
+    await tick();
+    assert.equal(waits.length, 2);
+    writeJsonFile(gateFile, { maxRuns: 4 });
+    waits[1]([]);
+    assert.equal((await newer).maxRuns, 4);
+    writeJsonFile(gateFile, { maxRuns: 9 });
+    waits[0]([]);
+    assert.equal((await older).maxRuns, 9, 'the older check gives its own result to its caller');
+    assert.equal(l.lastGate().maxRuns, 4, 'lastGate keeps the result of the newer check');
+    // a check that starts after both writes lastGate again
+    ctx.listPlans = () => Promise.resolve([]);
+    await l.gateNow(projects);
+    assert.equal(l.lastGate().maxRuns, 9);
+  });
+});
+
 test('GET /api/launch-gate: a check that fails after the bound logs one line, has no unhandled rejection, and the next GET checks again', async () => {
   const unhandled = [];
   const onRej = (e) => unhandled.push(e);

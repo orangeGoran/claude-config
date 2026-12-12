@@ -200,6 +200,24 @@ export function gateHintText(gi, now) {
   return 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
     ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + reason + '.';
 }
+/**
+ * While the answer `gi` of GET /api/launch-gate says that the gate check still runs (`checking: true`), waits `waitMs`,
+ * reads the gate again with `fetchGate()` and gives each new answer to `show(answer)`. It stops at an answer with
+ * `checking: false` or one that cannot be read (null), when `alive()` is false (the form is closed or opened again),
+ * or after `maxTries` reads.
+ */
+export async function followGate(gi, { fetchGate, show, alive, waitMs = 2000, maxTries = 30,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  for (let i = 0; gi && gi.checking && i < maxTries; i++) {
+    await sleep(waitMs);
+    if (!alive()) return;
+    gi = await fetchGate();
+    if (!alive()) return;
+    show(gi);
+  }
+}
+// the number of the last opened settings form; an older form's gate follow-up stops when it changes
+let settingsOpenNo = 0;
 // true while the settings form shows edits that are not saved yet
 export let settingsDirty = () => false;
 /** Opens the settings form. When the form is already open with unsaved edits, it keeps the form and does not load it again. */
@@ -207,6 +225,7 @@ export async function openSettings() {
   if (byId('logpane').classList.contains('open') && byId('saveReg') && settingsDirty()) return;
   ctx.logKey = null;
   setBack(null);
+  const openNo = ++settingsOpenNo;
   byId('logtitle').textContent = '⚙ settings — projects';
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
@@ -222,6 +241,8 @@ export async function openSettings() {
   const savedRows = JSON.stringify(rows);
   // kept outside render(), which runs again on edits
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
+  // the newest gate answer for the hint text; followGate() below replaces it while the gate check runs
+  let gateHint = gi;
   let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved;
   const render = () => {
@@ -231,7 +252,7 @@ export async function openSettings() {
     if (gi) h += '<div class="pcard"><div class="pcard-body">' +
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
-      '</div><div class="pcard-foot">' + esc(gateHintText(gi, Date.now())) + '</div></div>';
+      '</div><div class="pcard-foot" id="gateHint">' + esc(gateHintText(gateHint, Date.now())) + '</div></div>';
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
@@ -337,5 +358,11 @@ export async function openSettings() {
     });
   };
   render();
+  // a gate check that still runs: the hint text follows it, with no new draw of the form (edits stay)
+  followGate(gi, {
+    fetchGate: () => fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    show: (n) => { gateHint = n; const el = byId('gateHint'); if (el) el.textContent = gateHintText(n, Date.now()); },
+    alive: () => openNo === settingsOpenNo && byId('logpane').classList.contains('open') && !!byId('gateHint'),
+  });
 }
 
