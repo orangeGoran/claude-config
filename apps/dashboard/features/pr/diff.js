@@ -56,8 +56,31 @@ export function fullHunks(f, text) {
   same(lines.length + 1);
   return [{ head: null, lines: out }];
 }
+/** The window width at or below which Files changed shows its narrow layout (the same as the 600 px blocks of the page CSS). */
+export const NARROW_DIFF = '(max-width:600px)';
+/**
+ * Tells if the window is narrow (600 px or less). Without matchMedia (node, an old browser) the window is wide.
+ * @param {{ matchMedia?: (q: string) => { matches: boolean } }} win the window, for example a fake in a test
+ * @returns {boolean} true when the window is 600 px wide or less
+ */
+export function narrowDiff(win = globalThis) {
+  return typeof win.matchMedia === 'function' && !!win.matchMedia(NARROW_DIFF).matches;
+}
+/**
+ * Calls cb each time the window crosses 600 px. Without matchMedia it does nothing.
+ * @param {() => void} cb the function to call, for example a redraw of Files changed
+ * @param {{ matchMedia?: (q: string) => MediaQueryList }} win the window, for example a fake in a test
+ * @returns {() => void} a function that removes the listener
+ */
+export function watchNarrow(cb, win = globalThis) {
+  if (typeof win.matchMedia !== 'function') return () => {};
+  const mq = win.matchMedia(NARROW_DIFF), fn = () => cb();
+  mq.addEventListener('change', fn);
+  return () => mq.removeEventListener('change', fn);
+}
 export function diffHtml(f) {
-  const { esc, diffSplit } = ctx;
+  // at 600 px or less two columns cannot be read: one column, and the saved pick stays
+  const { esc } = ctx; const diffSplit = ctx.diffSplit && !narrowDiff();
   const cell = (cls, num, t) => '<td class="ln ' + cls + '">' + (num == null ? '' : num) + '</td><td class="' + cls + '">' +
     esc(t == null ? '' : t) + '</td>';
   // fixed layout takes its widths from the first row, a colspan hunk header — so set them here

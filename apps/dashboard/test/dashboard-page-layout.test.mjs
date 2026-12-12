@@ -232,6 +232,14 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteDistrict(320, 90, 240, 180, boxes(), 'tree'), { x: 1040, y: 50 }, 'a click in the file list: the note leaves the list');
   const fb = boxes(); fb.find((x) => x.id === 'chat').at = 5;
   assert.deepEqual(noteDistrict(320, 90, 240, 180, fb, 'tree'), { x: 620, y: 50 }, 'the chat was clicked last: the note goes to the diff, not under the file list');
+  // 600 px or less: the file list sits above the diff, as wide as the page, and cuts the middle page at its bottom edge
+  const wide = { ...rects };
+  rects['#ptree'] = [0, 90, 600, 400]; rects['#detail'] = [0, 50, 600, 900]; delete rects['#chat'];
+  assert.deepEqual(boxes().map((x) => [x.id, x.t, x.b]), [['tree', 90, 400], ['main', 400, 900]], 'the stacked file list cuts the middle page at its bottom edge');
+  // the card border of .prfiles puts the list 1 px inside the middle page: still stacked, not a 1 px strip at the right
+  rects['#ptree'] = [1, 91, 599, 400];
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r, x.t]), [['tree', 1, 599, 91], ['main', 0, 600, 400]], 'a list 1 px inside the page is stacked');
+  Object.assign(rects, wide);
   delete rects['#ptree'];
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['main', 320, 1040], ['chat', 1040, 1440]], 'no file list: the middle page is whole');
   // a new random tilt each time the note lands at a new place: after a move away and after a drag
@@ -278,6 +286,31 @@ test('the page: the sticky note stays inside the window, and the page has its me
 test('the page: a viewport tag, so a phone uses its own width and the 600 px layout', () => {
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   assert.match(html.split('<style>')[0], /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+});
+
+test('the page: Files changed at 600 px or less stacks the file list over the diff, wraps its header and gives the review bar a second row', () => {
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'review.css'), 'utf8');
+  // the old one-line rule sat before the base .rbar rules, which won over it
+  assert.doesNotMatch(css, /@media \(max-width:600px\) \{ \.rbar \{[^}]*\} \}/);
+  const at = css.indexOf('@media (max-width:600px) {');
+  assert.ok(at > 0, 'a 600 px block');
+  const end = css.indexOf('\n  }\n', at);
+  assert.ok(end > at, 'the block ends');
+  const block = css.slice(at, end);
+  assert.match(block, /\.prfiles \{ flex-direction:column/);
+  assert.match(block, /\.ptree \{[^}]*width:auto !important/);
+  assert.match(block, /\.tsplit \{ display:none/);
+  assert.match(block, /\.pdhead \{[^}]*flex-wrap:wrap/);
+  assert.match(block, /\.pdhead \[data-split\] \{ display:none/);
+  assert.match(block, /\.rbar \.rright \{[^}]*grid-column:1 \/ -1/);
+  assert.match(block, /\.rbar \.ppill \{[^}]*text-overflow:ellipsis/);
+  // the actions keep to one second row: the viewed count ends in … before a button wraps to a third row
+  assert.match(block, /\.rbar \.rright \{[^}]*flex-wrap:nowrap/);
+  assert.match(block, /\.rbar \.seen \{[^}]*text-overflow:ellipsis/);
+  assert.match(block, /\.rbar \.btns \{ flex-wrap:nowrap/);
+  // after every base rule it overrides, so it wins at the same specificity
+  assert.ok(css.indexOf('#prview.pvfiles .prfiles {') < at, 'after #prview.pvfiles .prfiles');
+  assert.ok(css.indexOf('.rbar .btns {') < at, 'after the base .rbar .btns');
 });
 
 test('the page: the side pane (logs, reports) is resizable like the chat, and remembers its width', () => {

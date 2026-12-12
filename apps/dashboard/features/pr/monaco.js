@@ -55,17 +55,19 @@ const monoLang = (file) => {
     (x.filenames || []).some((f) => f.toLowerCase() === name) || (ext && (x.extensions || []).includes(ext)));
   return l ? l.id : 'plaintext';
 };
-function mountMonaco(cur, keepTop) {
+// keepLine: the line to show at the top after a width redraw (one and two columns wrap differently, so no pixel top)
+function mountMonaco(cur, keepTop, keepLine) {
+  const narrow = !!ctx.narrowDiff();   // 600 px or less: one column, no minimap; the saved pick stays
   const rows = (cur.full || cur.hunks).flatMap((h) => h.lines);
   const text = (skip) => rows.filter((l) => l[0] !== skip).map((l) => l[3]).join('\n');
   const lang = monoLang(cur.path);
   const models = [monaco.editor.createModel(text('+'), lang), monaco.editor.createModel(text('-'), lang)];
   const fs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fs')) || 1;
   const ed = monaco.editor.createDiffEditor(ctx.byId('mono'), {
-    readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: ctx.diffSplit, splitViewDefaultRatio: ctx.diffRatio,
+    readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: ctx.diffSplit && !narrow, splitViewDefaultRatio: ctx.diffRatio,
     useInlineViewWhenSpaceIsLimited: false, hideUnchangedRegions: { enabled: !ctx.diffFull && cur.hunks.length > 0 },
     wordWrap: 'on', diffWordWrap: 'on', scrollBeyondLastLine: false, fontSize: Math.round(12 * fs),
-    minimap: { enabled: true }, renderOverviewRuler: true, ignoreTrimWhitespace: false,
+    minimap: { enabled: !narrow }, renderOverviewRuler: true, ignoreTrimWhitespace: false,
   });
   ed.setModel({ original: models[0], modified: models[1] });
   monoEd = { dispose: () => ed.dispose(), models, getModifiedEditor: () => ed.getModifiedEditor() };
@@ -95,6 +97,8 @@ function mountMonaco(cur, keepTop) {
   const once = ed.onDidUpdateDiff(() => {
     once.dispose();
     const m = ed.getModifiedEditor();
+    // the exact top: revealLineNearTop leaves a few lines above, so each width change moved the place up
+    if (typeof keepLine === 'number') return m.setScrollTop(m.getTopForLineNumber(keepLine));
     if (keepTop != null) return m.setScrollTop(keepTop);
     const c = (ed.getLineChanges() || [])[0];
     if (c) m.revealLineNearTop(Math.max(1, c.modifiedStartLineNumber || c.modifiedEndLineNumber || 1));
@@ -150,14 +154,94 @@ function bindRuler(body, ruler) {
   rulerObs.observe(tab); rulerObs.observe(body);
   paint();
 }
+// --- the 600 px switch: Monaco reads its columns and its minimap only when it opens, so a window that crosses
+// 600 px draws Files changed again. One listener per ctx; the reading place is kept as a line (Monaco) or as the
+// line numbers of the top table row, because one and two columns wrap differently.
+let filesP = null, narrowCtx = null, narrowOff = null, composingQ = false, widthPending = false, widthHold = null;
+let tablePlace = null;   // { body, o, n }: the top row of the table, read on scroll, before a width change
+// the old and the new line number of a table row (both layouts put them in the first two td.ln cells)
+const rowNums = (tr) => {
+  const ln = tr.querySelectorAll('td.ln');
+  return ln.length < 2 ? null : { o: ln[0].textContent, n: ln[1].textContent };
+};
+// the rows of each drawn table, read once: a scroll asks for them once a frame, and a drawn table does not change its rows
+const tableRowsOf = new WeakMap();
+const tableRows = (body) => {
+  const tab = body.querySelector('.dtab');
+  if (!tab) return [];
+  let rows = tableRowsOf.get(tab);
+  if (!rows) { rows = [...tab.querySelectorAll('tr')]; tableRowsOf.set(tab, rows); }
+  return rows;
+};
+/**
+ * Finds the top row of the diff table: the first row with a line number that the top of the scroll box shows.
+ * The rows are in screen order, so a binary search finds it.
+ * @param {Element} body the scroll box `.pdbody`
+ * @returns {{o: string, n: string} | null} the old and the new line number of that row, for example { o: '36', n: '37' }
+ */
+export function tableTop(body) {
+  const rows = tableRows(body), top = body.getBoundingClientRect().top;
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid].getBoundingClientRect().bottom > top) hi = mid; else lo = mid + 1; }
+  for (let i = lo; i < rows.length; i++) { const nums = rowNums(rows[i]); if (nums && (nums.o || nums.n)) return nums; }
+  return null;
+}
+/**
+ * Scrolls the diff table so that the row with these line numbers is at the top of the scroll box.
+ * The first row that has the old or the new line number wins: a side by side row of a removed and an added line
+ * goes to the removed line of one column, not below the whole removed block.
+ * @param {Element} body the scroll box `.pdbody`
+ * @param {{o: string, n: string}} nums the line numbers that tableTop() gave
+ * @returns {boolean} false when no row has these line numbers
+ */
+export function toTableRow(body, nums) {
+  const rows = tableRows(body);
+  const row = rows.find((tr) => { const r = rowNums(tr); return r && ((nums.n && r.n === nums.n) || (nums.o && r.o === nums.o)); });
+  if (!row) return false;
+  body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  return true;
+}
+let heldPlace = null;   // the place read when a width redraw started to wait for compositionend
+// the reader's place now: the top line of Monaco, or the top row of the table
+function readPlace() {
+  const line = monoEd ? (monoEd.getModifiedEditor().getVisibleRanges()[0] || {}).startLineNumber : null;
+  const v = ctx.byId('prview'), body = v && v.querySelector('.pdbody');
+  // the media rules already changed the layout when this runs: the row read on the last scroll is the reader's place
+  const row = !body || !body.querySelector('.dtab') ? null
+    : tablePlace && tablePlace.body === body ? tablePlace : tableTop(body);
+  return { line, row };
+}
+function widthRedraw() {
+  if (!filesP || !ctx.byId('ptree')) return;
+  // an input method builds a word in the file search: the redraw waits for compositionend. The place is read now,
+  // because the new layout scrolls and wraps the old view while it waits
+  if (composingQ) {
+    if (!widthPending) heldPlace = readPlace();
+    widthPending = true;
+    return;
+  }
+  widthHold = heldPlace || readPlace();
+  heldPlace = null;
+  drawFilesView(filesP);
+}
 export function drawFilesView(p) {
   const v = ctx.byId('prview'), df = ctx.prDiff[p.key];
+  // the place of a width redraw is for this draw only: a draw that stops early must not give it to a later file
+  const hold = widthHold;
+  widthHold = null;
   if (!v || !df) return;
   v.className = 'pvfiles';
   v.style.padding = '';
   if (df.error) {
     v.innerHTML = '<div class="metabox">⚠️ ' + ctx.esc(df.error) + '</div>';
     return;
+  }
+  filesP = p;
+  if (narrowCtx !== ctx) {
+    // the fallback of a missing feature returns '', so only a function is called
+    if (typeof narrowOff === 'function') narrowOff();
+    narrowOff = ctx.watchNarrow(widthRedraw);
+    narrowCtx = ctx;
   }
   const L = ctx.prLocal[p.key], files = ctx.viewFiles(p, df), strip = ctx.localStrip(p);
   const cur = files.find((f) => f.path === ctx.prFile[p.key]) || files[0];
@@ -304,19 +388,31 @@ export function drawFilesView(p) {
         ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
       (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
   if (monoEd) { monoEd.dispose(); monoEd.models.forEach((m) => m.dispose()); monoEd = null; }
-  if (showMono) { mountMonaco(cur, keepTop); diffShown[p.key] = view; }
+  if (showMono) { mountMonaco(cur, keepTop, hold ? hold.line : null); diffShown[p.key] = view; }
   ctx.byId('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
   const body = v.querySelector('.pdbody'), tab = body.querySelector('.dtab');
   // size the two sides now: done later by the observer, the rewrap moves the lines after the jump
   body.querySelectorAll('.dwrap').forEach((w) => { w.dataset.obs = '1'; ctx.splitObs.observe(w); ctx.layoutSplit(w); });
   if (tab) {
-    if (keepTop != null) body.scrollTop = keepTop;
+    const rowBack = hold && hold.row;   // a width redraw: the same top row
+    if (rowBack && toTableRow(body, rowBack)) {
+      // the observer sizes the two sides after this frame and the rows wrap again: put the row back at the top once more
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (body.isConnected) toTableRow(body, rowBack); });
+    }
+    else if (keepTop != null) body.scrollTop = keepTop;
     else {
       diffShown[p.key] = view;
       const first = tab.querySelector('td.a, td.d');
       if (first) body.scrollTop += first.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 4;
     }
     bindRuler(body, v.querySelector('.druler'));
+    // keep the top row on each scroll (once a frame), so a width change finds the place from before the change
+    let placeAsked = false;
+    body.addEventListener('scroll', () => {
+      if (placeAsked || typeof requestAnimationFrame !== 'function') return;
+      placeAsked = true;
+      requestAnimationFrame(() => { placeAsked = false; const nums = tableTop(body); if (nums) tablePlace = { body, ...nums }; });
+    });
   }
   ctx.byId('ptree').scrollTop = treeTop;
   // keyboard: ↑/↓ move, Enter opens a file or folds a folder, Space marks it viewed
@@ -335,6 +431,16 @@ export function drawFilesView(p) {
     ctx.byId('ptree').scrollTop = 0;
   };
   search.addEventListener('input', () => searchFiles(search.value));
+  // a new box has no word in progress: a draw while a word was built must not hold the width redraw for ever
+  // (this draw already reads the current width, so a waiting width redraw is done too)
+  composingQ = false; widthPending = false; heldPlace = null;
+  search.addEventListener('compositionstart', () => { composingQ = true; });
+  search.addEventListener('compositionend', () => {
+    composingQ = false;
+    // the box already holds the finished word, but its input event can come after compositionend (Safari):
+    // keep the word first, so the redraw does not put the old text back in the new box
+    if (widthPending) { widthPending = false; ctx.prFileQ[p.key] = search.value; widthRedraw(); }
+  });
   search.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && search.value) {   // only a second Esc leaves Files changed
       e.stopPropagation();
