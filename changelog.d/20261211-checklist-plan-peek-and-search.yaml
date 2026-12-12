@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  In the group checklist, a click on a plan row of a sprint opens the plan in a side sheet over the checklist. The [ and ] keys step to the previous and next plan of that sprint, and "Open full page" opens the normal plan view. When you close the sheet, the row of the last plan you saw blinks once. A search box at the top of the checklist finds a ticket or a plan in the live sprints and in the sprint history; press / to jump to it and Esc to clear it.
+internal: |
+  New features/checklist/peek.js (ckSearch, peekState, openPeek, paintPeek, peekBlink, bindCkSearch, initChecklistPeek) and peek.css; new dialog #peekdlg in page.html. features/sprints/sprints.js: sprintTicketHit(), sprintPeekKeys(), ckMatchCount(); peek.js gets sprintPeekKeys from main.js through its context. sprintDetailHtml() rows carry data-peek-sprint, and sprintBoxHtml() and sprintHistoryHtml() take a query. checklistHtml() draws the #ckq box and the match line, and shows the Sprint view while a query is set. renderChecklist() keys its paint on the query, keeps the focus of #ckq and skips a paint while an input method composes. keys.js exports keysOwnedNow, and keysOwned also checks #peekdlg. showChecklist() starts with no query, and closeLog() empties the drawer, so a closed drawer leaves no second #ckq.
+customer:
+  en: The checklist can now show a plan in a side sheet without leaving the page, step through the plans of a sprint with the [ and ] keys, and search tickets and plans across live and past sprints.

@@ -40,6 +40,7 @@ These limits add to the limits of the skill.
 
 - Never run `git add`, `git commit`, `git push`, `git restore`, `git checkout`, `git stash` or `git reset`.
 - Never edit a file under `.claude/`, `.vscode/` or `.codex/`.
+- Never edit a path that matches a `rules.protectedPaths` glob of `.claude/bootstrap.json`: the launcher refuses it.
 - Never edit the plan file.
 - Change production code only in the fix loop, as `skill-3-test` allows.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.

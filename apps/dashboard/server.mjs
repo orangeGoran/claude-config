@@ -38,6 +38,7 @@ import { safeGroup, repoOf, triageEvents, ticketKey } from './core/groups.mjs';
 import { ticketsToRead, planQuestions, answerEvents, pickStale, tickPicks } from './features/checklist/questions.mjs';
 import { slotOrder, plansSprintTicket } from './features/sprints/sprints.mjs';
 import { hasMasterMarker } from './core/plan-tree.mjs';
+import { envMs } from './core/env.mjs';
 import { findRoute, routeProblems, contextProblems } from './core/router.mjs';
 import { FEATURES, featureRoutes, featureNeeds } from './features/index.mjs';
 import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
@@ -111,6 +112,10 @@ Environment
                       waits for a run slot, in ms (default two times the longer of
                       DASH_WATCH_MS and DASH_QUEUE_MS); older: the page shows no
                       full gate text (a plan in line shows the short reason)
+  DASH_GATE_SLOW_MS=<n>
+                      a gate check that takes this long or more, in ms, writes a
+                      launch gate: slow check line in the log (default 5000, at
+                      most 600000; 0: every check)
   DASH_LOAD_FILE=<f>  test hook: a JSON file { load, cores, memFree } that the
                       launch gate reads instead of the real CPU load and memory
   DASH_TEST_TICK=1    test hook: the watcher tick and the queue check run no timer
@@ -309,12 +314,7 @@ const loadOrder = () => cleanOrder((loadJson(ORDER_FILE, null) || {}).order);
 // the keys of the start order that could start at the last watcher tick (a go plan with no hold, a plan in line
 // whose chat is free): a plan waits while one of them is before it in the order
 let startReady = new Set();
-// an env value that is not a finite number >= 0 gives the default
-const envMs = (name, def) => {
-  const raw = String(process.env[name] ?? '').trim();
-  const v = raw === '' ? NaN : Number(raw);
-  return Number.isFinite(v) && v >= 0 ? v : def;
-};
+// envMs (core/env.mjs): an env value that is not a finite number >= 0 gives the default
 const QUEUE_MS = envMs('DASH_QUEUE_MS', 30000);      // how often the lock holder starts a plan from the line
 const GAP_MS = envMs('DASH_LAUNCH_GAP_MS', 30000);   // the least time between two starts
 // how long the last gate check is the reason of a waiting plan (`slotWhy`); `|| 0` keeps a bad DASH_WATCH_MS from giving NaN

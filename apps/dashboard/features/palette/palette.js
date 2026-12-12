@@ -270,7 +270,7 @@ export function paletteDraw(keep) {
   inp.setAttribute('aria-controls', 'pall');
   if (!paletteRows.length) {
     L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">' +
-      (onlyChats && !ctx.pcs.length ? 'No chats yet. Press ＋ (' + (IS_MAC ? '⌃N' : 'Alt+N') + ') to ask about a project.' : 'No matches') + '</div>';
+      (onlyChats && !ctx.pcs.length ? 'No chats yet. Press ' + (IS_MAC ? '⌃N' : 'Alt+N') + ' to ask about a project.' : 'No matches') + '</div>';
     inp.removeAttribute('aria-activedescendant');
     return;
   }

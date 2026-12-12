@@ -95,7 +95,7 @@ export async function drawFiles(p, force) {
   const sig = ctx.lastPrDraw;
   let df = prDiff[p.key];
   if (force || !df || df.from !== JSON.stringify(p.pr)) {
-    const r = await (await fetch('/api/pr-diff?project=' + p.project + '&number=' + p.pr.number)).json();
+    const r = await (await fetch('/api/pr-diff?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number))).json();
     df = prDiff[p.key] = r.ok ? { files: parseDiff(r.diff), from: JSON.stringify(p.pr) }
       : { error: r.output || r.error, from: JSON.stringify(p.pr) };
   }

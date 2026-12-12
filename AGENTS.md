@@ -88,8 +88,8 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | --- | --- |
 | Install | not available yet |
 | Refresh (after a merge) | not available yet |
-| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `npm test` in a check slot) |
-| Test (one file) | `node --test <file>` |
+| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `npm test` in the test line) |
+| Test (one file) | `node .claude/scripts/check-slot.mjs one <file>` (runs `node --test <file>` in the test line) |
 | Test (end to end) | not available yet |
 | Lint | not available yet |
 | Format | not available yet |
@@ -129,4 +129,4 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 
 Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it. A pipeline run may use a project row of this table (a row after the standard rows Install to Build, the run-usage rows, the suite-mark rows, the check-slot row, the run-report rows, the ship rows, the lane-check rows and the codex-step rows, plus the big-file-guard row and the compact-hooks row) only when an allow rule matches it. A row whose entry in `.claude/bootstrap.json` `stack.extraCommands` has `"run": true` gets that rule, and the launch checks it. The standard rows keep their rules.
 
-The "Test (full)" and "Test (end to end)" rows run their command in a machine-wide check slot (`.claude/scripts/check-slot.mjs`); the note after each shows the command it runs. Without extra arguments the row can wait for a free slot: start it in the background (Bash `run_in_background: true`, `timeout: 7200000`). With a file filter it runs at once.
+The three test rows ("Test (full)", "Test (one file)" and "Test (end to end)") run their command in the machine-wide test line (`.claude/scripts/check-slot.mjs`); the note after each shows the command it runs. The running tests of the machine together hold at most the core budget. A row can wait in the line first, also with a file filter: start each of the three rows in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for its notification.

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import process from 'node:process';
-import { parseResult, staysReason, changedPaths, isProtected, setSection } from './codex-step.mjs';
+import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark } from './codex-step.mjs';
+import { globToRegExp } from './lane-check.mjs';
 
 const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), 'codex-step.mjs');
 const SLUG = '20261210-090000-order-notes';
@@ -97,6 +98,123 @@ repoTest('check refuses a commit', ({ mark, check, file, git, read }) => {
   git('commit', '-qam', 'feat: note');
   assert.equal(check().status, 1);
   assert.match(read(REPORT), /- codex made a commit \(HEAD \w{7} → \w{7}\)\./);
+});
+
+/** Commits .claude/bootstrap.json with the text (a fixture of the project's answers). */
+function commitAnswers({ file, git }, text) {
+  file('.claude/bootstrap.json', text);
+  git('add', '.claude/bootstrap.json');
+  git('commit', '-qm', 'chore: answers');
+}
+
+const GENERATED = '{"rules":{"protectedPaths":["src/generated/**"]}}\n';
+
+repoTest('check refuses a path of rules.protectedPaths', (t) => {
+  commitAnswers(t, GENERATED);
+  assert.equal(t.mark().status, 0);
+  t.file('src/generated/api.js', 'export const api = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 1, r.stderr);
+  const report = t.read(REPORT);
+  assert.match(report, /^## Status: FAILED: implement$/m);
+  assert.match(report, /## Diagnosis\n\n- codex changed src\/generated\/api\.js\.\n/);
+  assert.match(report, /— codex hook checks: failed \(codex changed src\/generated\/api\.js\)$/m);
+});
+
+repoTest('check allows a path outside the globs', (t) => {
+  commitAnswers(t, GENERATED);
+  assert.equal(t.mark().status, 0);
+  t.file('src/notes.js', 'export const note = 2;\n');
+  const r = t.check();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'src/notes.js\n');
+  assert.equal(t.read(REPORT), REPORT_TEXT);
+});
+
+repoTest('check with no bootstrap.json works as before', ({ mark, check, file, read }) => {
+  assert.equal(mark().status, 0);
+  file('src/generated/api.js', 'export const api = 1;\n');
+  const r = check();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(read(REPORT), REPORT_TEXT);
+});
+
+repoTest('check with a bootstrap.json of null gives no globs', (t) => {
+  commitAnswers(t, 'null\n');
+  assert.equal(t.mark().status, 0);
+  t.file('src/generated/api.js', 'export const api = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+});
+
+repoTest('mark with a bad bootstrap.json exits 2 and writes no mark', (t) => {
+  commitAnswers(t, '{\n');
+  const r = t.mark();
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^codex-step mark: .*bad JSON/);
+  assert.equal(existsSync(path.join(t.root, MARK)), false);
+});
+
+repoTest('check with a bad bootstrap.json exits 2', (t) => {
+  commitAnswers(t, '{\n');
+  // a mark of the same tree, taken without the JSON check of the mark command
+  writeFileSync(path.join(t.root, MARK), `${JSON.stringify(takeMark(t.root))}\n`);
+  t.file('src/generated/api.js', 'export const api = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^codex-step check: /);
+  assert.match(r.stderr, /bad JSON/);
+  assert.equal(t.read(REPORT), REPORT_TEXT);
+});
+
+repoTest('a bootstrap.json that codex breaks is a protected change, not a bad call', (t) => {
+  commitAnswers(t, GENERATED);
+  assert.equal(t.mark().status, 0);
+  t.file('.claude/bootstrap.json', '{\n');
+  t.file('src/generated/api.js', 'export const api = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 1, r.stderr);
+  // the committed globs still name the other protected path
+  assert.match(t.read(REPORT), /- codex changed \.claude\/bootstrap\.json, src\/generated\/api\.js\./);
+});
+
+repoTest('a folder glob with no slash protects the files below it', (t) => {
+  commitAnswers(t, '{"rules":{"protectedPaths":["src/generated"]}}\n');
+  assert.equal(t.mark().status, 0);
+  t.file('src/generated/api.js', 'export const api = 1;\n');
+  assert.equal(t.check().status, 1);
+  assert.match(t.read(REPORT), /- codex changed src\/generated\/api\.js\./);
+});
+
+repoTest('a base-name glob matches at any depth', (t) => {
+  commitAnswers(t, '{"rules":{"protectedPaths":["*.lock.json"]}}\n');
+  assert.equal(t.mark().status, 0);
+  t.file('pkg/a.lock.json', '{}\n');
+  assert.equal(t.check().status, 1);
+  assert.match(t.read(REPORT), /- codex changed pkg\/a\.lock\.json\./);
+});
+
+repoTest('an absolute glob is dropped; the other globs still count', (t) => {
+  commitAnswers(t, '{"rules":{"protectedPaths":["~/secrets/**","//etc/example/**","src/generated/**"]}}\n');
+  assert.equal(t.mark().status, 0);
+  t.file('src/notes.js', 'export const note = 2;\n');
+  t.file('src/generated/a.js', 'export const a = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.match(t.read(REPORT), /## Diagnosis\n\n- codex changed src\/generated\/a\.js\.\n/);
+});
+
+repoTest('items of protectedPaths that are not strings or are empty are ignored', (t) => {
+  commitAnswers(t, '{"rules":{"protectedPaths":[5,"",null,"src/generated/**"]}}\n');
+  assert.equal(t.mark().status, 0);
+  t.file('5', 'five\n');
+  t.file('src/generated/a.js', 'export const a = 1;\n');
+  const r = t.check();
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.match(t.read(REPORT), /## Diagnosis\n\n- codex changed src\/generated\/a\.js\.\n/);
 });
 
 repoTest('check with a missing mark file is a bad call', ({ check, read }) => {
@@ -229,6 +347,17 @@ test('changedPaths and isProtected', () => {
   assert.equal(isProtected('.claude/settings.json'), true);
   assert.equal(isProtected('.vscode/settings.json'), true);
   assert.equal(isProtected('.claudex/x'), false);
+});
+
+test('isProtected with rules.protectedPaths patterns', () => {
+  const patterns = [globToRegExp('src/generated/**')];
+  assert.equal(isProtected('src/generated/a.js', patterns), true);
+  assert.equal(isProtected('src/generatedx/a.js', patterns), false);
+  assert.equal(isProtected('.codex/x', patterns), true);
+  assert.equal(isProtected('src/generated/a.js'), false);
+  const folder = [globToRegExp('generated')];
+  assert.equal(isProtected('src/generated/a.js', folder), true);
+  assert.equal(isProtected('src/generatedx/a.js', folder), false);
 });
 
 test('setSection replaces an existing section', () => {

@@ -174,6 +174,19 @@ test('plan: the contract source and a protected glob fail R3; look-alike paths d
   } finally { cleanup(r); }
 });
 
+test('plan and diff: a protected folder glob with no "/**" also covers the files below it (R3)', () => {
+  const r = repo({ answers: { ...ANSWERS, rules: { protectedPaths: ['src/generated'] } }, extra: { 'src/generated/x.ts': 'export const x = 1;\n' } });
+  try {
+    expect(plan(r, [item('src/generated/api.ts')]), 1, 'full (R3 contract: src/generated/api.ts)');
+    expect(plan(r, [item('src/generatedX.ts')]), 0, 'fast');
+    // a plan folder above a tracked file below the protected folder
+    expect(plan(r, [item('src/', 'modified: the pool')]), 1, 'full (R3 contract: src/)');
+    const cfg = fastLaneOf(r.dir);
+    assert.equal(checkPaths(['src/generated/deep/api.ts'], cfg, { lines: 1 }), 'R3 contract: src/generated/deep/api.ts');
+    assert.equal(checkPaths(['lib/src/generated/api.ts'], cfg, { lines: 1 }), null);
+  } finally { cleanup(r); }
+});
+
 test('plan: a migration folder or a migration hint fails R4', () => {
   const r = repo();
   try {

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { jumpSlug, planStamp } from '../contracts-jump/contracts-jump.mjs';
 import { templatesHash } from '../../../../skills/bootstrap-project/scripts/render.mjs';
+import { stopServer, endRelays, chatSocks, RM_RETRY } from '../../test/teardown.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -143,12 +144,8 @@ const startServer = async (env, script = SCRIPT) => {
   child.kill('SIGKILL');
   throw new Error('server never came up: ' + text);
 };
-const stop = async (child) => {
-  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
-  if (!child || child.exitCode != null || child.signalCode != null) return;
-  child.kill('SIGKILL');
-  await new Promise((r) => child.once('exit', r));
-};
+// stops the server and its own children (not the detached ones), and waits for its exit (test/teardown.mjs)
+const stop = stopServer;
 const mainEnv = () => envFor(home, port, qaPort, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: path.join(bin, 'notifier'), NOTIFY_LOG: notifyLog });
 
 const until = async (fn, what, ms = WAIT_MS) => {
@@ -243,7 +240,8 @@ const post = (p, data) => postTo(port, p, data);
 const CALM = { load: 1, cores: 8, memFree: 80 };
 const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
 const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
-const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate`)).json();
+// with ?check=1 the answer has `gate`, a gate check now (gate.running, gate.open)
+const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate?check=1`)).json();
 // the runs that the projects of earlier tests still count: a cap test adds its own runs on top
 const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
 const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');
@@ -284,16 +282,11 @@ before(async () => {
 after(async () => {
   await stop(server);
   for (const c of extraServers) await stop(c);
-  // chats outlive the server on purpose (chat-relay.mjs): end the ones this run left, by their socket path
-  // (all ports: the ask tests also chat on a second and a third server)
+  // chats outlive the server on purpose (chat-relay.mjs): end the ones this run left, by their socket path, and wait
+  // for their end (all ports: the ask tests also chat on a second and a third server)
   const chatsRoot = path.join(home, '.claude', 'pipeline-dashboard', 'chats');
-  for (const d of existsSync(chatsRoot) ? readdirSync(chatsRoot) : []) {
-    const chatDir = path.join(chatsRoot, d);
-    for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
-      try { await new Promise((resolve) => { const s = net.connect(JSON.parse(readFileSync(path.join(chatDir, f), 'utf8')).sock); s.on('connect', () => { s.write('{"relay":"kill"}\n'); setTimeout(() => { s.destroy(); resolve(); }, 300); }); s.on('error', resolve); }); } catch {}
-    }
-  }
-  if (tmp) rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await endRelays(chatSocks((existsSync(chatsRoot) ? readdirSync(chatsRoot) : []).map((d) => path.join(chatsRoot, d))));
+  if (tmp) rmSync(tmp, RM_RETRY);
 });
 // a project of plans whose chats are root chats (the chat file says root), for the permission ask tests
 const askRepo = (name, slugs) => {
