@@ -10,7 +10,7 @@ The reader opens this on a PR and has about two minutes. The reader does not rea
 
 ## Step 0 — Arguments
 
-- `--base` (default `main`). `--plan` (optional; else the plan named in `--report`, else none).
+- `--base` (default `main`). A bare `<base>` that starts with `sprint/` becomes `origin/<base>` (a local `sprint/<name>` can be old); another `<base>` that `git rev-parse --verify --quiet <base>` does not resolve becomes `origin/<base>`. `--plan` (optional; else the plan named in `--report`, else none).
 - `--report`: the `/skill-auto-pipeline` run report, when there is one.
 - `--test-review`: the `/test-review` report (default `.plans/.test-review/<branch-with-slashes-as-dashes>.md` when it exists).
 - `--out` (default `.plans/.decision-sheets/<branch-with-slashes-as-dashes>.md`). Run `mkdir -p .plans/.decision-sheets` when you use the default.
