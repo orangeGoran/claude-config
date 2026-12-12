@@ -83,8 +83,8 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 
 | What | Command |
 | --- | --- |
-| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `npm test` in a check slot) |
-| Test (one file) | `node --test <file>` |
+| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `npm test` in the test line) |
+| Test (one file) | `node .claude/scripts/check-slot.mjs one <file>` (runs `node --test <file>` in the test line) |
 | Restart the dashboard service | `npm run restart` (the live chats keep running) |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
 | Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |

@@ -152,6 +152,18 @@ export function globToRegExp(glob) {
   return new RegExp(`^${out}$`);
 }
 
+/**
+ * Tells if one of the patterns (globToRegExp) matches the path or one of its parent folders. This is
+ * the gitignore rule of the Claude path rules: `src/generated` also covers `src/generated/api.js`.
+ */
+export function globHit(p, patterns) {
+  const parts = String(p).split('/');
+  return parts.some((_, i) => {
+    const sub = parts.slice(0, i + 1).join('/');
+    return patterns.some((re) => re.test(sub));
+  });
+}
+
 /** Returns true when v is null, undefined or a whole number from lo to hi. */
 const okInt = (v, lo, hi) => v === undefined || v === null || (Number.isInteger(v) && v >= lo && v <= hi);
 const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x !== '') : []);
@@ -326,7 +338,7 @@ export function checkPaths(paths, cfg, { lines, planText, questions, submodules 
   });
   if (dep !== undefined) return `R2 dependency: ${dep}`;
   const cs = cfg.contractSource;
-  const isContract = (f) => (cs && (noSlash(f) === cs || f.startsWith(cs + '/'))) || cfg.protected.some((re) => re.test(f));
+  const isContract = (f) => (cs && (noSlash(f) === cs || f.startsWith(cs + '/'))) || globHit(f, cfg.protected);
   // a plan folder above the contract source (`src/` above `src/contracts`) holds it
   const holdsSource = (p) => Boolean(cs && planPath.has(p) && noSlash(p) && cs.startsWith(noSlash(p) + '/'));
   const contract = kept.find((p) => forms(p).some(isContract) || holdsSource(p) || below(p).some(isContract));
