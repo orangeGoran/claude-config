@@ -313,9 +313,16 @@ const planText = Object.fromEntries(planFiles.map((f) => [f.slice(0, -3), readFi
 // branch and base of every known plan (top-level and done/), so a worktree on a
 // plan-named branch (fix/x) maps back to its plan
 const planBranch = {}, planBase = {}, planPr = {};
+/**
+ * Returns true when a value can be the base of a run: BASE, or sprint/<name> with <name> as in
+ * SPRINT_NAME_RE of the plans dashboard (apps/dashboard/features/sprints/sprints.mjs of claude-config).
+ * auto-pipeline.sh base_problem() uses the same rule.
+ */
+const isRunBase = (b) => b === BASE || /^sprint\/[a-z0-9][a-z0-9-]{0,39}$/.test(b ?? '');
 const noteHeader = (slug, text) => {
   planBranch[slug] = field(text, 'Branch') || `auto/${slug}`;
-  planBase[slug] = field(text, 'Base') || BASE;
+  const base = field(text, 'Base');
+  planBase[slug] = isRunBase(base) ? base : BASE;
   const pr = field(text, 'PR');
   if (pr) planPr[slug] = (pr.match(/(\d+)\/?$/) || [])[1] ?? null;
 };
@@ -340,8 +347,13 @@ const runStatus = Object.create(null);   // no prototype: a plan named `construc
 if (existsSync(RUNS_DIR)) {
   for (const f of readdirSync(RUNS_DIR)) {
     if (!f.endsWith('.md') || RUN_SIDE_REPORTS.some((x) => f.endsWith(x)) || TICKET_BODY_RE.test(f)) continue;
-    const m = readFileSync(path.join(RUNS_DIR, f), 'utf8').match(/^## Status:\s*(.*)$/m);
+    const text = readFileSync(path.join(RUNS_DIR, f), 'utf8');
+    const m = text.match(/^## Status:\s*(.*)$/m);
     runStatus[f.slice(0, -3)] = m ? m[1].trim() : 'unknown';
+    // the report keeps the base that the run's worktree really has (auto-pipeline.sh writes it):
+    // it wins over the plan header; an old report with no Base line, or a bad value, means BASE
+    const b = (text.match(/^- \*\*Base\*\*:[ \t]*`?([^`\r\n]*?)`?[ \t]*\r?$/m) || [])[1];
+    planBase[f.slice(0, -3)] = isRunBase(b) ? b : BASE;
   }
 }
 
@@ -387,17 +399,45 @@ const pendingFiles = new Map();   // slug -> Set(repo paths held uncommitted)
 //   1. .plans/done/<slug>.md tracked on the base branch.
 //   2. every commit on the branch has an equivalent on its base (`git cherry`).
 const shippedCommit = Object.create(null);   // slug -> landing commit (or null); no prototype, as runStatus
+const refCache = new Map(), goneCache = new Map();   // base -> refOf() / baseGone() result
+/**
+ * Returns the git ref of a run base. BASE stays as it is (today's behavior). Another base (a
+ * sprint branch) is origin/<base> when that remote-tracking ref exists: the main checkout never
+ * checks out a sprint branch, and origin/<base> is what auto-pipeline.sh fetched. Else the name.
+ */
+const refOf = (base) => {
+  if (base === BASE) return base;
+  if (!refCache.has(base)) {
+    refCache.set(base, gitLines(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`]).length ? `origin/${base}` : base);
+  }
+  return refCache.get(base);
+};
+/**
+ * Returns true when a base other than BASE has no branch any more: no origin/<base> and no local
+ * <base> (for example a sprint branch that was merged back and deleted, and `fetch --prune` removed
+ * its remote-tracking ref). Such a base has no done files to read.
+ */
+const baseGone = (base) => {
+  if (base === BASE) return false;
+  if (!goneCache.has(base)) goneCache.set(base, !gitLines(['rev-parse', '--verify', '--quiet', `${refOf(base)}^{commit}`]).length);
+  return goneCache.get(base);
+};
 for (const base of new Set([BASE, ...Object.values(planBase)])) {
+  const ref = refOf(base);
   // the last commit that touched each done file: one history pass, not one `git log` per file
   const lastCommit = new Map();
   let commit = null;
-  for (const line of gitLines(['log', '-c', '--format=%x00%h', '--name-only', base, '--', '.plans/done/'])) {
+  for (const line of gitLines(['log', '-c', '--format=%x00%h', '--name-only', ref, '--', '.plans/done/'])) {
     if (line.startsWith('\0')) { commit = line.slice(1); continue; }
     if (!lastCommit.has(line)) lastCommit.set(line, commit);
   }
-  for (const f of gitLines(['ls-tree', '-r', '--name-only', base, '.plans/done/'])) {
+  for (const f of gitLines(['ls-tree', '-r', '--name-only', ref, '.plans/done/'])) {
     const m = f.match(/\.plans\/done\/(.+)\.md$/);
+    // a done file marks its slug shipped only on the slug's own base: a done file on BASE does
+    // not mark a sprint run shipped, and the other way round. When the slug's base has no branch
+    // any more (baseGone), a done file on BASE counts again: there is no other evidence left
     if (!m || m[1] in shippedCommit) continue;
+    if (baseOf(m[1]) !== base && !(base === BASE && baseGone(baseOf(m[1])))) continue;
     shippedCommit[m[1]] = lastCommit.get(f) ?? null;
   }
 }
@@ -408,10 +448,10 @@ const candidateSlugs = [...new Set([...worktreePath.keys(), ...planFiles.map((f)
 // One `git branch --merged` per base finds them all, so only the other branches need a cherry call.
 const mergedInto = new Map();
 for (const base of new Set(candidateSlugs.map(baseOf))) {
-  mergedInto.set(base, new Set(gitLines(['branch', '--merged', base, '--format=%(refname:short)'])));
+  mergedInto.set(base, new Set(gitLines(['branch', '--merged', refOf(base), '--format=%(refname:short)'])));
 }
 const cherrySlugs = candidateSlugs.filter((slug) => !mergedInto.get(baseOf(slug)).has(branchOf(slug)));
-const cherryOut = await gitLinesMany(cherrySlugs.map((slug) => ['cherry', baseOf(slug), branchOf(slug)]));
+const cherryOut = await gitLinesMany(cherrySlugs.map((slug) => ['cherry', refOf(baseOf(slug)), branchOf(slug)]));
 const cherryOf = new Map(cherrySlugs.map((slug, i) => [slug, cherryOut[i]]));
 const cherries = candidateSlugs.map((slug) => cherryOf.get(slug) ?? []);
 const baseTip = new Map();
@@ -420,7 +460,7 @@ candidateSlugs.forEach((slug, i) => {
   branchOwnCommits[slug] = cherry.filter((l) => l.startsWith('+')).length;
   if (cherry.length && cherry.every((l) => l.startsWith('-')) && !(slug in shippedCommit)) {
     const base = baseOf(slug);
-    if (!baseTip.has(base)) baseTip.set(base, gitLines(['log', '-1', '--format=%h', base])[0] ?? null);
+    if (!baseTip.has(base)) baseTip.set(base, gitLines(['log', '-1', '--format=%h', refOf(base)])[0] ?? null);
     shippedCommit[slug] = baseTip.get(base);
   }
 });
@@ -474,7 +514,7 @@ for (const slug of launchedSlugs) {
   if (!occupied(state)) continue;
   const uncommitted = [...(pendingFiles.get(slug) ?? [])];
   const committed = localBranches.has(branchOf(slug))
-    ? gitLines(['diff', '--name-only', `${baseOf(slug)}...${branchOf(slug)}`]).filter((f) => !f.startsWith('.plans/'))
+    ? gitLines(['diff', '--name-only', `${refOf(baseOf(slug))}...${branchOf(slug)}`]).filter((f) => !f.startsWith('.plans/'))
     : [];
   const planCopy = [worktreePath.has(slug) && path.join(worktreePath.get(slug), '.plans', `${slug}.md`),
     path.join(PLANS_DIR, `${slug}.md`)].filter(Boolean).find((f) => existsSync(f));
