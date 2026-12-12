@@ -486,7 +486,9 @@ test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the c
   assert.equal(git(L.wtOf(SPRINT), ['rev-parse', 'HEAD']), git(L.repo, ['rev-parse', 'origin/sprint/demo']));
   assert.ok(existsSync(path.join(L.wtOf(SPRINT), 'sprint.txt')));
   assert.match(readFileSync(path.join(L.runs, `${SPRINT}.md`), 'utf8'), /^- \*\*Base\*\*: `sprint\/demo`$/m);
-  const [p1, p2] = L.prompts();
+  // the two session chains run at the same time, so their record lines can come in either order
+  const byPlan = (slug) => L.prompts().find((p) => p.startsWith(`/skill-auto-pipeline ${slug}.md `)) || '';
+  const p1 = byPlan(SPRINT), p2 = byPlan(PLAIN);
   assert.ok(p1.startsWith(`/skill-auto-pipeline ${SPRINT}.md `) && p1.includes(' --base=sprint/demo'), p1);
   assert.ok(L.settings(SPRINT).includes('Bash(git merge --no-edit origin/sprint/demo)'));
   // the plain run: RUN_BASE is set again on its pass

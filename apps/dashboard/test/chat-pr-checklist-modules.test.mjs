@@ -221,7 +221,7 @@ async function drawFakeFiles(files, closedDirs, lists = {}, extraCtx = {}) {
     viewFiles: () => files, localStrip: () => '', prFile: {}, syncUrl() {}, prClosedDirs: { [p.key]: new Set(closedDirs) },
     prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed, isRecheck: () => false,
     marksText: () => '', diffSplit: false, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: viewed, prRecheck: {},
-    saveViewed() {}, saveRecheck() {}, ...extraCtx };
+    saveViewed() {}, saveRecheck() {}, narrowDiff: () => false, watchNarrow: () => () => {}, ...extraCtx };
   monaco.initMonaco(ctx);
   monaco.drawFilesView(p);
   return { els, viewed, html: els.prview.innerHTML };
@@ -301,6 +301,202 @@ test('a click on a file group folds it and saves the folded groups', async () =>
     globalThis.document = before;
     if (beforeStore === undefined) delete globalThis.localStorage; else globalThis.localStorage = beforeStore;
   }
+});
+
+test('narrowDiff is true only when the window matches the 600 px query', async () => {
+  const { narrowDiff, NARROW_DIFF } = await import('../features/pr/diff.js');
+  assert.equal(NARROW_DIFF, '(max-width:600px)');
+  assert.equal(narrowDiff({ matchMedia: (q) => ({ matches: q === '(max-width:600px)' }) }), true);
+  assert.equal(narrowDiff({ matchMedia: () => ({ matches: false }) }), false);
+  assert.equal(narrowDiff({}), false);
+});
+
+test('watchNarrow calls back on a width change and its remover removes the same listener', async () => {
+  const { watchNarrow } = await import('../features/pr/diff.js');
+  const added = [], removed = [];
+  let asked = '';
+  const win = { matchMedia: (q) => { asked = q; return {
+    addEventListener: (name, fn) => added.push([name, fn]), removeEventListener: (name, fn) => removed.push([name, fn]) }; } };
+  let calls = 0;
+  const off = watchNarrow(() => { calls++; }, win);
+  assert.equal(asked, '(max-width:600px)');
+  assert.equal(added.length, 1);
+  assert.equal(added[0][0], 'change');
+  added[0][1]({ matches: true });
+  assert.equal(calls, 1);
+  off();
+  assert.deepEqual(removed, [['change', added[0][1]]]);
+  assert.doesNotThrow(() => watchNarrow(() => {}, {})());
+});
+
+// A fake page for the width redraw: byId reads a map the test can empty, and the files list can grow.
+function widthHarness(files) {
+  const pdbody = fakeEl();
+  const els = { prview: fakeEl({ querySelector: (sel) => (sel === '.pdbody' ? pdbody : null) }), ptree: fakeEl(), pfq: fakeEl(), ptrows: fakeEl(), pfcount: fakeEl() };
+  const p = { key: 'ex/width', project: 'example-app', slug: 'width', pr: { number: 9 } };
+  const rec = { cbs: [], watched: 0, removed: 0, draws: 0 };
+  const ctx = { byId: (id) => els[id], esc, escA, prDiff: { [p.key]: { files } }, prLocal: { [p.key]: { fresh: {} } },
+    viewFiles: () => { rec.draws++; return files; }, localStrip: () => '', prFile: {}, syncUrl() {}, prClosedDirs: {},
+    prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed: () => false, isRecheck: () => false,
+    marksText: () => '', diffSplit: true, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: {}, prRecheck: {},
+    saveViewed() {}, saveRecheck() {}, narrowDiff: () => true,
+    watchNarrow: (cb) => { rec.watched++; rec.cbs.push(cb); return () => { rec.removed++; }; } };
+  return { els, p, rec, ctx };
+}
+
+test('a width change draws Files changed again, once per listener, and not when the view is gone', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const monaco = await loadMonacoModule();
+    const files = [binFile('src/a.js')];
+    const { els, p, rec, ctx } = widthHarness(files);
+    monaco.initMonaco(ctx);
+    monaco.drawFilesView(p);
+    monaco.drawFilesView(p);
+    assert.equal(rec.watched, 1);
+    files.push(binFile('src/width-new.js'));
+    rec.cbs[0]();
+    assert.match(els.prview.innerHTML, /width-new\.js/);
+    const draws = rec.draws;
+    delete els.ptree;
+    assert.doesNotThrow(() => rec.cbs[0]());
+    assert.equal(rec.draws, draws);
+  } finally { globalThis.document = before; }
+});
+
+test('a width change waits while an input method builds a word in the file search', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const monaco = await loadMonacoModule();
+    const { els, p, rec, ctx } = widthHarness([binFile('src/a.js')]);
+    monaco.initMonaco(ctx);
+    monaco.drawFilesView(p);
+    const draws = rec.draws;
+    els.pfq.on.compositionstart.at(-1)();
+    rec.cbs[0]();
+    assert.equal(rec.draws, draws);
+    // the box holds the finished word; its input event has not come yet (Safari sends it after compositionend)
+    els.pfq.value = '日本';
+    els.pfq.on.compositionend.at(-1)();
+    assert.equal(rec.draws, draws + 1);
+    assert.equal(ctx.prFileQ[p.key], '日本');
+  } finally { globalThis.document = before; }
+});
+
+test('a new ctx removes the width listener of the old one', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const monaco = await loadMonacoModule();
+    const one = widthHarness([binFile('src/a.js')]), two = widthHarness([binFile('src/b.js')]);
+    monaco.initMonaco(one.ctx);
+    monaco.drawFilesView(one.p);
+    monaco.initMonaco(two.ctx);
+    monaco.drawFilesView(two.p);
+    assert.equal(one.rec.removed, 1);
+    assert.equal(two.rec.cbs.length, 1);
+  } finally { globalThis.document = before; }
+});
+
+// A fake scroll box over table rows of 20 px; each row is [old line number, new line number], null = a hunk header.
+function fakeTable(rows) {
+  const body = { scrollTop: 0, getBoundingClientRect: () => ({ top: 100 }) };
+  const trs = rows.map((nums, i) => ({
+    getBoundingClientRect: () => ({ top: 100 + i * 20 - body.scrollTop, bottom: 100 + (i + 1) * 20 - body.scrollTop }),
+    querySelectorAll: (sel) => (sel === 'td.ln' && nums ? nums.map((t) => ({ textContent: t })) : []) }));
+  body.reads = 0;   // how often the rows of the table were collected
+  const tab = { querySelectorAll: (sel) => { if (sel !== 'tr') return []; body.reads += 1; return trs; } };
+  body.querySelector = (sel) => (sel === '.dtab' ? tab : null);
+  return body;
+}
+
+test('a width redraw of the table keeps the top row by its line numbers, not by a share of the height', async () => {
+  const { tableTop, toTableRow } = await loadMonacoModule();
+  // one column: a removed and an added line are two rows
+  const one = fakeTable([null, ['1', '1'], ['2', ''], ['', '2'], ['3', '3'], ['4', '4']]);
+  one.scrollTop = 45;   // the row of old line 2 is at the top
+  const top = tableTop(one);
+  assert.deepEqual(top, { o: '2', n: '' });
+  // side by side: the removed and the added line share one row, and the hunk header is at the top
+  const two = fakeTable([null, ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']]);
+  assert.equal(toTableRow(two, top), true);
+  assert.equal(two.scrollTop, 40);   // row 2 (old line 2) at the top of the box
+  // an old line number that no row has: the new one finds the row
+  two.scrollTop = 0;
+  assert.equal(toTableRow(two, { o: '9', n: '3' }), true);
+  assert.equal(two.scrollTop, 60);
+  // side by side to one column: a row of removed old 2 and added new 2 goes to the removed line, not below the removed block
+  const unified = fakeTable([null, ['1', '1'], ['2', ''], ['3', ''], ['', '2'], ['', '3'], ['4', '4']]);
+  assert.equal(toTableRow(unified, { o: '2', n: '2' }), true);
+  assert.equal(unified.scrollTop, 40);
+  // a hunk header at the top: the next row with a line number is the place
+  assert.deepEqual(tableTop(fakeTable([null, ['7', '8']])), { o: '7', n: '8' });
+  // no row with these numbers: nothing moves
+  two.scrollTop = 5;
+  assert.equal(toTableRow(two, { o: '50', n: '51' }), false);
+  assert.equal(two.scrollTop, 5);
+  // the rows of a drawn table are collected once, not on each scroll frame
+  tableTop(one);
+  tableTop(one);
+  assert.equal(one.reads, 1);
+});
+
+test('the place kept over the Loading paint of the whole file is a line or a row, so a width change then keeps it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  // the held place reads the line and the top row of the old view, not only its pixel top
+  assert.match(src, /const now = readPlace\(\);\n\s*diffHeld\[p\.key\] = \{ view: fullView, top: topNow, line: now\.line, row: now\.row \};/);
+  // the held place is only for the whole-file view it was saved for, and it is dropped when no load runs
+  assert.match(src, /if \(!loadingFull\) delete diffHeld\[p\.key\];/);
+  assert.match(src, /const heldNow = held && held\.view === view \? held : null;/);
+  // a width redraw's own place wins; else the held line goes to Monaco and the held row to the table
+  assert.match(src, /const keepLine = hold && typeof hold\.line === 'number' \? hold\.line : heldNow && typeof heldNow\.line === 'number' \? heldNow\.line : null;/);
+  assert.match(src, /const keepRow = \(hold && hold\.row\) \|\| \(heldNow && heldNow\.row\) \|\| null;/);
+});
+
+test('Monaco shows one column and no minimap when narrow, and a width redraw keeps the top line', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  assert.match(src, /const narrow = !!ctx\.narrowDiff\(\);/);
+  assert.match(src, /renderSideBySide: ctx\.diffSplit && !narrow,/);
+  assert.match(src, /minimap: \{ enabled: !narrow \}/);
+  // a narrow window gives the text the room of the overview ruler and of the old-side line numbers
+  assert.match(src, /renderOverviewRuler: !narrow,/);
+  assert.match(src, /if \(narrow\) ed\.getOriginalEditor\(\)\.updateOptions\(\{ lineNumbers: 'off', glyphMargin: false \}\);/);
+  // the kept line is the exact top (revealLineNearTop moved it up a few lines on each width change),
+  // and it comes before the kept pixel top
+  assert.match(src, /if \(typeof keepLine === 'number'\) return m\.setScrollTop\(m\.getTopForLineNumber\(keepLine\)\);\n\s*if \(keepTop != null\) return m\.setScrollTop\(keepTop\);/);
+  assert.match(src, /function readPlace\(\) \{[\s\S]*?getVisibleRanges\(\)[\s\S]*?tableTop\(body\)/);
+  assert.match(src, /function widthRedraw\(\) \{[\s\S]*?widthHold = heldPlace \|\| readPlace\(\);[\s\S]*?drawFilesView\(filesP\);/);
+  // a redraw that waits for compositionend reads the place when it starts to wait, before the new layout moves it
+  assert.match(src, /if \(composingQ\) \{\n\s*if \(!widthPending\) heldPlace = readPlace\(\);/);
+  // the kept place is taken before the first early return, so a draw that stops early does not give it to a later file
+  assert.match(src, /const hold = widthHold;\n\s*widthHold = null;\n\s*if \(!v \|\| !df\) return;/);
+  // the view key stays on the saved pick, so a width redraw is the same view
+  assert.match(src, /const view = cur\.path \+ '\|' \+ ctx\.diffSplit \+ '\|'/);
+  // the draw gives the kept place on: the top line to Monaco, the top row to the table (both from a CDN or a layout,
+  // so node cannot run them; the browser test measures the place)
+  assert.match(src, /if \(showMono\) \{ mountMonaco\(cur, keepTop, keepLine\);/);
+  assert.match(src, /const rowBack = keepRow;[^\n]*\n\s*if \(rowBack && toTableRow\(body, rowBack\)\)/);
+});
+
+test('a new draw during a composition does not hold the width redraw for ever', async () => {
+  const before = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const monaco = await loadMonacoModule();
+    const { els, p, rec, ctx } = widthHarness([binFile('src/a.js')]);
+    monaco.initMonaco(ctx);
+    monaco.drawFilesView(p);
+    // a word is in progress, then another path draws Files changed: the new box has no word in progress
+    els.pfq.on.compositionstart.at(-1)();
+    monaco.drawFilesView(p);
+    const draws = rec.draws;
+    rec.cbs[0]();
+    assert.equal(rec.draws, draws + 1);
+  } finally { globalThis.document = before; }
 });
 
 test('monaco.js encodes the project and the head sha in the whole-file URLs', async () => {

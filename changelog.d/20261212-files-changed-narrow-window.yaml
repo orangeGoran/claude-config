@@ -1,0 +1,19 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  Files changed now fits a phone-wide window (600 px or less). The file list
+  sits above the diff, the diff shows one column with no minimap, the diff
+  header wraps, and the review bar puts its actions on a second row. A wider
+  window shows the saved Side by side pick again (#226).
+internal: |
+  New `NARROW_DIFF`, `narrowDiff()` and `watchNarrow()` in `features/pr/diff.js`
+  (query `(max-width:600px)`). `diffHtml()` and `mountMonaco()` show one column and
+  no minimap when narrow; the `dash-diff-split` pick does not change. `drawFilesView()`
+  registers one `matchMedia` change listener per ctx and draws again when the window
+  crosses 600 px: Monaco opens at the line that was at the top, the table puts the row
+  with the same line numbers at the top, and the redraw waits for `compositionend` in the
+  file search. New 600 px block in `page/js/pr/review.css`; the old one-line `.rbar`
+  rule is gone.
+customer:
+  en: On a narrow window, such as a phone, Files changed is easy to read. The file list sits above the diff, the diff shows one column, and every button in the diff header is visible.

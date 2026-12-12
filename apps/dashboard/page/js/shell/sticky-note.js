@@ -190,7 +190,8 @@ window.addEventListener('resize', () => { if (note.open) paintNote(); });
 // the clicked part only (noteDodge); a scroll there does not move it. A click or a scroll on the note itself keeps it in place.
 // The side pane (#logpane: logs, reports) opens left of the chat. It comes first and cuts the districts that start left of it at its left edge;
 // the chat right of it stays a district.
-// In the file view of a PR the file list (#ptree) is a district of its own: it cuts the middle page at its right edge.
+// In the file view of a PR the file list (#ptree) is a district of its own: it cuts the middle page at its right edge
+// (at its bottom edge when the list sits above the diff, 600 px or less).
 const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['tree', '#ptree'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
 const noteClickAt = {};
 /** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts that start left of it at its left edge;
@@ -201,7 +202,11 @@ function noteDistrictBoxes() {
     .filter(([, el]) => el && !el.hidden && el.offsetWidth)
     .map(([id, el]) => { const r = el.getBoundingClientRect(); return { id, l: r.left, t: r.top, r: r.right, b: r.bottom, at: noteClickAt[id] || 0 }; });
   const tree = boxes.find((d) => d.id === 'tree');
-  if (tree) boxes = boxes.map((d) => (d.id === 'main' && d.l <= tree.l && d.r > tree.r ? { ...d, l: Math.max(d.l, tree.r) } : d));
+  // at 600 px or less the file list sits above the diff, as wide as the page: it cuts the middle page at its bottom edge.
+  // It is checked first, with a small slack: the card border of .prfiles puts the list 1 px inside the middle page.
+  const stacked = (d) => d.b > tree.b && Math.abs(d.l - tree.l) <= 12 && Math.abs(d.r - tree.r) <= 12;
+  if (tree) boxes = boxes.map((d) => (d.id !== 'main' ? d : stacked(d) ? { ...d, t: Math.max(d.t, tree.b) }
+    : d.l <= tree.l && d.r > tree.r ? { ...d, l: Math.max(d.l, tree.r) } : d));
   const pane = boxes.find((d) => d.id === 'pane');
   if (!pane) return boxes;
   return boxes.map((d) => (d === pane || d.l >= pane.r ? d : { ...d, r: Math.min(d.r, pane.l) })).filter((d) => d.r - d.l >= 40);
