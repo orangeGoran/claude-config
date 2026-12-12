@@ -136,8 +136,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
-  // the 💬 Chats button of the icon bar opens the palette with only the chats
-  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
+  // the Chats button of the icon bar (a line icon) opens the palette with only the chats
+  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="All chats"><svg class="actico"[^>]*aria-hidden="true">[\s\S]*?<\/svg><span id="chatsN"/);
   const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');
   assert.match(topMenu, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);

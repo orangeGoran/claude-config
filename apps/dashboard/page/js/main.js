@@ -18,6 +18,7 @@ import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './s
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
 import { initActivityBar } from './shell/activity-bar.js';
+import { watchPageDividers } from './shell/divider-value.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
 // The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { BT, esc } from './text.js';
@@ -265,6 +266,7 @@ try {
 // prMdOpen: the folds inside the text (the "Why, with an example" fold of a question), plan key + '\n' + foldKeys() key
 const prMoreOpen = {}, prStatusOpen = new Set(), prFoldOpen = {}, prMdOpen = {};
 const dividers = initDividers(byId);
+watchPageDividers(byId);
 // --- Not pushed yet: the worktree's own changes (the chat's agent edits, commits and merges
 // there), read every few seconds while Files changed is open and at once when the chat says a
 // tool ran. They sit above the PR's files until Push sends them to GitHub.
@@ -732,7 +734,7 @@ initPrView(prOperations);
 initPrTabs(prOperations);
 initPrBodySections(prOperations);
 initMergedCard(prOperations);
-initDiff({ esc, prDiff, drawFilesView, loadLocal, byId, get diffSplit() { return diffSplit; }, get lastPrDraw() { return lastPrDraw; } });
+initDiff({ esc, prDiff, drawFilesView, loadLocal, byId, get diffSplit() { return diffSplit; }, get diffRatio() { return dividers.diffRatio; }, get lastPrDraw() { return lastPrDraw; } });
 initMonaco(monacoOperations);
 initNotPushed(notPushedOperations);
 initSelectedLines(selectedLinesOperations);
