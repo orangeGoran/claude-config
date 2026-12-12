@@ -311,8 +311,8 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"'));
     for (const part of [resume, launch]) assert.match(part, /"\$report" "\$log" "\$run_settings" "\$chain"/);
     // the launch chain prompt is the launch prompt itself, set only when fresh sessions are on
-    assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg"\n'));
-    assert.ok(resume.includes('--base=$BASE_BRANCH$related_arg$(fresh_flag)$engine_arg"'),'the resume chain prompt has no --resume and no --handoff');
+    assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg"\n'));
+    assert.ok(resume.includes('--base=$run_base$related_arg$(fresh_flag)$engine_arg"'),'the resume chain prompt has no --resume and no --handoff');
     // the resume guard sees a live session and a live suite between two sessions
     assert.ok(resume.includes('pgrep -f "claude -p /skill-auto-pipeline $plan_base"'));
     assert.ok(resume.includes('pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base"'));
@@ -322,7 +322,7 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     assert.ok(suiteFn.includes(`local tag="auto-pipeline suite: /skill-auto-pipeline $(basename "$2")"`));
     assert.ok(suiteFn.includes(`sh -c 'node .claude/scripts/check-slot.mjs full; exit $?' "$tag"`));
     // the rendered answers have a version file: the start line carries it, and no @@ is left
-    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" --version-file "package.json"'));
+    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" --version-file "package.json"'));
     assert.doesNotMatch(src, /@@/);
     const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
     assert.equal(n.status, 0, n.stderr);
@@ -335,7 +335,7 @@ test('without a version bump the suite-mark start line of run_suite_between has 
     const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
     const src = readFileSync(f, 'utf8');
     const suiteFn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
-    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" )'), suiteFn);
+    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" )'), suiteFn);
     assert.doesNotMatch(suiteFn, /--version-file/);
     assert.doesNotMatch(src, /@@/);
     const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });

@@ -9,12 +9,12 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { repoOf } from '../../core/groups.mjs';
 import { checkLogins } from '../checklist/questions.mjs';
-import { parseRef, sprintOverlaps } from '../sprints/sprints.mjs';
+import { parseRef, sprintOverlaps, SPRINT_NAME_RE } from '../sprints/sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../../core/board.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld'];
+export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld'];
 
 // task-list boxes ("- [ ] …") in order, skipping fenced code and HTML comments — the same ones the page draws
 // The page drops each comment (`<!--` … `-->`, also over several lines) before it draws, so the text before an
@@ -394,6 +394,20 @@ export function githubRoutes(ctx) {
   };
   const UNTRACKED_MAX = 100, UNTRACKED_AT_ONCE = 8;
   const localFetchAt = new Map();   // worktree -> when it last fetched the PR's head
+  /**
+   * Gives the base of a pipeline run: the Base line of its report `<autoRunsDir>/<slug>.md` when the
+   * value is the launcher's base or sprint/<name> (SPRINT_NAME_RE), else the launcher's base.
+   * A missing report or a report with no Base line (an old run) gives the launcher's base.
+   */
+  const runBase = (proj, slug) => {
+    const fallback = ctx.pipelineBase(proj);
+    let text = '';
+    try { text = readFileSync(path.join(proj.autoRunsDir, slug + '.md'), 'utf8'); } catch { return fallback; }
+    const b = ctx.planBase(text);
+    if (b === fallback) return b;
+    const m = /^sprint\/(.+)$/.exec(b || '');
+    return m && SPRINT_NAME_RE.test(m[1]) ? b : fallback;
+  };
   const localTarget = (proj, slug) => {
     const ext = ctx.extWorktree(proj, slug);
     if (ext) {   // a worktree from the worktrees section: its own branch and its PR
@@ -403,8 +417,10 @@ export function githubRoutes(ctx) {
     const branch = 'auto/' + slug, pr = ctx.prsFor(proj)[branch];
     const wt = proj.hasPipeline ? ctx.worktreeOf(proj, slug) : null;
     if (!wt || !existsSync(wt)) return null;
-    // a run with no PR yet: only what the worktree changed against its base, nothing to push
-    if (!pr) return { pr: null, wt, branch, base: ctx.pipelineBase(proj) };
+    // a run with no PR yet: only what the worktree changed against its base, nothing to push.
+    // The base is the `- **Base**:` line of the run report (auto-pipeline.sh writes the base the
+    // worktree started from) when it is the launcher's base or sprint/<name>; else the launcher's base.
+    if (!pr) return { pr: null, wt, branch, base: runBase(proj, slug) };
     if (pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '')) return null;
     return { pr, wt, branch };
   };
