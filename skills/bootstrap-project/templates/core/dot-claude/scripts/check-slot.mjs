@@ -240,6 +240,27 @@ export function startOf(pid) {
   }
 }
 
+/**
+ * Returns the start times of many processes with one `ps` call: a Map from PID to the text that
+ * startOf gives. A PID that ps does not list (the process is gone, or no ps) is not in the Map.
+ */
+export function startsOf(pids) {
+  const map = new Map();
+  if (!pids.length) return map;
+  let out;
+  try {
+    out = execFileSync('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  } catch (e) {
+    // a ps that exits 1 when a PID of the list is gone still prints the rows of the others
+    out = typeof e.stdout === 'string' ? e.stdout : '';
+  }
+  for (const line of out.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (m) map.set(Number(m[1]), m[2].trim());
+  }
+  return map;
+}
+
 /** Returns false only when the file names a start time and the process with its PID has another one (a reused PID). */
 export function sameProcess(info) {
   if (!info?.start) return true;
@@ -559,20 +580,35 @@ export function enqueue(dir, parts, { afterSeq, holds = () => true } = {}) {
  * (PID not alive, or another start time), then rewrites each first waiting ticket to state
  * "run" with cores = min(need, budget) while those cores fit in budget − the cores in use, or
  * nothing is in use. It stops at the first ticket that does not fit. Returns { used }.
+ * The start times of the waiting owners come from one `ps` call for the whole check (starts,
+ * a test hook in place of startsOf), so the line lock is not held for one ps call per owner.
+ * This process needs no ps call: its own start time is known.
  */
-export function startHead(dir, staleMs, budget, { holds = () => true } = {}) {
+export function startHead(dir, staleMs, budget, { holds = () => true, starts = startsOf } = {}) {
   reclaimLocked(dir, staleMs, { holds });
-  const owners = new Map();
-  const ownerGone = (info) => {
-    const key = `${info.pid} ${info.start ?? ''}`;
-    if (!owners.has(key)) owners.set(key, !isAlive(info.pid) || !sameProcess(info));
-    return owners.get(key);
-  };
-  let used = coresInUse(dir, staleMs, budget);
+  const waiting = [];
   for (const f of ticketFiles(dir)) {
     const file = path.join(dir, f);
     const s = readLock(file);
-    if (!s || !s.data || s.data.state !== 'wait') continue;
+    if (s?.data?.state === 'wait') waiting.push({ f, file, s });
+  }
+  const alive = new Map();
+  const ask = new Set();
+  for (const { s } of waiting) {
+    const pid = s.info.pid;
+    if (!alive.has(pid)) alive.set(pid, isAlive(pid));
+    if (s.info.start && alive.get(pid) && pid !== process.pid) ask.add(pid);
+  }
+  const startNow = ask.size ? starts([...ask]) : new Map();
+  const ownerGone = (info) => {
+    if (!alive.get(info.pid)) return true;
+    if (!info.start) return false;
+    const now = info.pid === process.pid ? ownStart() : startNow.get(info.pid);
+    // a ps that gives nothing counts as the same process (sameProcess)
+    return now != null && now !== info.start;
+  };
+  let used = coresInUse(dir, staleMs, budget);
+  for (const { f, file, s } of waiting) {
     if (ownerGone(s.info)) {
       if (!holds()) return { used };
       rmSync(groupsOf(file), { force: true });

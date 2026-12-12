@@ -20,7 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import process from 'node:process';
 import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
-  restoreIfFresh, suiteCommand, sameProcess, startOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
+  restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
   startHead, coresInUse, tryLineLock, withLineLock,
 } from './check-slot.mjs';
 
@@ -287,13 +287,46 @@ test('startHead: a waiting ticket of a reused PID or a dead PID is deleted at th
     const reused = holdTicket(r, { number: 1, state: 'wait', need: 1, start: 'Thu Jan  1 00:00:00 1970' });
     const dead = holdTicket(r, { number: 2, state: 'wait', need: 1, pid: deadPid() });
     const mine = holdTicket(r, { number: 3, state: 'wait', need: 1 });
-    startHead(r.pool, 30000, 4);
+    const calls = [];
+    startHead(r.pool, 30000, 4, { starts: (pids) => { calls.push(pids); return startsOf(pids); } });
+    assert.equal(calls.length, 0, 'no ps call: this process needs none, and a dead owner is not asked');
     assert.equal(existsSync(reused), false);
     assert.equal(existsSync(dead), false);
     assert.equal(readTicket(r, 3).state, 'run', 'the live waiting ticket starts');
     assert.equal(readTicket(r, 3).cores, 1);
     assert.ok(existsSync(mine));
   } finally { cleanup(r); }
+});
+
+test('startsOf and startHead: one ps call for all waiting owners, the same text as startOf; no call for this process', { skip: !startOf(process.pid) && 'ps gives no start time here' }, async () => {
+  const kids = [0, 1].map(() => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }));
+  const r = repo();
+  try {
+    await sleep(100);
+    const [a, b] = kids.map((k) => k.pid);
+    const gone = deadPid();
+    const map = startsOf([a, b, gone]);
+    assert.equal(map.get(a), startOf(a), 'the batch text equals the startOf text');
+    assert.equal(map.get(b), startOf(b));
+    assert.equal(map.has(gone), false, 'a gone PID is not in the Map, the others still are');
+    assert.equal(startsOf([]).size, 0);
+    holdTicket(r, { number: 1, state: 'wait', need: 1, pid: a, start: startOf(a) });
+    const reusedB = holdTicket(r, { number: 2, state: 'wait', need: 1, pid: b, start: 'Thu Jan  1 00:00:00 1970' });
+    holdTicket(r, { number: 3, state: 'wait', need: 1, pid: a, start: startOf(a) });
+    holdTicket(r, { number: 4, state: 'wait', need: 1 });
+    const calls = [];
+    startHead(r.pool, 30000, 8, { starts: (pids) => { calls.push([...pids].sort()); return startsOf(pids); } });
+    assert.deepEqual(calls, [[a, b].sort()], 'one call with each other live owner once');
+    assert.equal(existsSync(reusedB), false, 'the reused PID ticket is deleted');
+    assert.deepEqual([1, 3, 4].map((n) => readTicket(r, n).state), ['run', 'run', 'run']);
+    // a live owner that ps does not list counts as the same process: its ticket stays and starts
+    holdTicket(r, { number: 5, state: 'wait', need: 1, pid: b, start: 'Thu Jan  1 00:00:00 1970' });
+    startHead(r.pool, 30000, 8, { starts: () => new Map() });
+    assert.equal(readTicket(r, 5).state, 'run', 'an empty ps answer keeps the ticket');
+  } finally {
+    for (const k of kids) k.kill('SIGKILL');
+    cleanup(r);
+  }
 });
 
 test('startHead and coresInUse: the line starts in number order while the cores fit, and stops at the first that does not', () => {
