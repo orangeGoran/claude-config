@@ -132,6 +132,29 @@ test('POST and GET /api/launch-gate: the cap 1 to 50 is saved, and the GET answe
   } finally { ctx.done(); }
 });
 
+test('gateNow: the load check uses the test core budget of the pool (budget.json), else its default', async () => {
+  const pool = mkdtempSync(path.join(os.tmpdir(), 'routes-launch-pool-'));
+  const ctx = fakeCtx({ ENV: { CHECK_SLOT_DIR: pool }, GAP_MS: 0 });
+  const before = process.env.DASH_LOAD_FILE;
+  try {
+    const loadFile = path.join(ctx.dir, 'load.json');
+    writeFileSync(loadFile, JSON.stringify({ load: 3, cores: 8, memFree: 80 }));
+    process.env.DASH_LOAD_FILE = loadFile;
+    writeFileSync(path.join(pool, 'budget.json'), JSON.stringify({ cores: 2 }));
+    const l = launchRoutes(ctx);
+    const held = await l.gateNow([]);
+    assert.deepEqual({ open: held.open, reason: held.reason, budget: held.budget }, { open: false, reason: 'CPU load 3.0/2', budget: 2 });
+    assert.equal(l.lastGate().budget, 2);
+    rmSync(path.join(pool, 'budget.json'));
+    const open = await l.gateNow([]);
+    assert.deepEqual({ open: open.open, reason: open.reason, budget: open.budget }, { open: true, reason: null, budget: 4 }, 'the default of 8 cores is 4');
+  } finally {
+    if (before === undefined) delete process.env.DASH_LOAD_FILE; else process.env.DASH_LOAD_FILE = before;
+    ctx.done();
+    rmSync(pool, { recursive: true, force: true });
+  }
+});
+
 test('POST /api/launch: two plans go in line in batch order; bad bodies, a non-pipeline project and a PR update answer as today', async () => {
   const ctx = fakeCtx({ queueOn: () => true });
   try {

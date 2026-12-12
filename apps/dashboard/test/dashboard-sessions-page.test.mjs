@@ -49,7 +49,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
   assert.match(settings, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
   // the launch queue's "Runs at the same time" field and the engine selects count as an edit too
-  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\| JSON\.stringify\(engines\) !== enginesSaved;/);
+  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\| JSON\.stringify\(engines\) !== enginesSaved \|\|\s*\(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
   assert.match(settings, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay
   assert.match(page, /const tabHook = \(f\) => \(\.\.\.a\) => \{ if \(!keysOwned\(\) && !paletteOpen\(\)\) f\(\.\.\.a\); \};/);

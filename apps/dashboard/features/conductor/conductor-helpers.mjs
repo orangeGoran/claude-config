@@ -191,13 +191,21 @@ const homes = [];     // every HOME this file used, for after(): the relays of i
 const testProjects = [];   // the projects the running test registered: { h, name, group }, for afterEach()
 const killedSocks = new Set();   // every relay socket that cleanupTest() saw, for the last test
 
+// the launch gate reads a made-up calm machine (budget 4 of 8 cores), so a busy test machine never holds a start
+const calmLoad = () => {
+  const f = path.join(tmp, 'load.json');
+  if (!existsSync(f)) writeFileSync(f, JSON.stringify({ load: 1, cores: 8, memFree: 80 }));
+  return f;
+};
 const envFor = (h, p, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, FAKE_CLAUDE_DIR: claudeDir, DASH_WATCH_MS: String(TICK),
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', DASH_STATE_CACHE_MS: '0',
   // no watcher timer: each test asks for its ticks (tick(), ticks(), settle())
-  DASH_TEST_TICK: '1', ...extra,
+  DASH_TEST_TICK: '1',
+  // the test line budget of the gate: a throwaway pool, not the real one
+  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env) => {

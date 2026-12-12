@@ -1,5 +1,6 @@
 import { openLauncherSetup } from './launcher.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
+import { budgetCardHtml, budgetChange } from '../../page/js/budget-card.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm;
 /** Wires the settings panel to the page operations. */
@@ -194,12 +195,14 @@ export async function openSettings() {
   byId('logtitle').textContent = '⚙ settings — projects';
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const [reg, gi, ei] = await Promise.all([
+  const [reg, gi, ei, line] = await Promise.all([
     fetch('/api/registry').then((r) => r.json()),
     // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
     fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
     // the engine per pipeline step (docs/plans-dashboard.md, "Engine per pipeline step"); null when it cannot be read
     fetch('/api/engines').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    // the test core budget and the test line now (docs/plans-dashboard.md, "Test line"); null when it cannot be read
+    fetch('/api/test-line').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
@@ -207,10 +210,15 @@ export async function openSettings() {
   // kept outside render(), which runs again on edits
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
   let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
-  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved;
+  // the test core budget: null on the form means the default (an empty field or ↺ default)
+  let budgetVal = line ? line.saved : null, budgetSaved = budgetVal;
+  // text that is not a number reads as an empty value (null), so it can equal the saved default: still an edit
+  const budgetBadInput = () => { const tb = line && byId('testBudget'); return !!(tb && tb.validity.badInput); };
+  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved ||
+    (!!line && budgetVal !== budgetSaved) || budgetBadInput();
   const gateHint = () => !gi ? 'The launch gate cannot be read now.'
     : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
-    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
+    : 'A plan starts only when fewer runs run, the CPU load is below ' + (!gi.gate ? '?' : gi.gate.budget != null ? gi.gate.budget + ' (the test core budget)' : gi.gate.cores) +
       ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
   const render = () => {
     let h = '<div class="setup">';
@@ -220,6 +228,7 @@ export async function openSettings() {
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
       '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
+    if (line) h += budgetCardHtml(line, budgetVal);
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
@@ -305,9 +314,30 @@ export async function openSettings() {
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
     const gm = byId('gateMax');
     if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
+    const tb = byId('testBudget');
+    if (tb) {
+      tb.addEventListener('input', () => { budgetVal = tb.value === '' ? null : Number(tb.value); });
+      byId('testBudgetDefault').addEventListener('click', () => { budgetVal = null; render(); });
+      // the drawer takes the side pane: unsaved edits here would be lost, so ask first (as ＋ Add project)
+      byId('testLineOpen').addEventListener('click', () => {
+        if (settingsDirty() && !confirm('Leave settings without saving your changes?')) return;
+        byId('testLineBtn').click();
+      });
+    }
     byId('logbody').querySelectorAll('select[data-engine]').forEach((el) =>
       el.addEventListener('change', () => { engines[el.dataset.engine] = el.value; }));
     byId('saveReg').addEventListener('click', async () => {
+      // text that is not a number reads as an empty value: stop, so it does not save the default by mistake
+      if (line && tb && tb.validity.badInput) {
+        alert('Test cores: type a whole number from 1 to ' + line.cores + ', or leave the field empty for the default.');
+        return;
+      }
+      const bc = line ? budgetChange(budgetSaved, budgetVal) : null;
+      if (bc) {
+        const t = await post('/api/test-budget', bc);
+        if (!t.ok) { if (!t.output) alert('⚠️ ' + (t.error || 'The test cores were not saved.')); return; }
+        budgetSaved = budgetVal;
+      }
       if (gi && gateMax !== gateSaved) {
         const g = await post('/api/launch-gate', { maxRuns: gateMax });
         if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
