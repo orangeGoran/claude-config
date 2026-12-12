@@ -196,7 +196,7 @@ export async function openSettings() {
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
   const [reg, gi, ei] = await Promise.all([
     fetch('/api/registry').then((r) => r.json()),
-    // the launch queue's cap and the gate now (docs/plans-dashboard.md, "Launch queue"); null when it cannot be read
+    // the launch queue's cap (docs/plans-dashboard.md, "Launch queue"), with no gate check; null when it cannot be read
     fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
     // the engine per pipeline step (docs/plans-dashboard.md, "Engine per pipeline step"); null when it cannot be read
     fetch('/api/engines').then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -208,10 +208,6 @@ export async function openSettings() {
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
   let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved;
-  const gateHint = () => !gi ? 'The launch gate cannot be read now.'
-    : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
-    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
-      ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
   const render = () => {
     let h = '<div class="setup">';
     h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
@@ -219,7 +215,7 @@ export async function openSettings() {
     if (gi) h += '<div class="pcard"><div class="pcard-body">' +
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
-      '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
+      '</div></div>';
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +

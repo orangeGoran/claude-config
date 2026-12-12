@@ -15,6 +15,7 @@ import {
   conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover,
   conductorSkips, upgradeLine, contractsLine,
 } from './conductor.mjs';
+import { stopServer, endRelay, endRelays, chatSocks, RM_RETRY } from '../../test/teardown.mjs';
 
 const at = (h, m) => new Date(2026, 10, 29, h, m).toISOString();
 const merged = (n, title = 'Title ' + n) => ({ at: at(14, 0), project: 'acme-api', type: 'pr-merged', number: n, title });
@@ -216,12 +217,8 @@ const startServer = async (env) => {
   child.kill('SIGKILL');
   throw new Error('server never came up: ' + text);
 };
-const stop = async (child) => {
-  // a killed child has a signalCode and no exitCode: it is stopped already
-  if (!child || child.exitCode != null || child.signalCode != null) return;
-  child.kill('SIGKILL');
-  await new Promise((r) => child.once('exit', r));
-};
+// stops the server and its own children (not the detached ones), and waits for its exit (test/teardown.mjs)
+const stop = stopServer;
 const until = async (fn, what, ms = WAIT_MS) => {
   const deadline = Date.now() + ms;
   let last;
@@ -322,12 +319,10 @@ const relaySocks = (h, p, g = null, who = null) => {
   }
   return out;
 };
-// ends a relay as the dashboard does: {"relay":"kill"} to its socket (never a process name)
-const killRelay = (sock) => new Promise((resolve) => {
-  const s = net.connect(sock);
-  s.on('connect', () => { s.write('{"relay":"kill"}\n'); setTimeout(() => { s.destroy(); resolve(); }, 300); });
-  s.on('error', () => resolve());
-});
+// ends a relay as the dashboard does: {"relay":"kill"} to its socket (never a process name), and waits for its end (max 3 s);
+// no start wait: relaySocks() also gives the sockets of ended chats, so a missing socket costs no time; a relay that is
+// still starting gets no kill line here (the callers' until() loops wait for its end)
+const killRelay = async (sock) => { await endRelay(sock, 3000, 0); };
 /**
  * The chat meta files of HOME h (every port folder) whose owner `project` is in `owners` and that name a socket.
  * Gives { project, sock, young }: young is true when the meta file is less than 3 s old (a relay that is still starting).
@@ -374,10 +369,11 @@ const cleanupTest = async () => {
     }
     await until(async () => {
       const live = ownerMetas(h, owners).filter((m) => existsSync(m.sock) || (m.young && !killedSocks.has(m.sock)));
-      for (const m of live) {
-        killedSocks.add(m.sock);
-        if (existsSync(m.sock)) await killRelay(m.sock);
-      }
+      for (const m of live) killedSocks.add(m.sock);
+      // the relays of one round end at the same time; a young relay with no socket yet gets the kill line when it listens
+      // (a start wait of 3 s, the young window of ownerMetas(): a marked relay that starts late is still met in this round,
+      // and the limit of 5 s gives it time to end after the kill line)
+      await endRelays(live.map((m) => m.sock), 5000, 3000);
       if (live.length) throw new Error('still running: ' + live.map((m) => m.project).join(', '));
       return true;
     }, 'the end of the relays of the test', 10000);
@@ -488,12 +484,14 @@ before(async () => {
 
 after(async () => {
   for (const c of servers) await stop(c);
-  // chats outlive the server on purpose (chat-relay.mjs): end the relays this file left, through their sockets
+  // chats outlive the server on purpose (chat-relay.mjs): end the relays this file left, through their sockets, all at once
+  const dirs = [];
   for (const h of homes) {
     const d = path.join(h, '.claude', 'pipeline-dashboard', 'chats');
-    for (const p of existsSync(d) ? readdirSync(d) : []) for (const s of relaySocks(h, p)) await killRelay(s);
+    for (const p of existsSync(d) ? readdirSync(d) : []) dirs.push(path.join(d, p));
   }
-  if (tmp) rmSync(tmp, { recursive: true, force: true });
+  await endRelays(chatSocks(dirs), 3000);
+  if (tmp) rmSync(tmp, RM_RETRY);
 });
 
 // each test removes its projects and ends their chats: a project left in the registry makes every later tick slower (issue #69)

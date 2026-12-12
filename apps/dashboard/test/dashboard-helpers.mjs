@@ -25,6 +25,7 @@ import * as insM from '../features/insights/insights-math.js';
 import * as textM from '../page/js/text.js';
 import * as mdM from '../page/js/markdown.js';
 import { slotWaiting } from '../page/js/slot-wait.js';
+import { stopServer, endRelays, chatSocks, RM_RETRY } from './teardown.mjs';
 export { planStamp } from '../features/contracts-jump/contracts-jump.mjs';
 export { LEAD_SLUG, EVENTS_HEAD, batchText } from '../features/conductor/conductor.mjs';
 export { SCOUT_NEEDS } from '../features/scout/routes.mjs';
@@ -250,12 +251,8 @@ case "$mode" in
   *) echo "building…"; sleep 0.5; echo "done"; exit 0 ;;
 esac
 `;
-const stop = async (child) => {
-  // a killed child has a signalCode and no exitCode: it is stopped already, and its exit event is gone
-  if (!child || child.exitCode != null || child.signalCode != null) return;
-  child.kill('SIGKILL');
-  await new Promise((r) => child.once('exit', r));
-};
+// stops the server and its own children (not the detached ones), and waits for its exit (test/teardown.mjs)
+const stop = stopServer;
 
 const get = async (p) => fetch(`http://127.0.0.1:${port}${p}`);
 // what the browser gets: the page shell, then the page script served at /page/js/main.js (the order of the inlined page of before)
@@ -303,12 +300,9 @@ const setup = async () => {
 const cleanup = async (activeServer) => {
   await stop(activeServer);
   usageApi?.close();
-  // chats outlive the server on purpose (apps/dashboard/chat-relay.mjs): end the ones this run left
-  const chatDir = path.join(home, '.claude', 'pipeline-dashboard', 'chats', String(port));
-  for (const f of existsSync(chatDir) ? readdirSync(chatDir) : []) {
-    try { await new Promise((resolve) => { const s = net.connect(JSON.parse(readFileSync(path.join(chatDir, f), 'utf8')).sock); s.on('connect', () => { s.write('{"relay":"kill"}\n'); setTimeout(() => { s.destroy(); resolve(); }, 300); }); s.on('error', resolve); }); } catch {}
-  }
-  if (tmp) rmSync(tmp, { recursive: true, force: true });
+  // chats outlive the server on purpose (apps/dashboard/chat-relay.mjs): end the ones this run left, and wait for their end
+  if (home) await endRelays(chatSocks([path.join(home, '.claude', 'pipeline-dashboard', 'chats', String(port))]));
+  if (tmp) rmSync(tmp, RM_RETRY);
 };
 const pageBlock = (page, from, to) => {
   const a = page.indexOf(from), b = page.indexOf(to, a);

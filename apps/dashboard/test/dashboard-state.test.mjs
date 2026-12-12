@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { RM_RETRY } from './teardown.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
@@ -177,7 +178,7 @@ test('/api/state: one build for requests that come together, a result cache, and
     assert.equal(JSON.parse(fresh.body)[0].plans.find((p) => p.slug === 'cache-plan').status, 'in review');
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -237,7 +238,7 @@ test('two state builds that overlap: an archived plan that names its branch stil
     assert.deepEqual(two, ['feature/y']);
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -279,7 +280,7 @@ test('DASH_STATE_CACHE_MS that is not a number gives 1000 ms, and compare fails 
     assert.doesNotMatch(out, /\bdemo\b/, 'the output does not name the project');
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -301,14 +302,21 @@ test('state-load.mjs compares two answers and checks the limits', async () => {
   assert.doesNotMatch(cmp.out, /\bdemo\b/);
   assert.ok(!cmp.out.includes(tmp), 'the output has no temp folder path');
 
-  const ok = run('load', p, '2', '3', '--max-state-ms=60000', '--max-usage-ms=60000');
+  const ok = run('load', p, '2', '3', '--max-state-ms=60000', '--max-usage-ms=60000', '--max-gate-ms=60000');
   assert.equal(ok.code, 0, ok.out);
   assert.match(ok.out, /\/api\/state: count [1-9]\d*/);
   assert.match(ok.out, /\/api\/usage: count [1-9]\d*/);
+  assert.match(ok.out, /\/api\/launch-gate: count [1-9]\d*/);
 
   const slow = run('load', p, '1', '1', '--max-state-ms=0', '--max-usage-ms=60000');
   assert.equal(slow.code, 1, slow.out);
   assert.match(slow.out, /FAIL: \/api\/state max \d+ ms is at or over the limit 0 ms/);
+  assert.doesNotMatch(slow.out, /launch-gate/, 'without --max-gate-ms the gate is not measured');
+
+  const gate = run('load', p, '1', '1', '--max-state-ms=60000', '--max-usage-ms=60000', '--max-gate-ms=0');
+  assert.equal(gate.code, 1, gate.out);
+  assert.match(gate.out, /FAIL: \/api\/launch-gate max \d+ ms is at or over the limit 0 ms/);
+  assert.equal(run('load', p, '1', '1', '--max-gate-ms').code, 2, 'the gate flag with no value is the usage');
 
   assert.equal(run('load', p, '0', '3').code, 2, 'clients must be 1 or more');
   assert.equal(run('load', p, '1', '1', '--max-state-ms').code, 2, 'a limit flag with no value is not the default');
