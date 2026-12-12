@@ -67,8 +67,11 @@ function mountMonaco(cur, keepTop, keepLine) {
     readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: ctx.diffSplit && !narrow, splitViewDefaultRatio: ctx.diffRatio,
     useInlineViewWhenSpaceIsLimited: false, hideUnchangedRegions: { enabled: !ctx.diffFull && cur.hunks.length > 0 },
     wordWrap: 'on', diffWordWrap: 'on', scrollBeyondLastLine: false, fontSize: Math.round(12 * fs),
-    minimap: { enabled: !narrow }, renderOverviewRuler: true, ignoreTrimWhitespace: false,
+    minimap: { enabled: !narrow }, renderOverviewRuler: !narrow, ignoreTrimWhitespace: false,
   });
+  // one column shows the old side as a gutter of old line numbers at the left: on a narrow window it takes the
+  // room of the text (the new line numbers and the red and green lines stay)
+  if (narrow) ed.getOriginalEditor().updateOptions({ lineNumbers: 'off', glyphMargin: false });
   ed.setModel({ original: models[0], modified: models[1] });
   monoEd = { dispose: () => ed.dispose(), models, getModifiedEditor: () => ed.getModifiedEditor() };
   // a repaint builds a new editor: the line dragged between the two sides is kept in diffRatio,
@@ -108,7 +111,9 @@ function mountMonaco(cur, keepTop, keepLine) {
 // removed (left half) and added (right half) lines at its place in the file, and a box for
 // the part on screen. Click or drag on it to scroll there.
 const diffShown = {};   // plan key -> the file and layout last opened, so a repaint keeps the scroll
-const diffHeld = {};    // plan key -> { view, top }: the place kept while the whole file is read again
+// plan key -> { view, top, line, row }: the place kept while the whole file is read again; the line (Monaco) and the
+// top row (table) win over the pixel top, because a width change during the Loading paint wraps the lines again
+const diffHeld = {};
 const rulerObs = new ResizeObserver((es) => es.forEach((e) => e.target._ruler && e.target._ruler()));
 function bindRuler(body, ruler) {
   const tab = body.querySelector('.dtab');
@@ -353,8 +358,15 @@ export function drawFilesView(p) {
   const loadingFull = wantFull && cur.full === undefined, fullView = cur.path + '|' + ctx.diffSplit + '|true|' + ctx.diffFull;
   const held = diffHeld[p.key];
   if (!loadingFull) delete diffHeld[p.key];
-  else if (diffShown[p.key] === fullView && !(held && held.view === fullView)) diffHeld[p.key] = { view: fullView, top: topNow };
-  const keepTop = held && held.view === view ? held.top : diffShown[p.key] !== view ? null : topNow;
+  else if (diffShown[p.key] === fullView && !(held && held.view === fullView)) {
+    const now = readPlace();
+    diffHeld[p.key] = { view: fullView, top: topNow, line: now.line, row: now.row };
+  }
+  const heldNow = held && held.view === view ? held : null;
+  const keepTop = heldNow ? heldNow.top : diffShown[p.key] !== view ? null : topNow;
+  // a width redraw reads its own place; else the place kept over the Loading paint, as a line or a row
+  const keepLine = hold && typeof hold.line === 'number' ? hold.line : heldNow && typeof heldNow.line === 'number' ? heldNow.line : null;
+  const keepRow = (hold && hold.row) || (heldNow && heldNow.row) || null;
   const showMono = mono && monaco && !(wantFull && cur.full === undefined);
   const rowKey = (r) => r.dataset.file || r.dataset.dir || r.dataset.grp;
   const focusKey = document.activeElement && document.activeElement.closest && document.activeElement.closest('.pf')
@@ -388,13 +400,13 @@ export function drawFilesView(p) {
         ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
       (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
   if (monoEd) { monoEd.dispose(); monoEd.models.forEach((m) => m.dispose()); monoEd = null; }
-  if (showMono) { mountMonaco(cur, keepTop, hold ? hold.line : null); diffShown[p.key] = view; }
+  if (showMono) { mountMonaco(cur, keepTop, keepLine); diffShown[p.key] = view; }
   ctx.byId('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
   const body = v.querySelector('.pdbody'), tab = body.querySelector('.dtab');
   // size the two sides now: done later by the observer, the rewrap moves the lines after the jump
   body.querySelectorAll('.dwrap').forEach((w) => { w.dataset.obs = '1'; ctx.splitObs.observe(w); ctx.layoutSplit(w); });
   if (tab) {
-    const rowBack = hold && hold.row;   // a width redraw: the same top row
+    const rowBack = keepRow;   // a width redraw, or the place kept over the Loading paint: the same top row
     if (rowBack && toTableRow(body, rowBack)) {
       // the observer sizes the two sides after this frame and the rows wrap again: put the row back at the top once more
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (body.isConnected) toTableRow(body, rowBack); });

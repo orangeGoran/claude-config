@@ -288,6 +288,12 @@ test('the page: a viewport tag, so a phone uses its own width and the 600 px lay
   assert.match(html.split('<style>')[0], /<meta name="viewport" content="width=device-width, initial-scale=1">/);
 });
 
+test('the page: ‹ Plan in the review bar uses the accent text colour with 4.5:1 contrast, not the plain accent', () => {
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'review.css'), 'utf8');
+  assert.match(css, /\.rbar #rback \{ color:var\(--stfg\);/);
+  assert.doesNotMatch(css, /\.rbar #rback \{ color:var\(--accent\)/);
+});
+
 test('the page: Files changed at 600 px or less stacks the file list over the diff, wraps its header and gives the review bar a second row', () => {
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'review.css'), 'utf8');
   // the old one-line rule sat before the base .rbar rules, which won over it

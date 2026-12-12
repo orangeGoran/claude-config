@@ -330,12 +330,28 @@ test('a width redraw of the table keeps the top row by its line numbers, not by 
   assert.equal(one.reads, 1);
 });
 
+test('the place kept over the Loading paint of the whole file is a line or a row, so a width change then keeps it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
+  // the held place reads the line and the top row of the old view, not only its pixel top
+  assert.match(src, /const now = readPlace\(\);\n\s*diffHeld\[p\.key\] = \{ view: fullView, top: topNow, line: now\.line, row: now\.row \};/);
+  // the held place is only for the whole-file view it was saved for, and it is dropped when no load runs
+  assert.match(src, /if \(!loadingFull\) delete diffHeld\[p\.key\];/);
+  assert.match(src, /const heldNow = held && held\.view === view \? held : null;/);
+  // a width redraw's own place wins; else the held line goes to Monaco and the held row to the table
+  assert.match(src, /const keepLine = hold && typeof hold\.line === 'number' \? hold\.line : heldNow && typeof heldNow\.line === 'number' \? heldNow\.line : null;/);
+  assert.match(src, /const keepRow = \(hold && hold\.row\) \|\| \(heldNow && heldNow\.row\) \|\| null;/);
+});
+
 test('Monaco shows one column and no minimap when narrow, and a width redraw keeps the top line', async () => {
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
   assert.match(src, /const narrow = !!ctx\.narrowDiff\(\);/);
   assert.match(src, /renderSideBySide: ctx\.diffSplit && !narrow,/);
   assert.match(src, /minimap: \{ enabled: !narrow \}/);
+  // a narrow window gives the text the room of the overview ruler and of the old-side line numbers
+  assert.match(src, /renderOverviewRuler: !narrow,/);
+  assert.match(src, /if \(narrow\) ed\.getOriginalEditor\(\)\.updateOptions\(\{ lineNumbers: 'off', glyphMargin: false \}\);/);
   // the kept line is the exact top (revealLineNearTop moved it up a few lines on each width change),
   // and it comes before the kept pixel top
   assert.match(src, /if \(typeof keepLine === 'number'\) return m\.setScrollTop\(m\.getTopForLineNumber\(keepLine\)\);\n\s*if \(keepTop != null\) return m\.setScrollTop\(keepTop\);/);
@@ -349,8 +365,8 @@ test('Monaco shows one column and no minimap when narrow, and a width redraw kee
   assert.match(src, /const view = cur\.path \+ '\|' \+ ctx\.diffSplit \+ '\|'/);
   // the draw gives the kept place on: the top line to Monaco, the top row to the table (both from a CDN or a layout,
   // so node cannot run them; the browser test measures the place)
-  assert.match(src, /mountMonaco\(cur, keepTop, hold \? hold\.line : null\)/);
-  assert.match(src, /const rowBack = hold && hold\.row;[^\n]*\n\s*if \(rowBack && toTableRow\(body, rowBack\)\)/);
+  assert.match(src, /if \(showMono\) \{ mountMonaco\(cur, keepTop, keepLine\);/);
+  assert.match(src, /const rowBack = keepRow;[^\n]*\n\s*if \(rowBack && toTableRow\(body, rowBack\)\)/);
 });
 
 test('a new draw during a composition does not hold the width redraw for ever', async () => {
