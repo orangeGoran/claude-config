@@ -13,7 +13,7 @@ import { SKILL, EXAMPLE, node, readF, skillOf, pipelineOf, bootstrapRepo, pipeli
 // ---------------------------------------------------------------------------
 const CHECK_SLOT_ROW = '| Test check-slot.mjs | `node --test .claude/scripts/check-slot.selftest.mjs` |';
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
-const SLOT_WAIT = 'the row can wait for a check slot first';
+const SLOT_WAIT = 'the row can wait in the test line first';
 
 test('check-slot.mjs ships as a core script: its self-test passes, Commands row, allow rules and the launch preflight', () => {
   const { dir, repo } = bootstrapRepo();
@@ -43,14 +43,16 @@ test('check-slot.mjs ships as a core script: its self-test passes, Commands row,
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the "Test (full)" and "Test (end to end)" rows run through check-slot.mjs, with the real command as a note', () => {
-  const a = bootstrapRepo();
-  const b = bootstrapRepo((p) => { p.stack.commands.testE2e = 'pnpm test:e2e'; return p; });
+test('the three test rows run through check-slot.mjs in the test line, with the real command as a note', () => {
+  const a = bootstrapRepo((p) => { p.stack.commands.testScoped = ''; return p; });
+  const b = bootstrapRepo((p) => { p.stack.commands.testE2e = 'pnpm test:e2e'; p.stack.commands.testScoped = 'pnpm test -- <file>'; return p; });
   try {
     for (const f of ['AGENTS.md', 'README.md']) {
-      assert.ok(readF(a.repo, f).includes('| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `pnpm test` in a check slot) |'), f);
+      assert.ok(readF(a.repo, f).includes('| Test (full) | `node .claude/scripts/check-slot.mjs full` (runs `pnpm test` in the test line) |'), f);
       assert.ok(readF(a.repo, f).includes('| Test (end to end) | not available yet |'), f);
-      assert.ok(readF(b.repo, f).includes('| Test (end to end) | `node .claude/scripts/check-slot.mjs e2e` (runs `pnpm test:e2e` in a check slot) |'), f);
+      assert.ok(readF(a.repo, f).includes('| Test (one file) | not available yet |'), f);
+      assert.ok(readF(b.repo, f).includes('| Test (end to end) | `node .claude/scripts/check-slot.mjs e2e` (runs `pnpm test:e2e` in the test line) |'), f);
+      assert.ok(readF(b.repo, f).includes('| Test (one file) | `node .claude/scripts/check-slot.mjs one <file>` (runs `pnpm test -- <file>` in the test line) |'), f);
     }
     // the raw command keeps its rule, so a person can still run it
     assert.ok(JSON.parse(readF(a.repo, '.claude/settings.json')).permissions.allow.includes('Bash(pnpm test*)'));
@@ -69,25 +71,47 @@ test('checkParams: pipeline.shards and the check-slot marks', () => {
   has((p) => { p.pipeline.shards = { unit: 2 }; }, /^pipeline\.shards\.unit is not a suite \(full, e2e\)$/);
   has((p) => { p.pipeline.shards = 3; }, /^pipeline\.shards must be an object$/);
   has((p) => { p.stack.commands.testE2e = 'pnpm test:e2e <file>'; }, /^stack\.commands\.testE2e may use only the marks <workers>, <shard>, <shards>$/);
-  has((p) => { p.stack.commands.lint = 'pnpm lint --workers=<workers>'; }, /^stack\.commands\.lint may not use <workers>, <shard> or <shards> \(only test and testE2e\)$/);
+  has((p) => { p.stack.commands.lint = 'pnpm lint --workers=<workers>'; }, /^stack\.commands\.lint may not use <workers>, <shard> or <shards> \(only test, testScoped and testE2e\)$/);
   has((p) => { p.stack.commands.test = 'node .claude/scripts/check-slot.mjs full'; }, /^stack\.commands\.test may not call check-slot\.mjs$/);
   assert.deepEqual(errsOf((p) => { p.stack.commands.test = 'pnpm exec jest --maxWorkers=<workers>'; }), []);
+  // testScoped: <workers> and <file> only, no self-call; pipeline.shards has no one key
+  assert.deepEqual(errsOf((p) => { p.stack.commands.testScoped = 'pnpm vitest run --maxWorkers=<workers> <file>'; }), []);
+  has((p) => { p.stack.commands.testScoped = 'pnpm vitest run --shard=<shard> <file>'; }, /^stack\.commands\.testScoped may use only the marks <workers>, <file>$/);
+  has((p) => { p.stack.commands.testScoped = 'node .claude/scripts/check-slot.mjs one <file>'; }, /^stack\.commands\.testScoped may not call check-slot\.mjs$/);
+  has((p) => { p.pipeline.shards = { one: 2 }; }, /^pipeline\.shards\.one is not a suite \(full, e2e\)$/);
 });
 
-test('the skill texts start an unfiltered suite row in the background, because it can wait for a check slot', () => {
+test('the skill texts start every test row in the background, because it can wait in the test line', () => {
   const { dir, repo } = bootstrapRepo();
   try {
     const t3 = skillOf(repo, 'skill-3-test');
-    assert.ok(t3.includes('[check-slot] all <n> check slots are in use'));
+    assert.ok(t3.includes('The row waits in the test line first; its line `[check-slot] in line: <a> tickets ahead … waiting…` is not a failure'));
     assert.ok(t3.includes('add the counts of each shard'));
-    assert.match(between(t3, 'If that row is "not available yet", run "Test (full)" once', 'say so in the summary'), /run_in_background: true/);
+    assert.match(between(t3, 'Run the scoped command (AGENTS.md, **Commands**, "Test (one file)")', '2. All pass'), /run_in_background: true/);
     const agents = readF(repo, 'AGENTS.md');
-    for (const s of ['the check-slot row', '.claude/scripts/check-slot.mjs', 'start it in the background (Bash `run_in_background: true`, `timeout: 7200000`)']) assert.ok(agents.includes(s), s);
-    // a count per skill: skill-2-implement (Step 3 item 3, Step 4 item 4) and skill-auto-pipeline (the Final run of ## Unit-suite runs, Phase 3) have it twice
-    const want = { 'skill-2-implement': 2, 'skill-auto-pipeline': 2, 'skill-5-ship': 1, 'skill-6-finish': 1 };
+    for (const s of ['the check-slot row', '.claude/scripts/check-slot.mjs', 'machine-wide test line', '"Test (one file)"',
+      'start each of the three rows in the background (Bash `run_in_background: true`, `timeout: 7200000`)']) assert.ok(agents.includes(s), s);
+    // a count per skill: each place that runs a test row (Test (one file), Test (full), Test (end to end)) has it once
+    // skill-2-implement: Step 3 item 3, Step 4 item 4; skill-3-test: 2a item 1, the retry of Step 3 item 2a;
+    // skill-4-verify: the re-test item (the example has a lint check, so no after-the-loop paragraph);
+    // skill-auto-pipeline: the Scoped gate, the Final run, the Flaky rule, the Fix round, phase-verify, the Test gate of phase-document-commit;
+    // skill-5-ship: the Step 3 checks, the "Test (one file)" item after a merge; skill-6-finish: item 6, item 8; test-review: item 4
+    const want = { 'skill-2-implement': 2, 'skill-3-test': 2, 'skill-4-verify': 1, 'skill-auto-pipeline': 6, 'skill-5-ship': 2, 'skill-6-finish': 2, 'test-review': 1 };
     for (const [s, n] of Object.entries(want)) assert.equal((s === 'skill-auto-pipeline' ? pipelineOf(repo) : skillOf(repo, s)).split(SLOT_WAIT).length - 1, n, s);
-    assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('the caller runs that command in the background'));
+    assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('The caller runs every test row command in the background'));
     assert.match(between(skillOf(repo, 'test-review'), 'Run `command` exactly as given.', 'A command that is not bare'), /run_in_background: true/);
+    // no "check slot" in the rendered Claude skills, agents, AGENTS.md or auto-pipeline.sh
+    const texts = [['AGENTS.md', readF(repo, 'AGENTS.md')], ['auto-pipeline.sh', readF(repo, '.claude/scripts/auto-pipeline.sh')], ['skill-auto-pipeline', pipelineOf(repo)],
+      ['test-reviewer.md', readF(repo, '.claude/agents/test-reviewer.md')]];
+    for (const s of readdirSync(path.join(repo, '.claude/skills'))) if (s !== 'skill-auto-pipeline' && existsSync(path.join(repo, '.claude/skills', s, 'SKILL.md'))) texts.push([s, skillOf(repo, s)]);
+    for (const [name, t] of texts) assert.ok(!/check slot/i.test(t), name);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without a lint check, skill-4-verify also starts the after-the-loop "Test (one file)" run in the background', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.stack.commands.lintCheck = ''; return p; });
+  try {
+    assert.equal(skillOf(repo, 'skill-4-verify').split(SLOT_WAIT).length - 1, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
