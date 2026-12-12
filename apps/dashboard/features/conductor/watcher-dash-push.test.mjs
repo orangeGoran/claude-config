@@ -350,3 +350,82 @@ test('dash push: a refused push keeps the local commit and gives no hook output;
     assert.equal(landed.body.commit, r.originHead(), 'origin has the commit of the answer');
   } finally { r.unhook('pre-commit'); r.unhook('pre-push'); unregister(['gp8']); }
 });
+
+// ---------- long sprints: the Sprint and Base lines must agree (long sprint plan D4, D5) ----------
+
+/** A validated-plan text with the header lines `lines` (no Base line unless `lines` has one). */
+const headPlan = (lines) => '# Plan: go\n\n' + lines.join('\n') + '\n\n## Decisions taken for the owner\n\n- D1 one\n\n## Goal\n\nDo it.\n';
+const LONG_WHY = 'the plan is in the long sprint demo: its Base line must be sprint/demo';
+const BASE_WHY = 'Base sprint/demo needs a Sprint line that names demo, a long sprint that is proposed, active or paused';
+
+test('dash push: a long sprint plan with Base sprint/demo lands on origin/main; a plan whose Sprint and Base lines do not agree is refused', async () => {
+  const PARENT = '# Plan: Big — parent plan\n\n- **Sprint**: demo\n\n> **Master plan.** This file holds no implementation steps.\n\n## Plans\n\n- One: not written yet\n';
+  const r = pushRepo('gp20', 'gp20g', {
+    good: headPlan(['- **Sprint**: demo', '- **Base**: sprint/demo', '- **Tickets**: #41']),
+    onmain: headPlan(['- **Sprint**: demo', '- **Base**: main', '- **Tickets**: #41']),
+    nosprint: headPlan(['- **Base**: sprint/demo']),
+    quickplan: headPlan(['- **Sprint**: quick', '- **Base**: main', '- **Tickets**: #42']),
+    early: headPlan(['- **Sprint**: later', '- **Base**: main', '- **Tickets**: #43']),
+    'big-parent': PARENT,
+  });
+  try {
+    await seen('gp20');
+    r.validate('good', 'onmain', 'nosprint', 'quickplan', 'early');
+    writeSprint('gp20g', 'demo', { kind: 'long' });
+    writeSprint('gp20g', 'quick', { tickets: ['#42 Other'] });
+    writeSprint('gp20g', 'later', { tickets: ['#43 Later'] });
+    // the sprint branch made from main, as dash sprint-branch does
+    git(r.root, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+    const branchSha = git(r.origin, 'rev-parse', 'sprint/demo');
+    // D4: the refusals change nothing on origin
+    const before = r.originHead();
+    assert.deepEqual(await pushGo('gp20', ['onmain']), { status: 409, body: { error: LONG_WHY + ': onmain' } });
+    assert.deepEqual(await pushGo('gp20', ['nosprint']), { status: 409, body: { error: BASE_WHY + ': nosprint' } });
+    assert.equal(r.originHead(), before, 'origin/main unchanged');
+    // D5: the plan of the long sprint is pushed to the base branch; the sprint branch does not move
+    const res = await pushGo('gp20', ['good']);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    assert.notEqual(r.originHead(), before);
+    assert.ok(r.shown().includes('.plans/good.md'));
+    assert.equal(git(r.origin, 'rev-parse', 'sprint/demo'), branchSha);
+    // a short sprint plan on main, and a parent plan of the long sprint with no Base line: pushed as before
+    assert.equal((await pushGo('gp20', ['quickplan'])).body.ok, true);
+    assert.equal((await pushGo('gp20', ['big-parent'])).body.ok, true);
+    // a plan pushed while its sprint was short; the owner then makes the sprint long: dash launch refuses it
+    assert.equal((await pushGo('gp20', ['early'])).body.ok, true);
+    writeSprint('gp20g', 'later', { tickets: ['#43 Later'], kind: 'long' });
+    assert.deepEqual(await launchGo('gp20', 'early'), { status: 409, body: { error: 'the plan is in the long sprint later: its Base line must be sprint/later' } });
+    assert.equal(existsSync(path.join(goDir('gp20'), 'early.json')), false);
+  } finally { unregister(['gp20']); }
+});
+
+test('watcher: a Waits for plan of a long sprint with Base main does not start; the same plan of a short sprint does', async () => {
+  const api = makeRepo('gp21api', { pipeline: false });
+  setPrs('gp21api', [prRow(1, 'MERGED')]);
+  const wait = ['gp21api PR #1 merged'];
+  // sprintPlanText() writes Base: main
+  const web = makeRepo('gp21web', { plans: { longplan: sprintPlanText(wait, ['- **Sprint**: demo', '- **Tickets**: #41']) } });
+  const web2 = makeRepo('gp21web2', { plans: { shortplan: sprintPlanText(wait, ['- **Sprint**: quick', '- **Tickets**: #42']) } });
+  writeSprint('gp21g', 'demo', { kind: 'long' });
+  writeSprint('gp21g', 'quick', { tickets: ['#42 Other'] });
+  try {
+    register([{ name: 'gp21api', root: api }, { name: 'gp21web', root: web, group: 'gp21g' }, { name: 'gp21web2', root: web2, group: 'gp21g' }]);
+    // the control: the short sprint plan starts
+    const args = await settle(() => argsOf(web2).length && argsOf(web2), 'the short sprint plan starts');
+    assert.equal(args[0], '--to-pr shortplan.md');
+    await settle(async () => ofType(await events('gp21web'), 'wait-met').length === 1, 'the wait of the long sprint plan is met');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web), [], 'the long sprint plan with Base main did not start');
+    // the row tells the page why (slot-wait.js)
+    assert.equal((await plan('gp21web', 'longplan')).sprintBaseHold, LONG_WHY);
+    assert.equal((await plan('gp21web2', 'shortplan')).sprintBaseHold, null);
+    // the owner fixes the Base line: the hold goes and the same plan starts
+    const fixed = path.join(web, '.plans', 'longplan.md');
+    writeFileSync(fixed, readFileSync(fixed, 'utf8').replace('- **Base**: main', '- **Base**: sprint/demo'));
+    const longArgs = await settle(() => argsOf(web).length && argsOf(web), 'the long sprint plan with Base sprint/demo starts');
+    assert.match(longArgs[0], /longplan\.md/);
+    assert.equal((await plan('gp21web', 'longplan')).sprintBaseHold, null);
+  } finally { unregister(['gp21api', 'gp21web', 'gp21web2']); }
+});

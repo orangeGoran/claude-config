@@ -368,6 +368,24 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   assert.ok(!next(fresh({ tickets: [tk({ ref: '<b>x</b>' })] })).includes('<b>x</b>'));
 });
 
+test('the page: a long sprint card names long and its branch, and its Confirm info says where its plans run; a short one shows neither', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 10, 0);
+  const fresh = (over = {}) => sprintItem({ checkpoints: sprintItem().checkpoints.map((c) => ({ ...c, missed: false, missedAt: null })), ...over });
+  const longSentence = 'It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group, and its plans run and open PRs there.';
+  // the footer of the card: the deadline line adds long and the branch
+  const lh = t.sprintBoxHtml([fresh({ kind: 'long' })], now);
+  assert.ok(lh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · long · sprint/lang-demo</span></div></div>'));
+  // the Confirm info of a proposed long sprint
+  assert.ok(t.sprintNextHtml(fresh({ status: 'proposed', kind: 'long' }), now, { on: true }).includes(longSentence));
+  // a short sprint: neither
+  const sh = t.sprintBoxHtml([fresh({ kind: 'short' })], now);
+  assert.ok(sh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
+  assert.ok(!sh.includes('sprint/lang-demo'));
+  const sn = t.sprintNextHtml(fresh({ status: 'proposed' }), now, { on: true });
+  assert.ok(sn.includes('Confirm starts the sprint') && !sn.includes('long sprint'));
+});
+
 test('the page: ckSpan and ckWhen give short times', () => {
   const t = sprintPage();
   const m = 60000;

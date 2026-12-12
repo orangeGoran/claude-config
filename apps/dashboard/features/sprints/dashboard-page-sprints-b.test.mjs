@@ -40,6 +40,21 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(one.includes('also in other sprints: 1 tickets'));
   const err = t.checklistHtml(base({ sprints: [future({ status: 'proposed', errors: ['x', 'y'] })] }));
   assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="active"'));
+  // a proposed long sprint names its branch in the Confirm row; a short one does not
+  const long = t.checklistHtml(base({ sprints: [future({ status: 'proposed', kind: 'long' })] }));
+  assert.ok(long.includes('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00 · long · sprint/lang-demo</span>'));
+  assert.ok(!h.includes('· long ·'), 'a short sprint row has no long marker');
+  // the Confirm row says what Confirm does, as the Next card does; the long sentence only for a long sprint; none with errors
+  const you1 = (x) => x.slice(x.indexOf('Needs you now'), x.indexOf('<div class="ck-view" data-ckv="sprint"'));
+  assert.ok(you1(h).includes('<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets'));
+  assert.ok(!you1(h).includes('It is a long sprint'));
+  assert.ok(you1(long).includes('It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group'));
+  assert.ok(!you1(err).includes('ck-confirm'), 'a sprint with errors gets no Confirm info');
+  assert.match(pageCss(), /\.ck-sprint-ask \.ck-confirm \{ grid-column:1 \/ -1; margin:2px 0 0; \}/);
+  // the Confirm row has two columns (text, buttons); at 600 px or less the buttons go under the text, so none is cut off at 390 px
+  const css = pageCss();
+  assert.match(css, /\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\) auto; \}/);
+  assert.match(css, /@media \(max-width: 600px\) \{ \.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\); \} \.ck-sprint-ask \.ck-ybtns \{ flex-wrap:wrap; \} \}/);
   // the top row: one pill per live sprint; the Now tab counts what needs you (a proposed sprint waits for Confirm)
   assert.ok(h.indexOf('<div class="ck-strip ck-sppills" role="list" aria-label="Sprints">') < you, 'the sprint pills come first');
   assert.ok(h.includes('<button class="ck-spp cur" role="listitem" data-ckspr="lang-demo" title="Show sprint lang-demo"><span class="ck-spp-h"><i class="ck-sdot warn" aria-hidden="true"></i><b>lang-demo</b><span class="chip warn">proposed</span></span>'));
