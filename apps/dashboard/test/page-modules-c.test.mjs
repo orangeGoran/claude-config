@@ -53,6 +53,21 @@ test('diff parsing counts changes, renames and stable hashes; rendering escapes 
   assert.deepEqual(diff.fullHunks(changed, 'first\nnew\nlast\n')[0].lines.map((l) => l[3]), ['first', 'old', 'new', 'last']);
 });
 
+test('the diff table shows one column at a window of 600 px or less, and the saved side by side pick stays', () => {
+  const had = Object.hasOwn(globalThis, 'matchMedia'), old = globalThis.matchMedia;
+  const changed = diff.parseDiff('diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old line\n+new line')[0];
+  try {
+    diff.initDiff({ esc, diffSplit: true });
+    globalThis.matchMedia = (q) => ({ matches: q === '(max-width:600px)' });
+    const narrow = diff.diffHtml(changed);
+    assert.doesNotMatch(narrow, /dtab split/);
+    assert.doesNotMatch(narrow, /dsplit/);
+    assert.equal((narrow.match(/<col[ >]/g) || []).length, 3);
+    globalThis.matchMedia = () => ({ matches: false });
+    assert.match(diff.diffHtml(changed), /dtab split/);
+  } finally { if (had) globalThis.matchMedia = old; else delete globalThis.matchMedia; }
+});
+
 test('dividers clamp ratios, restore width and save changes', async () => {
   const writes = [], listeners = [];
   const store = { getItem: (key) => key === 'dash-diff-ratio' ? 'bad' : '320', setItem: (k, v) => writes.push([k, v]) };
