@@ -9,10 +9,12 @@
 //       --handoff <file> --plan <plan file> --base <ref> --worktree <dir> [--lint <file>]
 //
 // mark   — writes JSON to --out: HEAD, and each changed path of git status (also the ignored files under
-//          .claude/, .vscode/ and .codex/) with its status code and the hash of its content.
+//          .claude/, .vscode/ and .codex/) with its status code and the hash of its content. A
+//          .claude/bootstrap.json that is not valid JSON → exit 2 and no mark (Codex does not run).
 // check  — takes a new mark and compares it with --mark. Prints each changed path (new, gone, other hash),
-//          one per line. HEAD moved, or a changed path under .claude/, .vscode/ or .codex/ → sets
-//          FAILED: <phase>, adds ## Diagnosis and the Timeline line, and exits 1.
+//          one per line. HEAD moved, or a changed path under .claude/, .vscode/ or .codex/, or a path that
+//          matches a rules.protectedPaths glob of .claude/bootstrap.json → sets FAILED: <phase>, adds
+//          ## Diagnosis and the Timeline line, and exits 1.
 // stays  — exit 0 and one reason line when a test step stays on Claude (a browser test in the plan, or an
 //          open owner question in the handoff file). Else exit 1 and the line
 //          `codex` (a crash of node also exits 1, with no line, so the launcher keeps the step on Claude).
@@ -31,6 +33,7 @@ import process from 'node:process';
 import console from 'node:console';
 import { statusEntries, gitIn } from './ship.mjs';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
+import { globToRegExp, globHit } from './lane-check.mjs';
 
 const OPTIONS = {
   mark: { need: ['worktree', 'out'], may: [] },
@@ -40,7 +43,10 @@ const OPTIONS = {
 };
 const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish> [options] (see the head of the file)';
 
-/** The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks. */
+/**
+ * The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks.
+ * The rules.protectedPaths globs of .claude/bootstrap.json come on top (protectedPatterns).
+ */
 export const PROTECTED = ['.claude', '.vscode', '.codex'];
 
 /** Parses the command and its options. Throws an Error on an unknown command, option or value. */
@@ -71,9 +77,45 @@ export function protectedEntries(root) {
     .toString().split('\0').filter(Boolean).map((entry) => ({ xy: entry.slice(0, 2), path: entry.slice(3) }));
 }
 
-/** Tells if a path is in a protected folder (or is that folder). */
-export function isProtected(p) {
-  return PROTECTED.some((d) => p === d || p.startsWith(`${d}/`));
+/**
+ * Returns the rules.protectedPaths globs of <root>/.claude/bootstrap.json as RegExps of repo paths
+ * (globToRegExp of lane-check.mjs; an absolute glob is dropped). No file, a root that is not an object,
+ * or no list → []. Throws when the file cannot be read for another reason, or is not valid JSON.
+ */
+export function protectedPatterns(root) {
+  const file = path.join(root, '.claude', 'bootstrap.json');
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+  return patternsOf(text, file);
+}
+
+/** Returns the rules.protectedPaths globs of a bootstrap.json text as RegExps (see protectedPatterns). Throws on bad JSON. */
+function patternsOf(text, name) {
+  let answers;
+  try { answers = JSON.parse(text); } catch (e) { throw new Error(`${name}: bad JSON (${e.message})`); }
+  if (!answers || typeof answers !== 'object') return [];
+  const globs = answers.rules?.protectedPaths;
+  return (Array.isArray(globs) ? globs.filter((x) => typeof x === 'string' && x !== '') : []).map(globToRegExp).filter(Boolean);
+}
+
+/** Returns the rules.protectedPaths globs of the committed .claude/bootstrap.json (HEAD), or [] when HEAD has no valid file. */
+function headPatterns(root) {
+  try { return patternsOf(out(root, ['show', 'HEAD:.claude/bootstrap.json']), 'HEAD:.claude/bootstrap.json'); } catch { return []; }
+}
+
+/**
+ * Tells if a path is in a protected folder (or is that folder), or matches one of the patterns (protectedPatterns).
+ * A pattern that matches a parent folder of the path also protects the path (gitignore rule of the Claude path
+ * rules: `src/generated` protects `src/generated/api.js`).
+ */
+export function isProtected(p, patterns = []) {
+  if (PROTECTED.some((d) => p === d || p.startsWith(`${d}/`))) return true;
+  return globHit(p, patterns);
 }
 
 /**
@@ -299,9 +341,17 @@ function checkCommand(opts, now) {
   const file = checkReport(root, opts.report);
   const before = JSON.parse(readFileSync(opts.mark, 'utf8'));
   if (!before || typeof before.head !== 'string' || typeof before.paths !== 'object') throw new Error('the mark file is not a mark');
+  let patterns, patternError;
+  try { patterns = protectedPatterns(root); } catch (e) { patternError = e; }
   const after = takeMark(root);
   const changed = changedPaths(before, after);
-  const bad = changed.filter(isProtected);
+  if (patternError) {
+    // a bootstrap.json that Codex broke is a protected change (exit 1, with its path); else the check cannot run.
+    // The globs of the committed file still name the other protected paths that Codex changed.
+    if (!changed.includes(path.posix.join('.claude', 'bootstrap.json'))) throw patternError;
+    patterns = headPatterns(root);
+  }
+  const bad = changed.filter((p) => isProtected(p, patterns));
   const reasons = [];
   if (after.head !== before.head) reasons.push(`codex made a commit (HEAD ${before.head.slice(0, 7)} → ${after.head.slice(0, 7)})`);
   if (bad.length) reasons.push(`codex changed ${bad.join(', ')}`);
@@ -358,7 +408,10 @@ export function main(argv, now = new Date()) {
   try { ({ cmd, opts } = parseArgs(argv)); } catch (e) { console.error(`codex-step: ${e.message}\n${USAGE}`); return 2; }
   try {
     if (cmd === 'mark') {
-      const mark = takeMark(path.resolve(opts.worktree));
+      const root = path.resolve(opts.worktree);
+      // a bad bootstrap.json stops the step before Codex runs (the launcher falls back to Claude), not after it
+      protectedPatterns(root);
+      const mark = takeMark(root);
       noLink(opts.out, '--out');
       writeAtomic(opts.out, `${JSON.stringify(mark)}\n`);
       return 0;
