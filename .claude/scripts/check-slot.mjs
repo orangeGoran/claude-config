@@ -1,56 +1,80 @@
 #!/usr/bin/env node
-// check-slot.mjs — run the full or the end-to-end test suite in a machine-wide check slot.
+// check-slot.mjs — run a test command in the machine-wide test line, with a core budget.
 //
 //   node .claude/scripts/check-slot.mjs full [<arg> ...]
 //   node .claude/scripts/check-slot.mjs e2e [<arg> ...]
+//   node .claude/scripts/check-slot.mjs one <path> [<path or option> ...]
 //
-// The suite command comes from <repo root>/.claude/bootstrap.json when the script runs:
-// full → stack.commands.test, e2e → stack.commands.testE2e. All worktrees of all projects on the
-// machine share one pool of slots, so heavy suites take turns and do not fail only from load.
+// The command comes from <repo root>/.claude/bootstrap.json when the script runs: full →
+// stack.commands.test, e2e → stack.commands.testE2e, one → stack.commands.testScoped. All
+// worktrees of all projects on the machine share one line, so the running tests of the machine
+// together hold at most the core budget.
 //
-// - Slot: the script takes one slot file of the pool (default 2 slots). When all slots are held,
-//   it waits (one line, a poll each second). It keeps the slot until its command and every
-//   process of the command's process groups ended.
-// - Workers: with a slot, the suite gets max(1, floor(cores ÷ (running + 1))) workers, where
-//   running is the count of the other held slots. The mark <workers> in the command gets that
-//   number, and the child gets it in CHECK_SLOT_WORKERS. A command without the mark runs as it is.
-// - Shards: pipeline.shards.<suite> (a whole number 1–16, default 1) runs that many children at
-//   the same time in the one slot, each with <shard> = 1…n, <shards> = n and
-//   max(1, floor(workers ÷ n)) workers. Their output is printed after each shard ended, in order.
-// - No slot: a call with extra arguments (a file filter) runs at once ("filtered run"); also in CI
-//   (CI set to a value other than empty, false or 0) and inside a slot (CHECK_SLOT_HELD=1); and
-//   when the pool folder cannot be written ("pool: <error code>").
+// - The line: each run puts one ticket per part in the line (one hold of the line lock, in part
+//   order). The line order is the ticket number order. A ticket starts only when it is the first
+//   waiting ticket and its cores fit: min(need, budget) ≤ budget − the cores in use, or nothing is
+//   in use. A part runs only when its own ticket started; it gives the ticket back after its
+//   command and every process of its process group ended.
+// - The budget: CHECK_SLOT_BUDGET (test hook), else <pool>/budget.json ({"cores": <n>}, read at
+//   each check), else max(1, floor(cores ÷ 2), cores − 4); never more than the core count.
+//   Running tickets keep their cores when the budget drops; only new starts use the new budget.
+// - The need: a part of a suite with n > 1 shards: min(budget, max(2, ceil(budget ÷ n))); a suite
+//   with no shards: the budget; a filtered full or e2e call (extra arguments): min(budget, 2);
+//   one: min(budget, 2, the count of its paths), at least 1.
+// - Workers: the mark <workers> in the command gets the cores of the ticket, and the child gets
+//   them in CHECK_SLOT_WORKERS. A command with no <workers> mark runs with its own worker count;
+//   the line still holds its start.
+// - Shards: pipeline.shards.<full|e2e> (a whole number 1–16, default 1) cuts the suite into that
+//   many parts, each with <shard> = 1…n and <shards> = n. one: an argument that does not start
+//   with - and names a file or folder of the repo (also as <path>::<name> or <path>:<line>) is a
+//   path, every other argument an option; more
+//   than 20 paths are cut into parts of at most 20, each part gets all options, then its paths.
+//   With more than one part, the output of each part is printed after the part ended, in order,
+//   with the stdout lines "shard <i>/<n> exit <code>" and "<suite>: <n> shards, failed: …".
+// - <file> (one only) becomes the arguments of the part ("$@" in the child shell); with no
+//   <file> mark the arguments go after the command.
+// - No line: in CI (CI set to a value other than empty, false or 0), inside a line run
+//   (CHECK_SLOT_HELD=1), and when the pool folder cannot be written before the tickets are in
+//   the line ("pool: <error code>"). Then the command runs at once (the parts of a one run one
+//   after the other, shards at the same time). A pool error after the tickets are in the line
+//   is tried again at each poll; after CHECK_SLOT_POOL_ERROR_MS the run gives back its waiting
+//   tickets, lets the running parts end and exits 2 ("cannot run: pool <error code>").
 // - The command runs through /bin/sh -c, in its own process group. The child shell writes its
-//   group id to the groups file of the slot before the suite starts.
+//   group id to the groups file of its ticket before the command starts.
 //
-// Exit code: the exit code of the command (shards: 0 when every shard exits 0, else the exit code
-// of the first failed shard in shard order); a child stopped by a signal → 128 + the signal
-// number; 2 on usage, a missing or empty command, a bad .claude/bootstrap.json, a bad
-// pipeline.shards value (also a value over 1 with no <shard> in the command), a bad mark, a command that calls check-slot.mjs, or a folder outside a
-// git work tree, or an error of the wrapper itself (for example a temp folder it cannot make,
-// with the line "[check-slot] cannot run: <error>"); 127 when /bin/sh cannot start.
+// Exit code: the exit code of the command (parts: 0 when every part exits 0, else the exit code
+// of the first failed part in part order); a child stopped by a signal → 128 + the signal number;
+// 2 on usage, one with no path, a missing or empty command, a bad .claude/bootstrap.json, a bad
+// pipeline.shards value (also a value over 1 with no <shard> in the command), a bad mark, a
+// command that calls check-slot.mjs, a folder outside a git work tree, a lasting pool error, or an
+// error of the wrapper itself (the line "[check-slot] cannot run: <error>"); 127 when /bin/sh
+// cannot start.
 //
-// Environment: CHECK_SLOTS (slot count 1–16, default 2), CHECK_SLOT_DIR (pool folder, default
-// ~/.cache/claude-check-slots), CHECK_SLOT_CORES (test hook: the core count),
-// CHECK_SLOT_HEARTBEAT_MS (test hook, default 5000), CHECK_SLOT_STALE_MS (test hook, default
-// 30000). The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
+// Environment: CHECK_SLOT_DIR (pool folder, default ~/.cache/claude-check-slots), and the test
+// hooks CHECK_SLOT_CORES (the core count), CHECK_SLOT_BUDGET (the budget), CHECK_SLOT_HEARTBEAT_MS
+// (default 5000), CHECK_SLOT_STALE_MS (default 30000), CHECK_SLOT_POOL_ERROR_MS (default 60000).
+// The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
-// Pool files: slot-<k>.lock (JSON {"pid": <owner pid>, "start": <owner start time, the text of
-// ps -o lstart=>}, made complete through a temp file and a hard link, touched every 5 s by its
-// owner), slot-<k>.groups (one process group id per line), reclaim.lock/ (a folder with one token
-// file; only its holder deletes a stale slot; it also deletes the reclaim.lock.old-*/ folders
-// whose token is older than 10 s).
-// A slot is stale when its file is older than 2 hours; or when its owner is gone, its file is
-// older than 30 s and no group of its groups file is alive; or when its text is not valid JSON and
-// its file is older than 30 s. The owner is gone when its PID is not alive, or (file older than
-// 30 s) when the process with that PID has another start time (a reused PID). A live owner keeps
-// its slot.
+// Pool files: ticket-<number, 12 digits>.lock (JSON {"pid", "start", "need", "part", "parts",
+// "state": "wait" | "run", "cores"}; "start" is the owner start time, the text of ps -o lstart=;
+// "cores" only with "run"; made complete through a temp file and a hard link, rewritten to "run"
+// through a temp file and a rename, touched every 5 s by its owner), ticket-<number>.groups (one
+// process group id per line), line.seq (the last number given), budget.json, reclaim.lock/ (the
+// line lock: a folder with one token file). Only the holder of the line lock gives numbers, starts
+// a ticket, gives one back or deletes a stale one. A caller tries the lock every 50 ms for up to
+// 10 s; a lock whose token is older than 10 s is broken. EPERM, EACCES or EROFS on the lock is a
+// pool error. A slot-<k>.lock file of an old wrapper counts as ceil(budget ÷ 2) cores in use.
+// A ticket (or an old slot file) is stale when its file is older than 2 hours; or when its owner
+// is gone, its file is older than 30 s and no group of its groups file is alive; or when its text
+// is not valid JSON and its file is older than 30 s. The owner is gone when its PID is not alive,
+// or (file older than 30 s) when the process with that PID has another start time (a reused PID).
+// A waiting ticket whose owner is gone is deleted at the next check.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { spawn, execFileSync } from 'node:child_process';
 import {
   readFileSync, writeFileSync, mkdirSync, linkSync, rmSync, readdirSync, statSync, utimesSync,
-  renameSync, openSync, closeSync, mkdtempSync, realpathSync, createReadStream,
+  renameSync, openSync, closeSync, mkdtempSync, realpathSync, createReadStream, existsSync,
 } from 'node:fs';
 import { once } from 'node:events';
 import os from 'node:os';
@@ -62,40 +86,51 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import process from 'node:process';
 import console from 'node:console';
 
-const SUITES = { full: 'test', e2e: 'testE2e' };
-const MARKS = ['<workers>', '<shard>', '<shards>'];
+const SUITES = { full: 'test', e2e: 'testE2e', one: 'testScoped' };
+const SUITE_MARKS = ['<workers>', '<shard>', '<shards>'];
+const ONE_MARKS = ['<workers>', '<file>'];
+const MAX_PATHS = 20;
 const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const RECLAIM_STALE_MS = 10 * 1000;
+const LOCK_WAIT_MS = 10 * 1000;
+const LOCK_POLL_MS = 50;
 const KILL_WAIT_MS = 10 * 1000;
 const POLL_MS = 1000;
 const GROUP_POLL_MS = 200;
+const GIVE_BACK_TRIES = 5;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const PREFIX = '[check-slot] ';
-const USAGE = 'usage: node .claude/scripts/check-slot.mjs <full|e2e> [<arg> ...]';
+const USAGE = 'usage: node .claude/scripts/check-slot.mjs <full|e2e|one> [<arg> ...]';
+const NO_WORKERS = ' (no <workers> mark: the runner picks its workers)';
 
 const say = (msg) => console.error(PREFIX + msg);
 const wholeIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 const envWhole = (v, lo) => (/^\d+$/.test(String(v ?? '')) && Number(v) >= lo ? Number(v) : null);
 const signalCode = (sig) => 128 + (os.constants.signals[sig] || 0);
 
-/** Parses the command line. Returns { suite, extra } or { usage: true }. The suite must be full or e2e. */
+/** Parses the command line. Returns { suite, extra } or { usage: true }. The suite must be full, e2e or one. */
 export function parseArgs(argv) {
   const [suite, ...extra] = argv;
   if (!Object.hasOwn(SUITES, suite ?? '')) return { usage: true };
   return { suite, extra };
 }
 
-/** Returns the trimmed suite command of the answers (full → stack.commands.test, e2e → stack.commands.testE2e), or null when it is missing or empty. */
+/** Returns the trimmed command of the suite (full → stack.commands.test, e2e → testE2e, one → testScoped), or null when it is missing or empty. */
 export function suiteCommand(answers, suite) {
   const c = answers?.stack?.commands?.[SUITES[suite]];
   return typeof c === 'string' && c.trim() ? c.trim() : null;
 }
 
-/** Returns a reason when the command has a mark other than <workers>, <shard>, <shards>, or calls check-slot.mjs. Returns null when the command is good. */
-export function commandProblem(cmd) {
+/**
+ * Returns a reason when the command has a mark that its suite does not allow, or calls
+ * check-slot.mjs. one allows <workers> and <file>; full and e2e allow <workers>, <shard> and
+ * <shards>. Returns null when the command is good.
+ */
+export function commandProblem(cmd, suite = 'full') {
   if (cmd.includes('check-slot.mjs')) return 'the command calls check-slot.mjs itself';
-  const bad = (cmd.match(/<[^<>\s]*>/g) || []).filter((m) => !MARKS.includes(m));
-  if (bad.length) return `the command has the mark ${bad[0]}; only ${MARKS.join(', ')} are allowed`;
+  const marks = suite === 'one' ? ONE_MARKS : SUITE_MARKS;
+  const bad = (cmd.match(/<[^<>\s]*>/g) || []).filter((m) => !marks.includes(m));
+  if (bad.length) return `the command has the mark ${bad[0]}; only ${marks.join(', ')} are allowed`;
   return null;
 }
 
@@ -110,26 +145,75 @@ export function shardCount(answers, suite) {
   return v;
 }
 
-/** Returns the fair worker share: max(1, floor(cores ÷ (running + 1))). */
-export function fairShare(cores, running) {
-  return Math.max(1, Math.floor(cores / (running + 1)));
-}
-
-/** Replaces every <workers>, <shard> and <shards> mark of the command with the given values. */
+/** Replaces every <workers>, <shard> and <shards> mark of the command with the given values, and every <file> mark with "$@". */
 export function fillMarks(cmd, { workers, shard, shards }) {
-  return cmd.replaceAll('<workers>', String(workers)).replaceAll('<shard>', String(shard)).replaceAll('<shards>', String(shards));
+  return cmd.replaceAll('<workers>', String(workers)).replaceAll('<shard>', String(shard)).replaceAll('<shards>', String(shards)).replaceAll('<file>', '"$@"');
 }
 
-/** Returns the slot count: CHECK_SLOTS when it is a whole number from 1 to 16, else 2. */
-export function slotCount(env) {
-  const n = envWhole(env?.CHECK_SLOTS, 1);
-  return n !== null && n <= 16 ? n : 2;
+/** Returns the command as the stderr lines show it: the marks filled, and the arguments in place of <file> (or after the command when it has no <file>). */
+export function shownCommand(cmd, { workers, shard, shards, args = [] }) {
+  const c = cmd.replaceAll('<workers>', String(workers)).replaceAll('<shard>', String(shard)).replaceAll('<shards>', String(shards));
+  const a = args.join(' ');
+  if (c.includes('<file>')) return c.replaceAll('<file>', a);
+  return a ? `${c} ${a}` : c;
 }
 
 /**
- * Returns true when a slot is stale. info is the parsed slot file ({ pid, start }) or null for a
- * bad text; ageMs is the age of the file time; groups are the group ids of the groups file.
- * alive(pid) and groupAlive(pgid) tell if a process or a process group still runs.
+ * Splits the arguments of a one run into paths and options. An argument that does not start
+ * with - and names a file or folder of the repo (relative to root) is a path, also with a test
+ * selector after it (`<path>::<name>` or `<path>:<line>`); every other argument is an option.
+ * Returns { paths, parts }: with 20 paths or fewer one part with the arguments as given; with
+ * more, one part per 20 paths, each with all options first, then its paths. Each part is
+ * { args, paths } (paths: the count of its paths). No path gives no part.
+ */
+export function splitArgs(args, root) {
+  const base = (a) => a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
+  const isPath = (a) => !a.startsWith('-') && (existsSync(path.resolve(root, a)) || existsSync(path.resolve(root, base(a))));
+  const paths = args.filter(isPath);
+  const options = args.filter((a) => !isPath(a));
+  if (!paths.length) return { paths: 0, parts: [] };
+  if (paths.length <= MAX_PATHS) return { paths: paths.length, parts: [{ args: [...args], paths: paths.length }] };
+  const parts = [];
+  for (let i = 0; i < paths.length; i += MAX_PATHS) {
+    const chunk = paths.slice(i, i + MAX_PATHS);
+    parts.push({ args: [...options, ...chunk], paths: chunk.length });
+  }
+  return { paths: paths.length, parts };
+}
+
+/**
+ * Returns the core budget of the machine: CHECK_SLOT_BUDGET (test hook) when it is a whole
+ * number of at least 1, else the cores of <dir>/budget.json, else max(1, floor(cores ÷ 2),
+ * cores − 4). The result is never more than cores. A missing or bad budget file gives the default.
+ */
+export function budgetOf(env, cores, dir) {
+  let b = envWhole(env?.CHECK_SLOT_BUDGET, 1);
+  if (b === null && dir) {
+    try {
+      const j = JSON.parse(readFileSync(path.join(dir, 'budget.json'), 'utf8'));
+      if (Number.isInteger(j?.cores) && j.cores >= 1) b = j.cores;
+    } catch { /* missing or bad: the default */ }
+  }
+  if (b === null) b = Math.max(1, Math.floor(cores / 2), cores - 4);
+  return Math.max(1, Math.min(b, cores));
+}
+
+/**
+ * Returns the cores that one ticket needs. A filtered full or e2e call: min(budget, 2). one:
+ * min(budget, 2, paths), at least 1. A suite part with shards > 1: min(budget, max(2,
+ * ceil(budget ÷ shards))). A suite with no shards: the budget.
+ */
+export function needOf({ suite, shards = 1, paths = 1, filtered = false, budget }) {
+  if (suite === 'one') return Math.max(1, Math.min(budget, 2, paths));
+  if (filtered) return Math.min(budget, 2);
+  if (shards > 1) return Math.min(budget, Math.max(2, Math.ceil(budget / shards)));
+  return budget;
+}
+
+/**
+ * Returns true when a ticket (or an old slot) is stale. info is the parsed file ({ pid, start })
+ * or null for a bad text; ageMs is the age of the file time; groups are the group ids of the
+ * groups file. alive(pid) and groupAlive(pgid) tell if a process or a process group still runs.
  * sameProcess(info) tells if the live process with info.pid is still the owner (its start time
  * is info.start); it is asked only for a file older than staleMs, because the heartbeat keeps
  * the file of a real owner fresh. A live PID of another process (a reused PID) is no owner.
@@ -143,19 +227,41 @@ export function isStale({ info, ageMs, groups }, { alive, groupAlive, staleMs, s
 }
 
 /**
- * Returns the start time of the process as the text of `ps -o lstart=`, or null when ps cannot
- * tell (no such process, no ps). The text is compared, never parsed.
+ * Returns the start time of the process as the text of `ps -o lstart=` (LC_ALL=C, TZ=UTC), or
+ * null when ps cannot tell (no such process, no ps). The text is compared, never parsed. TZ is
+ * fixed so that two wrappers with another TZ in their environment give the same text.
  */
 export function startOf(pid) {
   try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C' } }).trim();
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim();
     return out || null;
   } catch {
     return null;
   }
 }
 
-/** Returns false only when the slot file names a start time and the process with its PID has another one (a reused PID). */
+/**
+ * Returns the start times of many processes with one `ps` call: a Map from PID to the text that
+ * startOf gives. A PID that ps does not list (the process is gone, or no ps) is not in the Map.
+ */
+export function startsOf(pids) {
+  const map = new Map();
+  if (!pids.length) return map;
+  let out;
+  try {
+    out = execFileSync('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  } catch (e) {
+    // a ps that exits 1 when a PID of the list is gone still prints the rows of the others
+    out = typeof e.stdout === 'string' ? e.stdout : '';
+  }
+  for (const line of out.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (m) map.set(Number(m[1]), m[2].trim());
+  }
+  return map;
+}
+
+/** Returns false only when the file names a start time and the process with its PID has another one (a reused PID). */
 export function sameProcess(info) {
   if (!info?.start) return true;
   const now = startOf(info.pid);
@@ -182,8 +288,8 @@ export function groupAlive(pgid) {
   }
 }
 
-/** Reads a slot file. Returns { info, ageMs } (info null for a bad text), or null when the file is gone. */
-function readSlot(file) {
+/** Reads a ticket or slot file. Returns { info, data, ageMs } (info and data null for a bad text), or null when the file is gone. */
+function readLock(file) {
   let text, st;
   try {
     st = statSync(file);
@@ -193,11 +299,15 @@ function readSlot(file) {
     throw e;
   }
   let info = null;
+  let data = null;
   try {
     const j = JSON.parse(text);
-    if (j && Number.isInteger(j.pid) && j.pid > 0) info = typeof j.start === 'string' && j.start ? { pid: j.pid, start: j.start } : { pid: j.pid };
+    if (j && Number.isInteger(j.pid) && j.pid > 0) {
+      info = typeof j.start === 'string' && j.start ? { pid: j.pid, start: j.start } : { pid: j.pid };
+      data = j;
+    }
   } catch { /* bad text: info stays null */ }
-  return { info, ageMs: Date.now() - st.mtimeMs };
+  return { info, data, ageMs: Date.now() - st.mtimeMs };
 }
 
 /** Reads the group ids of a groups file. A missing file gives []. */
@@ -209,10 +319,13 @@ function readGroups(file) {
 
 const groupsOf = (lockFile) => lockFile.replace(/\.lock$/, '.groups');
 const slotFiles = (dir) => readdirSync(dir).filter((f) => /^slot-\d+\.lock$/.test(f));
+const ticketName = (n) => `ticket-${String(n).padStart(12, '0')}.lock`;
+const ticketNumber = (f) => Number(f.match(/^ticket-(\d{12})\.lock$/)?.[1] ?? NaN);
+const ticketFiles = (dir) => readdirSync(dir).filter((f) => /^ticket-\d{12}\.lock$/.test(f)).sort();
 
-/** Returns true when the slot file is stale now (a file that is gone is not). */
-function slotIsStale(file, staleMs) {
-  const s = readSlot(file);
+/** Returns true when the file is stale now (a file that is gone is not). */
+function lockIsStale(file, staleMs) {
+  const s = readLock(file);
   if (!s) return false;
   return isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs, sameProcess });
 }
@@ -278,65 +391,121 @@ export function breakReclaimLock(dir, now = Date.now()) {
 }
 
 /**
- * Frees the stale slots of the pool, under the reclaim lock. Also deletes the temp files of dead
- * PIDs and the moved reclaim locks (reclaim.lock.old-*) whose token is older than 10 s.
- * Returns the count of slots it freed (0 when another caller holds the lock). Before each slot it
- * checks that its token is still in the lock (and touches it); a lock that was broken while it
- * stalled ends the reclaim. beforeSlot (test hook) is called with the lock folder before each slot.
+ * Makes one try to take the line lock (the folder <dir>/reclaim.lock with a token file).
+ * Returns { holds, free }: holds() is true while the token is still in the lock (it also touches
+ * the token), free() removes the lock when it is still ours. Returns { busy: true } when another
+ * caller holds the lock (it breaks a lock older than 10 s first). Throws on any other error,
+ * for example EPERM, EACCES or EROFS (a pool error).
  */
-export function reclaim(dir, staleMs, { beforeSlot } = {}) {
+export function tryLineLock(dir) {
   const lockDir = path.join(dir, 'reclaim.lock');
   try {
     mkdirSync(lockDir);
   } catch (e) {
     if (e.code !== 'EEXIST') throw e;
     breakReclaimLock(dir);
-    return 0;
+    return { busy: true };
   }
   const mine = path.join(lockDir, token());
-  // true while the token is still in the lock; a holder that stalled over 10 s can lose the lock
-  const holds = () => { try { const t = new Date(); utimesSync(mine, t, t); return true; } catch { return false; } };
-  let freed = 0;
   try {
     writeFileSync(mine, '');
-    for (const f of slotFiles(dir)) {
-      const file = path.join(dir, f);
-      // read again inside the lock, and stop when the lock was broken
-      beforeSlot?.(lockDir);
-      if (!holds()) break;
-      if (!slotIsStale(file, staleMs)) continue;
-      if (!holds()) break;
-      rmSync(groupsOf(file), { force: true });
-      rmSync(file, { force: true });
-      freed++;
-    }
-    for (const f of readdirSync(dir)) {
-      const m = f.match(/^\.tmp-(\d+)-\d+$/);
-      if (m && !isAlive(Number(m[1]))) rmSync(path.join(dir, f), { force: true });
-      // a moved lock that could not be put back (restoreIfFresh) has no other cleanup
-      if (f.startsWith('reclaim.lock.old-')) {
-        const t = lockTime(path.join(dir, f));
-        if (t !== null && Date.now() - t > RECLAIM_STALE_MS) rmSync(path.join(dir, f), { recursive: true, force: true });
-      }
-    }
-  } finally {
+  } catch (e) {
+    rmSync(lockDir, { recursive: true, force: true });
+    throw e;
+  }
+  // true while the token is still in the lock; a holder that stalled over 10 s can lose the lock
+  const holds = () => { try { const t = new Date(); utimesSync(mine, t, t); return true; } catch { return false; } };
+  const free = () => {
     let own = false;
     try { statSync(mine); own = true; } catch { /* the lock was broken: not ours any more */ }
     if (own) rmSync(lockDir, { recursive: true, force: true });
+  };
+  return { holds, free, lockDir };
+}
+
+/**
+ * Takes the line lock, runs fn(holds) and frees the lock. It tries every 50 ms for up to
+ * waitMs (default 10 s) and waits with await, so timers and signal handlers keep running.
+ * fn is synchronous and calls holds() before each write. Returns { busy: false, value } with
+ * the value of fn, or { busy: true } when it got no lock (or stop() became true while it waited,
+ * for example after a signal). Throws the errors of tryLineLock and fn.
+ */
+export async function withLineLock(dir, fn, { waitMs = LOCK_WAIT_MS, stop } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    const l = tryLineLock(dir);
+    if (!l.busy) {
+      try { return { busy: false, value: fn(l.holds) }; } finally { l.free(); }
+    }
+    if (Date.now() - t0 >= waitMs || stop?.()) return { busy: true };
+    await sleep(LOCK_POLL_MS);
+  }
+}
+
+/**
+ * Frees the stale tickets and old slot files of the pool. The caller holds the line lock.
+ * Also deletes the temp files of dead PIDs and the moved reclaim locks (reclaim.lock.old-*)
+ * whose token is older than 10 s. Before each file it checks holds(); a lock that was broken
+ * while it stalled ends the reclaim. beforeSlot (test hook) is called with the lock folder
+ * before each file. Returns the count of files it freed.
+ */
+export function reclaimLocked(dir, staleMs, { beforeSlot, holds = () => true } = {}) {
+  const lockDir = path.join(dir, 'reclaim.lock');
+  let freed = 0;
+  for (const f of [...slotFiles(dir), ...ticketFiles(dir)]) {
+    const file = path.join(dir, f);
+    // read again inside the lock, and stop when the lock was broken
+    beforeSlot?.(lockDir);
+    if (!holds()) return freed;
+    if (!lockIsStale(file, staleMs)) continue;
+    if (!holds()) return freed;
+    rmSync(groupsOf(file), { force: true });
+    rmSync(file, { force: true });
+    freed++;
+  }
+  for (const f of readdirSync(dir)) {
+    const m = f.match(/^\.tmp-(\d+)-/);
+    if (m && !isAlive(Number(m[1]))) rmSync(path.join(dir, f), { force: true });
+    // a moved lock that could not be put back (restoreIfFresh) has no other cleanup
+    if (f.startsWith('reclaim.lock.old-')) {
+      const t = lockTime(path.join(dir, f));
+      if (t !== null && Date.now() - t > RECLAIM_STALE_MS) rmSync(path.join(dir, f), { recursive: true, force: true });
+    }
   }
   return freed;
 }
 
-/** Returns the count of the held slots of the pool that are not stale, without the file own. */
-function countRunning(dir, staleMs, own) {
-  let n = 0;
-  for (const f of slotFiles(dir)) {
-    const file = path.join(dir, f);
-    if (file === own) continue;
-    const s = readSlot(file);
-    if (s && !isStale({ info: s.info, ageMs: s.ageMs, groups: readGroups(groupsOf(file)) }, { alive: isAlive, groupAlive, staleMs, sameProcess })) n++;
+/**
+ * Frees the stale tickets and old slot files of the pool, under the line lock (one try).
+ * Returns the count of files it freed (0 when another caller holds the lock).
+ * beforeSlot (test hook) is called with the lock folder before each file.
+ */
+export function reclaim(dir, staleMs, { beforeSlot } = {}) {
+  const l = tryLineLock(dir);
+  if (l.busy) return 0;
+  try {
+    return reclaimLocked(dir, staleMs, { beforeSlot, holds: l.holds });
+  } finally {
+    l.free();
   }
-  return n;
+}
+
+/**
+ * Returns the cores in use in the pool: the sum of the cores of the running tickets that are
+ * not stale, plus ceil(budget ÷ 2) for each old slot-<k>.lock file that is not stale.
+ */
+export function coresInUse(dir, staleMs, budget) {
+  let used = 0;
+  for (const f of ticketFiles(dir)) {
+    const file = path.join(dir, f);
+    const s = readLock(file);
+    if (!s || s.data?.state !== 'run' || lockIsStale(file, staleMs)) continue;
+    used += Number.isInteger(s.data.cores) && s.data.cores > 0 ? s.data.cores : 1;
+  }
+  for (const f of slotFiles(dir)) {
+    if (!lockIsStale(path.join(dir, f), staleMs)) used += Math.ceil(budget / 2);
+  }
+  return used;
 }
 
 let ownStartText;
@@ -346,75 +515,150 @@ function ownStart() {
   return ownStartText;
 }
 
-/**
- * Tries to take a free slot k = 1…slots. The slot file is made complete before it appears.
- * Returns { file, groupsFile, k, running }, or null when no slot is free.
- */
-export function tryAcquire(dir, slots, staleMs) {
-  const start = ownStart();
-  const text = JSON.stringify(start ? { pid: process.pid, start } : { pid: process.pid }) + '\n';
-  for (let k = 1; k <= slots; k++) {
-    const tmp = path.join(dir, `.tmp-${process.pid}-${k}`);
-    const file = path.join(dir, `slot-${k}.lock`);
-    let got = false;
-    try {
-      writeFileSync(tmp, text);
-      linkSync(tmp, file);
-      got = true;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    } finally {
-      rmSync(tmp, { force: true });
-    }
-    if (!got) continue;
-    const groupsFile = groupsOf(file);
-    try {
-      writeFileSync(groupsFile, '');
-      return { file, groupsFile, k, running: countRunning(dir, staleMs, file) };
-    } catch (e) {
-      // give the slot back: the caller runs with no slot (pool error)
-      // each on its own: a failed delete is freed by the reclaim 30 s after this process ended
-      try { rmSync(groupsFile, { force: true }); } catch { /* see above */ }
-      try { rmSync(file, { force: true }); } catch { /* see above */ }
-      throw e;
-    }
-  }
-  return null;
+/** Returns the last number of the line: the highest of line.seq and the ticket numbers of the pool. */
+function lastNumber(dir) {
+  let top = 0;
+  try {
+    const v = Number(readFileSync(path.join(dir, 'line.seq'), 'utf8').trim());
+    if (Number.isInteger(v) && v > 0) top = v;
+  } catch { /* no counter yet */ }
+  for (const f of ticketFiles(dir)) top = Math.max(top, ticketNumber(f));
+  return top;
 }
 
-/** Returns true when the slot file names this process. */
-function ownsSlot(file) {
+/**
+ * Puts one ticket per part in the line, in part order. The caller holds the line lock.
+ * parts is a list of { need, part, parts }. It takes the next numbers (1 + the highest of
+ * line.seq and the ticket numbers), writes line.seq first, then each ticket with state "wait"
+ * (a temp file and a hard link). A ticket name that exists already makes it take new numbers.
+ * Returns the tickets ({ number, file, groupsFile, need, part, parts }), or null when holds()
+ * says that the lock was lost. On an error it deletes the tickets it wrote and throws.
+ * afterSeq (test hook) is called after line.seq was written.
+ */
+export function enqueue(dir, parts, { afterSeq, holds = () => true } = {}) {
+  const start = ownStart();
+  for (;;) {
+    const first = lastNumber(dir) + 1;
+    if (!holds()) return null;
+    writeFileSync(path.join(dir, 'line.seq'), `${first + parts.length - 1}\n`);
+    const made = [];
+    const drop = () => { for (const t of made) rmSync(t.file, { force: true }); };
+    let taken = false;
+    try {
+      afterSeq?.();
+      for (let i = 0; i < parts.length; i++) {
+        if (!holds()) { drop(); return null; }
+        const number = first + i;
+        const file = path.join(dir, ticketName(number));
+        const tmp = path.join(dir, `.tmp-${process.pid}-t${number}`);
+        const p = parts[i];
+        const data = { pid: process.pid, ...(start ? { start } : {}), need: p.need, part: p.part, parts: p.parts, state: 'wait' };
+        try {
+          writeFileSync(tmp, JSON.stringify(data) + '\n');
+          linkSync(tmp, file);
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+          taken = true;
+        } finally {
+          rmSync(tmp, { force: true });
+        }
+        if (taken) break;
+        made.push({ number, file, groupsFile: groupsOf(file), need: p.need, part: p.part, parts: p.parts });
+      }
+    } catch (e) {
+      drop();
+      throw e;
+    }
+    if (!taken) return made;
+    drop();
+  }
+}
+
+/**
+ * Starts the waiting tickets that fit, in number order. The caller holds the line lock.
+ * It frees the stale files (reclaimLocked), deletes the waiting tickets whose owner is gone
+ * (PID not alive, or another start time), then rewrites each first waiting ticket to state
+ * "run" with cores = min(need, budget) while those cores fit in budget − the cores in use, or
+ * nothing is in use. It stops at the first ticket that does not fit. Returns { used }.
+ * The start times of the waiting owners come from one `ps` call for the whole check (starts,
+ * a test hook in place of startsOf), so the line lock is not held for one ps call per owner.
+ * This process needs no ps call: its own start time is known.
+ */
+export function startHead(dir, staleMs, budget, { holds = () => true, starts = startsOf } = {}) {
+  reclaimLocked(dir, staleMs, { holds });
+  const waiting = [];
+  for (const f of ticketFiles(dir)) {
+    const file = path.join(dir, f);
+    const s = readLock(file);
+    if (s?.data?.state === 'wait') waiting.push({ f, file, s });
+  }
+  const alive = new Map();
+  const ask = new Set();
+  for (const { s } of waiting) {
+    const pid = s.info.pid;
+    if (!alive.has(pid)) alive.set(pid, isAlive(pid));
+    if (s.info.start && alive.get(pid) && pid !== process.pid) ask.add(pid);
+  }
+  const startNow = ask.size ? starts([...ask]) : new Map();
+  const ownerGone = (info) => {
+    if (!alive.get(info.pid)) return true;
+    if (!info.start) return false;
+    const now = info.pid === process.pid ? ownStart() : startNow.get(info.pid);
+    // a ps that gives nothing counts as the same process (sameProcess)
+    return now != null && now !== info.start;
+  };
+  let used = coresInUse(dir, staleMs, budget);
+  for (const { f, file, s } of waiting) {
+    if (ownerGone(s.info)) {
+      if (!holds()) return { used };
+      rmSync(groupsOf(file), { force: true });
+      rmSync(file, { force: true });
+      continue;
+    }
+    const need = Number.isInteger(s.data.need) && s.data.need > 0 ? s.data.need : 1;
+    const cores = Math.min(need, budget);
+    if (used > 0 && cores > budget - used) break;
+    if (!holds()) return { used };
+    const tmp = path.join(dir, `.tmp-${process.pid}-r${ticketNumber(f)}`);
+    writeFileSync(tmp, JSON.stringify({ ...s.data, state: 'run', cores }) + '\n');
+    renameSync(tmp, file);
+    used += cores;
+  }
+  return { used };
+}
+
+/** Returns the count of tickets of other processes (waiting or running) with a number below first. */
+function ticketsAhead(dir, first) {
+  let n = 0;
+  for (const f of ticketFiles(dir)) {
+    if (ticketNumber(f) >= first) break;
+    const s = readLock(path.join(dir, f));
+    if (s?.info && s.info.pid !== process.pid) n++;
+  }
+  return n;
+}
+
+/** Returns true when the ticket file names this process. */
+function ownsTicket(file) {
   try { return JSON.parse(readFileSync(file, 'utf8'))?.pid === process.pid; } catch { return false; }
 }
 
-/** Gives the slot back: deletes its groups file, then its slot file, only when the slot file still names this process. */
-function release(slot) {
-  if (!slot || !ownsSlot(slot.file)) return;
-  rmSync(slot.groupsFile, { force: true });
-  rmSync(slot.file, { force: true });
-}
-
-/** Waits for a slot. Returns the slot, { stopped: true } when a signal came, or { poolError: code }. */
-async function acquire(dir, slots, staleMs, ctl) {
-  const t0 = Date.now();
-  let waited = false;
-  for (;;) {
-    if (ctl.signal) return { stopped: true };
-    try {
-      mkdirSync(dir, { recursive: true });
-      reclaim(dir, staleMs);
-      const slot = tryAcquire(dir, slots, staleMs);
-      if (slot) {
-        if (ctl.signal) { release(slot); return { stopped: true }; }
-        if (waited) say(`got a slot after ${Math.round((Date.now() - t0) / 1000)}s`);
-        return slot;
-      }
-    } catch (e) {
-      return { poolError: e.code || 'error' };
-    }
-    if (!waited) { say(`all ${slots} check slots are in use (other worktrees); waiting…`); waited = true; }
-    try { await sleep(POLL_MS, undefined, { signal: ctl.abort.signal }); } catch { /* a signal ended the wait */ }
-  }
+/**
+ * Gives a ticket back under the line lock: deletes its groups file and its ticket file, only
+ * when the ticket file still names this process (a groups file with no ticket file goes too).
+ * Returns true when it is done, false when the lock stayed busy. beforeGiveBack (test hook) is
+ * called under the lock before the check.
+ */
+export async function giveBack(dir, ticket, { beforeGiveBack } = {}) {
+  const r = await withLineLock(dir, (holds) => {
+    beforeGiveBack?.();
+    if (!holds()) return false;
+    const own = ownsTicket(ticket.file);
+    if (own || !existsSync(ticket.file)) rmSync(ticket.groupsFile, { force: true });
+    if (own) rmSync(ticket.file, { force: true });
+    return true;
+  });
+  return !r.busy && r.value;
 }
 
 /** Waits until the process group is empty: SIGTERM after the direct child ended, SIGKILL after 10 s. */
@@ -428,9 +672,14 @@ async function drainGroup(pgid, first = 'SIGTERM') {
   while (groupAlive(pgid)) await sleep(GROUP_POLL_MS);
 }
 
-/** Starts one child shell in its own process group. Returns { child, done } where done gives the exit code. */
-function startChild(cmd, groupsArg, extra, { cwd, env, stdio }) {
-  const script = `printf "%s\\n" "$$" >> "$1"; shift; ${cmd} "$@"`;
+/**
+ * Starts one child shell in its own process group. Returns { child, done } where done gives the
+ * exit code. The arguments go after the command, or into "$@" when the command had a <file> mark.
+ * When the shell cannot write its group id to the groups file, it stops with exit 2 before the
+ * command: a test with no recorded group could outlive a killed wrapper and its stale ticket.
+ */
+function startChild(cmd, groupsArg, extra, { cwd, env, stdio, fileMark = false }) {
+  const script = `printf "%s\\n" "$$" >> "$1" || { echo "[check-slot] cannot write the groups file $1" >&2; exit 2; }; shift; ${cmd}${fileMark ? '' : ' "$@"'}`;
   const child = spawn('/bin/sh', ['-c', script, 'sh', groupsArg, ...extra], { cwd, env, stdio, detached: true });
   const done = new Promise((resolve) => {
     let settled = false;
@@ -441,7 +690,7 @@ function startChild(cmd, groupsArg, extra, { cwd, env, stdio }) {
 }
 
 /**
- * Copies a shard output file to stdout in chunks, so a large log does not go into memory.
+ * Copies a part output file to stdout in chunks, so a large log does not go into memory.
  * Adds a newline when the file does not end with one. A missing file writes nothing.
  */
 async function copyOut(file) {
@@ -466,8 +715,9 @@ function loadSuite(root, suite) {
   }
   const cmd = suiteCommand(answers, suite);
   if (cmd === null) return { error: `${suite}: the command is not available yet (stack.commands.${SUITES[suite]} in .claude/bootstrap.json)` };
-  const problem = commandProblem(cmd);
+  const problem = commandProblem(cmd, suite);
   if (problem) return { error: `${suite}: ${problem} (stack.commands.${SUITES[suite]})` };
+  if (suite === 'one') return { cmd, shards: 1 };
   let shards;
   try {
     shards = shardCount(answers, suite);
@@ -479,16 +729,28 @@ function loadSuite(root, suite) {
   return { cmd, shards };
 }
 
-/** Returns the reason for a run with no slot (filtered run, CI, nested), or null when the run takes a slot. */
-function noSlotReason(extra, env) {
-  if (extra.length) return 'filtered run';
+/** Returns the reason for a run outside the line (CI, nested), or null when the run takes tickets. */
+function noLineReason(env) {
   const ci = String(env.CI ?? '');
   if (ci !== '' && ci !== 'false' && ci !== '0') return 'CI';
   if (env.CHECK_SLOT_HELD === '1') return 'nested';
   return null;
 }
 
-/** Runs the suite of argv in a check slot. Returns the exit code. */
+/** Prints the part lines and the output of each part in part order, then the summary line. Returns the exit code. */
+async function printParts(suite, parts, codes) {
+  const n = parts.length;
+  const failed = [];
+  for (let i = 0; i < n; i++) {
+    if (codes[i] !== 0) failed.push(i + 1);
+    process.stdout.write(`${PREFIX}shard ${i + 1}/${n} exit ${codes[i]}\n`);
+    await copyOut(parts[i].out);
+  }
+  process.stdout.write(`${PREFIX}${suite}: ${n} shards, failed: ${failed.length ? failed.join(', ') : 'none'}\n`);
+  return failed.length ? codes[failed[0] - 1] : 0;
+}
+
+/** Runs the suite of argv in the test line. Returns the exit code. */
 export async function main(argv, env = process.env, cwd = process.cwd()) {
   const a = parseArgs(argv);
   if (a.usage) { console.error(USAGE); return 2; }
@@ -502,96 +764,249 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
   const s = loadSuite(root, a.suite);
   if (s.error) { say(s.error); return 2; }
 
-  const ctl = { signal: null, abort: new AbortController(), groups: [] };
+  // the parts: shards of a suite, the path parts of one, or one filtered part
+  const filtered = a.suite !== 'one' && a.extra.length > 0;
+  let parts;
+  if (a.suite === 'one') {
+    const split = splitArgs(a.extra, root);
+    if (!split.paths) { say('one: give at least one test file'); return 2; }
+    parts = split.parts.map((p) => ({ args: p.args, paths: p.paths, shard: 1, shards: 1 }));
+  } else if (filtered) {
+    parts = [{ args: a.extra, paths: 1, shard: 1, shards: 1 }];
+  } else {
+    parts = Array.from({ length: s.shards }, (_, i) => ({ args: [], paths: 1, shard: i + 1, shards: s.shards }));
+  }
+  const n = parts.length;
+  parts.forEach((p, i) => { p.i = i + 1; });
+  const fileMark = s.cmd.includes('<file>');
+  const noMark = s.cmd.includes('<workers>') ? '' : NO_WORKERS;
+
+  const ctl = { signal: null, groups: [], wake: null };
   const onSignal = (sig) => {
     if (!ctl.signal) ctl.signal = sig;
-    ctl.abort.abort();
+    ctl.wake?.();
     for (const g of ctl.groups) { try { process.kill(-g, sig); } catch { /* gone */ } }
   };
   const handlers = SIGNALS.map((sig) => [sig, () => onSignal(sig)]);
   for (const [sig, h] of handlers) process.on(sig, h);
+  // sleeps up to ms; a signal or a part that ended wakes it early
+  const nap = (ms) => new Promise((resolve) => {
+    const t = setTimeout(() => { ctl.wake = null; resolve(); }, ms);
+    ctl.wake = () => { clearTimeout(t); ctl.wake = null; resolve(); };
+  });
 
-  let slot = null;
   let heartbeat = null;
+  let outDir = null;
+  const tickets = [];
+  const dir = env.CHECK_SLOT_DIR || path.join(os.homedir(), '.cache', 'claude-check-slots');
   try {
     const cores = envWhole(env.CHECK_SLOT_CORES, 1) ?? (os.availableParallelism?.() ?? os.cpus().length);
     const staleMs = envWhole(env.CHECK_SLOT_STALE_MS, 1) ?? 30000;
     const heartbeatMs = envWhole(env.CHECK_SLOT_HEARTBEAT_MS, 1) ?? 5000;
-    const slots = slotCount(env);
-    let reason = noSlotReason(a.extra, env);
-    const n = a.extra.length ? 1 : s.shards;
-    let workers;
+    const poolErrorMs = envWhole(env.CHECK_SLOT_POOL_ERROR_MS, 1) ?? 60000;
+    if (n > 1) outDir = mkdtempSync(path.join(os.tmpdir(), 'check-slot-'));
+
+    /** Starts the child of one part with the given workers. Sets p.drained (the exit code after its group ended). */
+    const runPart = (p, workers, groupsFile) => {
+      let stdio = ['ignore', 'inherit', 'inherit'];
+      let fd = null;
+      if (n > 1) {
+        p.out = path.join(outDir, `shard-${p.i}.log`);
+        fd = openSync(p.out, 'w');
+        stdio = ['ignore', fd, fd];
+      }
+      let r;
+      try {
+        const filled = fillMarks(s.cmd, { workers, shard: p.shard, shards: p.shards });
+        const childEnv = { ...env, CHECK_SLOT_HELD: '1', CHECK_SLOT_WORKERS: String(workers) };
+        r = startChild(filled, groupsFile, p.args, { cwd: root, env: childEnv, stdio, fileMark });
+      } finally {
+        if (fd !== null) closeSync(fd);
+      }
+      if (r.child.pid) ctl.groups.push(r.child.pid);
+      p.drained = r.done.then(async (code) => { if (r.child.pid) await drainGroup(r.child.pid); return code; });
+      return p.drained;
+    };
+
+    let reason = noLineReason(env);
+    let budget;
+    let joined = null;
     if (!reason) {
-      const dir = env.CHECK_SLOT_DIR || path.join(os.homedir(), '.cache', 'claude-check-slots');
-      const got = await acquire(dir, slots, staleMs, ctl);
-      if (got.stopped) return signalCode(ctl.signal);
-      if (got.poolError) reason = `pool: ${got.poolError}`;
-      else {
-        slot = got;
-        workers = fairShare(cores, slot.running);
-        heartbeat = setInterval(() => {
-          try { if (ownsSlot(slot.file)) { const t = new Date(); utimesSync(slot.file, t, t); } } catch { /* ignored */ }
-        }, heartbeatMs);
-        heartbeat.unref();
+      try {
+        mkdirSync(dir, { recursive: true });
+        budget = budgetOf(env, cores, dir);
+        const need = (p) => needOf({ suite: a.suite, shards: s.shards, paths: p.paths, filtered, budget });
+        const plan = parts.map((p) => ({ need: need(p), part: p.i, parts: n }));
+        // join the line: one hold of the lock for all parts; a busy lock is tried again at the next poll
+        while (!joined) {
+          if (ctl.signal) return signalCode(ctl.signal);
+          const r = await withLineLock(dir, (holds) => {
+            const made = enqueue(dir, plan, { holds });
+            if (!made) return null;
+            // the tickets are in the line: an error of the first check waits for the next poll
+            // (never throw from here: the tickets would stay in the line while the run goes outside it)
+            let used = null;
+            let ahead = 0;
+            try { used = startHead(dir, staleMs, budget, { holds }).used; } catch { /* next poll */ }
+            try { ahead = ticketsAhead(dir, made[0].number); } catch { /* only for the wait line */ }
+            return { made, used, ahead };
+          }, { stop: () => ctl.signal !== null });
+          if (!r.busy && r.value) { joined = r.value; break; }
+          await nap(POLL_MS);
+        }
+      } catch (e) {
+        reason = `pool: ${e.code || 'error'}`;
       }
     }
-    if (reason) workers = envWhole(env.CHECK_SLOT_WORKERS, 1) ?? cores;
 
-    const childWorkers = n > 1 ? Math.max(1, Math.floor(workers / n)) : workers;
-    const shown = n > 1 ? fillMarks(s.cmd, { workers: childWorkers, shard: '<shard>', shards: n }) : fillMarks(s.cmd, { workers, shard: 1, shards: 1 });
-    say(slot ? `slot ${slot.k} of ${slots}, ${workers} workers: ${shown}` : `no slot (${reason}), ${workers} workers: ${shown}`);
-    if (ctl.signal) return signalCode(ctl.signal);
-
-    const groupsArg = slot ? slot.groupsFile : '/dev/null';
-    const childEnv = { ...env, CHECK_SLOT_HELD: '1', CHECK_SLOT_WORKERS: String(childWorkers) };
-    if (n === 1) {
-      const filled = fillMarks(s.cmd, { workers, shard: 1, shards: 1 });
-      const { child, done } = startChild(filled, groupsArg, a.extra, { cwd: root, env: childEnv, stdio: ['ignore', 'inherit', 'inherit'] });
-      if (child.pid) ctl.groups.push(child.pid);
-      const code = await done;
-      if (child.pid) await drainGroup(child.pid);
+    if (reason) {
+      // no line: the command runs at once
+      const w = envWhole(env.CHECK_SLOT_WORKERS, 1) ?? cores;
+      const sequential = a.suite === 'one';
+      const each = n > 1 && !sequential ? Math.max(1, Math.floor(w / n)) : w;
+      const shownArgs = n > 1 && a.suite === 'one' ? ['<file>'] : parts[0].args;
+      say(`no line (${reason}), ${each} workers: ${shownCommand(s.cmd, { workers: each, shard: n > 1 ? '<shard>' : 1, shards: n > 1 ? n : 1, args: shownArgs })}`);
+      if (ctl.signal) return signalCode(ctl.signal);
+      if (n === 1) {
+        const code = await runPart(parts[0], w, '/dev/null');
+        return ctl.signal ? signalCode(ctl.signal) : code;
+      }
+      const codes = [];
+      if (sequential) {
+        for (const p of parts) {
+          if (ctl.signal) { codes.push(signalCode(ctl.signal)); continue; }
+          codes.push(await runPart(p, each, '/dev/null'));
+        }
+      } else {
+        try {
+          for (const p of parts) runPart(p, each, '/dev/null');
+        } catch (e) {
+          // a setup error: stop the parts that run, and wait until their groups are empty
+          for (const g of ctl.groups) { try { process.kill(-g, 'SIGTERM'); } catch { /* gone */ } }
+          await Promise.all(parts.filter((p) => p.drained).map((p) => p.drained));
+          throw e;
+        }
+        codes.push(...await Promise.all(parts.map((p) => p.drained)));
+      }
+      const code = await printParts(a.suite, parts, codes);
       return ctl.signal ? signalCode(ctl.signal) : code;
     }
 
-    const outDir = mkdtempSync(path.join(os.tmpdir(), 'check-slot-'));
-    try {
-      const runs = [];
-      try {
-        for (let i = 1; i <= n; i++) {
-          const out = path.join(outDir, `shard-${i}.log`);
-          const fd = openSync(out, 'w');
-          let r;
-          try {
-            const filled = fillMarks(s.cmd, { workers: childWorkers, shard: i, shards: n });
-            r = startChild(filled, groupsArg, [], { cwd: root, env: childEnv, stdio: ['ignore', fd, fd] });
-          } finally {
-            closeSync(fd);
-          }
-          if (r.child.pid) ctl.groups.push(r.child.pid);
-          runs.push({ ...r, out, drained: r.done.then(async (code) => { if (r.child.pid) await drainGroup(r.child.pid); return code; }) });
-        }
-      } catch (e) {
-        // a setup error: stop the shards that run, and keep the slot until their groups are empty
-        for (const r of runs) { if (r.child.pid) { try { process.kill(-r.child.pid, 'SIGTERM'); } catch { /* gone */ } } }
-        await Promise.all(runs.map((r) => r.drained));
-        throw e;
+    // the line
+    joined.made.forEach((t, i) => { parts[i].ticket = t; parts[i].state = 'wait'; tickets.push(t); });
+    heartbeat = setInterval(() => {
+      for (const t of tickets) {
+        if (t.released) continue;
+        try { if (ownsTicket(t.file)) { const now = new Date(); utimesSync(t.file, now, now); } } catch { /* ignored */ }
       }
-      const codes = await Promise.all(runs.map((r) => r.drained));
-      const failed = [];
-      for (let i = 0; i < n; i++) {
-        if (codes[i] !== 0) failed.push(i + 1);
-        process.stdout.write(`${PREFIX}shard ${i + 1}/${n} exit ${codes[i]}\n`);
-        await copyOut(runs[i].out);
+    }, heartbeatMs);
+    heartbeat.unref();
+
+    // a busy lock is tried again here; after a pool error the ticket stays held (the heartbeat
+    // keeps it fresh) and the poll loop and the end of the run try again (t.retry). The stale
+    // rule frees a ticket that is left only after this process ended.
+    const release = async (t) => {
+      if (t.released) return;
+      t.retry = false;
+      for (let k = 0; k < GIVE_BACK_TRIES; k++) {
+        try { if (await giveBack(dir, t)) { t.released = true; return; } } catch { t.retry = true; return; }
+        await sleep(POLL_MS);
       }
-      process.stdout.write(`${PREFIX}${a.suite}: ${n} shards, failed: ${failed.length ? failed.join(', ') : 'none'}\n`);
-      if (ctl.signal) return signalCode(ctl.signal);
-      return failed.length ? codes[failed[0] - 1] : 0;
-    } finally {
-      rmSync(outDir, { recursive: true, force: true });
+    };
+    const k = needOf({ suite: a.suite, shards: s.shards, paths: parts[0].paths, filtered, budget });
+    if (n > 1) {
+      const shownArgs = a.suite === 'one' ? ['<file>'] : [];
+      say(`${a.suite}: ${n} parts, need ${k} each, budget ${budget}: ${shownCommand(s.cmd, { workers: k, shard: '<shard>', shards: n, args: shownArgs })}${noMark}`);
     }
+    const t0 = Date.now();
+    let waitSaid = false;
+    let started = false;
+    let info = { used: joined.used, ahead: joined.ahead };
+    let errSince = null;
+    let poolFail = null;
+
+    try {
+      for (;;) {
+        // start the parts whose tickets run; put a waiting ticket that is gone in the line again
+        const gone = [];
+        for (const p of parts) {
+          if (p.state !== 'wait') continue;
+          // a pool error here is tried again at the next poll (the line check below counts its time)
+          let l;
+          try { l = readLock(p.ticket.file); } catch { continue; }
+          if (!l) { gone.push(p); continue; }
+          if (l.data?.state !== 'run' || l.info?.pid !== process.pid) continue;
+          if (ctl.signal) break;
+          const w = Number.isInteger(l.data.cores) && l.data.cores > 0 ? l.data.cores : 1;
+          if (!started) {
+            started = true;
+            if (waitSaid) say(`started after ${Math.round((Date.now() - t0) / 1000)}s`);
+          }
+          if (n === 1) say(`${a.suite}: 1 ticket, ${w} workers, budget ${budget}: ${shownCommand(s.cmd, { workers: w, shard: p.shard, shards: p.shards, args: p.args })}${noMark}`);
+          else say(`part ${p.i}/${n} started, ${w} workers`);
+          p.state = 'run';
+          runPart(p, w, p.ticket.groupsFile).then(async () => { await release(p.ticket); ctl.wake?.(); });
+        }
+        if (!parts.some((p) => p.state === 'wait') || ctl.signal) break;
+        if (!started && !waitSaid && info.used !== null) {
+          say(`in line: ${info.ahead} tickets ahead, ${info.used}/${budget} cores in use; waiting…`);
+          waitSaid = true;
+        }
+        await nap(POLL_MS);
+        if (ctl.signal) break;
+        // a ticket of an ended part whose give-back hit a pool error is tried again
+        for (const t of tickets) if (t.retry && !t.released) await release(t);
+        // one check of the line: put gone tickets in the line again, then start what fits
+        try {
+          budget = budgetOf(env, cores, dir);
+          const r = await withLineLock(dir, (holds) => {
+            for (const p of gone) {
+              if (existsSync(p.ticket.file)) continue;
+              const made = enqueue(dir, [{ need: p.ticket.need, part: p.i, parts: n }], { holds });
+              if (!made) return null;
+              say(`ticket ${p.ticket.number} was gone; in line again`);
+              p.ticket.released = true;
+              p.ticket = made[0];
+              tickets.push(made[0]);
+            }
+            const { used } = startHead(dir, staleMs, budget, { holds });
+            const first = parts.find((p) => p.state === 'wait');
+            return { used, ahead: first ? ticketsAhead(dir, first.ticket.number) : 0 };
+          }, { stop: () => ctl.signal !== null });
+          errSince = null;
+          if (!r.busy && r.value) info = r.value;
+        } catch (e) {
+          errSince ??= Date.now();
+          if (Date.now() - errSince >= poolErrorMs) { poolFail = e.code || 'error'; break; }
+        }
+      }
+    } catch (e) {
+      // a setup error: stop the parts that run, and keep their tickets until their groups are empty
+      for (const g of ctl.groups) { try { process.kill(-g, 'SIGTERM'); } catch { /* gone */ } }
+      await Promise.all(parts.filter((p) => p.drained).map((p) => p.drained));
+      throw e;
+    }
+
+    // a signal or a lasting pool error: give back the waiting tickets at once, let the running parts end
+    if (ctl.signal || poolFail) {
+      for (const p of parts) if (p.state === 'wait') { p.state = 'off'; await release(p.ticket); }
+    }
+    const codes = await Promise.all(parts.map((p) => p.drained ?? Promise.resolve(null)));
+    for (const t of tickets) await release(t);
+    if (poolFail) { say(`cannot run: pool ${poolFail}`); return 2; }
+    if (ctl.signal) {
+      if (n > 1 && parts.every((p) => p.drained)) await printParts(a.suite, parts, codes);
+      return signalCode(ctl.signal);
+    }
+    if (n === 1) return codes[0];
+    return await printParts(a.suite, parts, codes);
   } finally {
     if (heartbeat) clearInterval(heartbeat);
-    release(slot);
+    for (const t of tickets) {
+      if (t.released) continue;
+      try { if (await giveBack(dir, t)) t.released = true; } catch { /* the stale rule frees it */ }
+    }
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
     for (const [sig, h] of handlers) process.off(sig, h);
   }
 }
