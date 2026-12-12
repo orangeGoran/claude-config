@@ -41,7 +41,7 @@ let sheetDraft = { text: '', proj: '', imgs: [] };
 // goes up at each new open of the sheet: a start that answers after the sheet was closed and opened again leaves the new sheet alone
 let sheetGen = 0;
 /**
- * Opens the new-session sheet (＋, ⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser.
+ * Opens the new-session sheet (⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser.
  * With text (the palette's "New chat" row), a new open starts with that text in the box.
  */
 function openNewSession(choice, text) {

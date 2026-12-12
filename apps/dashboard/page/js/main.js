@@ -17,6 +17,7 @@ import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.j
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu, drawChatsBtn } from './shell/top-menu.js';
+import { initActivityBar } from './shell/activity-bar.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
 // The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { BT, esc } from './text.js';
@@ -509,9 +510,10 @@ initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, rende
   get lanesAllBusy() { return lanesAllBusy; }, get muteBusy() { return muteBusy; } });
 initInsightsFilters({ byId, escA, ckGroups, projLook, renderInsights, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; } });
 initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey; }, get plans() { return plans; } });
-initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
+initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
-initTopMenu({ byId, post, openNewSession, openSearch, escA, ago, get pcs() { return pcs; } });
+initTopMenu({ byId, post, openSearch, escA, ago, get pcs() { return pcs; } });
+initActivityBar({ byId, openSettings, leaveBoard, get boardOn() { return boardOn; } });
 const chatOperations = {
   get EVENTS_HEAD() { return EVENTS_HEAD; },
   get chatMetaKey() { return chatMetaKey; },
