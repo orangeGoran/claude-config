@@ -116,7 +116,7 @@ const fakeEl = (extra = {}) => {
     addEventListener: (name, fn) => { (on[name] ||= []).push(fn); }, focus() { this.focused++; }, setSelectionRange() {},
     querySelector: () => null, querySelectorAll: () => [], ...extra };
 };
-async function drawFakeFiles(files, closedDirs, lists = {}) {
+async function drawFakeFiles(files, closedDirs, lists = {}, extraCtx = {}) {
   const monaco = await loadMonacoModule();
   const pdbody = fakeEl(), els = {};
   els.prview = fakeEl({ querySelector: (sel) => (sel === '.pdbody' ? pdbody : null), querySelectorAll: (sel) => lists[sel] || [] });
@@ -126,7 +126,7 @@ async function drawFakeFiles(files, closedDirs, lists = {}) {
     viewFiles: () => files, localStrip: () => '', prFile: {}, syncUrl() {}, prClosedDirs: { [p.key]: new Set(closedDirs) },
     prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed, isRecheck: () => false,
     marksText: () => '', diffSplit: false, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: viewed, prRecheck: {},
-    saveViewed() {}, saveRecheck() {} };
+    saveViewed() {}, saveRecheck() {}, ...extraCtx };
   monaco.initMonaco(ctx);
   monaco.drawFilesView(p);
   return { els, viewed, html: els.prview.innerHTML };
@@ -137,7 +137,12 @@ test('the file list moves the focus with the arrow keys and gives no page error'
   const before = globalThis.document;
   globalThis.document = { activeElement: null };
   try {
-    const { els } = await drawFakeFiles([binFile('src/a.js'), binFile('src/b.js')], []);
+    const { els, html } = await drawFakeFiles([binFile('src/a.js'), binFile('src/b.js')], []);
+    // the file list divider has its ARIA value, also with no window (widthShare() gives 0)
+    const tsplit = html.match(/<div class="tsplit"[^>]*>/)[0];
+    assert.match(tsplit, /aria-valuemin="0"/);
+    assert.match(tsplit, /aria-valuemax="100"/);
+    assert.match(tsplit, /aria-valuenow="0"/);
     const rowA = fakeEl(), rowB = fakeEl();
     els.ptree.querySelectorAll = (sel) => (sel === '.pf' ? [rowA, rowB] : []);
     const keydown = els.ptree.on.keydown[0];
@@ -151,6 +156,19 @@ test('the file list moves the focus with the arrow keys and gives no page error'
     keydown({ key: 'ArrowUp', preventDefault() {} });   // up from the first row goes to the search box
     assert.equal(els.pfq.focused, 1);
   } finally { globalThis.document = before; }
+});
+
+test('the file list divider starts at the saved file list width as a share of the window width', async () => {
+  const before = globalThis.document, hadWidth = 'innerWidth' in globalThis, width = globalThis.innerWidth;
+  globalThis.document = { activeElement: null };
+  globalThis.innerWidth = 1000;
+  try {
+    const { html } = await drawFakeFiles([binFile('src/a.js')], [], {}, { treeWidth: 250 });
+    assert.match(html.match(/<div class="tsplit"[^>]*>/)[0], /aria-valuenow="25"/);
+  } finally {
+    globalThis.document = before;
+    if (hadWidth) globalThis.innerWidth = width; else delete globalThis.innerWidth;
+  }
 });
 
 test('a folder in both groups folds and marks viewed only in its own group', async () => {

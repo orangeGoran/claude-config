@@ -1,0 +1,19 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  Each divider of the dashboard that you can drag now tells a screen reader where it is, as a
+  percent of the window width (the divider between the two sides of a diff: the left side's share
+  of the diff). The value follows the divider after a drag, an arrow key, a
+  double-click and a window resize. The accessibility check (axe) no longer reports a critical
+  "required attribute" problem on the dividers (#202). Run npm run restart after the merge.
+internal: |
+  The five focusable `role="separator"` dividers (`#asplit`, `#csplit`, `#lsplit` in page.html,
+  `.tsplit` in `features/pr/monaco.js`, `.dsplit` in `features/pr/diff.js`) get `aria-valuemin="0"`,
+  `aria-valuemax="100"` and `aria-valuenow`. The new leaf module `page/js/shell/divider-value.js`
+  holds the helpers; `watchPageDividers()` (called once from main.js) sets the three page dividers
+  from a ResizeObserver on their panes and on window resize. `initDividers()` sets `.dsplit` in
+  `layoutSplit()` (diffRatio x 100) and `.tsplit` from a ResizeObserver on the file list on screen.
+  The width setters and the saved widths in localStorage do not change.
+customer:
+  en: Screen readers now announce the position of each dashboard divider that you can drag, as a percent.

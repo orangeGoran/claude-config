@@ -1,3 +1,5 @@
+import { dividerAttrs } from '../../page/js/shell/divider-value.js';
+
 let ctx;
 export function initDiff(operations) { ctx = operations; }
 
@@ -87,7 +89,7 @@ export function diffHtml(f) {
     }
     flush();
   }
-  return h + '</table>' + (diffSplit ? '<div class="dsplit" role="separator" aria-orientation="vertical" tabindex="0" ' +
+  return h + '</table>' + (diffSplit ? '<div class="dsplit" role="separator" aria-orientation="vertical" tabindex="0"' + dividerAttrs(ctx.diffRatio ?? 0.5) + ' ' +
     'aria-label="Divider between the two sides" title="Drag to resize the two sides. Double-click: equal halves."></div></div>' : '');
 }
 export async function drawFiles(p, force) {

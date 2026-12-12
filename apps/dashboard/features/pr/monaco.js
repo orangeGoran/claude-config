@@ -1,3 +1,5 @@
+import { dividerAttrs, widthShare } from '../../page/js/shell/divider-value.js';
+
 let ctx;
 export function initMonaco(operations) { ctx = operations; }
 
@@ -281,7 +283,7 @@ export function drawFilesView(p) {
       'title="Type parts of a file name or folder. Esc clears." value="' + ctx.escA(ctx.prFileQ[p.key] || '') + '">' +
       '<span id="pfcount" role="status">' + countText() + '</span></div>' +
     '<div id="ptrows">' + tree + '</div></div>' +
-    '<div class="tsplit" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Divider between the file list and the diff" ' +
+    '<div class="tsplit" role="separator" aria-orientation="vertical" tabindex="0"' + dividerAttrs(widthShare(ctx.treeWidth)) + ' aria-label="Divider between the file list and the diff" ' +
     'title="Drag to resize the file list. Double-click: default width."></div>' +
     '<div class="pdiff"><div class="pdhead"><span class="pdpath" title="' + ctx.escA(cur.path) + '">' + ctx.esc(cur.path) + '</span>' +
       '<span class="add">+' + cur.add + '</span><span class="del">−' + cur.del + '</span>' +
