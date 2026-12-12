@@ -1,0 +1,21 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  In bootstrapped projects, every test run that goes through check-slot.mjs now waits in one
+  line for the whole machine. A run starts only when it fits in a core budget (by default 10 of
+  14 cores), so many pipeline runs at the same time no longer overload the Mac. The "Test (one
+  file)" row also goes through the line now, and the skills start it in the background. A
+  command limits its workers only with the <workers> mark. Projects get this with their
+  bootstrap upgrade; an old wrapper of a project that is not upgraded still runs outside the line.
+internal: |
+  `check-slot.mjs` replaces the slot pool with a FIFO line of tickets in
+  `~/.cache/claude-check-slots/` (`ticket-<n>.lock`, `ticket-<n>.groups`, `line.seq`, the line
+  lock `reclaim.lock/`). New suite `one` runs `stack.commands.testScoped` (marks `<workers>` and
+  `<file>`; more than 20 paths are cut into parts). The budget comes from `budget.json`, else
+  `max(1, floor(cores / 2), cores - 4)`; a part's need follows the shard count (a suite with no
+  shards needs the whole budget, `one` and filtered calls at most 2). `CHECK_SLOTS` is gone; new
+  test hooks `CHECK_SLOT_BUDGET` and `CHECK_SLOT_POOL_ERROR_MS`. A filtered call takes a ticket
+  too. An old wrapper's live `slot-*.lock` counts as half the budget. `checkParams()` checks the
+  testScoped marks; the rendered "Test (one file)" row is `check-slot.mjs one <file>`. The
+  AGENTS template, the skill templates and `references/contracts.md` name the test line.
