@@ -56,7 +56,8 @@ const pushCause = (err, base) => /\[remote rejected\]|pre-receive hook declined/
  * origin/<base> (POST /api/conductor/push, D4–D8). The commit holds only the files of planPushFiles(), is made on top
  * of a verified origin/<base>, and is checked before the push (its parent, its paths and the content of each file).
  * A plan whose files are all on origin/<base> already is skipped. A parent plan (header line `> **Master plan.**`,
- * hasMasterMarker()) needs no validation log (#75). Refuses with the 400/404/409 answers of D4, and
+ * hasMasterMarker()) needs no validation log (#75). A plan whose Sprint and Base lines do not agree with the long
+ * sprints of the group gets 409 (sprintBaseHold(), long sprint plan D4). Refuses with the 400/404/409 answers of D4, and
  * answers `{ ok: false, output }` for a busy root, a refused commit and a failed push (a failed push keeps the local
  * commit). No git or hook output goes into an answer or the server log. Returns `{ code, body }` of the HTTP answer;
  * on success the body is `{ ok: true, commit, pushed, skipped, files, base }`.
@@ -115,6 +116,9 @@ const conductorPush = async (b) => {
       const t = await gitRaw(root, ['cat-file', 'blob', ids.get(files[0])]);
       if (!t.ok) return no(404, 'plan not found: ' + slug);
       if (ownerQuestions(t.out).length) return no(409, 'the plan has questions for the owner: ' + slug);
+      // the Sprint and Base lines must agree with the long sprints of the group (long sprint plan, D4)
+      const why = conductorNow().sprintBaseHold(proj.group, t.out);
+      if (why) return no(409, why + ': ' + slug);
       // a parent plan holds no steps and is never started: it needs no validation log (#75)
       if (!conductorNow().hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, t.out) && !hasMasterMarker(t.out)) return no(409, 'validate the plan first: ' + slug);
       plans.push({ slug, files });
@@ -224,5 +228,5 @@ const conductorMergeParent = async (b) => {
   // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
   { method: 'POST', path: '/api/conductor/merge-parent', handler: async ({ res, b }) => { const r = await conductorMergeParent(b); return json(res, r.code, r.body); } },
   ];
-  return { routes, busyOf, busySet, conductorPush };
+  return { routes, busyOf, busySet, conductorPush, pushCause };
 }
