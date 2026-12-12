@@ -46,6 +46,9 @@ test('diff parsing counts changes, renames and stable hashes; rendering escapes 
   assert.doesNotMatch(diff.diffHtml(files[0]), /<hello>/);
   diff.initDiff({ esc, diffSplit: true });
   assert.match(diff.diffHtml(files[0]), /class="dsplit"/);
+  assert.match(diff.diffHtml(files[0]), /aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"/, 'no diffRatio: equal halves');
+  diff.initDiff({ esc, diffSplit: true, diffRatio: 0.3 });
+  assert.match(diff.diffHtml(files[0]), /class="dsplit"[^>]*aria-valuenow="30"/);
   const changed = diff.parseDiff('diff --git a/a b/a\n@@ -2 +2 @@\n-old\n+new')[0];
   assert.deepEqual(diff.fullHunks(changed, 'first\nnew\nlast\n')[0].lines.map((l) => l[3]), ['first', 'old', 'new', 'last']);
 });
@@ -64,6 +67,55 @@ test('dividers clamp ratios, restore width and save changes', async () => {
     assert.deepEqual(writes, [['dash-diff-ratio', 0.1], ['dash-diff-ratio', 0.9]]);
     assert.deepEqual(listeners, ['pointerdown', 'dblclick', 'keydown']);
     assert.doesNotThrow(() => dividers.layoutSplit({ querySelector: () => null }));
+    // layoutSplit also gives the .dsplit bar its ARIA value: the current ratio in percent
+    const bar = { style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+    const parts = { 'td.ln': { offsetWidth: 46 }, 'col.dlc': { style: {} }, '.dsplit': bar };
+    const wrap = { clientWidth: 1092, querySelector: (sel) => parts[sel] || null };
+    dividers.setDiffRatio(0.9);
+    dividers.layoutSplit(wrap);
+    assert.deepEqual(bar.attrs, { 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '90' });
+    assert.deepEqual(listeners, ['pointerdown', 'dblclick', 'keydown']);
+  });
+});
+
+test('dividers: the file list divider follows the width of the file list on screen only', async () => {
+  const resize = [], mutation = [];
+  class FakeResizeObserver {
+    constructor(cb) { this.cb = cb; this.watched = []; this.dropped = []; resize.push(this); }
+    observe(el) { this.watched.push(el); }
+    unobserve(el) { this.dropped.push(el); }
+  }
+  class FakeMutationObserver { constructor(cb) { this.cb = cb; mutation.push(this); } observe() {} }
+  let trees = [];
+  const document = { body: {}, addEventListener() {},
+    querySelectorAll: (sel) => (sel === '#ptree:not([data-obs])' ? trees.filter((t) => !t.dataset.obs) : []) };
+  const fakeTree = () => {
+    const bar = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+    return { bar, dataset: {}, isConnected: true, offsetWidth: 300,
+      parentElement: { querySelector: (sel) => (sel === '.tsplit' ? bar : null) } };
+  };
+  const store = { getItem: () => null, setItem() {} };
+  await globals({ localStorage: store, document, ResizeObserver: FakeResizeObserver, MutationObserver: FakeMutationObserver, innerWidth: 1000 }, () => {
+    initDividers(() => null);
+    assert.equal(resize.length, 3);
+    assert.equal(mutation.length, 3);
+    const first = fakeTree();
+    trees = [first];
+    mutation.forEach((m) => m.cb());
+    const treeObs = resize.find((r) => r.watched.includes(first));
+    assert.ok(treeObs, 'one ResizeObserver watches the file list');
+    treeObs.cb([{ target: first }]);
+    assert.equal(first.bar.attrs['aria-valuenow'], '30');
+    assert.equal(first.bar.attrs['aria-valuemax'], '100');
+    const second = fakeTree();
+    trees = [first, second];
+    mutation.forEach((m) => m.cb());
+    assert.deepEqual(treeObs.dropped, [first], 'a redraw drops the old file list');
+    assert.deepEqual(treeObs.watched, [first, second]);
+    second.isConnected = false;
+    trees = [];
+    mutation.forEach((m) => m.cb());
+    assert.deepEqual(treeObs.dropped, [first, second], 'a file list that left the page is dropped');
   });
 });
 
