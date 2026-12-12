@@ -1,0 +1,18 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The machine-wide test line no longer leaves most cores idle behind a full test suite. When the
+  first run in line needs more cores than are free (for example a full suite that needs all 10
+  while one small test runs), smaller runs behind it now start in the free cores for up to 2
+  minutes. After that, nothing new starts ahead of the full suite, so it gets its cores soon and
+  never waits for ever. Projects get this with their bootstrap upgrade.
+internal: |
+  `check-slot.mjs` `startHead()`: the first waiting ticket that does not fit is the blocker. It
+  gets the ticket field `"blocked": <ms>` once (temp file and rename, under the line lock). While
+  `now - blocked < CHECK_SLOT_BACKFILL_MS` (default 120000, `DEFAULT_BACKFILL_MS`; `0` = the old
+  strict line), later waiting tickets that fit start in number order; tickets that do not fit are
+  skipped. After the backfill time the check stops at the blocker, as before. New export
+  `backfillMsOf(env)`; `startHead()` takes the test hooks `now` and `backfillMs`. The header,
+  `references/contracts.md` (Order) and the self-test (strict line with backfill 0, the backfill
+  window, the end of the window, the blocker start) describe it.
