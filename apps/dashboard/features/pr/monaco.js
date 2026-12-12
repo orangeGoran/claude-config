@@ -17,14 +17,64 @@ let monaco = null, monacoLoad = null, monacoFailed = false, monoEd = null;
 export function saveClosedGroups(groups, getStore) {
   try { getStore().setItem('dash-closed-groups', JSON.stringify([...groups])); } catch {}
 }
+const corsHeads = new WeakSet();
+/**
+ * Makes each script that is added to the head from the CDN base load with crossorigin="anonymous".
+ * Chromium mutes the errors of a cross-origin script that loads without it. Monaco's loader adds its scripts
+ * with head.appendChild, so this wraps that one call of this one head. Every other node goes through unchanged.
+ * A missing head, or a head that is already wrapped, is left as it is.
+ * @param {{ appendChild: Function } | null | undefined} head the head element, for example document.head
+ * @param {string} base the CDN base with no slash at the end, for example MONACO
+ */
+export function corsMonacoScripts(head, base) {
+  if (!head || corsHeads.has(head)) return;
+  corsHeads.add(head);
+  const real = head.appendChild;
+  head.appendChild = function (node) {
+    if (node && typeof node === 'object' && node.tagName === 'SCRIPT' && typeof node.src === 'string' && node.src.startsWith(base + '/'))
+      node.crossOrigin = 'anonymous';
+    return real.call(this, node);
+  };
+}
+/**
+ * Tells if an error is Monaco's own "Canceled" error: an Error with the name and the message "Canceled",
+ * whose first stack frame is a Monaco CDN script. A Monaco frame lower in the stack does not count.
+ * A frame is a Chromium line (`    at fn (url)`) or a WebKit line of Shipyard (`fn@url`, also `global code@url`). Never throws.
+ * @param {unknown} reason the reason of a rejection or the error of an error event
+ * @returns {boolean} true only for Monaco's "Canceled" error
+ */
+export function isMonacoCancel(reason) {
+  try {
+    if (!(reason instanceof Error) || reason.name !== 'Canceled' || reason.message !== 'Canceled' || typeof reason.stack !== 'string') return false;
+    const first = reason.stack.split('\n').find((l) => /^\s*at /.test(l) || /^[^@]*@\S/.test(l));
+    return !!first && first.includes(MONACO + '/');
+  } catch { return false; }
+}
+const cancelWins = new WeakSet();
+/**
+ * Hides Monaco's "Canceled" errors on a window: Monaco cancels its own diff work when a view is built again,
+ * and that is not a page error. The listeners call preventDefault() only when isMonacoCancel() is true;
+ * every other error still shows. Adds the two listeners once per window.
+ * @param {{ addEventListener: Function } | null | undefined} win the window, for example window
+ */
+export function watchMonacoCancel(win) {
+  if (!win || cancelWins.has(win)) return;
+  cancelWins.add(win);
+  win.addEventListener('unhandledrejection', (e) => { if (isMonacoCancel(e.reason)) e.preventDefault(); });
+  win.addEventListener('error', (e) => { if (isMonacoCancel(e.error)) e.preventDefault(); });
+}
 function loadMonaco() {
   if (monacoLoad) return monacoLoad;
+  // Chromium mutes the errors of a CDN script with no crossorigin: the guard could not see Monaco's "Canceled"
+  watchMonacoCancel(window);
+  corsMonacoScripts(document.head, MONACO);
   // the workers come from the CDN too; a data: URL lets them start from this page's origin
   window.MonacoEnvironment = { getWorkerUrl: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(
     'self.MonacoEnvironment={baseUrl:"' + MONACO + '/"};importScripts("' + MONACO + '/vs/base/worker/workerMain.js");') };
   monacoLoad = new Promise((resolve, reject) => {
     setTimeout(() => reject(new Error('timeout')), 20000);
     const sc = document.createElement('script');
+    sc.crossOrigin = 'anonymous';
     sc.src = MONACO + '/vs/loader.js';
     sc.onerror = reject;
     sc.onload = () => {

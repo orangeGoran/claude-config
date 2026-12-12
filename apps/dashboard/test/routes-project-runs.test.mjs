@@ -46,3 +46,30 @@ test('listPlans reads a temporary plan and handles an empty folder', async () =>
   assert.equal(rows[0].slug, 'two');
   assert.equal(rows[0].run, null);
 });
+test('listPlans: a plan of a long sprint with the wrong Base line gets sprintBaseHold; a plan with no sprint gets null', async () => {
+  const gdir = mkdtempSync(path.join(os.tmpdir(), 'runs-group-'));
+  try {
+    const gproj = { ...proj, group: 'acme', root: gdir, plansDir: path.join(gdir, 'plans'), doneDir: path.join(gdir, 'done'),
+      validDir: path.join(gdir, 'valid'), stateDir: path.join(gdir, 'state'), runsFile: path.join(gdir, 'state/runs.json') };
+    mkdirSync(gproj.plansDir, { recursive: true });
+    writeFileSync(path.join(gproj.plansDir, 'in-demo.md'), '# Plan: In demo\n\n- **Sprint**: demo\n- **Base**: main\n\n## Goal\n\nDo it.\n');
+    writeFileSync(path.join(gproj.plansDir, 'no-sprint.md'), '# Plan: No sprint\n\n- **Base**: main\n\n## Goal\n\nDo it.\n');
+    const long = { name: 'demo', sprint: { status: 'active', kind: 'long', errors: [] } };
+    const loads = [];
+    const gapi = projectRunsRoutes({ ...ctx,
+      sprintsNow: () => ({ load: (g) => { loads.push(g); return [long]; } }),
+      // a fake check (sprintBaseProblem() has its own tests in features/sprints): it proves the group, the plan text
+      // and the loaded list reach it
+      conductorNow: () => ({ sprintBaseHold: (g, text, list) => (g === 'acme' && list[0] === long && text.includes('- **Sprint**: demo')
+        ? 'the plan is in the long sprint demo: its Base line must be sprint/demo' : null) }) });
+    const rows = await gapi.listPlans(gproj);
+    const by = Object.fromEntries(rows.map((r) => [r.slug, r.sprintBaseHold]));
+    assert.deepEqual(by, { 'in-demo': 'the plan is in the long sprint demo: its Base line must be sprint/demo', 'no-sprint': null });
+    // the sprint files are read once for all plans of the project
+    assert.deepEqual(loads, ['acme']);
+    // a sprint list that cannot be read gives no hold (null), not a false one
+    const bad = projectRunsRoutes({ ...ctx, sprintsNow: () => ({ load: () => { throw new Error('unreadable'); } }),
+      conductorNow: () => ({ sprintBaseHold: () => 'must not be called' }) });
+    assert.ok((await bad.listPlans(gproj)).every((r) => r.sprintBaseHold === null));
+  } finally { rmSync(gdir, { recursive: true, force: true }); }
+});

@@ -1,34 +1,36 @@
-// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the eight
+// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the ten
 // /api/sprint… rows and the watcher sprint step.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
 // (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
-// the checkpoints (sprintTick).
+// the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs).
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
   checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
 } from './sprints.mjs';
+import { sprintBranch } from './sprint-branch.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
 import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile'];
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
  * Gives an object with these keys:
- * - `routes`: the eight rows of /api/sprint… for `ROUTES`.
+ * - `routes`: the ten rows of /api/sprint… for `ROUTES`.
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
  * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
  * - `tick(group, st, cache)`: the watcher sprint step.
- * - `propose`, `setStatus`, `deadline`, `addTicket`, `discard`, `note`, `open`: the handlers of the POST rows; each takes
- *   the request body and gives `{ code, body }`.
+ * - `propose`, `setStatus`, `deadline`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
+ *   takes the request body and gives `{ code, body }`.
+ * - `branch`: the async handler of POST /api/sprint/branch (sprintBranch()); it gives a promise of `{ code, body }`.
  */
 export function sprintsRoutes(ctx) {
   /** The largest sprint file that the server reads. */
@@ -216,12 +218,15 @@ export function sprintsRoutes(ctx) {
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
+   * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
+   * `missing` entry, and no read of the sprint event log (sprintTimes()) and no report (sprintReport()). The Chats side view
+   * of GET /api/state uses it.
    */
-  const sprintsState = (group, st, { all = false } = {}) => {
+  const sprintsState = (group, st, { all = false, liveOnly = false } = {}) => {
     const now = Date.now();
     const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
     const saved = loadSprintState(group), notes = loadSprintNotes(group), marks = loadSprintDone(group);
-    const files = loadSprints(group);
+    const files = liveOnly ? loadSprints(group).filter((s) => LIVE_STATUSES.includes(s.sprint.status)) : loadSprints(group);
     const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
     // a done plan of an ended sprint is history, not a warning: only the plans that can still run count; a parent plan
@@ -243,7 +248,7 @@ export function sprintsRoutes(ctx) {
       };
     });
     const have = new Set(files.map((s) => s.name));
-    for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
+    if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
         goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name) });
     const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
@@ -258,8 +263,8 @@ export function sprintsRoutes(ctx) {
 
   /**
    * Proposes the sprint of the body `b` of POST /api/sprint (D5, D6): builds the file with sprintText(), checks it with
-   * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). An active
-   * or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
+   * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). A replace
+   * with no `priority` or no `kind` keeps the value of the old proposal. An active or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
    */
   const sprintPropose = (b) => {
     const no = (code, error) => ({ code, body: { error } });
@@ -293,7 +298,9 @@ export function sprintsRoutes(ctx) {
         priority = ps.length ? Math.min(99, Math.max(...ps) + 1) : 1;
       }
     }
-    const text = sprintText({ ...b, name, priority });
+    // a replace with no kind keeps the kind of the old proposal, as it keeps its priority
+    const kind = b.kind == null && old ? old.kind : b.kind;
+    const text = sprintText({ ...b, name, priority, kind });
     if (typeof text !== 'string') return no(400, text.error);
     const parsed = parseSprint(text);
     // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
@@ -351,7 +358,9 @@ export function sprintsRoutes(ctx) {
     if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
-        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name }]);
+        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first
+        const kind = type === 'sprint-confirmed' && s.sprint.kind === 'long' ? { kind: 'long' } : {};
+        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name, ...kind }]);
         ctx.conductorSoon(group);
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
     }
@@ -536,6 +545,8 @@ export function sprintsRoutes(ctx) {
     const r = fn(b);
     return ctx.json(res, r.code, r.body);
   };
+  /** The handler of POST /api/sprint/branch: the git work of the branches of a long sprint (./sprint-branch.mjs). */
+  const branch = sprintBranch(ctx, { load: loadSprints });
   const routes = [
     // one sprint with its text and its view (dash sprint)
     { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {
@@ -559,10 +570,12 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/note', handler: post(sprintNote) },
     { method: 'POST', path: '/api/sprint/done', handler: post(sprintDone) },
     { method: 'POST', path: '/api/sprint/open', handler: post(sprintOpen) },
+    // dash sprint-branch: the conductor makes sprint/<name> in every pipeline repo of the group (long sprint plan, D2)
+    { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
     routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, addTicket: sprintAddTicket,
-    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen,
+    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
   };
 }

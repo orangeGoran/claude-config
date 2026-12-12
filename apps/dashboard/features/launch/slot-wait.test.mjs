@@ -122,6 +122,15 @@ test('slotReason: Waits for met — paused sprint, chat, last check, fallback', 
   assert.equal(slotReason(row({ waits: met })), 'starts at the next watcher check');
 });
 
+test('slotReason: Waits for met — the Sprint and Base problem of a long sprint, after the owner hold', () => {
+  // the watcher does not start a Waits-for plan whose Sprint and Base lines do not agree (sprintBaseHold())
+  const why = 'the plan is in the long sprint demo: its Base line must be sprint/demo';
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, chatting: true, slotWhy: GATE })), why);
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, sprintPaused: true })), why);
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, hold: HOLD })), '⏸ held by you');
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: null })), 'starts at the next watcher check');
+});
+
 test('slotLabel: the way the plan waits, then its reason', () => {
   assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), '🚦 in line #2 — last check: ' + GATE);
   assert.equal(slotLabel(row({ launch: queued({ position: null }) })), '🚦 in line #? — starts at the next check');

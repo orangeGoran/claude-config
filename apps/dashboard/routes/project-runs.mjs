@@ -180,7 +180,12 @@ const listPlans = async (proj) => {
   if (proj.group && proj.hasPipeline) try { for (const g of await conductor.goList(proj)) goBy.set(g.slug, { at: g.at, held: g.held }); } catch {}
   // the paused sprints of the group: the watcher does not start their plans by Waits for lines (conductor.sprintPaused())
   let pausedSprints = new Set();
-  if (proj.group) try { pausedSprints = new Set(sprints.load(proj.group).filter((x) => x.sprint.status === 'paused').map((x) => x.name)); } catch {}
+  // the group's sprint files, read once for the Sprint and Base check of each plan (conductor.sprintBaseHold())
+  let sprintList = null;
+  if (proj.group) try {
+    sprintList = sprints.load(proj.group);
+    pausedSprints = new Set(sprintList.filter((x) => x.sprint.status === 'paused').map((x) => x.name));
+  } catch {}
   // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
   const order = loadOrder();
   const active = await Promise.all(
@@ -220,6 +225,8 @@ const listPlans = async (proj) => {
         hold: meta[slug]?.hold || null,
         // the plan's Sprint line names a paused sprint: the watcher does not start it by its Waits for lines
         sprintPaused: pausedSprints.has(parseSprintLine(content)),
+        // the plan's Sprint and Base lines do not agree with a long sprint: dash push, dash launch and the watcher hold it
+        sprintBaseHold: proj.group && sprintList ? conductor.sprintBaseHold(proj.group, content, sprintList) : null,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

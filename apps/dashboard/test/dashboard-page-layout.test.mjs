@@ -27,17 +27,31 @@ test('the page: appStatus() counts what needs you and what works, and sees unsen
   const src = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function appStatus\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has appStatus()');
+  // the real chatGroups() of features/chat/chats-side.js, cut from its text (a test/ file imports no new feature)
+  const cg = readFileSync(new URL('../features/chat/chats-side.js', import.meta.url), 'utf8').match(/^export function chatGroups\(projects\) \{[\s\S]*?\n\}$/m);
+  assert.ok(cg, 'chats-side.js has chatGroups()');
+  const chatGroups = new Function(cg[0].replace('export ', '') + '\nreturn chatGroups;')();
   // a stand-in field: value and defaultValue as the page drew it
   const field = (id, value, defaultValue = '', more = {}) => ({ id, value, defaultValue, readOnly: false, disabled: false, type: 'text', ...more });
-  const run = ({ plans = [], pcs = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
+  const run = ({ plans = [], pcs = [], state = [], fields = [], draft = {}, imgs = {}, settingsOpen = false, dirty = false, boot = 'boot-1' } = {}) => {
     // the stand-in honours the selector for search inputs: a search field is found only when the selector asks for it
     const document = { querySelectorAll: (sel) => fields.filter((f) => f.type !== 'search' || sel.includes('input[type=search]')) };
     const byId = (id) => (id === 'logpane' ? { classList: { contains: () => settingsOpen } } : id === 'saveReg' ? (settingsOpen ? {} : null) : null);
     const boardCol = (p) => (p.needs ? 'needs' : p.failed ? 'failed' : 'todo');
     const starting = (p) => !!p.starting;
-    return new Function('plans', 'pcs', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
-      m[0] + '\nreturn appStatus();')(plans, pcs, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
+    return new Function('plans', 'pcs', 'state', 'chatGroups', 'boardCol', 'starting', 'byId', 'document', 'settingsDirty', 'chatDraft', 'chatImgs', 'PAGE_BOOT',
+      m[0] + '\nreturn appStatus();')(plans, pcs, state, chatGroups, boardCol, starting, byId, document, () => dirty, draft, imgs, boot);
   };
+  // the conductors and lead chats of a group count too (D8): a conductor that asks counts once, a busy lead works
+  const group = { chatsInfo: { group: 'acme-group', conductor: { on: true, live: true, busy: false, asks: true, ask: { at: '2026-12-11T10:00:00Z', text: 'Merge PR 12?' } },
+    leads: [{ project: 'acme', lead: 'lead-1', live: true, busy: true, asks: false }], sprints: [] } };
+  const base = run({ plans: [{ needs: true }, { live: true }] });
+  const withGroup = run({ plans: [{ needs: true }, { live: true }], state: [{ name: 'acme', ...group }, { name: 'northwind', ...group }] });
+  assert.equal(withGroup.needs, base.needs + 1, 'the conductor that asks counts once, also with two projects in its group');
+  assert.equal(withGroup.working, base.working + 1, 'the busy lead chat counts');
+  const leadAsks = run({ state: [{ name: 'acme', chatsInfo: { group: 'g', conductor: null, leads: [{ project: 'acme', lead: 'lead-2', busy: false, asks: true }], sprints: [] } }] });
+  assert.equal(leadAsks.needs, 1, 'a lead chat that asks needs you');
+  assert.equal(leadAsks.working, 0);
   const s = run({ plans: [{ needs: true }, { live: true }, { chatting: true }, { starting: true }, {}, { failed: true, chatWaits: 1 }] });
   assert.equal(s.needs, 2, 'the Needs you column, plus a chat that asks in another column');
   assert.equal(s.working, 3);
@@ -149,6 +163,16 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // – hides the card without closing the plan; the merged line has a button that shows it again
   assert.match(src + moduleSrc, /if \(small\) \{ M\.hidden = true; return; \}/);
   assert.match(src + moduleSrc, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
+  // a narrow window (600 px or less): the card starts hidden; Merged card shows it, – hides it again
+  assert.ok(moduleSrc.includes('small = mergedCardHidden(p.key, mergedSmall, mergedOpened, mergedNarrow())'), 'paint reads the narrow rule');
+  assert.ok(moduleSrc.includes('mergedOpened.add(b.dataset.mcopen)'), 'Merged card shows the card on a narrow window');
+  assert.ok(moduleSrc.includes('mergedOpened.delete(p.key)'), '– hides it again on a narrow window');
+  const init = moduleSrc.match(/^function initMergedCard\(operations\) \{[\s\S]*?\n\}$/m);
+  assert.ok(init, 'merged-card.js has initMergedCard');
+  assert.ok(init[0].includes('matchMedia(MERGED_NARROW)') && init[0].includes("addEventListener('change'"), 'the card follows a resize across 600 px');
+  const css = readFileSync(new URL('../page/js/pr/merged.css', import.meta.url), 'utf8');
+  const narrowRule = css.indexOf('@media (max-width:600px) { #mergedcard { right:16px; } }');
+  assert.ok(narrowRule > css.indexOf('#mergedcard {') && css.indexOf('#mergedcard {') >= 0, 'a narrow window puts the card at the right edge, after the base rule');
   assert.equal(shows(merged(1, { kind: 'upgrade' }), none, now), true, 'a merged bootstrap upgrade run shows the card too');
   // one merged line for every detail view (plan, worktree, upgrade run), with the button
   assert.equal(((src + moduleSrc).match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
@@ -213,7 +237,7 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.equal(noteDistrict(1100, 400, 240, 180, ds(), 'list'), null, 'a click in another district: the note stays');
   assert.deepEqual(noteDistrict(980, 400, 240, 180, ds(), 'main'), { x: 1040, y: 400 }, 'mostly in the chat, over the edge of the clicked page: fully into the chat');
   assert.equal(noteDistrict(40, 50, 240, 180, ds().slice(0, 1), 'list'), null, 'no other district: it stays');
-  // the side pane (logs, reports) is a district too: it lies over the right part and cuts the districts under it
+  // the side pane (logs, reports) is a district too: it opens left of the chat and cuts the districts that start left of it
   const nb = src.match(/^const noteDistricts = [^\n]*\n[\s\S]*?^function noteDistrictBoxes\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(nb, 'main.js has noteDistricts and noteDistrictBoxes');
   const rects = { '#logpane': [920, 0, 1440, 900], aside: [0, 50, 320, 900], '#detail': [320, 50, 1440, 900] };
@@ -223,6 +247,13 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteDistrict(1000, 300, 240, 180, boxes(), 'pane'), { x: 23, y: 329 }, 'a scroll in the side pane: the note leaves the pane, never to a place under it');
   rects['#logpane'] = null;
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['list', 0, 320], ['main', 320, 1440]], 'a closed pane: the districts are as before');
+  // the pane beside the chat (1440 px: .wrap padding 6, #csplit at x 968-974): the chat stays a district, the middle page is cut
+  rects['#logpane'] = [450, 0, 968, 900];
+  rects['#detail'] = [320, 50, 968, 900];
+  rects['#chat'] = [974, 50, 1434, 900];
+  assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['pane', 450, 968], ['list', 0, 320], ['main', 320, 450], ['chat', 974, 1434]], 'the pane beside the chat');
+  delete rects['#chat'];
+  rects['#logpane'] = null;
   // the file view of a PR: the file list, the diff and the chat are three districts
   rects['#ptree'] = [320, 90, 620, 900];
   rects['#chat'] = [1040, 50, 1440, 900];
@@ -339,6 +370,8 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
   assert.equal(L.style.width, '', 'double-click: the default width'); assert.equal(store['dash-log-w'], undefined);
   assert.match(selectedSrc, /try \{ setLogWidth\(\+localStorage\.getItem\('dash-log-w'\) \|\| 0\); \} catch \{\}/, 'the saved width comes back on load');
   assert.match(selectedSrc, /byId\('lsplit'\)\.addEventListener\('dblclick', \(\) => setLogWidth\(0, true\)\);/);
+  assert.ok(selectedSrc.includes("setLogWidth(byId('logpane').getBoundingClientRect().right - ev.clientX)"), 'a drag reads the right edge of the pane, which sits left of the chat');
+  assert.ok(!selectedSrc.includes('setLogWidth(window.innerWidth - ev.clientX)'), 'a drag does not read the window edge');
 });
 
 test('the page: the three page dividers tell their position to screen readers (aria-valuenow)', () => {

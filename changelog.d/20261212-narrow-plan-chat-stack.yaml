@@ -1,0 +1,19 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  On a phone (a window of 600 px or less), the plan chat now sits under the plan, both full width,
+  and no longer runs past the right edge of the screen while the plan gets about 60 px (#225).
+  The toasts and the merged card stay inside the window, and the toasts move up over the plan so
+  they never cover the chat box. Wide windows and the Board view do not change.
+internal: |
+  New `@media (max-width:600px)` block in `features/chat/panel.css`, each rule scoped with
+  `body:not(.boardview)`: `.mainrow` becomes a column, `section#detail` gets `flex:1 1 0`,
+  `#chat` gets `width:auto !important; min-width:0; max-width:none;
+  flex:0 1 max(55%, min(320px, 100% - 64px)); overflow-y:auto` (it beats the inline width of the
+  drag, and a short window keeps the chat box reachable), `#csplit` hides, `--chatw` is
+  `0px !important` (so `#toasts` and `#mergedcard` sit at `right:16px`), `#toasts` moves to
+  `bottom:55vh` and `#toastList` is capped at `calc(45vh - 72px)`. The saved chat width
+  comes back on a wide window. Files changed uses the same row, so its chat is also under the diff.
+customer:
+  en: On a phone, the plan chat now shows under the plan at full width, instead of running past the screen edge.

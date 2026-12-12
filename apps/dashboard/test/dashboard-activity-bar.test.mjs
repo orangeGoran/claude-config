@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sideStartHidden, sideStep, sidePressed, sideState, initActivityBar, toggleSideBar, showSideBar } from '../page/js/shell/activity-bar.js';
+import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar } from '../page/js/shell/activity-bar.js';
 import { routerState, initRouter } from '../page/js/shell/router.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
 
@@ -41,14 +41,14 @@ test('sidePressed: 🗂 is pressed only while the list is on screen (D6)', () =>
 });
 
 // a small fake page: the body class, the buttons, localStorage and the window width
-function fakePage({ narrow = false, saved = null } = {}) {
+function fakePage({ narrow = false, saved = null, view = null } = {}) {
   const classes = new Set();
   const attrs = {};
   const handlers = {};
-  const store = new Map(saved == null ? [] : [['dash-side-hide', saved]]);
+  const store = new Map([...(saved == null ? [] : [['dash-side-hide', saved]]), ...(view == null ? [] : [['dash-side-view', view]])]);
   const el = (id) => ({ id, setAttribute: (k, v) => { attrs[id + '.' + k] = v; }, removeAttribute: (k) => { delete attrs[id + '.' + k]; },
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; }, click: () => handlers[id + '.click']?.() });
-  const els = Object.fromEntries(['actPlans', 'actSettings', 'pageDash', 'pageIns', 'side', 'rback', 'insights'].map((id) => [id, el(id)]));
+  const els = Object.fromEntries(['actPlans', 'chatsBtn', 'chatlist', 'actSettings', 'pageDash', 'pageIns', 'side', 'rback', 'insights'].map((id) => [id, el(id)]));
   globalThis.document = { body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } }, querySelector: () => null };
   globalThis.matchMedia = () => ({ matches: narrow });
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
@@ -57,9 +57,58 @@ function fakePage({ narrow = false, saved = null } = {}) {
   globalThis.MutationObserver = class { constructor(f) { page.observer = f; } observe() {} };
   els.rback.addEventListener('click', () => { classes.delete('review'); });
   routerState.pageNow = 'dashboard';
-  initActivityBar({ byId: (id) => els[id], openSettings: () => { page.settings = true; }, leaveBoard: () => { page.boardOn = false; page.leaves++; }, get boardOn() { return page.boardOn; } });
+  page.chatDraws = 0;
+  initActivityBar({ byId: (id) => els[id], openSettings: () => { page.settings = true; }, leaveBoard: () => { page.boardOn = false; page.leaves++; }, renderChatSide: () => { page.chatDraws++; }, get boardOn() { return page.boardOn; } });
   return page;
 }
+
+test('sideClick: a click on the icon of the view that shows hides the side bar; else it shows that view (D6)', () => {
+  assert.equal(sideClick('chats', 'chats', false, ''), 'hide');
+  assert.equal(sideClick('plans', 'plans', false, ''), 'hide');
+  assert.equal(sideClick('chats', 'plans', false, ''), 'show', 'the other view switches');
+  assert.equal(sideClick('chats', 'chats', true, ''), 'show', 'a hidden side bar shows again');
+  assert.equal(sideClick('chats', 'chats', false, 'board'), 'show', 'the Board hides the side bar: the click leaves it');
+  assert.equal(sideClick('plans', 'plans', false, 'insights'), 'show');
+});
+
+test('💬 shows the Chats view, saves it and draws the list; a second 💬 hides the side bar; 🗂 goes back to the plans', () => {
+  const p = fakePage();
+  assert.equal(sideState.view, 'plans');
+  assert.equal(p.attrs['chatsBtn.aria-pressed'], 'false');
+  p.handlers['chatsBtn.click']();
+  assert.equal(sideState.view, 'chats');
+  assert.equal(p.classes.has('sidechats'), true);
+  assert.equal(p.store.get('dash-side-view'), 'chats');
+  assert.equal(p.attrs['chatsBtn.aria-pressed'], 'true');
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'false');
+  assert.ok(p.chatDraws > 0, 'the open Chats view draws its list');
+  p.handlers['chatsBtn.click']();
+  assert.equal(p.classes.has('sidehide'), true, 'a second 💬 hides the side bar');
+  assert.equal(p.store.get('dash-side-hide'), '1');
+  p.handlers['actPlans.click']();
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.classes.has('sidechats'), false);
+  assert.equal(p.store.get('dash-side-view'), 'plans');
+  assert.equal(p.store.has('dash-side-hide'), false);
+  // 💬 on the Board leaves the Board and shows the chats
+  p.boardOn = true;
+  p.handlers['chatsBtn.click']();
+  assert.equal(p.leaves, 1);
+  assert.equal(sideState.view, 'chats');
+  // a saved Chats view comes back after a reload
+  assert.equal(fakePage({ view: 'chats' }).classes.has('sidechats'), true);
+  assert.equal(fakePage({ view: 'odd' }).classes.has('sidechats'), false, 'a bad saved value gives the plans');
+});
+
+test('a narrow window: a chat row tap hides the side bar again', () => {
+  const p = fakePage({ narrow: true, view: 'chats' });
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), false);
+  p.handlers['chatlist.click']({ target: { closest: () => null } });
+  assert.equal(p.classes.has('sidehide'), false, 'a tap outside a row keeps the side bar');
+  p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-chat-row]' ? {} : null) } });
+  assert.equal(p.classes.has('sidehide'), true);
+});
 
 test('toggleSideBar: hides and shows the list, saves the choice on a wide window and paints 🗂', () => {
   const p = fakePage();
@@ -147,6 +196,13 @@ test('toggleSideBar in the Board or Files changed leaves that view and shows the
   assert.equal(p.store.get('dash-side-hide'), '1', 'the tour saves nothing');
   p.handlers['actSettings.click']();
   assert.equal(p.settings, true, '⚙ opens Settings');
+  // the tour points at the plan list and the launch bar: from the Chats view it shows the Plans view, and saves nothing
+  const c = fakePage({ view: 'chats' });
+  assert.equal(c.classes.has('sidechats'), true);
+  showSideBar();
+  assert.equal(sideState.view, 'plans');
+  assert.equal(c.classes.has('sidechats'), false);
+  assert.equal(c.store.get('dash-side-view'), 'chats', 'the saved view stays');
 });
 
 test('the page: the icon bar before the plan list, and the header without the switch, ＋ and 💬', () => {
@@ -168,10 +224,43 @@ test('the wiring: ⌘B, the Shipyard hook, the init call, the palette text and t
   assert.match(KEYS, /toggleSideBar: tabHook\(toggleSideBar\)/);
   assert.match(MAIN, /initActivityBar\(\{ byId, openSettings, leaveBoard, /);
   const palette = read('../features/palette/palette.js');
-  assert.doesNotMatch(palette, /Press ＋/);
-  assert.ok(palette.includes("'No chats yet. Press ' + (IS_MAC ? '⌃N' : 'Alt+N') + ' to ask about a project.'"), 'the empty 💬 list names the new-session key');
+  assert.ok(palette.includes("'No chats yet. Press ＋ New in 💬 Chats, or ' + (IS_MAC ? '⌃N' : 'Alt+N') + '.'"), 'the empty chat list names ＋ New and the new-session key');
+  assert.ok(pageCss().includes('body.sidechats aside > .sidescroll'), 'the Chats view hides the plan list');
+  // the Chats side view starts before the icon bar, so the first applySide() can draw it
+  assert.ok(MAIN.indexOf('initChatsSide({') > 0 && MAIN.indexOf('initChatsSide({') < MAIN.indexOf('initActivityBar({'));
   assert.equal(CSS_FILES[CSS_FILES.indexOf('js/shell/base.css') + 1], 'js/shell/activity-bar.css');
   assert.ok(pageCss().includes('body.sidehide aside, body.sidehide #asplit { display:none; }'));
+});
+
+// The keys that an init call in main.js passes: shorthand names, `name:` keys and getters or setters.
+const initKeys = (name) => {
+  const at = MAIN.indexOf(name + '({');
+  assert.ok(at > 0, name + ' is called in main.js');
+  let depth = 0, i = at + name.length + 1;
+  for (; i < MAIN.length; i++) { if (MAIN[i] === '{') depth++; else if (MAIN[i] === '}' && --depth === 0) break; }
+  const body = MAIN.slice(at + name.length + 2, i);
+  const keys = new Set();
+  for (const m of body.matchAll(/(?:^\s*|[,{]\s*)(?:(?:get|set)\s+)?([A-Za-z_$][\w$]*)\s*(?=[,(:}]|$)/gm)) keys.add(m[1]);
+  return keys;
+};
+
+test('every ctx.<name> that a rewired page module reads is passed by its init call in main.js', () => {
+  // a key that the call drops makes ctx.<name> undefined, and the first use throws (ctx.escA in the header usage pill)
+  const mods = { initTopMenu: '../page/js/shell/top-menu.js', initActivityBar: '../page/js/shell/activity-bar.js', initChatsSide: '../features/chat/chats-side.js', initBoard: '../page/js/ship/board.js' };
+  for (const [fn, file] of Object.entries(mods)) {
+    const keys = initKeys(fn);
+    const used = new Set([...read(file).matchAll(/\bctx\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
+    for (const u of used) assert.ok(keys.has(u), fn + ' in main.js passes ' + u + ' (read as ctx.' + u + ' in ' + file + ')');
+  }
+});
+
+test('a page module that binds no byId calls only ctx.byId (a bare byId threw in findTabControl after ‹ Back and a tab click)', () => {
+  const files = ['../features/tabs/session-tabs.js', '../features/chat/chats-side.js', '../page/js/shell/activity-bar.js', '../page/js/shell/top-menu.js', '../page/js/ship/board.js'];
+  for (const f of files) {
+    const src = read(f);
+    if (/(?:const|let|var|function)[^;=\n]*\bbyId\b|\{[^}]*\bbyId\b[^}]*\}\s*=/.test(src)) continue;
+    assert.doesNotMatch(src, /(?:^|[^.\w$])byId\(/m, f + ' calls a bare byId(');
+  }
 });
 
 test('at 600 px or less the open-plan tabs get their own header row (the header without the switch, ＋ and 💬 no longer wraps by itself)', () => {
