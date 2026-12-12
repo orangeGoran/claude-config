@@ -2,7 +2,7 @@ import { FEATURE_PAGES } from './features.js';
 import { jumpToBottom, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
 import { initCopy, selectionIn, selectionLive, copyText } from './shell/copy.js';
 import { initStatePoll, refresh } from './shell/state-poll.js';
-import { initEscapeKeys, initKeys, nativeMenu, keysOwnedNow } from './shell/keys.js';
+import { initEscapeKeys, initKeys, nativeMenu, keysOwnedNow, goNextAsk } from './shell/keys.js';
 import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/lanes.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
 
@@ -36,6 +36,7 @@ const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeatur
 const { initChecklistPanel = emptyFeature, showChecklist = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowView = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatsSide = emptyFeature, renderChatSide = emptyFeature, chatGroups = () => [] } = FEATURE_PAGES.chat || {};
+const { chatsModel = () => ({ conductors: [], sprints: [], chats: [], archived: [] }), openChatRow = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
@@ -330,8 +331,8 @@ initStatePoll({ connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, s
 // Session tabs share their state with the page.
 let sessionTabs, previewTab, tabPreviewNext, closedTabs, tabMru;
 initSessionTabs({ prTab, prFile, chatAnswered, starting, inLine, outOf, notStarted, projPill, esc, escA, find, scopeHas, dotClass, byId, setProjScope, revealInSide, renderList, renderDetail, scrollToSelected, renderBoard, goHome, get selected() { return selected; }, set selected(v) { selected = v; }, get projScope() { return projScope; }, get state() { return state; }, get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get closedTabs() { return closedTabs; }, set closedTabs(v) { closedTabs = v; }, get tabMru() { return tabMru; }, set tabMru(v) { tabMru = v; } });
-initPalette({ byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail, prTab, get selected() { return selected; }, get tabMru() { return tabMru; }, get pcs() { return pcs; }, get plans() { return plans; }, get wts() { return wts; }, set lastPrDraw(v) { lastPrDraw = v; } });
-initKeys({ tabs: { switchSession, nextSession, closeSession, reopenSession, IS_MAC }, palette: { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch }, byId, chatDraft, chatImgs, chatGroups, PAGE_BOOT, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; } });
+initPalette({ byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail, prTab, goNextAsk, get selected() { return selected; }, get tabMru() { return tabMru; }, get pcs() { return pcs; }, get plans() { return plans; }, get wts() { return wts; }, set lastPrDraw(v) { lastPrDraw = v; } });
+initKeys({ tabs: { switchSession, nextSession, closeSession, reopenSession, IS_MAC }, palette: { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch }, byId, chatDraft, chatImgs, chatGroups, chatsModel, openChatRow, openSession, chatAnswered, PAGE_BOOT, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; } });
 let boardOn = false;
 initBoard({ byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, STATUSES, escA, projPill, picked, queuedLabel, find, scoutAct, renderBar, renderChatSide,
   get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, get selected() { return selected; }, set selected(v) { selected = v; },

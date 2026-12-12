@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn } from './chats-side.js';
+import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow } from './chats-side.js';
 import { sideState } from '../../page/js/shell/activity-bar.js';
 import { pageCss } from '../../page/styles.mjs';
 
@@ -147,7 +147,7 @@ test('drawChatsBtn: the count follows the pick; red when something asks, blue wh
   let p = fakeSide({ state: st, pcs: [pc('s', 'solo', { chatWaits: 1 })] });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatsN.hidden], ['2', 'chip bad', false], 'the northwind lead and the solo chat ask');
-  assert.equal(p.els.chatsBtn.title, 'Chats (2), 2 ask you, 1 working');
+  assert.equal(p.els.chatsBtn.title, 'Chats (2), 2 ask you, 1 working · Control+Shift+A: the next one that asks');
   p = fakeSide({ state: st, scope: 'acme' });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className], ['1', 'chip live'], 'only the busy acme lead in the acme pick');
@@ -257,6 +257,17 @@ test('a row click opens its item: the chat as a tab, the conductor, lead and spr
   assert.equal(p.ckChatGroup, 'demo-group');
   p.handlers['chatNew.click']();
   assert.deepEqual(p.calls.at(-1), ['new'], '＋ New opens the new-session sheet');
+});
+
+test('openChatRow: the next-ask key opens an item as a row click does (D2)', () => {
+  const p = fakeSide();
+  openChatRow({ kind: 'chat', key: 'solo/q1', group: '', project: 'solo', lead: '', sprint: '' });
+  openChatRow({ kind: 'lead', key: 'lead:acme/lead-2', group: 'demo-group', project: 'acme', lead: 'lead-2', sprint: '' });
+  openChatRow(null);
+  assert.deepEqual(p.calls, [['openSession', 'solo/q1'], ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-2' }]]);
+  assert.equal(p.ckChatGroup, 'demo-group');
+  const side = read('./chats-side.js');
+  assert.match(side, /if \(b\) openChatRow\(\{ \.\.\.b\.dataset \}\);/, 'the row click calls the shared export');
 });
 
 test('the page: the side view markup, the wiring and the CSS', () => {
