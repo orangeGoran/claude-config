@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
-  KINDS, sprintBranchName, sprintBaseProblem,
+  KINDS, sprintBranchName, sprintBaseProblem, mergeBackOrder, mergeBackPr, mergeBackDone,
 } from './sprints.mjs';
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -149,6 +149,56 @@ test('sprintText: kind short or missing keeps the text of today; kind long adds 
 
 test('sprintBranchName: sprint/<name>', () => {
   assert.equal(sprintBranchName('lang-demo'), 'sprint/lang-demo');
+});
+
+test('mergeBackOrder: the backend first, the other repos by name, the frontend last (merge-back D2)', () => {
+  const app = { project: 'app', role: null, subs: ['contracts'], contracts: false };
+  const tools = { project: 'tools', role: 'e2e', subs: [], contracts: false };
+  const svc = { project: 'svc', role: 'backend', subs: [], contracts: false };
+  const ctr = { project: 'ctr', role: null, subs: [], contracts: true };
+  const input = [app, tools, svc, ctr];
+  const out = mergeBackOrder(input);
+  assert.deepEqual(out.map((r) => r.project), ['svc', 'ctr', 'tools', 'app']);
+  // the same objects, unchanged, in a new array
+  assert.equal(out[1], ctr);
+  assert.equal(ctr.contracts, true);
+  assert.deepEqual(input.map((r) => r.project), ['app', 'tools', 'svc', 'ctr']);
+  // a backend with a watched submodule is a frontend (rank 2); no role is rank 1
+  const both = { project: 'aaa', role: 'backend', subs: ['contracts'] };
+  const none = { project: 'zzz' };
+  assert.deepEqual(mergeBackOrder([both, none, svc]).map((r) => r.project), ['svc', 'zzz', 'aaa']);
+  assert.deepEqual(mergeBackOrder(undefined), []);
+});
+
+test('mergeBackPr: open first, then the newest merged that covers the sprint tip, then closed (merge-back D7, D9)', () => {
+  const b = 'sprint/demo';
+  const row = (number, state, over = {}) => ({ number, state, headRefName: b, baseRefName: 'main', headRefOid: 'h' + number, url: 'u' + number, ...over });
+  const yes = () => true;
+  const no = () => false;
+  assert.deepEqual(mergeBackPr([row(5, 'OPEN')], b, 'main', 'tip', no), { state: 'open', pr: row(5, 'OPEN') });
+  assert.equal(mergeBackPr([row(4, 'MERGED'), row(5, 'OPEN')], b, 'main', 'tip', yes).state, 'open');
+  assert.deepEqual(mergeBackPr([row(4, 'MERGED')], b, 'main', 'tip', (sha) => sha === 'h4'), { state: 'merged', pr: row(4, 'MERGED') });
+  assert.deepEqual(mergeBackPr([row(4, 'MERGED')], b, 'main', 'tip', no), { state: 'none', after: 4 });
+  // the newest merged row (highest number) decides, in any input order
+  const seen = [];
+  assert.equal(mergeBackPr([row(3, 'MERGED'), row(7, 'MERGED')], b, 'main', 'tip', (sha) => { seen.push(sha); return true; }).pr.number, 7);
+  assert.deepEqual(seen, ['h7']);
+  assert.deepEqual(mergeBackPr([row(6, 'CLOSED'), row(2, 'CLOSED')], b, 'main', 'tip', yes), { state: 'closed', pr: row(6, 'CLOSED') });
+  // a merged row wins over a newer closed one
+  assert.equal(mergeBackPr([row(6, 'CLOSED'), row(4, 'MERGED')], b, 'main', 'tip', yes).state, 'merged');
+  // a merged row that does not cover the tip: a newer closed row stops the walk (D3), an older one does not
+  assert.deepEqual(mergeBackPr([row(6, 'CLOSED'), row(4, 'MERGED')], b, 'main', 'tip', no), { state: 'closed', pr: row(6, 'CLOSED') });
+  assert.deepEqual(mergeBackPr([row(2, 'CLOSED'), row(4, 'MERGED')], b, 'main', 'tip', no), { state: 'none', after: 4 });
+  // rows of another head or another base do not count
+  assert.deepEqual(mergeBackPr([row(5, 'OPEN', { headRefName: 'auto/x' }), row(6, 'MERGED', { baseRefName: 'develop' })], b, 'main', 'tip', yes), { state: 'none' });
+  assert.deepEqual(mergeBackPr([], b, 'main', 'tip', yes), { state: 'none' });
+  assert.deepEqual(mergeBackPr(null, b, 'main', 'tip', yes), { state: 'none' });
+});
+
+test('mergeBackDone: merged, skipped and nothing to merge are done; open, held and waits for are not (merge-back D3)', () => {
+  assert.equal(mergeBackDone([{ result: 'merged' }, { result: 'skipped' }, { result: 'nothing to merge' }]), true);
+  for (const r of ['open', 'held', 'waits for', 'opened', 'closed', 'failed'])
+    assert.equal(mergeBackDone([{ result: 'merged' }, { result: r }]), false, r);
 });
 
 test('sprintBaseProblem: the Sprint and Base lines must agree with the long sprints (D4)', () => {
