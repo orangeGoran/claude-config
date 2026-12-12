@@ -68,5 +68,5 @@ The full unit suite ("Test (full)") runs at most once per run, at the end, on th
   in `--stop-after=pr` with `--start-at=document`, to item 5.2 (Which case) of `phase-document-commit.md`, which finds the commit and `decision sheet: done` and goes to item 7 (Ship) of `phase-ship-finish.md`, whose Step 3 runs the Final run; in `--stop-after=pr` with `--start-at=finish` (a suite cut of `/skill-6-finish` Part 4): to item 7.6, not item 5.2 or item 7 (item 7.5 ran before the cut: `finish: started` is in the Timeline), with `--suite-result <file>`; the finish skill goes to its Part 4.
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
-  in `--stop-after=pr`, to item 7 (Ship) of `phase-ship-finish.md` (the commit is done: `git log --format=%s <base>..HEAD` lists it), whose Step 3 runs the Final run.
+  in `--stop-after=pr`, to item 7 (Ship) of `phase-ship-finish.md` (the commit is done: `git log --format=%s origin/<base>..HEAD` lists it), whose Step 3 runs the Final run.
 @@END@@

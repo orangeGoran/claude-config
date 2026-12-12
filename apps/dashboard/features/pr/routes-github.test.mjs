@@ -47,6 +47,8 @@ const fakeCtx = (over = {}) => {
     extWorktree: () => null,
     worktreeOf: (p, s) => path.join(dir, s),
     pipelineBase: () => 'main',
+    // a copy of planBase() of features/plans/project-plans.mjs
+    planBase: (content) => (content.match(/^\s*[-*]\s*\*\*Base\*\*:\s*`?([\w./][\w./-]*)`?\s*$/m) || [])[1] ?? null,
     chats: new Map(),
     parkedWorking: () => false,
     prUpdateHeld: () => false,

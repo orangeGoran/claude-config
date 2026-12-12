@@ -112,6 +112,52 @@ test('Files of a run with no PR yet: the worktree against the base of auto-pipel
   } finally { writeFileSync(reg, was); }
 });
 
+test('Files of a run with no PR yet on a sprint base: the base and the diff come from the Base line of the run report', async () => {
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
+    GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example', GIT_COMMITTER_EMAIL: 'ana@example.test' } });
+  const root = path.join(tmp, 'noprsprint'), origin = path.join(tmp, 'noprsprint-origin.git'), slug = '20261207-120000-sprint-run';
+  const wt = path.join(tmp, 'worktrees', 'noprsprint', slug);
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans', 'auto-runs'), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'develop');
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nBASE_BRANCH="develop"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# Sprint run\n\n- **Base**: sprint/demo\n');
+  writeFileSync(path.join(root, '.gitignore'), '.plans/auto-runs/\n');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', 'origin', 'develop');
+  // sprint/demo has one commit more than develop
+  git(root, 'checkout', '-q', '-b', 'sprint/demo');
+  writeFileSync(path.join(root, 'sprint-only.txt'), 's\n');
+  git(root, 'add', 'sprint-only.txt'); git(root, 'commit', '-qm', 'sprint commit');
+  git(root, 'push', '-q', 'origin', 'sprint/demo');
+  git(root, 'checkout', '-q', 'develop');
+  git(root, 'worktree', 'add', '-q', '-b', 'auto/' + slug, wt, 'origin/sprint/demo');
+  writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'),
+    '# Auto-pipeline run: ' + slug + '\n\n- **Branch**: `auto/' + slug + '`\n- **Base**: `sprint/demo`\n\n## Status: RUNNING\n');
+  // the run: one new file, not committed
+  writeFileSync(path.join(wt, 'run.txt'), 'r\n');
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'noprsprint', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const r = await (await get('/api/local?project=noprsprint&slug=' + slug)).json();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.noPr, true);
+    assert.equal(r.base, 'sprint/demo', 'the base comes from the Base line of the run report');
+    assert.match(r.vsBase, /\+\+\+ b\/run\.txt/, 'the run file is in the diff');
+    assert.doesNotMatch(r.vsBase, /sprint-only\.txt/, 'the extra commit of sprint/demo is not in the diff');
+    // a report Base that is not develop or sprint/<name> gives the launcher's base
+    const rp = path.join(root, '.plans', 'auto-runs', slug + '.md');
+    writeFileSync(rp, readFileSync(rp, 'utf8').replace('- **Base**: `sprint/demo`', '- **Base**: `staging`'));
+    const bad = await (await get('/api/local?project=noprsprint&slug=' + slug)).json();
+    assert.equal(bad.ok, true, JSON.stringify(bad));
+    assert.equal(bad.base, 'develop', 'a bad report Base falls back to BASE_BRANCH');
+  } finally { writeFileSync(reg, was); }
+});
+
 test("a plan that names its branch shows that branch's PR, and its worktree leaves the worktrees section", async () => {
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });

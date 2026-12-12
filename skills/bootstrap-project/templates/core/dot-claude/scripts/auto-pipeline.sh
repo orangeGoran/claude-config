@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # auto-pipeline.sh — launch unattended plan runs, one git worktree per plan.
 #
-# Each plan gets its own worktree + auto/<slug> branch (from origin/$BASE_BRANCH; push the plan first)
+# Each plan gets its own worktree + auto/<slug> branch (from origin/<plan base>; push the plan first)
 # and a background headless Claude session that runs /skill-auto-pipeline:
 # /skill-2-implement -> /skill-3-test -> /skill-4-verify -> plan to done/ + one commit for the plan ->
 # optionally /skill-5-ship (merge the base branch, push auto/<slug>, open a DRAFT PR).
+# The plan base is the plan's `- **Base**:` line ($BASE_BRANCH or sprint/<name>); no line = $BASE_BRANCH.
 # Progress goes to .plans/auto-runs/<slug>.md. Only --to-pr pushes, and only auto/<slug>.
 # Template: claude-config skills/bootstrap-project. The project values are in the
 # CONFIG block below; the rest is the same in every repo.
@@ -119,7 +120,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,49p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -146,6 +147,60 @@ existing_worktree() { # $1 = slug
 # Only this script writes them, at launch, at resume and after each session.
 report_status() { sed -n 's|^## Status: *||p' "$1" | head -n 1; }
 report_mode() { sed -n 's|^- \*\*Mode\*\*: *\([a-z]*\).*|\1|p' "$1" | head -n 1; }
+
+# Prints the run base of a report: the value of the first `- **Base**:` line, with backticks,
+# a trailing \r and trailing spaces taken off. Prints nothing when the report has no such line
+# (an old report: the caller then uses $BASE_BRANCH). Returns 0.
+report_base() { # $1 = report
+  sed -n 's|^- \*\*Base\*\*: *||p' "${1:-}" 2>/dev/null | head -n 1 | tr -d '`\r' | sed 's/[[:space:]]*$//' || true
+}
+
+# Reads a plan on stdin. Prints `=<value>` for each Base line of the plan header (the lines
+# before the first `## ` line), one per line. A Base line starts with optional spaces, then `-`
+# or `*`, then `**Base**:`. Optional backticks and trailing spaces are taken off. An empty value
+# prints `=`: the marker keeps an empty value apart from a missing line. Prints nothing when the
+# header has no Base line. Returns 0 (it runs in a pipe under set -o pipefail).
+plan_base_line() {
+  awk '
+    /^## / { exit }
+    /^[ \t]*[-*][ \t]*\*\*Base\*\*:/ {
+      v = $0; sub(/^[ \t]*[-*][ \t]*\*\*Base\*\*:/, "", v)
+      gsub(/`/, "", v); gsub(/\r/, "", v)
+      sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+      print "=" v
+    }
+  ' || true
+  return 0
+}
+
+# Prints the reason why a value cannot be a run base, or nothing when it can. A run base is
+# $BASE_BRANCH or sprint/<name>, where <name> matches the pattern of SPRINT_NAME_RE
+# (apps/dashboard/features/sprints/sprints.mjs of claude-config). Returns 0.
+base_problem() { # $1 = base
+  if [ "${1-}" = "$BASE_BRANCH" ]; then return 0; fi
+  if printf '%s\n' "${1-}" | grep -Eq '^sprint/[a-z0-9][a-z0-9-]{0,39}$'; then return 0; fi
+  printf 'Base "%s" is not %s or sprint/<name>\n' "${1-}" "$BASE_BRANCH"
+  return 0
+}
+
+# Prints the run base of a plan on $BASE_REF: `ok <base>`, or `bad <reason>`. No Base line in
+# the plan header gives $BASE_BRANCH. An empty value, a value that base_problem refuses, and two
+# Base lines with different values give `bad`. Returns 0.
+run_base_of() { # $1 = plan file name in .plans/ on $BASE_REF
+  local lines line v first="" seen=no problem
+  lines="$(git -C "$REPO" show "$BASE_REF:.plans/$1" 2>/dev/null | plan_base_line)" || true
+  if [ -z "$lines" ]; then printf 'ok %s\n' "$BASE_BRANCH"; return 0; fi
+  while IFS= read -r line; do
+    v="${line#=}"
+    if [ "$seen" = no ]; then first="$v"; seen=yes; continue; fi
+    # two different values: refused with the D2 text for the second one, also when that one alone is good
+    if [ "$v" != "$first" ]; then printf 'bad Base "%s" is not %s or sprint/<name>\n' "$v" "$BASE_BRANCH"; return 0; fi
+  done <<< "$lines"
+  problem="$(base_problem "$first")"
+  if [ -n "$problem" ]; then printf 'bad %s\n' "$problem"; return 0; fi
+  printf 'ok %s\n' "$first"
+  return 0
+}
 
 # Prints the fast-lane value of the report: the value of the first `- **Lane**: ` line of its
 # header (the lines before the first `## ` line), with a trailing \r and trailing spaces removed,
@@ -213,7 +268,7 @@ sync_report_outcome() { # $1 = report path
 mode_label() {
   case "$1" in
     verify) echo 'stop at verify (nothing committed or pushed)' ;;
-    pr) echo "to PR (ship: merge $BASE_BRANCH, push auto/*, draft PR)" ;;
+    pr) echo "to PR (ship: merge the run's base, push auto/*, draft PR)" ;;
     *) echo 'full (plan to done/ + one local commit, nothing pushed)' ;;
   esac
 }
@@ -326,7 +381,8 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # push + PR rights only in pr mode. The push names the run's own branch exactly: a prefix
   # rule on auto/* also matches a refspec (auto/x:main), a second branch or --force.
   local pr_rules='[]'
-  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "$BASE_BRANCH" --arg s "${4:-}" '[
+  # RUN_BASE = the base of the run that the settings are for (empty: $BASE_BRANCH)
+  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "${RUN_BASE:-$BASE_BRANCH}" --arg s "${4:-}" '[
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(node .claude/scripts/ship.mjs merge --report * --base " + $b + ")",
@@ -898,10 +954,10 @@ run_suite_between() {
   head="$(git -C "$1" rev-parse HEAD 2>/dev/null || true)"
   echo "- $(now) — suite full between sessions: started" >> "$2" || true
 @@IF HAS_VERSION_BUMP@@
-  ( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" --version-file "@@CHANGELOG_VERSION_FILE@@" ) || start_rc=$?
+  ( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" --version-file "@@CHANGELOG_VERSION_FILE@@" ) || start_rc=$?
 @@END@@
 @@IFNOT HAS_VERSION_BUMP@@
-  ( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/$BASE_BRANCH" ) || start_rc=$?
+  ( cd "$1" && sh -c '"$@"; exit $?' "$tag" node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" ) || start_rc=$?
 @@END@@
   if [ "$start_rc" -ne 0 ]; then
     exit_text="not run (suite-mark start exit $start_rc)"
@@ -1014,7 +1070,7 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
   sed_i 's|^## Status: .*|## Status: RUNNING|' "$3" || true
   echo "- $(now) — codex $1: started" >> "$3" || true
   echo "$(now) codex $1: started (output: $out)" >> "$4" || true
-  prompt="Use the pipeline-$1 skill from this repository (.codex/skills/pipeline-$1/SKILL.md) and follow it exactly. Plan: .plans/$5. Base: $BASE_BRANCH. Read the skill file first. Your final message must be only the result block of the skill."
+  prompt="Use the pipeline-$1 skill from this repository (.codex/skills/pipeline-$1/SKILL.md) and follow it exactly. Plan: .plans/$5. Base: ${RUN_BASE:-$BASE_BRANCH}. Read the skill file first. Your final message must be only the result block of the skill."
   rc=0
   (
     # its own process group, so the watchdog stops Codex and every command that it started
@@ -1103,10 +1159,10 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
   line=""
   if [ -f "$lint" ]; then
     line="$( cd "$2" && sh -c '"$@"; exit $?' "$tag" node "$step_js" finish --phase "$1" --report "$3" --out "$last" --handoff "$6" \
-      --plan ".plans/$5" --base "origin/$BASE_BRANCH" --worktree "$2" --lint "$lint" 2>> "$4" )" || frc=$?
+      --plan ".plans/$5" --base "origin/${RUN_BASE:-$BASE_BRANCH}" --worktree "$2" --lint "$lint" 2>> "$4" )" || frc=$?
   else
     line="$( cd "$2" && sh -c '"$@"; exit $?' "$tag" node "$step_js" finish --phase "$1" --report "$3" --out "$last" --handoff "$6" \
-      --plan ".plans/$5" --base "origin/$BASE_BRANCH" --worktree "$2" 2>> "$4" )" || frc=$?
+      --plan ".plans/$5" --base "origin/${RUN_BASE:-$BASE_BRANCH}" --worktree "$2" 2>> "$4" )" || frc=$?
   fi
   case "$frc" in
     0) CODEX_RESULT=cut ;;
@@ -1291,6 +1347,12 @@ JSON
     [ -f "$RUNS_DIR/$slug.md" ] || exit 1
     mode="$(report_mode "$RUNS_DIR/$slug.md")"
     case "$mode" in verify|commit|pr) ;; *) exit 1 ;; esac
+    # the run base of the report goes into the PR rules: the run can edit its report, so a bad value stops
+    run_base="$(report_base "$RUNS_DIR/$slug.md")"
+    # only a missing line means $BASE_BRANCH; an empty value fails the check below
+    [ -n "$run_base" ] || grep -q '^- \*\*Base\*\*:' "$RUNS_DIR/$slug.md" || run_base="$BASE_BRANCH"
+    [ -z "$(base_problem "$run_base")" ] || { echo "The report's Base \"$run_base\" is not $BASE_BRANCH or sprint/<name>" >&2; exit 1; }
+    RUN_BASE="$run_base"
     tmp="$(mktemp)"
     trap 'rm -f "$tmp"' EXIT
     write_run_settings "$tmp" "$mode" "$(existing_worktree "$slug")" "$slug"
@@ -1311,13 +1373,16 @@ if [ "${1:-}" = "--status" ]; then
   if [ -z "$states" ]; then
     # without plan-lanes, a run whose plan is in .plans/done/ on the last fetched
     # origin/<base> has landed; any other run shows its report status line
-    echo "Could not get the run states from plan-lanes.mjs. State from the reports and origin/$BASE_BRANCH:"
+    echo "Could not get the run states from plan-lanes.mjs. State from the reports and origin/$BASE_BRANCH (or the run's sprint base):"
     for r in "$RUNS_DIR"/*.md; do
       case "$r" in *-pr-body.md|*-pr-body-live.md|*-test-review.md|*-ticket-D[0-9]*.md|*-handoff.md) continue ;; esac
       slug="$(basename "$r" .md)"
-      if git -C "$REPO" cat-file -e "origin/$BASE_BRANCH:.plans/done/$slug.md" 2>/dev/null; then
-        landed="$(git -C "$REPO" log -1 --format=%h "origin/$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
-        note="landed in ${landed:-origin/$BASE_BRANCH}$([ -d "$(existing_worktree "$slug")" ] && echo ' — needs --cleanup' || true)"
+      # the run base of the report; a missing line or a bad value reads as $BASE_BRANCH (read only)
+      rb="$(report_base "$r")"
+      { [ -n "$rb" ] && [ -z "$(base_problem "$rb")" ]; } || rb="$BASE_BRANCH"
+      if git -C "$REPO" cat-file -e "origin/$rb:.plans/done/$slug.md" 2>/dev/null; then
+        landed="$(git -C "$REPO" log -1 --format=%h "origin/$rb" -- ".plans/done/$slug.md" 2>/dev/null || true)"
+        note="landed in ${landed:-origin/$rb}$([ -d "$(existing_worktree "$slug")" ] && echo ' — needs --cleanup' || true)"
       else
         note="$(report_status "$r" | cut -c1-70)"
       fi
@@ -1388,7 +1453,10 @@ if [ "${1:-}" = "--cleanup" ]; then
   if [ -f "$RUNS_DIR/$slug.md" ]; then
     # the commit that put the plan in .plans/done/ on origin/<base>, when there is one: the PR
     # merges on GitHub and the local base branch is often behind (the --status fallback reads origin too)
-    landed="$(git -C "$REPO" log -1 --format=%h "origin/$BASE_BRANCH" -- ".plans/done/$slug.md" 2>/dev/null || true)"
+    # the run base of the report; a missing line or a bad value reads as $BASE_BRANCH (read only)
+    rb="$(report_base "$RUNS_DIR/$slug.md")"
+    { [ -n "$rb" ] && [ -z "$(base_problem "$rb")" ]; } || rb="$BASE_BRANCH"
+    landed="$(git -C "$REPO" log -1 --format=%h "origin/$rb" -- ".plans/done/$slug.md" 2>/dev/null || true)"
     sed_i "s|^## Status:.*|## Status: CLEANED — ${landed:+shipped in $landed, }worktree and branch removed $(date +%Y-%m-%d)|" "$RUNS_DIR/$slug.md"
     sed_i '/^- \*\*Outcome\*\*:/d' "$RUNS_DIR/$slug.md"
   fi
@@ -1417,6 +1485,11 @@ if [ "${1:-}" = "--resume" ]; then
   plan_base="$slug.md"
   [ -d "$wt" ] || { echo "No worktree at $wt — nothing to resume."; exit 1; }
   [ -f "$report" ] || { echo "No report for $slug — nothing to resume."; exit 1; }
+  # the report keeps the base that the worktree really has; the run can edit its report, so a bad value stops
+  run_base="$(report_base "$report")"
+  # only a missing line means $BASE_BRANCH; an empty value fails the check below
+  [ -n "$run_base" ] || grep -q '^- \*\*Base\*\*:' "$report" || run_base="$BASE_BRANCH"
+  [ -z "$(base_problem "$run_base")" ] || { echo "The report's Base \"$run_base\" is not $BASE_BRANCH or sprint/<name>"; exit 1; }
   need_tools
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
@@ -1443,6 +1516,7 @@ if [ "${1:-}" = "--resume" ]; then
   fi
   # a worktree from an older script may have empty submodule folders: check them out
   [ ! -f "$wt/.gitmodules" ] || git -C "$wt" submodule update --init --recursive >> "$log" 2>&1 || true
+  RUN_BASE="$run_base"
   write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"
   write_related "$RUNS_DIR/$slug-related.json" "$report" resume
   related_arg=""
@@ -1469,8 +1543,8 @@ if [ "${1:-}" = "--resume" ]; then
     fresh_arg=""
   fi
   chain=""
-  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$(fresh_flag)$engine_arg"
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$(fresh_flag)$engine_arg"
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
     "$report" "$log" "$run_settings" "$chain"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
@@ -1561,6 +1635,31 @@ for plan in "${PLANS[@]}"; do
   if ! git -C "$REPO" cat-file -e "$BASE_REF:.plans/$plan_base" 2>/dev/null; then
     echo "SKIP: plan not on $BASE_REF: .plans/$plan_base — push it first"; continue
   fi
+  # the run base: the plan's Base line ($BASE_BRANCH or sprint/<name>), else $BASE_BRANCH
+  base_check="$(run_base_of "$plan_base")"
+  if [ "${base_check%% *}" != ok ]; then
+    echo "SKIP: $slug — ${base_check#bad }"; continue
+  fi
+  run_base="${base_check#ok }"
+  run_ref="origin/$run_base"
+  if [ "$run_base" != "$BASE_BRANCH" ]; then
+    # the fetch output is not printed: it can hold a remote URL with a token
+    if ! git -C "$REPO" fetch --quiet origin "+refs/heads/$run_base:refs/remotes/origin/$run_base" >/dev/null 2>&1; then
+      echo "SKIP: $slug — git fetch origin $run_base failed: the branch is not on origin, or no connection"; continue
+    fi
+    if ! git -C "$REPO" cat-file -e "$run_ref:.claude/skills/skill-auto-pipeline/SKILL.md" 2>/dev/null; then
+      echo "SKIP: $slug — the pipeline skill is not on $run_ref"; continue
+    fi
+    # the run's worktree must hold the plan as a tracked file: the same blob on both branches
+    plan_blob_run="$(git -C "$REPO" rev-parse --verify --quiet "$run_ref:.plans/$plan_base" 2>/dev/null || true)"
+    plan_blob_base="$(git -C "$REPO" rev-parse --verify --quiet "$BASE_REF:.plans/$plan_base" 2>/dev/null || true)"
+    if [ -z "$plan_blob_run" ] || [ "$plan_blob_run" != "$plan_blob_base" ]; then
+      echo "SKIP: $slug — the plan on $run_ref is missing or differs from $BASE_REF: push the same plan to both"; continue
+    fi
+    if git -C "$REPO" cat-file -e "$run_ref:.plans/done/$plan_base" 2>/dev/null; then
+      echo "SKIP: $slug — the plan is done on $run_ref already"; continue
+    fi
+  fi
   problem="$(lanes_problem "$slug")"
   [ -z "$problem" ] || { echo "SKIP: preflight failed for $slug — $problem"; continue; }
 
@@ -1575,8 +1674,8 @@ for plan in "${PLANS[@]}"; do
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   # the engine per review step of verify, from the plans dashboard setting
   engine_arg="$(engine_args)"
-  echo "-> creating worktree $wt on $branch (from $BASE_REF)"
-  git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$BASE_REF" >/dev/null
+  echo "-> creating worktree $wt on $branch (from $run_ref)"
+  git -C "$REPO" worktree add --no-track "$wt" -b "$branch" "$run_ref" >/dev/null
   # the fast lane (phase-fast.md): read from the worktree copy of the plan (the pushed plan);
   # set in each pass, so a fast plan does not make the next plan of this launch fast
   run_lane="$(launch_lane "$FAST" "$wt/.plans/$plan_base")"
@@ -1601,6 +1700,8 @@ for plan in "${PLANS[@]}"; do
   # a missing env file is often a stale ENV_FILES path (the app moved): say it
   [ "${#env_missing[@]}" -eq 0 ] || echo "WARNING: not in the main checkout, not copied: ${env_missing[*]} (ENV_FILES in the CONFIG block)"
 
+  # set on every pass, so a sprint base never leaks into the next plan's rules
+  RUN_BASE="$run_base"
   write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"
   build_allow_rules "$run_settings"
 
@@ -1622,6 +1723,7 @@ for plan in "${PLANS[@]}"; do
 
 - **Plan**: .plans/$plan_base
 - **Branch**: \`$branch\`
+- **Base**: \`$run_base\`
 - **Worktree**: \`$wt\`
 - **Log**: \`.plans/auto-runs/$slug.log\`
 - **Mode**: $STOP_AFTER ($(mode_label "$STOP_AFTER"))
@@ -1681,7 +1783,7 @@ EOF
 
   echo "-> launching headless pipeline (log: .plans/auto-runs/$slug.log)"
   chain=""
-  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg"
+  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg"
   engine_line "$report"
   # the first step on Codex (codex_phase_for); the chain itself decides the test step at its cut
   codex_fast=""
@@ -1692,7 +1794,7 @@ EOF
   # --fresh-sessions=all), so the reason line is written now
   { [ -n "$chain" ] && [ "$(fresh_flag)" = " --fresh-sessions=all" ]; } \
     || codex_phase_for test "$report" "$wt" "$plan_base" "$RUNS_DIR/$slug-handoff.md" "$codex_fast" >/dev/null
-  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg" \
+  start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg" \
     "$report" "$log" "$run_settings" "$chain" "$codex_first"
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"
