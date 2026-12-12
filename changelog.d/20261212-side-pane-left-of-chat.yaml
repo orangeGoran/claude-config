@@ -1,0 +1,16 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  The side pane (logs, reports, settings, fleet, scout) now opens left of the chat. The chat stays
+  visible beside the pane, and its divider can be dragged and double-clicked again (#227).
+internal: |
+  `#logpane` in `page/js/drawers/lanes.css` now has `right:var(--paner, 0px)`, with a max-width and
+  min-width cap so it never goes past the left edge of the window; at 440 px and less it stays at
+  `right:0`. `--paner` is the distance from the right edge of the window to the left edge of
+  `#csplit` (0 when the chat is hidden). The chat ResizeObserver in `initChatPanel()` sets it through
+  the new exported `paneRight()` of `features/chat/panel.js`. The `#lsplit` drag now computes the
+  width from the pane's right edge, and the sticky note keeps the chat as a district while the pane
+  is open (`noteDistrictBoxes()`).
+customer:
+  en: The side pane now opens left of the chat, so you can read the chat beside a report and still drag or double-click the chat divider.
