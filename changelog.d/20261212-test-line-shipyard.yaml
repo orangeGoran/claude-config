@@ -1,0 +1,18 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard now shows the machine-wide test line. A new drawer (⋯ → 🧪 Test line, View →
+  Test Line in Shipyard, or "Test line" in the ⌘K palette) lists each test run in line order:
+  the project and worktree, the suite, the running parts and their cores, and how long a run
+  waits. ⚙ Settings has a new card "Test cores (all projects)" that sets the core budget of the
+  line; empty means the default (10 of 14 cores). The launch gate now compares the CPU load with
+  this budget instead of the core count, so a plan reason reads, for example, CPU load 11.2/10.
+internal: |
+  New feature `features/test-line/` (one `FEATURES` entry): `GET /api/test-line` (tickets with
+  project, worktree slug and folder, plus `runs` grouped by pid and folder) and
+  `POST /api/test-budget` (`{"cores": n}` or `{"cores": null}`, 400 on a bad value). Shared code
+  in `core/test-line.mjs` (`poolDir`, `budgetNow`, `saveBudget`, `lineNow`); `gateCheck()` and
+  `gateNow()` use the budget, and the gate info has `gate.budget`. The template `check-slot.mjs`
+  writes `suite`, `root` and `at` in each ticket. New Shipyard hook `toggleTestLine()` and View
+  menu item. Server test harnesses set `CHECK_SLOT_DIR` to a temp folder.
