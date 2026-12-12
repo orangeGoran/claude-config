@@ -56,8 +56,9 @@
 // The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
 // Pool files: ticket-<number, 12 digits>.lock (JSON {"pid", "start", "need", "part", "parts",
-// "state": "wait" | "run", "cores"}; "start" is the owner start time, the text of ps -o lstart=;
-// "cores" only with "run"; made complete through a temp file and a hard link, rewritten to "run"
+// "state": "wait" | "run", "cores", "suite", "root", "at"}; "start" is the owner start time, the
+// text of ps -o lstart=; "cores" only with "run"; "suite" is full, e2e or one, "root" the git root
+// of the run, "at" the join time in ms (the line view reads them); made complete through a temp file and a hard link, rewritten to "run"
 // through a temp file and a rename, touched every 5 s by its owner), ticket-<number>.groups (one
 // process group id per line), line.seq (the last number given), budget.json, reclaim.lock/ (the
 // line lock: a folder with one token file). Only the holder of the line lock gives numbers, starts
@@ -93,6 +94,14 @@ const MAX_PATHS = 20;
 const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const RECLAIM_STALE_MS = 10 * 1000;
 const LOCK_WAIT_MS = 10 * 1000;
+
+/** The age (ms) after which a ticket of a gone owner is stale, when CHECK_SLOT_STALE_MS is not set. */
+export const DEFAULT_STALE_MS = 30000;
+
+/** Returns the pool folder: CHECK_SLOT_DIR of env, else ~/.cache/claude-check-slots. */
+export function poolDirOf(env) {
+  return env?.CHECK_SLOT_DIR || path.join(os.homedir(), '.cache', 'claude-check-slots');
+}
 const LOCK_POLL_MS = 50;
 const KILL_WAIT_MS = 10 * 1000;
 const POLL_MS = 1000;
@@ -502,10 +511,47 @@ export function coresInUse(dir, staleMs, budget) {
     if (!s || s.data?.state !== 'run' || lockIsStale(file, staleMs)) continue;
     used += Number.isInteger(s.data.cores) && s.data.cores > 0 ? s.data.cores : 1;
   }
-  for (const f of slotFiles(dir)) {
-    if (!lockIsStale(path.join(dir, f), staleMs)) used += Math.ceil(budget / 2);
-  }
+  used += liveOldSlots(dir, staleMs) * Math.ceil(budget / 2);
   return used;
+}
+
+/**
+ * Returns the count of old slot-<k>.lock files in the pool that can be read and are not stale.
+ * A file that is gone when it is read does not count. A missing folder gives 0.
+ */
+export function liveOldSlots(dir, staleMs) {
+  let files;
+  try { files = slotFiles(dir); } catch (e) { if (e.code === 'ENOENT') return 0; throw e; }
+  let n = 0;
+  for (const f of files) {
+    const file = path.join(dir, f);
+    if (readLock(file) && !lockIsStale(file, staleMs)) n++;
+  }
+  return n;
+}
+
+/**
+ * Returns the tickets of the line that are not stale, in number order. Each item is
+ * { number, pid, state, need, cores, part, parts, suite, root, at }; a value that the file does
+ * not have is null. A file that is gone, has a bad text or is stale is skipped. A missing folder
+ * gives [].
+ */
+export function lineTickets(dir, staleMs) {
+  let files;
+  try { files = ticketFiles(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const out = [];
+  for (const f of files) {
+    const file = path.join(dir, f);
+    const s = readLock(file);
+    if (!s?.data || lockIsStale(file, staleMs)) continue;
+    const d = s.data;
+    const v = (k) => (d[k] === undefined ? null : d[k]);
+    out.push({
+      number: ticketNumber(f), pid: d.pid, state: v('state'), need: v('need'), cores: v('cores'),
+      part: v('part'), parts: v('parts'), suite: v('suite'), root: v('root'), at: v('at'),
+    });
+  }
+  return out;
 }
 
 let ownStartText;
@@ -528,9 +574,10 @@ function lastNumber(dir) {
 
 /**
  * Puts one ticket per part in the line, in part order. The caller holds the line lock.
- * parts is a list of { need, part, parts }. It takes the next numbers (1 + the highest of
- * line.seq and the ticket numbers), writes line.seq first, then each ticket with state "wait"
- * (a temp file and a hard link). A ticket name that exists already makes it take new numbers.
+ * parts is a list of { need, part, parts, suite, root }. It takes the next numbers (1 + the
+ * highest of line.seq and the ticket numbers), writes line.seq first, then each ticket with state
+ * "wait", the suite, the root and the join time "at" (a temp file and a hard link). A ticket name
+ * that exists already makes it take new numbers.
  * Returns the tickets ({ number, file, groupsFile, need, part, parts }), or null when holds()
  * says that the lock was lost. On an error it deletes the tickets it wrote and throws.
  * afterSeq (test hook) is called after line.seq was written.
@@ -552,7 +599,10 @@ export function enqueue(dir, parts, { afterSeq, holds = () => true } = {}) {
         const file = path.join(dir, ticketName(number));
         const tmp = path.join(dir, `.tmp-${process.pid}-t${number}`);
         const p = parts[i];
-        const data = { pid: process.pid, ...(start ? { start } : {}), need: p.need, part: p.part, parts: p.parts, state: 'wait' };
+        const data = {
+          pid: process.pid, ...(start ? { start } : {}), need: p.need, part: p.part, parts: p.parts, state: 'wait',
+          ...(p.suite ? { suite: p.suite } : {}), ...(p.root ? { root: p.root } : {}), at: Date.now(),
+        };
         try {
           writeFileSync(tmp, JSON.stringify(data) + '\n');
           linkSync(tmp, file);
@@ -798,10 +848,10 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
   let heartbeat = null;
   let outDir = null;
   const tickets = [];
-  const dir = env.CHECK_SLOT_DIR || path.join(os.homedir(), '.cache', 'claude-check-slots');
+  const dir = poolDirOf(env);
   try {
     const cores = envWhole(env.CHECK_SLOT_CORES, 1) ?? (os.availableParallelism?.() ?? os.cpus().length);
-    const staleMs = envWhole(env.CHECK_SLOT_STALE_MS, 1) ?? 30000;
+    const staleMs = envWhole(env.CHECK_SLOT_STALE_MS, 1) ?? DEFAULT_STALE_MS;
     const heartbeatMs = envWhole(env.CHECK_SLOT_HEARTBEAT_MS, 1) ?? 5000;
     const poolErrorMs = envWhole(env.CHECK_SLOT_POOL_ERROR_MS, 1) ?? 60000;
     if (n > 1) outDir = mkdtempSync(path.join(os.tmpdir(), 'check-slot-'));
@@ -836,7 +886,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         mkdirSync(dir, { recursive: true });
         budget = budgetOf(env, cores, dir);
         const need = (p) => needOf({ suite: a.suite, shards: s.shards, paths: p.paths, filtered, budget });
-        const plan = parts.map((p) => ({ need: need(p), part: p.i, parts: n }));
+        const plan = parts.map((p) => ({ need: need(p), part: p.i, parts: n, suite: a.suite, root }));
         // join the line: one hold of the lock for all parts; a busy lock is tried again at the next poll
         while (!joined) {
           if (ctl.signal) return signalCode(ctl.signal);
@@ -962,7 +1012,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           const r = await withLineLock(dir, (holds) => {
             for (const p of gone) {
               if (existsSync(p.ticket.file)) continue;
-              const made = enqueue(dir, [{ need: p.ticket.need, part: p.i, parts: n }], { holds });
+              const made = enqueue(dir, [{ need: p.ticket.need, part: p.i, parts: n, suite: a.suite, root }], { holds });
               if (!made) return null;
               say(`ticket ${p.ticket.number} was gone; in line again`);
               p.ticket.released = true;
