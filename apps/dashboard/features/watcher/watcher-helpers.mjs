@@ -125,9 +125,7 @@ const envFor = (h, p, q, extra = {}) => ({
   // each test reads the files it just wrote; the result cache has its own test
   DASH_STATE_CACHE_MS: '0',
   // the launch gate reads a made-up machine (calm unless a test changes it), with no gap and a check per tick
-  DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK),
-  // GET /api/launch-gate waits for its own check also on a busy test machine: the tests read gate.running and gate.open
-  DASH_GATE_ANSWER_MS: '120000', ...extra,
+  DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK), ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env, script = SCRIPT) => {
@@ -245,7 +243,8 @@ const post = (p, data) => postTo(port, p, data);
 const CALM = { load: 1, cores: 8, memFree: 80 };
 const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
 const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
-const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate`)).json();
+// with ?check=1 the answer has `gate`, a gate check now (gate.running, gate.open)
+const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate?check=1`)).json();
 // the runs that the projects of earlier tests still count: a cap test adds its own runs on top
 const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
 const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');

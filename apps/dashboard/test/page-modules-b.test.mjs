@@ -65,91 +65,23 @@ test('collector chip shows a pending wave and handles no collector', () => {
   assert.match(html, /updates \(2\)/);
 });
 
-test('gateHintText: no answer, queue off, a fresh check, a check that runs now with and without a last check', () => {
-  const now = 1_800_000_000_000;
-  const gate = { open: false, reason: '6 runs at the same time (cap 6)', running: 6, load: 1, cores: 8, memFree: 60 };
-  assert.equal(panel.gateHintText(null, now), 'The launch gate cannot be read now.');
-  assert.equal(panel.gateHintText({ on: false }, now), 'The launch queue is off (the watcher is off): plans start at once.');
-  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate, gateAt: now, checking: false }, now),
-    'A plan starts only when fewer runs run, the CPU load is below 8 and more than 20 % memory is free. Now: 6 runs at the same time (cap 6).');
-  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: { ...gate, reason: null }, gateAt: now, checking: false }, now),
-    'A plan starts only when fewer runs run, the CPU load is below 8 and more than 20 % memory is free. Now: room for a run.');
-  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: null, gateAt: null, checking: true }, now),
-    'The gate check runs now (the computer is busy).');
-  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate, gateAt: now - 12000, checking: true }, now),
-    'The gate check runs now (the computer is busy). Last check 12 s ago: 6 runs at the same time (cap 6).');
-  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: { ...gate, reason: null }, gateAt: now + 5000, checking: true }, now),
-    'The gate check runs now (the computer is busy). Last check 0 s ago: room for a run.');
-});
-
-test('followGate: reads the gate again while the check runs, stops at checking false, null, a closed form or maxTries', async () => {
-  const busy = { on: true, checking: true }, done = { on: true, checking: false };
-  const run = async (first, answers, { aliveFor = Infinity, maxTries } = {}) => {
-    const shown = [], waits = [];
-    let reads = 0, checks = 0;
-    await panel.followGate(first, {
-      fetchGate: async () => { reads++; return answers.shift(); },
-      show: (g) => shown.push(g),
-      alive: () => checks++ < aliveFor,
-      sleep: async (ms) => { waits.push(ms); },
-      ...(maxTries ? { maxTries } : {}),
-    });
-    return { shown, waits, reads };
-  };
-  // a finished check: no read
-  assert.deepEqual(await run(done, [busy]), { shown: [], waits: [], reads: 0 });
-  assert.deepEqual(await run(null, [busy]), { shown: [], waits: [], reads: 0 });
-  // two busy answers, then a finished one: three reads, 2 s apart, each answer shown
-  let r = await run(busy, [busy, busy, done, busy]);
-  assert.deepEqual(r.shown, [busy, busy, done]);
-  assert.deepEqual(r.waits, [2000, 2000, 2000]);
-  // an answer that cannot be read is shown (the "cannot be read" text) and ends the follow-up
-  r = await run(busy, [null, done]);
-  assert.deepEqual(r.shown, [null]);
-  // a form that closes during the wait: no read
-  r = await run(busy, [done], { aliveFor: 0 });
-  assert.deepEqual(r, { shown: [], waits: [2000], reads: 0 });
-  // a form that closes during the read: the answer is not shown
-  r = await run(busy, [done], { aliveFor: 1 });
-  assert.deepEqual(r, { shown: [], waits: [2000], reads: 1 });
-  // a check that never ends: at most maxTries reads
-  r = await run(busy, Array(10).fill(busy), { maxTries: 3 });
-  assert.equal(r.reads, 3);
-});
-
-test('openSettings: after a checking true answer the gate hint follows the check; a second open stops the first follow-up', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('openSettings: reads GET /api/launch-gate once with no gate check, shows the cap box and no gate text', async () => {
   const realFetch = globalThis.fetch;
-  let gateReads = 0, answers = [];
+  const urls = [];
   globalThis.fetch = async (url) => {
-    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? (gateReads++, answers.shift()) : null;
+    urls.push(url);
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, minFreePct: 20, gapMs: 30000, items: [] } : null;
     return { ok: body != null, json: async () => body };
   };
   panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
-  byId('logpane').classList.contains = () => true;
-  const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  byId('logpane').classList.contains = () => false;
   try {
-    const gate = { open: true, reason: null, running: 0, load: 0.1, cores: 8, memFree: 80 };
-    const busy = { on: true, maxRuns: 6, minFreePct: 20, gate: null, gateAt: null, checking: true, items: [] };
-    const done = { ...busy, gate, gateAt: Date.now(), checking: false };
-    answers = [busy, busy, done, busy];
     await panel.openSettings();
-    assert.match(byId('logbody').innerHTML, /id="gateHint">The gate check runs now/);
-    t.mock.timers.tick(2000); await flush();
-    assert.equal(gateReads, 2);
-    assert.equal(byId('gateHint').textContent, 'The gate check runs now (the computer is busy).');
-    t.mock.timers.tick(2000); await flush();
-    assert.equal(gateReads, 3);
-    assert.match(byId('gateHint').textContent, /Now: room for a run\.$/);
-    t.mock.timers.tick(2000); await flush();
-    assert.equal(gateReads, 3, 'no read after a checking false answer');
-    // two opens while the check runs: only the follow-up of the second open reads the gate
-    gateReads = 0; answers = [busy, busy, done];
-    await panel.openSettings();
-    await panel.openSettings();
-    assert.equal(gateReads, 2);
-    t.mock.timers.tick(2000); await flush();
-    assert.equal(gateReads, 3, 'the follow-up of the first open stopped');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(urls.filter((u) => u.startsWith('/api/launch-gate')), ['/api/launch-gate'], 'one read, without ?check=1');
+    const html = byId('logbody').innerHTML;
+    assert.match(html, /id="gateMax"[^>]*value="4"/);
+    assert.doesNotMatch(html, /A plan starts only when|Now:|gate check|Last check/);
   } finally {
     globalThis.fetch = realFetch;
     delete byId('logpane').classList.contains;

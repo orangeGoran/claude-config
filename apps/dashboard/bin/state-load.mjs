@@ -8,9 +8,7 @@
 // "load" starts <clients> loops. Each loop gets /api/state once every 5 s, like a page.
 // One more loop gets /api/usage every 500 ms. With --max-gate-ms, one more loop gets /api/launch-gate every 5 s, with
 // that limit; without it, the script does not get /api/launch-gate. At the end the script prints the count, the median
-// and the maximum time of each endpoint, and the number of different X-State-Build values. With --max-gate-ms it also
-// prints how many gate answers came with `checking: true` (the check did not end in time) and with the queue off; these
-// counts do not change the exit code.
+// and the maximum time of each endpoint, and the number of different X-State-Build values.
 // It exits 1 when a maximum is at the limit or more, a request failed, an answer is not 200,
 // a /api/state body is not a JSON array, or an endpoint has no samples.
 // "compare" gets /api/state from each port two times, 6 s apart, and compares the second answers.
@@ -74,14 +72,9 @@ const load = async (args) => {
   const t0 = Date.now(), end = t0 + seconds * 1000;
   const res = { [STATE]: [], [USAGE_EP]: [], [GATE_EP]: [] };
   const builds = new Set();
-  let notArray = 0, gateChecking = 0, gateOff = 0;
+  let notArray = 0;
   const record = (p, r) => {
     res[p].push(r);
-    if (p === GATE_EP && r.ok) {
-      // a bounded answer (checking: true) or a queue that is off measures no gate check: count them apart
-      try { const o = JSON.parse(r.body); if (o.checking === true) gateChecking++; if (o.on === false) gateOff++; } catch {}
-      return;
-    }
     if (p !== STATE || !r.ok) return;
     if (r.build != null) builds.add(r.build);
     try { if (!Array.isArray(JSON.parse(r.body))) notArray++; } catch { notArray++; }
@@ -115,7 +108,6 @@ const load = async (args) => {
     if (failed) fails.push(`${p} ${failed} requests failed`);
     if (notOk) fails.push(`${p} ${notOk} answers are not 200`);
   }
-  if (maxGate != null) console.log(`${GATE_EP}: ${gateChecking} answers checking true, ${gateOff} answers queue off`);
   console.log(`state builds: ${builds.size} distinct X-State-Build values`);
   if (notArray) fails.push(`${STATE} ${notArray} bodies are not a JSON array`);
   for (const f of fails) console.log('FAIL: ' + f);

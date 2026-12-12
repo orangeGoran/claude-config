@@ -42,7 +42,6 @@ export function launchRoutes(ctx) {
   const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
-  const GATE_SHARE_MAX_MS = 60 * 1000;       // GET /api/launch-gate: a gate check this old is not shared any more (it can hang)
 
   // ---------- actions ----------
 
@@ -323,7 +322,7 @@ export function launchRoutes(ctx) {
    * Puts the rows of each project in `rowsBy` (project name -> rows of listPlans()), and adds one
    * `{ name, plansMs, liveMs }` per project to `times` (the time of its listPlans() call, and of its archived live checks).
    * Cost: one listPlans() per project (one pgrep per plan). It runs only while the line is not empty,
-   * at a watcher start, and on GET /api/launch-gate. A slow check writes the `launch gate: slow check` log line (gateNow()).
+   * at a watcher start, and on GET /api/launch-gate?check=1. A slow check writes the `launch gate: slow check` log line (gateNow()).
    */
   const globalRunning = async (projects, rowsBy, times = []) => {
     let n = 0;
@@ -388,25 +387,6 @@ export function launchRoutes(ctx) {
     const slowest = [...times].sort((a, b) => (b.plansMs + b.liveMs) - (a.plansMs + a.liveMs)).slice(0, 3)
       .map((t) => `${t.name} plans ${t.plansMs} ms live ${t.liveMs} ms`);
     return redact(`launch gate: slow check ${total} ms (machine ${machineMs} ms; slowest: ${slowest.join(', ') || 'none'})`);
-  };
-  /** Gives the gate fields that GET /api/launch-gate shows of a gate check `g`: `{ open, reason, running, load, cores, memFree }`, or null for null. */
-  const gateView = (g) => g ? { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree } : null;
-  // the gate check of the GET requests that runs now, and the time (ms) it started; GET requests that come while it runs share it
-  let gateGet = null, gateGetAt = 0;
-  /**
-   * Gives the gate check of a GET request: the check that runs now for an earlier GET, else a new check of `projects`.
-   * A finished check is never shared. A check that started GATE_SHARE_MAX_MS or more ago is not shared either
-   * (it can hang, for example in a child process), so a GET then starts a new check; the old check can still end.
-   * A failed check is logged one time here (`launch queue: …`) and rejects for each request.
-   */
-  const gateForGet = (projects) => {
-    if (!gateGet || Date.now() - gateGetAt >= GATE_SHARE_MAX_MS) {
-      const p = gateNow(projects)
-        .catch((e) => { console.log('launch queue: ' + redact(e.message || e)); throw e; })
-        .finally(() => { if (gateGet === p) gateGet = null; });
-      gateGet = p; gateGetAt = Date.now();
-    }
-    return gateGet;
   };
   /**
    * Test hook (only with DASH_TEST_TICK=1): waits DASH_TEST_GATE_DELAY_MS after a gate check that found the gate open,
@@ -583,31 +563,20 @@ export function launchRoutes(ctx) {
       const runs = await Promise.all(all.map(runLanes));
       return ctx.json(res, 200, { projects: all.map((p, i) => ({ name: p.name, ...runs[i] })) });
     } },
-    // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue").
-    // The gate check waits at most DASH_GATE_ANSWER_MS; after that the answer has the last finished check and `checking: true`.
-    { method: 'GET', path: '/api/launch-gate', handler: async ({ res }) => {
+    // the launch queue: its cap and the plans in line (docs/plans-dashboard.md, "Launch queue"). ⚙ Settings reads this,
+    // with no gate check. `?check=1` adds `gate`: a full gate check now (all projects, so it can take long on a busy
+    // computer), or null while the queue is off; the tests and a manual check use it.
+    { method: 'GET', path: '/api/launch-gate', handler: async ({ res, url }) => {
       try {
         const on = ctx.queueOn();
-        let gate = null, gateAt = null, checking = false;
-        if (on) {
-          const shared = gateForGet(ctx.allProjects());
-          const LATE = Symbol('late');
-          let timer;
-          const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), envMs('DASH_GATE_ANSWER_MS', 3000, 600000)); });
-          let g;
-          // a failed check inside the bound: gateForGet() logged it one time
-          try { g = await Promise.race([shared, late]); }
-          catch { return ctx.json(res, 500, { error: 'launch queue error' }); }
-          finally { clearTimeout(timer); }
-          if (g === LATE) {
-            shared.catch(() => {});   // the check goes on; a later failure is logged by gateForGet() and is not unhandled
-            gate = gateView(lastGate); gateAt = lastGate?.at ?? null; checking = true;
-          } else {
-            gate = gateView(g); gateAt = g.at;
-          }
+        const check = url?.searchParams.get('check') === '1';
+        let gate = null;
+        if (check && on) {
+          const g = await gateNow(ctx.allProjects());
+          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
         }
         const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
-        return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, gate, gateAt, checking, items });
+        return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });
       } catch (e) {
         console.log('launch queue: ' + redact(e.message || e));
         return ctx.json(res, 500, { error: 'launch queue error' });

@@ -306,8 +306,6 @@ test('state-load.mjs compares two answers and checks the limits', async () => {
   assert.match(ok.out, /\/api\/state: count [1-9]\d*/);
   assert.match(ok.out, /\/api\/usage: count [1-9]\d*/);
   assert.match(ok.out, /\/api\/launch-gate: count [1-9]\d*/);
-  // the test server runs with the watcher off: every gate answer has the queue off, none is a bounded answer
-  assert.match(ok.out, /\/api\/launch-gate: 0 answers checking true, [1-9]\d* answers queue off/);
 
   const slow = run('load', p, '1', '1', '--max-state-ms=0', '--max-usage-ms=60000');
   assert.equal(slow.code, 1, slow.out);

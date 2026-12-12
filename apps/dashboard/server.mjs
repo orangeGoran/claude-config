@@ -112,10 +112,6 @@ Environment
                       waits for a run slot, in ms (default two times the longer of
                       DASH_WATCH_MS and DASH_QUEUE_MS); older: the page shows no
                       full gate text (a plan in line shows the short reason)
-  DASH_GATE_ANSWER_MS=<n>
-                      how long GET /api/launch-gate (⚙ Settings) waits for its gate
-                      check, in ms (default 3000, at most 600000); after that it
-                      answers with the last finished check and checking: true
   DASH_GATE_SLOW_MS=<n>
                       a gate check that takes this long or more, in ms, writes a
                       launch gate: slow check line in the log (default 5000, at
