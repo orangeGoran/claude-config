@@ -88,3 +88,111 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
     assert.deepEqual((await launchGo('gos', 'late')).body.queued, true, 'after the deadline the sprint no longer blocks');
   } finally { setLoad(CALM); unregister(['gos']); }
 });
+
+// ---------- long sprints: POST /api/sprint/branch and dash sprint-branch (long sprint plan D2, D3, D7) ----------
+
+/** POST /api/sprint/branch on the test server: gives { status, body }. */
+const branchPost = async (group, name) => {
+  const r = await fetch(`http://127.0.0.1:${port}/api/sprint/branch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group, name }) });
+  return { status: r.status, body: await r.json() };
+};
+/** The sha of `ref` in the git folder `dir`, or '' when it is missing. */
+const shaOf = (dir, ref) => { try { return git(dir, 'rev-parse', '--verify', '-q', ref); } catch { return ''; } };
+/** Writes `.claude/bootstrap.json` of the repo `root` (a string as it is, else JSON). */
+const bootstrap = (root, v) => writeFileSync(path.join(root, '.claude', 'bootstrap.json'), typeof v === 'string' ? v : JSON.stringify(v));
+
+test('sprints: sprint-branch makes sprint/<name> from the base branch of each pipeline repo; again it says exists', async () => {
+  const a = pushRepo('sba', 'sbg', {});
+  const b = pushRepo('sbb', 'sbg', {});
+  // sbb runs on develop: its auto-pipeline.sh names it, and its origin has a develop branch one commit ahead of main
+  writeFileSync(path.join(b.root, '.claude', 'scripts', 'auto-pipeline.sh'), 'BASE_BRANCH="develop"\n' + PIPE_SCRIPT);
+  const devSha = b.otherCommit('dev.txt', 'dev\n', 'develop');
+  writeSprint('sbg', 'demo', { kind: 'long' });
+  try {
+    await seen('sba'); await seen('sbb');
+    const r = await branchPost('sbg', 'demo');
+    assert.deepEqual(r, { status: 200, body: { ok: true, branch: 'sprint/demo', repos: [
+      { project: 'sba', base: 'main', result: 'made' }, { project: 'sbb', base: 'develop', result: 'made' }] } });
+    assert.equal(shaOf(a.origin, 'refs/heads/sprint/demo'), a.originHead());
+    assert.equal(shaOf(b.origin, 'refs/heads/sprint/demo'), devSha);
+    assert.equal(shaOf(a.root, 'refs/remotes/origin/sprint/demo'), a.originHead());
+    assert.equal(shaOf(b.root, 'refs/remotes/origin/sprint/demo'), devSha);
+    // again: both exist, nothing moves
+    const again = await branchPost('sbg', 'demo');
+    assert.deepEqual(again.body.repos.map((x) => x.result), ['exists', 'exists']);
+    assert.equal(shaOf(b.origin, 'refs/heads/sprint/demo'), devSha);
+    // the CLI: one line per repo, exit 0
+    const d = dashRun('sprint-branch', 'sbg', 'demo');
+    assert.equal(d.code, 0, d.stderr);
+    assert.deepEqual(d.stdout.trim().split('\n'), ['sba: sprint/demo exists', 'sbb: sprint/demo exists']);
+  } finally { unregister(['sba', 'sbb']); }
+});
+
+test('sprints: sprint-branch keeps an existing branch, refuses a deploy branch and an unreadable bootstrap.json, and dash exits 1', async () => {
+  const names = ['sbc', 'sbd', 'sbe', 'sbf', 'sbh', 'sbi'];
+  const r = Object.fromEntries(names.map((n) => [n, pushRepo(n, 'sbx', {})]));
+  // sbc: origin has sprint/demo at another commit already
+  const old = r.sbc.otherCommit('old.txt', 'old\n', 'sprint/demo');
+  bootstrap(r.sbd.root, { git: { staging: 'sprint/demo' } });
+  bootstrap(r.sbe.root, '{ not json');
+  bootstrap(r.sbf.root, { git: { prod: 'refs/heads/Sprint/Demo' } });
+  bootstrap(r.sbh.root, { git: null });
+  bootstrap(r.sbi.root, { git: { staging: '', prod: 'main' } });
+  writeSprint('sbx', 'demo', { kind: 'long' });
+  try {
+    for (const n of names) await seen(n);
+    const res = await branchPost('sbx', 'demo');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, false);
+    assert.deepEqual(res.body.repos.map((x) => x.project + ' ' + (x.cause || x.result)), [
+      'sbc exists',
+      'sbd sprint/demo is a deploy branch of sbd',
+      'sbe cannot read .claude/bootstrap.json of sbe',
+      'sbf sprint/demo is a deploy branch of sbf',
+      'sbh made',
+      'sbi made',
+    ]);
+    assert.equal(shaOf(r.sbc.origin, 'refs/heads/sprint/demo'), old, 'the create-only push never moves an existing branch');
+    for (const n of ['sbd', 'sbe', 'sbf']) assert.equal(shaOf(r[n].origin, 'refs/heads/sprint/demo'), '', n);
+    // the CLI prints every repo line, the made and the failed ones, then exits 1
+    rmSync(path.join(r.sbe.root, '.claude', 'bootstrap.json'));
+    const d = dashRun('sprint-branch', 'sbx', 'demo');
+    assert.equal(d.code, 1);
+    assert.deepEqual(d.stdout.trim().split('\n'), ['sbc: sprint/demo exists', 'sbd: failed: sprint/demo is a deploy branch of sbd',
+      'sbe: made sprint/demo from origin/main', 'sbf: failed: sprint/demo is a deploy branch of sbf', 'sbh: sprint/demo exists', 'sbi: sprint/demo exists']);
+  } finally { unregister(names); }
+});
+
+test('sprints: sprint-branch says exists when another client makes the branch during the push, and fails with a fixed text for a gone origin', async () => {
+  const race = pushRepo('sbr', 'sby', {});
+  const gone = pushRepo('sbo', 'sby', {});
+  // a pre-push hook makes sprint/demo on origin from a second clone, just before the real push reaches origin
+  const other = race.otherCommit('other.txt', 'other\n', 'other');
+  const clone = path.join(tmp, 'sbr-clone-1');
+  race.hook('pre-push', 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ngit -C "' + clone + '" push -q --no-verify origin HEAD:refs/heads/sprint/demo\nexit 0\n');
+  renameSync(gone.origin, gone.origin + '-gone');
+  writeSprint('sby', 'demo', { kind: 'long' });
+  try {
+    await seen('sbr'); await seen('sbo');
+    const res = await branchPost('sby', 'demo');
+    assert.deepEqual(res.body.repos.map((x) => x.project + ' ' + (x.cause || x.result)), ['sbr exists', 'sbo cannot fetch origin/main']);
+    assert.equal(res.body.ok, false);
+    assert.equal(shaOf(race.origin, 'refs/heads/sprint/demo'), other, 'the branch keeps the sha of the other client');
+    assert.ok(!JSON.stringify(res.body).includes(tmp), 'no path in the answer');
+  } finally { race.unhook('pre-push'); unregister(['sbr', 'sbo']); }
+});
+
+test('sprints: sprint-branch refuses a short sprint and a proposed long sprint with no git work', async () => {
+  const a = pushRepo('sbs', 'sbz', {});
+  try {
+    await seen('sbs');
+    writeSprint('sbz', 'quick');
+    assert.deepEqual(await branchPost('sbz', 'quick'), { status: 409, body: { error: 'sprint quick is short: only a long sprint gets a branch' } });
+    writeSprint('sbz', 'later', { status: 'proposed', kind: 'long' });
+    assert.equal((await branchPost('sbz', 'later')).status, 409);
+    assert.equal(shaOf(a.origin, 'refs/heads/sprint/quick') + shaOf(a.origin, 'refs/heads/sprint/later'), '');
+    const d = dashRun('sprint-branch', 'sbz', 'quick');
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /dash: 409 sprint quick is short/);
+  } finally { unregister(['sbs']); }
+});
