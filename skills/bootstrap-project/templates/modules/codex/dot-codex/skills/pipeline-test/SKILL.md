@@ -18,7 +18,8 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **Step 2b.1 (AI output).** Run it as the skill says, with the real AI. Put its table under `## Summary`. When the real AI cannot run (no key, the service is down), write only `## Result: failed — AI output (<reason>)`: the Claude test session reports it.
 - **A port or permission failure.** The output shows `EPERM`, `EACCES` on `listen` or `connect`, or `Operation not permitted` on a port. It is not a failure of the code: do not fix it. Write `- sandbox: <file> — <marker>` under `## Test runs`.
 - **Tests still failing after the fix loop.** Write `- failed: <file> — <one line>` under `## Test runs`, and `## Result: failed — tests failing`.
-- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree.
+- **"Test (full)".** Never run it: `check-slot.mjs` writes outside the worktree, and the pipeline runs the full suite.
+- **The "Test (one file)" row** runs `check-slot.mjs one`: it waits in the machine's test line and writes its ticket in `~/.cache/claude-check-slots/`. That write is the one write outside the worktree that is allowed (Limits). When the folder cannot be written, the row runs the command at once (`[check-slot] no line (pool: …)`); that is not a failure.
 - **`run_in_background`.** Run the command and wait for it.
 - **AskUserQuestion or "tell the owner".** Write only `## Result: failed — owner question (<one line>)`. The Claude test session asks it, so the question reaches **Needs decision**.
 - **The `Skill` tool and subagents.** Not available. Do the work yourself.
@@ -41,7 +42,7 @@ These limits add to the limits of the skill.
 - Never edit the plan file.
 - Change production code only in the fix loop, as `skill-3-test` allows.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
-- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it.
+- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. Only exception: the ticket that the "Test (one file)" row writes in `~/.cache/claude-check-slots/`.
 - Stop a process only by its PID, and only a process that you started. Never use `pkill` or `killall`.
 - Never write to the network: no `git push`, no `gh` command that writes, no upload. Read-only calls (a package registry, the AI call of the plan's AI output check) are allowed.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
