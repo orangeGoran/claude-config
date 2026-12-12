@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: dashboard-tests
+summary: |
+  The dashboard server tests no longer fail now and then in their cleanup with "directory not empty" (#209). The cleanup stops the processes the test server started, waits until each chat has ended, and tries the folder removal again when a late file appears.
+internal: |
+  New shared module `apps/dashboard/test/teardown.mjs`, used by `test/dashboard-helpers.mjs`, `features/watcher/watcher-helpers.mjs` and `features/conductor/conductor-helpers.mjs`. `stopServer()` (the `stop()` of the three harnesses) freezes the server with SIGSTOP, kills its descendants in its own process group by PID (the fake `gh`, `git`), then kills the server; detached children (chat relays, Shipyard builds, pipeline runs) are kept. `endRelay()` sends the relay kill line and waits for the relay's `x` frame (or a relay that is gone) instead of a fixed 300 ms; `endRelays()` ends all relays at the same time; `killRelay()` of the conductor harness waits up to 3 s. The test folders are removed with `RM_RETRY` (`maxRetries: 10, retryDelay: 100`). Tests: `apps/dashboard/test/teardown.test.mjs`.

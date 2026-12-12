@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { RM_RETRY } from './teardown.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
@@ -177,7 +178,7 @@ test('/api/state: one build for requests that come together, a result cache, and
     assert.equal(JSON.parse(fresh.body)[0].plans.find((p) => p.slug === 'cache-plan').status, 'in review');
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -237,7 +238,7 @@ test('two state builds that overlap: an archived plan that names its branch stil
     assert.deepEqual(two, ['feature/y']);
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -279,7 +280,7 @@ test('DASH_STATE_CACHE_MS that is not a number gives 1000 ms, and compare fails 
     assert.doesNotMatch(out, /\bdemo\b/, 'the output does not name the project');
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
