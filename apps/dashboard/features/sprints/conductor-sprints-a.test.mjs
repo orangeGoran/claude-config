@@ -83,13 +83,21 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.match((await dashAt(p, 'events', w.g)).stdout, /group:cd-sp sprint demo confirmed by the owner/);
     r = await dashAt(p, 'propose-sprint', w.g, 'x', '--goal');
     assert.equal(r.code, 2);
+    // a kind that is not short or long is the usage, and no sprint file
+    r = await dashAt(p, 'propose-sprint', w.g, 'odd', '--goal', 'Odd', '--deadline', dl, '--ticket', '#41 Language', '--kind', 'medium');
+    assert.equal(r.code, 2);
+    assert.match(r.stderr + r.stdout, /--kind short\|long/);
+    assert.ok(!existsSync(path.join(sprintsOf(w.g, h), 'odd.md')));
     // a ticket in two sprints is noted, never refused (D18)
-    r = await dashAt(p, 'propose-sprint', w.g, 'next', '--goal', 'Next', '--deadline', dl, '--ticket', '#41 Language', '--ticket', '#43 Export');
+    r = await dashAt(p, 'propose-sprint', w.g, 'next', '--goal', 'Next', '--deadline', dl, '--ticket', '#41 Language', '--ticket', '#43 Export', '--kind', 'long');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /^proposed: \S+next\.md \(priority 2\)\nnote: #41 is also in sprint demo \(active\)\n$/);
     assert.ok(existsSync(path.join(sprintsOf(w.g, h), 'next.md')));
     const next = await ledgerSprint(p, w.g, 'next');
     assert.deepEqual(next.tickets.map((t) => t.alsoIn), [[{ name: 'demo', status: 'active' }], []]);
+    // a long sprint names its branch in dash sprint and dash ledger: the conductor reads the kind there
+    assert.match((await dashAt(p, 'sprint', w.g, 'next')).stdout, /^next: proposed, priority 2, deadline \S+ \S+, long \(sprint\/next\)\n/);
+    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint next: proposed, priority 2, deadline \S+ \S+, long \(sprint\/next\), \d\/2 tickets done/);
     assert.equal((await setStatus(p, w.g, 'next', 'active')).body.ok, true);
     assert.equal((await setStatus(p, w.g, 'next', 'ended')).body.ok, true);
     // End: the state entry of the sprint goes, also with no active sprint left
