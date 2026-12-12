@@ -1,0 +1,17 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  On a phone-wide window (600 px or less), the "PR merged" card no longer
+  covers the plan view or the Files changed list (#230). The card starts hidden.
+  The Merged card button in the plan's merged line shows it at the right edge of
+  the window. A wider window shows the card as before.
+internal: |
+  `features/pr/merged-card.js`: new exports `MERGED_NARROW` ('(max-width:600px)')
+  and `mergedCardHidden(key, small, opened, narrow)`, a `mergedOpened` set (filled
+  by the Merged card click, cleared by the – button, kept until the page reloads),
+  and a `matchMedia` change listener that paints the open plan's card again when
+  the window crosses 600 px. `page/js/pr/merged.css`: at 600 px or less the card
+  sits at `right:16px`, also when the plan chat is open. No stored key changes.
+customer:
+  en: On a narrow window, the "PR merged" card starts hidden so it does not cover the page. Click Merged card in the plan's merged line to show it.
