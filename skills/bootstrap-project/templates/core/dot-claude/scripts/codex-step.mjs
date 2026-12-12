@@ -33,7 +33,7 @@ import process from 'node:process';
 import console from 'node:console';
 import { statusEntries, gitIn } from './ship.mjs';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
-import { globToRegExp } from './lane-check.mjs';
+import { globToRegExp, globHit } from './lane-check.mjs';
 
 const OPTIONS = {
   mark: { need: ['worktree', 'out'], may: [] },
@@ -115,11 +115,7 @@ function headPatterns(root) {
  */
 export function isProtected(p, patterns = []) {
   if (PROTECTED.some((d) => p === d || p.startsWith(`${d}/`))) return true;
-  const parts = p.split('/');
-  return parts.some((_, i) => {
-    const sub = parts.slice(0, i + 1).join('/');
-    return patterns.some((re) => re.test(sub));
-  });
+  return globHit(p, patterns);
 }
 
 /**
