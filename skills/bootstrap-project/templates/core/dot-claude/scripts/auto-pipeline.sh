@@ -1328,6 +1328,10 @@ start_session() {
   )
 }
 
+# the base of the current run: each launch, resume and --chat-rules sets it; a RUN_BASE that the
+# caller exported never counts (else it reaches the preflight settings)
+RUN_BASE=""
+
 # --- subcommand: describe -----------------------------------------------------
 case "${1:-}" in
   --describe)

@@ -154,6 +154,20 @@ test('write_run_settings pr: RUN_BASE goes into the fetch, merge and ship-merge 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('auto-pipeline.sh: RUN_BASE is cleared before the first subcommand, so an exported RUN_BASE never reaches the preflight settings', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const sh = readF(repo, '.claude/scripts/auto-pipeline.sh');
+    const clear = sh.search(/^RUN_BASE=""$/m);
+    assert.ok(clear > 0, 'a top-level RUN_BASE="" line');
+    // the main flow starts at the first top-level `case "${1:-}" in`; every subcommand comes after it
+    const main = sh.search(/^case "\$\{1:-\}" in$/m);
+    assert.ok(main > clear, 'the clear comes before the main flow');
+    const preflight = sh.indexOf('write_run_settings "$RUNS_DIR/.preflight-settings.json"');
+    assert.ok(preflight > clear, 'the clear comes before the preflight settings');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---- --chat-rules ----
 
 test('--chat-rules: the report Base sets the PR rules; a bad Base exits 1 with no rule; an old report keeps develop', { skip: NO_JQ }, () => {
@@ -360,6 +374,44 @@ test('plan-lanes: a done file on origin/sprint/demo ships a sprint run (by the h
   assert.equal(bySlug[S7].base, 'develop', 'a free-text header Base that is not a run base means develop');
   assert.equal(bySlug[S7].runState, 'shipped', 'its done file on develop counts');
   assert.equal(git(c.repo, ['branch', '--list', 'sprint/demo']), '', 'no local sprint/demo');
+});
+
+test('plan-lanes: a sprint run with no local sprint branch compares its branch with origin/sprint/demo (merged, cherry, landing commit and held files)', (t) => {
+  const c = bootstrapRepo();
+  cleanup(t, c.dir);
+  const C = '20261201-091000-sprint-commits', M = '20261201-091100-sprint-merged', S = '20261201-091200-sprint-picked',
+    Q = '20261201-091300-next-notes';
+  // develop and sprint/demo share a first commit; develop has its own file, so a compare with develop gives other results
+  const first = commitTo(c.repo, 'refs/heads/first', { 'README.md': 'acme-api\n' });
+  const dev = commitTo(c.repo, 'refs/heads/develop', { 'src/dev.ts': 'dev\n' }, first);
+  commitTo(c.repo, 'refs/remotes/origin/develop', {}, dev);
+  const s1 = commitTo(c.repo, 'refs/remotes/origin/sprint/demo', { 'src/sprint.ts': 'sprint work of Ana Example\n' }, first);
+  const s2 = commitTo(c.repo, 'refs/remotes/origin/sprint/demo', { 'src/s.ts': 's\n' }, s1);
+  // C: one commit of its own on top of the sprint; M: the sprint tip, nothing of its own;
+  // S: the same change as the sprint's last commit, made on the first commit (a cherry-pick)
+  commitTo(c.repo, `refs/heads/auto/${C}`, { 'src/c.ts': 'c\n' }, s2);
+  git(c.repo, ['update-ref', `refs/heads/auto/${M}`, s2]);
+  commitTo(c.repo, `refs/heads/auto/${S}`, { 'src/s.ts': 's\n' }, first);
+  writePlans(c.repo, {
+    [C]: plan('c'), [M]: plan('m'), [S]: plan('s'),
+    [Q]: [plan('next'), 'Change `src/c.ts` and `src/sprint.ts`.', ''].join('\n'),
+  });
+  for (const s of [C, M, S]) writeReport(c.repo, s, 'sprint/demo');
+  const out = runLanes(c);
+  const bySlug = Object.fromEntries(out.plans.map((p) => [p.slug, p]));
+  assert.equal(git(c.repo, ['branch', '--list', 'sprint/demo']), '', 'no local sprint/demo');
+  // git cherry origin/sprint/demo: one own commit → in flight
+  assert.equal(bySlug[C].runState, 'in-flight');
+  // git branch --merged origin/sprint/demo: no own commit → not in flight (develop lacks the sprint commits)
+  assert.notEqual(bySlug[M].runState, 'in-flight');
+  // every commit has an equal on origin/sprint/demo → shipped, landing commit = the sprint tip
+  assert.equal(bySlug[S].runState, 'shipped');
+  assert.equal(bySlug[S].shippedCommit, git(c.repo, ['log', '-1', '--format=%h', s2]));
+  // git diff origin/sprint/demo...<branch>: C holds only its own file, not the sprint's file
+  const held = bySlug[Q].blockedByActiveRun.find((b) => b.slug === C);
+  assert.ok(held, JSON.stringify(bySlug[Q].blockedByActiveRun));
+  assert.deepEqual(held.files, ['src/c.ts']);
+  assert.deepEqual(held.sources, { committed: 1 });
 });
 
 // ---- end to end: full launches of the rendered auto-pipeline.sh ----
