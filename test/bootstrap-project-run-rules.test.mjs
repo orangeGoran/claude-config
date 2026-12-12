@@ -427,7 +427,7 @@ test('codexInVerify: verify runs the Codex code review, the sheet reuses it, and
     const v = read(on.repo, '.claude/skills/skill-4-verify/SKILL.md');
     assert.match(v, /^## Step 1 — Bug hunt \(max 2 rounds; each round is one Claude review, then one Codex review\)$/m);
     assert.doesNotMatch(v, /^## Step 1 — Bug hunt \(code-review loop/m);
-    assert.match(v, /validate-implementation skill .*Base: develop\./);
+    assert.match(v, /validate-implementation skill .*Base: <base>\./);
     assert.match(v, /argument-hint: .*--no-codex/);
     assert.doesNotMatch(v, /@@/);
     // one report per branch, overwritten each round: ship, plan-lanes and the dashboard read only this name

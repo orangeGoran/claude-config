@@ -321,7 +321,7 @@ test('the rendered launcher: the launch passes implement, the resume guard, the 
   const resume = between(sh, 'pgrep -f "claude -p /skill-auto-pipeline $plan_base"', 'engine_line "$report"\n  # the first step');
   assert.ok(resume.includes('pgrep -f "auto-pipeline codex: /skill-auto-pipeline $plan_base"'));
   assert.ok(resume.includes('A Codex step of $slug is still running.'));
-  const resumeCall = sh.slice(sh.indexOf('start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$BASE_BRANCH$related_arg$fresh_arg$engine_arg$fast_arg --resume'));
+  const resumeCall = sh.slice(sh.indexOf('start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg --resume'));
   assert.match(resumeCall.split('\n')[1], /"\$report" "\$log" "\$run_settings" "\$chain"$/);
   // the cleanup and the launch remove the seven Codex files
   for (const f of ['codex-implement.txt', 'codex-test.txt', 'codex-implement.out', 'codex-test.out', 'codex-mark.json', 'codex-implement-lint.txt',

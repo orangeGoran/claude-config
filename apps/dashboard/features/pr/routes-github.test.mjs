@@ -13,6 +13,12 @@ import { contextProblems, routeProblems } from '../../core/router.mjs';
 import { parseRef } from '../sprints/sprints.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
+/**
+ * The pattern of planBase() of features/plans/project-plans.mjs. The fake context uses a copy, because an
+ * import of the plans feature would be a new entry of KNOWN_USES (test/features.test.mjs); a test checks
+ * that the copy equals the source.
+ */
+const PLAN_BASE_RE = /^\s*[-*]\s*\*\*Base\*\*:\s*`?([\w./][\w./-]*)`?\s*$/m;
 
 /** The temporary folders of fakeCtx(): removed after the last test. */
 const DIRS = [];
@@ -47,6 +53,8 @@ const fakeCtx = (over = {}) => {
     extWorktree: () => null,
     worktreeOf: (p, s) => path.join(dir, s),
     pipelineBase: () => 'main',
+    // planBase() of features/plans/project-plans.mjs, with the checked copy of its pattern
+    planBase: (content) => (content.match(PLAN_BASE_RE) || [])[1] ?? null,
     chats: new Map(),
     parkedWorking: () => false,
     prUpdateHeld: () => false,
@@ -60,6 +68,16 @@ const fakeCtx = (over = {}) => {
 };
 const PROJ = { name: 'demo', root: '/nowhere/demo', hasPipeline: true };
 const rowOf = (g, method, p) => g.routes.find((r) => r.method === method && r.path === p);
+
+test('the fake planBase pattern equals the pattern of planBase() in features/plans/project-plans.mjs', () => {
+  const plans = readFileSync(new URL('../plans/project-plans.mjs', import.meta.url), 'utf8');
+  const fn = plans.match(/^const planBase = \(content\) => \{[\s\S]*?^\};/m);
+  assert.ok(fn, 'planBase() in project-plans.mjs');
+  const src = fn[0].match(/content\.match\(\/(.+)\/(\w*)\)/);
+  assert.ok(src, fn[0]);
+  assert.equal(src[1], PLAN_BASE_RE.source);
+  assert.equal(src[2], PLAN_BASE_RE.flags);
+});
 
 test('GITHUB_NEEDS: a full fake context has no problem; a missing key is named', () => {
   assert.deepEqual(contextProblems(fakeCtx(), GITHUB_NEEDS, 'github'), []);
