@@ -1,0 +1,20 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  In Files changed, the diff view no longer gives "Canceled" page errors when a large file opens
+  or when the view changes while the diff is still computed (#208). Every other page error still
+  shows, also a "Canceled" error that does not come from the diff view itself.
+internal: |
+  `features/pr/monaco.js` now loads Monaco with `crossorigin="anonymous"`: `loadMonaco()` sets it on
+  its `loader.js` tag, and the new `corsMonacoScripts(head, base)` wraps `appendChild` of
+  `document.head` (an own property of that one element) so each script under the Monaco CDN base
+  that the AMD loader adds (`editor.main.js`, `vs/basic-languages/…`, `vs/language/…`) gets it too.
+  Before, Chromium muted the errors of these cross-origin scripts: no page listener saw a rejection,
+  and an `error` event had no error object.
+  The new `watchMonacoCancel(win)` adds one `unhandledrejection` and one `error` listener per window,
+  which call `preventDefault()` only when `isMonacoCancel()` is true: an `Error` with name and message
+  `Canceled` whose first stack frame is under the Monaco CDN base. jsDelivr answers with
+  `access-control-allow-origin: *`; a CORS failure shows as the existing offline fallback (the table).
+  The rule line in `apps/dashboard/AGENTS.md` now says that a classic CDN script loads with
+  `crossorigin="anonymous"`.
