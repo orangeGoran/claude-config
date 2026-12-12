@@ -1,7 +1,5 @@
-import { routerState, showInsights, showDashboard } from './router.js';
-
 let ctx;
-/** Draws the count on the 💬 Chats header button: the chats that ask you (red), else the chats that work. */
+/** Draws the count on the 💬 Chats button of the icon bar: the chats that ask you (red), else the chats that work. */
 export function drawChatsBtn() {
   const live = ctx.pcs.filter((c) => !c.archived);
   const asks = live.filter((c) => c.chatWaits).length, working = live.filter((c) => c.chatting).length;
@@ -24,7 +22,7 @@ function paintHdClock() {
  *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
  *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
  *  when the header padding changes there (full screen, zoom). */
-function alignHeaderSwitch() {
+export function alignHeaderSwitch() {
   const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
   if (!hdl || !side) return;
   if (!(document.body && document.body.classList.contains('review'))) alignHeaderSwitch.edge = side.offsetWidth ? side.getBoundingClientRect().right : 0;
@@ -71,7 +69,7 @@ const usagePeek = async () => {
 /** Wires the shared header to the page operations. */
 export function initTopMenu(operations) {
   ctx = operations;
-  const { byId, post, openNewSession, openSearch } = ctx;
+  const { byId, post, openSearch } = ctx;
   paintHdClock();
   setInterval(paintHdClock, 10000);
   // the plan list's width, the window, the zoom and the Mac app's header room (a root style or class) move the edge
@@ -80,7 +78,6 @@ export function initTopMenu(operations) {
   window.addEventListener('resize', alignHeaderSwitch);
   alignHeaderSwitch();
   byId('dashCodeBtn').addEventListener('click', () => post('/api/vscode-dash', {}));
-  byId('newBtn').addEventListener('click', () => openNewSession());
   byId('chatsBtn').addEventListener('click', () => openSearch('chat'));
   usagePeek();
   setInterval(usagePeek, 60000);
@@ -92,17 +89,4 @@ export function initTopMenu(operations) {
     M.style.left = Math.round(Math.min(r.left, innerWidth - M.offsetWidth - 8)) + 'px';
   });
   byId('hdmenu').addEventListener('click', (e) => { if (e.target.closest('button, a')) byId('hdmenu').hidePopover(); });
-  // the page switch (Ship | Stats): a click anywhere on it goes to the other page, and the two labels swap with a 3D turn.
-  // The label behind lies behind the switch box in 3D, so its clicks land on the box, not on its link.
-  // ⌘, Ctrl or Shift opens a page in a new tab or window: the clicked link, or the other page from the box
-  const plainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
-  byId('home').addEventListener('click', (e) => {
-    if (!plainClick(e)) {
-      if (!e.target.closest('a')) { e.preventDefault(); open(routerState.pageNow === 'insights' ? '/dashboard' : '/insights', '_blank'); }
-      return;
-    }
-    e.preventDefault();
-    byId('home').classList.add('anim');
-    routerState.pageNow === 'insights' ? showDashboard() : showInsights();
-  });
 }

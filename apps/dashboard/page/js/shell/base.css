@@ -28,23 +28,7 @@
   header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
-  /* the page switch (Ship | Stats): the current page is in front, the other page floats behind it (up, right, further
-     away). A click on either swaps them: they turn around each other in 3D (pt-in, pt-out; only after a click, not on load) */
-  .pagetabs { display:grid; perspective:220px; perspective-origin:left center; transform-style:preserve-3d; padding:8px 2em 0 0; margin:-8px 0 0;
-              cursor:pointer; user-select:none; }
-  .pagetab { grid-area:1/1; justify-self:start; color:var(--fg); text-decoration:none; font-weight:600; transform-origin:left center; }
-  .pagetab:not([aria-current="page"]) { color:var(--dim); opacity:.7; transform:translate3d(4.4em, -0.45em, -120px); }
-  .pagetabs:hover .pagetab:not([aria-current="page"]) { opacity:.85; color:var(--accent); }
-  .pagetabs.anim .pagetab[aria-current="page"] { animation:pt-in .45s ease; }
-  .pagetabs.anim .pagetab:not([aria-current="page"]) { animation:pt-out .45s ease; }
-  @keyframes pt-in  { from { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; }
-                      50%  { transform:translate3d(85%, 15%, 30px); opacity:.9; }
-                      to   { transform:none; opacity:1; } }
-  @keyframes pt-out { from { transform:none; opacity:1; }
-                      50%  { transform:translate3d(-30%, -25%, -50px); opacity:.6; }
-                      to   { transform:translate3d(4.4em, -0.45em, -120px); opacity:.7; } }
-  @media (prefers-reduced-motion: reduce) { .pagetabs.anim .pagetab { animation:none; } }
-  /* one header row of Shipyard: Ship | Stats, the ⋯ menu, Code, the project picker, the Plan · PR switch, the open-plan
+  /* one header row of Shipyard: the ⋯ menu, Code, the project picker, the Plan · PR switch, the open-plan
      tabs, then the status on the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
      the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
@@ -109,6 +93,8 @@
     header.mainhd { flex-wrap:wrap; }
     .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
     #hdtabs { min-width:0; }
+    /* the open-plan tabs get their own row, so they are never a stub next to the header group */
+    header.mainhd #stabs { flex-basis:100%; }
     /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
     aside { max-width:calc(100vw - 80px); }
   }
