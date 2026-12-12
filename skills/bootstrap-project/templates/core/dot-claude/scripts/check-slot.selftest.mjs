@@ -255,7 +255,18 @@ test('isStale: the stale rule', () => {
   assert.equal(isStale({ info, ageMs: 1000, groups: [] }, o(false, [])), false, 'launch grace');
   assert.equal(isStale({ info, ageMs: 60000, groups: [11, 12] }, o(false, [12])), false, 'a group still runs');
   assert.equal(isStale({ info, ageMs: 60000, groups: [] }, o(true, [])), false, 'a live owner keeps its ticket');
-  assert.equal(isStale({ info, ageMs: 3 * 3600 * 1000, groups: [11] }, o(true, [11])), true, 'older than 2 hours');
+  const withStart = { pid: 4242, start: 'Fri Dec 11 09:00:00 2026' };
+  const h3 = 3 * 3600 * 1000;
+  const big = 4 * 3600 * 1000;
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), sameProcess: () => true }), false, 'a live, proven owner keeps a 3-hour-old ticket (a sleep)');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), sameProcess: () => false }), true, 'a reused PID loses a 3-hour-old ticket');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [11] }, o(false, [11])), true, 'a dead owner loses a 3-hour-old ticket, also with a live group');
+  assert.equal(isStale({ info, ageMs: h3, groups: [11] }, o(true, [11])), true, 'older than 2 hours with no start time: the owner is not proven');
+  assert.equal(isStale({ info: null, ageMs: h3, groups: [] }, { ...o(false, []), staleMs: big }), true, 'a bad text older than 2 hours is stale, also when staleMs is bigger');
+  assert.equal(isStale({ info, ageMs: h3, groups: [] }, { ...o(true, []), staleMs: big }), true, 'the fresh-file grace does not skip the start rule after 2 hours');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), staleMs: big, sameProcess: () => false }), true, 'a reused PID after 2 hours, also when staleMs is bigger');
+  assert.equal(isStale({ info, ageMs: 2 * 3600 * 1000, groups: [] }, o(true, [])), false, 'exactly 2 hours old is not older than 2 hours');
+  assert.equal(isStale({ info, ageMs: 3600 * 1000, groups: [] }, { ...o(true, []), staleMs: big }), false, 'the fresh grace still holds below 2 hours');
   assert.equal(isStale({ info: null, ageMs: 1000, groups: [] }, o(false, [])), false);
   assert.equal(isStale({ info: null, ageMs: 60000, groups: [] }, o(false, [])), true);
   const reused = (groupsAlive) => ({ ...o(true, groupsAlive), sameProcess: () => false });
@@ -278,6 +289,19 @@ test('sameProcess and reclaim: a live PID with another start time is no owner', 
     assert.equal(reclaim(r.pool, 30000), 1);
     assert.equal(existsSync(f1), false, 'the reused PID ticket is freed');
     assert.equal(existsSync(f2), true, 'the real owner keeps its ticket');
+  } finally { cleanup(r); }
+});
+
+test('reclaim: a live owner keeps a ticket older than 2 hours (a sleep)', { skip: !startOf(process.pid) && 'ps gives no start time here' }, () => {
+  const r = repo();
+  try {
+    const f1 = holdTicket(r, { number: 1 });
+    const f2 = holdTicket(r, { number: 2, start: 'Thu Jan  1 00:00:00 1970' });
+    old(f1, 3 * 3600 * 1000);
+    old(f2, 3 * 3600 * 1000);
+    assert.equal(reclaim(r.pool, 30000), 1);
+    assert.equal(existsSync(f1), true, 'the real owner keeps its ticket after a sleep');
+    assert.equal(existsSync(f2), false, 'the reused PID ticket is freed');
   } finally { cleanup(r); }
 });
 
