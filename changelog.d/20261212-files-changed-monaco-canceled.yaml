@@ -1,0 +1,19 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  In Files changed, each key press in the file list and each letter typed in the file search no
+  longer gives a page error, and a folded file group stays folded after a reload. A folder that is
+  in both file groups now folds and marks viewed only in its own group.
+internal: |
+  `features/pr/monaco.js` used two names that the module never declares: the file-list keydown
+  handler called bare `byId(...)` (a ReferenceError on each key) and the group fold handler read
+  bare `closedGroups` (a ReferenceError caught by an empty `catch`, so the fold was never saved).
+  Both now go through `ctx`, and the save is the new exported `saveClosedGroups(groups, getStore)`.
+  The `/api/pr-file` URL of the whole-file read now encodes the project and the head sha, and the
+  `/api/pr-diff` and `/api/pr` URLs (`features/pr/diff.js`, `features/pr/selected-lines.js`) and the
+  chat log and plan reads (`features/chat/log.js`, `features/plans/plan-detail.js`) encode theirs.
+  The folder fold key and the folder viewed box of the file tree now carry the group
+  (`local:` or `pr:`), so a folder in both groups no longer shares its fold and its viewed state.
+  The "Canceled" page errors of #208 are not fixed by this change: Chromium mutes errors of the
+  Monaco CDN script (no `crossorigin`), so no page listener receives them.

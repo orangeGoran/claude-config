@@ -102,6 +102,41 @@ function sprintNeed(t) {
   return (t.projects || []).filter((p) => !plans.some((x) => x.project === p));
 }
 /**
+ * Gives true when the sprint ticket `t` matches the search text `q`: each word of `q` (trimmed, lower case, split at
+ * spaces) is in its label, its ref, its projects, or the slug or title of one of its plans. An empty `q` gives true.
+ * Example: `invoice acme-web` matches a ticket of acme-web with the plan `20261201-090000-invoice-filter`.
+ */
+function sprintTicketHit(t, q) {
+  const words = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [t.label, t.ref, ...(t.projects || []), ...(t.plans || []).flatMap((p) => [p.slug, p.title])]
+    .filter((x) => x != null).map(String).join(' ').toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+/**
+ * Gives the keys (`project/slug`) of the plans of the sprint `s` that are not done, in the order of its table: ticket by
+ * ticket, and in a ticket in the order its row shows them (CK_STEP_RANK). Each plan comes once. The peek steps through them.
+ */
+function sprintPeekKeys(s) {
+  const out = [];
+  for (const t of (s && s.tickets) || []) {
+    const open = (t.plans || []).filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
+    for (const p of open) {
+      const k = p.project + '/' + p.slug;
+      if (!out.includes(k)) out.push(k);
+    }
+  }
+  return out;
+}
+/**
+ * Gives the number of tickets that match the search text `q` (sprintTicketHit()) in the sprints of `list` that are
+ * active, paused, proposed or ended: the sprints that the search view shows.
+ */
+function ckMatchCount(list, q) {
+  return (Array.isArray(list) ? list : []).filter((s) => ['active', 'paused', 'proposed', 'ended'].includes(s.status))
+    .reduce((n, s) => n + (s.tickets || []).filter((t) => sprintTicketHit(t, q)).length, 0);
+}
+/**
  * Gives the section key (CK_TK_BUCKETS) of the sprint ticket `t`: done; review PR when each plan that needs you has an
  * open PR (it waits for the owner's review and merge); needs you or failed when a plan is in that step;
  * needs plan when a repo of the ticket has no plan; in progress when a plan runs or waits; planned when its plans are
@@ -121,16 +156,6 @@ function sprintBucket(t) {
 // the State cell of a sprint ticket per sprintBucket() key: [text, chip class]
 const CK_TK_STATE = { you: ['needs you', 'chip bad'], review: ['review PR', 'chip warn'], failed: ['failed', 'chip bad'], plan: ['needs plan', 'chip warn'],
   going: ['in progress', 'chip warn'], planned: ['planned', 'chip'], done: ['✓ done', 'chip ok'] };
-/**
- * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
- * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
- * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
- * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
- * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
- * time), else what the state waits for, dimmed. `next` marks the row of the Next card. `live` is the name of the sprint
- * when it is proposed, active or paused (else ''): then a "needs plan" row gets ✓ Mark done (work done with no plan,
- * POST /api/sprint/done) and a ticket marked done by hand (`t.doneByHand`) gets Undo. All text is escaped.
- */
 /**
  * Gives the HTML of the ref of the sprint ticket `t` (`{ ref, repo, number, projects }`): a link to its GitHub issue, or the
  * escaped ref when the address is not known. The link shows only #n (the Repo column names the repo; the full ref is the
@@ -159,14 +184,25 @@ function sprintPlanning(t) {
   return !!url && ctx.state.some((s) => projects.includes(s.name) && (s.planning || [])
     .some((l) => (l.tickets || []).some((k) => ctx.ticketUrl(k, s.issuesUrl).toLowerCase() === url)));
 }
-function sprintRowHtml(t, n, now, next, live) {
+/**
+ * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
+ * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
+ * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
+ * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
+ * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
+ * time), else what the state waits for, dimmed. `next` marks the row of the Next card. `live` is the name of the sprint
+ * when it is proposed, active or paused (else ''): then a "needs plan" row gets ✓ Mark done (work done with no plan,
+ * POST /api/sprint/done) and a ticket marked done by hand (`t.doneByHand`) gets Undo. `sname` is the name of the sprint
+ * whose plan links open the peek (`data-peek-sprint`), or '' (the links open the full plan page). All text is escaped.
+ */
+function sprintRowHtml(t, n, now, next, live, sname) {
   const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
   const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
   const missing = sprintNeed(t);
   const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
   // the short name of a plan: its slug without the time stamp; the title is the tooltip
   const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
-  const link = (p) => '<span class="ck-tk-p">' + (many ? ctx.projPill(p.project) : '') + '<a href="#" data-sopen="' + ctx.escA(p.project + '/' + p.slug) + '" title="' + ctx.escA(p.title || p.slug) + '">' + ctx.esc(short(p.slug)) + '</a>' +
+  const link = (p) => '<span class="ck-tk-p">' + (many ? ctx.projPill(p.project) : '') + '<a href="#" ' + (sname ? 'data-peek-sprint="' + ctx.escA(sname) + '" ' : '') + 'data-sopen="' + ctx.escA(p.project + '/' + p.slug) + '" title="' + ctx.escA(p.title || p.slug) + '">' + ctx.esc(short(p.slug)) + '</a>' +
     (p.pr && p.pr.number ? ' <a class="dim" href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>' : '') + '</span>';
   const prs = plans.filter((p) => p.pr && p.pr.number).slice(0, 4);
   let plan = open.map(link).join('');
@@ -354,12 +390,18 @@ function sprintStatus(s) {
  * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, its status sentence (sprintStatus()), the filter pills of its sections
  * (ctx.ckSprintTab) with the done count and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
  * card, or ''), the Copy image and Copy text buttons, and the table of its tickets in the sprint's order (the row `nxI`
- * is marked as next; -1 marks none). An active sprint and the fold of an ended sprint both use it. All text is escaped.
+ * is marked as next; -1 marks none). An active sprint and the fold of an ended sprint both use it. With the search text
+ * `q` (not only spaces), it shows only the rows that match (sprintTicketHit(); the pill filter does not apply, each row
+ * keeps its number) and leaves out the goal, the status sentence, the pills with the progress line, the time line and
+ * `next`. With `peek`, the plan links of the rows open the peek of this sprint (`data-peek-sprint`). All text is escaped.
  */
-function sprintDetailHtml(s, now, nxI, next) {
+function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   const name = String(s.name || ''), tickets = s.tickets || [], f = sprintFacts(s, now);
-  let h = s.goal ? '<div class="ck-sprint-goal">' + ctx.esc(s.goal) + '</div>' : '';
-  const status = sprintStatus(s);
+  const sname = peek ? name : '';
+  // a search shows only the matching rows, with no goal, status, pills, time line or Next card
+  const search = !!String(q || '').trim();
+  let h = !search && s.goal ? '<div class="ck-sprint-goal">' + ctx.esc(s.goal) + '</div>' : '';
+  const status = search ? '' : sprintStatus(s);
   if (status) h += '<div class="ck-sprint-status">' + ctx.esc(status) + '</div>';
   // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
   const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
@@ -367,44 +409,49 @@ function sprintDetailHtml(s, now, nxI, next) {
   const secs = CK_TK_BUCKETS.filter(([k]) => by.get(k).length);
   const want = ctx.ckSprintTab.get(name);
   const tab = secs.some(([k]) => k === want) ? want : 'all';
-  if (f.total) {
+  if (f.total && !search) {
     const pc = (k) => ((k / f.total) * 100).toFixed(1);
     h += ckPillsHtml([['all', 'All', f.total], ...secs.map(([k, label]) => [k, label, by.get(k).length])], tab, 'data-sprint-tab', ' data-sprint="' + ctx.escA(name) + '"',
       f.done + '/' + f.total + ' done' + (f.going ? ' · ' + f.going + ' in progress' : '')) +
       '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
       '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
   }
-  h += sprintLineHtml(s, now) + next;
-  const rows = tickets.map((t, i) => [t, i]).filter(([t]) => tab === 'all' || sprintBucket(t) === tab);
+  if (!search) h += sprintLineHtml(s, now) + next;
+  const rows = tickets.map((t, i) => [t, i]).filter(([t]) => (search ? sprintTicketHit(t, q) : tab === 'all' || sprintBucket(t) === tab));
   // copy the table as a picture or as text, to share it in a chat (Telegram)
   if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
     '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
     '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
-    rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '')).join('') + '</tbody></table></div>';
+    rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '', sname)).join('') + '</tbody></table></div>';
   return h;
 }
 /**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
  * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
- * and each group has its own heading. Each active, paused or proposed sprint is one fold (ckFolds key `sp:<name>`, open by
- * default only for an active sprint): its summary holds its name, status, priority, time left, ✎ Edit and ⋯ (End), and
- * while closed a brief line (a small progress line, the done count, and the next ticket or "waits for your Confirm"); its goal; the
+ * and each group has its own heading. Each active, paused or proposed sprint is one open card (no fold): its head holds
+ * its name (a click copies it, data-sprint-name), status, priority, time left, ✎ Edit and ⋯ (End); its goal; the
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
  * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
- * sprint gets its card (open by default) and the warning cards stay; there is no count line and no group heading. All
- * text is escaped. It has no side effects.
+ * sprint gets its card and the warning cards stay; there is no count line and no group heading. The
+ * plan links of a live card open the peek; the table in the fold of a warning card opens the full plan page. With the
+ * search text `q` (not only spaces), `pick` does not apply: each live sprint with a matching ticket gets a card
+ * with only the matching rows, and the warning cards, "Held by this sprint", the errors,
+ * the warnings and the footer are left out. All text is escaped. It has no side effects.
  */
-function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null) {
+function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null, q = '') {
+  const search = !!String(q || '').trim();
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
   const card = (s) => s.status === 'active' || s.status === 'paused' || s.status === 'proposed';
   if (!Array.isArray(list) || !list.some((s) => card(s) || (s.others || []).length)) return '';
-  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const btn = (act, name, label, cls = 'mini') => '<button class="' + cls + '" data-sprint-act="' + act + '" data-sprint="' + ctx.escA(name) + '">' + label + '</button>';
+  // the name of a card with its state dot; a click copies the name (bindSprintBox())
+  const nameHtml = (name, dot) => '<span class="ck-sp-name" role="button" tabindex="0" data-sprint-name="' + ctx.escA(name) + '" title="Click to copy the sprint name">' +
+    '<i class="ck-sdot ' + dot + '" aria-hidden="true"></i><span class="ck-sp-nm">' + ctx.esc(name) + '</span></span>';
   // a plan that names a proposed sprint waits for its Confirm; a plan that names a missing or ended sprint is a warning
   const warn = (s) => {
     const wait = s.status === 'proposed';
@@ -423,8 +470,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
     const name = String(s.name || '');
     let h = '';
     if (s.status === 'missing' || !card(s)) {
-      if (s.status === 'missing' || (s.others || []).length) {
-        h += '<div class="ck-box ck-sprint ck-sp-fix"><div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot bad" aria-hidden="true"></i>' + ctx.esc(name) + '</span> ' +
+      if (!search && (s.status === 'missing' || (s.others || []).length)) {
+        h += '<div class="ck-box ck-sprint ck-sp-fix"><div class="ck-sp-head">' + nameHtml(name, 'bad') + ' ' +
           '<span class="chip' + (s.status === 'missing' ? ' bad' : '') + '">' + ctx.esc(s.status === 'missing' ? 'missing' : String(s.status || 'no status')) + '</span></div>' + warn(s) +
           // an ended sprint keeps its tickets: the fold shows its table, with Copy image and Copy text
           ((s.tickets || []).length ? '<details class="ck-sp-more" data-ckfold="' + ctx.escA('sprint:' + name) + '"' + ctx.ckOpenAttr('sprint:' + name, false) + '><summary>Show the sprint (' +
@@ -433,21 +480,16 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
       }
       continue;
     }
-    // a selected pill shows only its own sprint
-    if (pick != null && name !== pick) continue;
+    // a selected pill shows only its own sprint; a search shows each sprint with a matching ticket
+    if (search ? !(s.tickets || []).some((t) => sprintTicketHit(t, q)) : pick != null && name !== pick) continue;
     const f = sprintFacts(s, now);
     const errs = s.errors || [];
     const left =!Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
-    // the Next of the sprint: in the one-line brief of the fold, and as the Next card in it
+    // the Next of the sprint: the Next card on top of the table
     const nx = s.status === 'active' || s.status === 'paused' ? sprintNext(s, now, cond) : null;
-    const nt = nx && nx.i >= 0 ? (s.tickets || [])[nx.i] : null;
-    const brief = s.status === 'proposed' ? pl(f.total, 'ticket', 'tickets') + ' · waits for your Confirm'
-      : [f.done + '/' + f.total + ' done', f.going ? f.going + ' in progress' : '', s.status === 'paused' ? 'paused: its plans do not start' : '',
-        nt ? 'next: ' + nt.ref + (nt.label ? ' ' + nt.label : '') + ' (' + nx.who + ')' : ''].filter(Boolean).join(' · ');
-    const pc = (k) => (f.total ? ((k / f.total) * 100).toFixed(1) : '0');
-    // one fold per sprint (ckFolds key `sp:<name>`): an active sprint is open by default, a paused or proposed one is closed
-    h += '<details class="ck-box ck-sprint ck-spf" data-ckfold="' + ctx.escA('sp:' + name) + '"' + ctx.ckOpenAttr('sp:' + name, s.status === 'active' || pick != null) + '><summary>' +
-      '<div class="ck-sp-head"><span class="ck-sp-name"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i>' + ctx.esc(name) + '</span>' +
+    // one card per sprint, always open; a click on the name copies it
+    h += '<div class="ck-box ck-sprint ck-spf"><div class="ck-sp-top">' +
+      '<div class="ck-sp-head">' + nameHtml(name, s.status === 'active' ? 'ok' : 'warn') +
       '<span class="' + (s.status === 'active' ? 'chip ok' : 'chip warn') + '">' + ctx.esc(s.status) + '</span>' +
       '<span class="ck-sp-meta">priority ' + ctx.esc(String(s.priority ?? '?')) + (left ? ' · ' + ctx.esc(left) : '') + '</span>' +
       (f.missed.length ? '<span class="ck-sp-meta bad">' + ctx.esc(f.missed.map((c) => cpName(c)).join(', ')) + ' missed</span>'
@@ -458,12 +500,14 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
       btn('open', name, '✎ Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + ctx.escA(name) + '">⋯</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
-        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div>' +
-      // the brief shows only while the fold is closed (CSS): a small progress line and one line of text
-      '<div class="ck-sp-brief">' + (f.total ? '<span class="ck-bar ck-bar-mini" aria-hidden="true"><i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i>' +
-        '<i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></span>' : '') + '<span class="dim">' + ctx.esc(brief) + '</span></div></summary>';
+        : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div></div>';
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
-    h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond));
+    if (search) {
+      h += sprintDetailHtml(s, now, -1, '', q, true) + '</div>';
+      groups[s.status].push(h);
+      continue;
+    }
+    h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond), '', true);
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
     if (held.length) {
@@ -478,11 +522,12 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         ((s.holds || []).length ? '<ul>' + s.holds.map((x) => '<li>' + ctx.esc(x) + '</li>').join('') + '</ul>' : '') +
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
-      '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></details>';
+      '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
-  const many = pick == null && heads.reduce((n, [k]) => n + groups[k].length, 0) > 1;
+  if (search && !heads.length) return '';
+  const many = (search || pick == null) && heads.reduce((n, [k]) => n + groups[k].length, 0) > 1;
   // with more than one card: one count line on top, and a heading over each state
   return '<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints' +
     (many ? ' <span class="ck-sp-count dim">' + ctx.esc(heads.map(([k, label]) => groups[k].length + ' ' + label.toLowerCase()).join(' · ')) + '</span>' : '') + '</h3>' +
@@ -495,13 +540,18 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
  * the span between them (only the end when the start is not known), ✎ Edit, and one line of numbers from its `report`
  * (sprintReport() of the server): tickets done, plans, PRs merged, run time, tokens and cost (a number that is not
  * known is left out). The fold shows the result of each checkpoint, the 3 tickets with the most tokens, and the sprint
- * table (sprintDetailHtml(), with no Next card). It has no `also in` chips: an ended sprint shares no ticket. All text is escaped.
+ * table (sprintDetailHtml(), with no Next card; its plan links open the peek). It has no `also in` chips: an ended
+ * sprint shares no ticket. With the search text `q` (not only spaces), it shows only the ended sprints with a matching
+ * ticket, with only the matching rows, and the box and each fold are open (their fold state is not saved). All text is escaped.
  */
-function sprintHistoryHtml(list, now = Date.now()) {
-  const ended = (Array.isArray(list) ? list : []).filter((s) => s.status === 'ended');
+function sprintHistoryHtml(list, now = Date.now(), q = '') {
+  const search = !!String(q || '').trim();
+  const ended = (Array.isArray(list) ? list : []).filter((s) => s.status === 'ended' && (!search || (s.tickets || []).some((t) => sprintTicketHit(t, q))));
   if (!ended.length) return '';
   const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
-  return '<details class="ck-box ck-hist" data-ckfold="hist"' + ctx.ckOpenAttr('hist', false) + '><summary><b>Sprint history</b> <span class="dim">(' + ended.length + ')</span></summary>' +
+  // a search opens the folds and does not save their state (no data-ckfold)
+  const fold = (cls, key) => '<details class="' + cls + '"' + (search ? ' open' : ' data-ckfold="' + ctx.escA(key) + '"' + ctx.ckOpenAttr(key, false)) + '>';
+  return fold('ck-box ck-hist', 'hist') + '<summary><b>Sprint history</b> <span class="dim">(' + ended.length + ')</span></summary>' +
     ended.map((s) => {
       const name = String(s.name || ''), f = sprintFacts(s, now), r = s.report || {};
       const dl = (s.checkpoints || []).find((c) => String(c.id || '').startsWith('deadline '));
@@ -518,7 +568,7 @@ function sprintHistoryHtml(list, now = Date.now()) {
       });
       // a long ref (owner/repo#530) shows its number only; the table under it has the whole ref
       const top = (r.top || []).map((t) => String(t.ref).slice(String(t.ref).includes('/') ? String(t.ref).lastIndexOf('#') : 0) + (t.label ? ' ' + t.label : '') + ' (' + ctx.insTok(t.tokens) + ' tokens' + (t.cost != null ? ' · ' + ctx.insUsd(t.cost) : '') + ')');
-      return '<details class="ck-hrow ck-sprint" data-ckfold="' + ctx.escA('hist:' + name) + '"' + ctx.ckOpenAttr('hist:' + name, false) + '><summary>' +
+      return fold('ck-hrow ck-sprint', 'hist:' + name) + '<summary>' +
         '<span class="ck-hhead"><b class="ck-sp-name">' + ctx.esc(name) + '</b> <span class="chip ' + cls + '">' + ctx.esc(result) + '</span>' +
         (when ? ' <span class="dim">' + ctx.esc(when) + '</span>' : '') +
         '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(name) + '">✎ Edit</button></span>' +
@@ -526,7 +576,7 @@ function sprintHistoryHtml(list, now = Date.now()) {
         (cps.length ? '<div class="ck-hline"><b>Checkpoints:</b> ' + ctx.esc(cps.join(' · ')) + '</div>' : '') +
         (top.length ? '<div class="ck-hline"><b>Most tokens:</b> ' + ctx.esc(top.join(' · ')) + '</div>' : '') +
         // an ended sprint shares no ticket: its table has no `also in` chips
-        sprintDetailHtml({ ...s, tickets: (s.tickets || []).map((t) => ({ ...t, alsoIn: [] })) }, now, -1, '') + '</details>';
+        sprintDetailHtml({ ...s, tickets: (s.tickets || []).map((t) => ({ ...t, alsoIn: [] })) }, now, -1, '', q, true) + '</details>';
     }).join('') + '</details>';
 }
 /**
@@ -534,4 +584,4 @@ function sprintHistoryHtml(list, now = Date.now()) {
  * `body`, after each paint of the checklist.
  */
 
-export { ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintBoxHtml, sprintHistoryHtml };
+export { ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

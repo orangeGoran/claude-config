@@ -57,7 +57,8 @@ export function initSelectedLines(operations) {
   byId('asplit').addEventListener('pointerdown', (e) => {
     e.preventDefault();
     const bar = e.currentTarget;
-    const move = (ev) => setSideWidth(ev.clientX);
+    // from the list's left edge: the icon bar sits left of it
+    const move = (ev) => setSideWidth(ev.clientX - document.querySelector('aside').getBoundingClientRect().left);
     document.body.classList.add('dragging'); bar.classList.add('on');
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', () => {
@@ -111,7 +112,7 @@ function setSideWidth(px, save) {
   if (save) try { w ? localStorage.setItem('dash-side-w', w) : localStorage.removeItem('dash-side-w'); } catch {}
 }
 async function loadPr(p) {
-  const r = await answer(await fetch('/api/pr?project=' + p.project + '&number=' + p.pr.number));
+  const r = await answer(await fetch('/api/pr?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number)));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
   if (ctx.selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
   paintSync();
@@ -126,7 +127,7 @@ async function renderLocalTab(p) {
   prDiff[p.key] = { files: [], from: 'local' };
   byId('detail').innerHTML = `
     <div class="rbar">
-      <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <div class="rleft"><button id="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>
     <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the worktree…</div>`;
@@ -167,7 +168,7 @@ async function renderPrTab(p, tab, force) {
   document.body.classList.toggle('review', review);
   if (!again) byId('detail').innerHTML = (review ? `
     <div class="rbar">
-      <div class="rleft"><button id="rback" title="Back to the plan and the plan list (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <div class="rleft"><button id="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" id="rseen"></span><span class="btns" id="ract"></span></div></div>` : `
     <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>

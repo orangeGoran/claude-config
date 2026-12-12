@@ -41,7 +41,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   // Shipyard's status poll reads appStatus with no gate: it only reads
   assert.match(body, /(?:^|,)\s*appStatus\s*(?:,|$)/);
   assert.match(page, /function appStatus\(\) \{/);
-  // the Mac app's ⌘L uses the one focusChat() of the page (a second declaration would replace it); ⌘B works as the Board button
+  // the Mac app's ⌘L uses the one focusChat() of the page (a second declaration would replace it); ⇧⌘B works as the Board button
   assert.equal((page.match(/function focusChat\(/g) || []).length, 1, 'one focusChat()');
   assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*if \(byId\('cin'\)\) byId\('cin'\)\.focus\(\);\s*\}/);
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
@@ -136,8 +136,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
-  // the 💬 Chats header button opens the palette with only the chats
-  assert.match(page, /<button id="chatsBtn" class="hdbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
+  // the 💬 Chats button of the icon bar opens the palette with only the chats
+  assert.match(pageBlock(page, '<nav id="actbar"', '</nav>'), /<button id="chatsBtn" class="actbtn"[^>]*aria-label="All chats">💬<span id="chatsN"/);
   const topMenu = readFileSync(fileURLToPath(new URL('../page/js/shell/top-menu.js', import.meta.url)), 'utf8');
   assert.match(topMenu, /byId\('chatsBtn'\)\.addEventListener\('click', \(\) => openSearch\('chat'\)\);/);
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
@@ -199,7 +199,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
     esc.indexOf("if (document.querySelector('dialog[open]')) return;") < esc.indexOf("classList.contains('review')"), 'the dialog check comes first');
   // the browser tab title of a project chat is its title, not its slug
   assert.match(readFileSync(new URL('../page/js/shell/favicon-ring.js', import.meta.url), 'utf8'), /p\.kind === 'chat' \? p\.title \|\| p\.slug/);
-  assert.match(page, /<button id="newBtn" class="hdbtn"/);
+  assert.doesNotMatch(page, /id="newBtn"/);
   assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")

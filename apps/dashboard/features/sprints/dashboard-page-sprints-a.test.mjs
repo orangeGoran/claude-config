@@ -75,10 +75,11 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);   // after the missed 14:00 checkpoint, 3 h before the deadline
   const h = t.sprintBoxHtml([sprintItem()], now);
-  // one sprint: no count and no state heading; an active sprint is an open fold
-  assert.ok(h.startsWith('<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3><details class="ck-box ck-sprint ck-spf" data-ckfold="sp:lang-demo" open><summary><div class="ck-sp-head">'), h.slice(0, 300));
-  // the header: name with its status dot, status, priority and time left, the missed checkpoint, ✎ Edit and the ⋯ menu
-  assert.ok(h.includes('<span class="ck-sp-name"><i class="ck-sdot ok" aria-hidden="true"></i>lang-demo</span><span class="chip ok">active</span><span class="ck-sp-meta">priority 1 · 3 h left</span>'));
+  // one sprint: no count and no state heading; the card is always open (no fold)
+  assert.ok(h.startsWith('<div class="ck-sprints" id="ckSprints"><h3 class="ck-vh">Sprints</h3><div class="ck-box ck-sprint ck-spf"><div class="ck-sp-top"><div class="ck-sp-head">'), h.slice(0, 300));
+  assert.ok(!h.includes('data-ckfold="sp:') && !h.includes('ck-sp-brief'), 'no fold and no brief line');
+  // the header: name (a click copies it) with its status dot, status, priority and time left, the missed checkpoint, ✎ Edit and the ⋯ menu
+  assert.ok(h.includes('<span class="ck-sp-name" role="button" tabindex="0" data-sprint-name="lang-demo" title="Click to copy the sprint name"><i class="ck-sdot ok" aria-hidden="true"></i><span class="ck-sp-nm">lang-demo</span></span><span class="chip ok">active</span><span class="ck-sp-meta">priority 1 · 3 h left</span>'));
   assert.ok(h.includes('<span class="ck-sp-meta bad">#41 missed</span>'));
   assert.ok(h.includes('data-sprint-act="open"'));
   assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
@@ -147,7 +148,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   t.ckSprintTab.clear();
   // the footer: holds and cut rule, the deadline and "everything else"
   assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));
-  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></details>'));
+  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
   // Confirm only before the first checkpoint time (the server refuses it later): 10:00, before the 14:00 checkpoint
   const early = +new Date(2026, 11, 1, 10, 0);
   const p = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], early);
@@ -378,7 +379,7 @@ test('the page: ckSpan and ckWhen give short times', () => {
   assert.equal(t.ckWhen('x', now), '');
 });
 
-test('the page: sprintBoxHtml groups many sprints by state, each a fold with a brief line, and only active ones open', () => {
+test('the page: sprintBoxHtml groups many sprints by state, each an open card with a copyable name', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);
   const h = t.sprintBoxHtml([sprintItem({ name: 'live' }), sprintItem({ name: 'held', status: 'paused' }), sprintItem({ name: 'idea', status: 'proposed' }),
@@ -386,27 +387,23 @@ test('the page: sprintBoxHtml groups many sprints by state, each a fold with a b
   // the heading counts the cards; each state has its heading, in the order active, paused, proposed, warnings
   assert.ok(h.includes('<h3 class="ck-vh">Sprints <span class="ck-sp-count dim">1 active · 1 paused · 2 proposed · 1 plans that name no live sprint</span></h3>'), h.slice(0, 300));
   const at = (x) => h.indexOf(x);
-  assert.ok(at('<div class="ck-sp-grp">Active <span class="dim">(1)</span></div>') < at('data-ckfold="sp:live"') && at('data-ckfold="sp:live"') < at('<div class="ck-sp-grp">Paused') &&
-    at('<div class="ck-sp-grp">Paused') < at('data-ckfold="sp:held"') && at('data-ckfold="sp:held"') < at('<div class="ck-sp-grp">Proposed <span class="dim">(2)</span></div>') &&
-    at('data-ckfold="sp:idea-2"') < at('<div class="ck-sp-grp">Plans that name no live sprint') && at('<div class="ck-sp-grp">Plans that name no live sprint') < at('Plan one'));
+  const nm = (n) => 'data-sprint-name="' + n + '"';
+  assert.ok(at('<div class="ck-sp-grp">Active <span class="dim">(1)</span></div>') < at(nm('live')) && at(nm('live')) < at('<div class="ck-sp-grp">Paused') &&
+    at('<div class="ck-sp-grp">Paused') < at(nm('held')) && at(nm('held')) < at('<div class="ck-sp-grp">Proposed <span class="dim">(2)</span></div>') &&
+    at(nm('idea-2')) < at('<div class="ck-sp-grp">Plans that name no live sprint') && at('<div class="ck-sp-grp">Plans that name no live sprint') < at('Plan one'));
   // under the mouse a card's whole border gets lighter, in one neutral colour for every state (no state colours)
   assert.ok(h.includes('<div class="ck-box ck-sprint ck-sp-fix">') && !h.includes('ck-spf-active'));
   const css = pageCss();
   assert.ok(css.includes('.ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }'));
   assert.ok(!/\.ck-spf-(active|paused|proposed)/.test(css), 'no state colour on the edge');
-  // only the active sprint is open by default
-  assert.ok(h.includes('data-ckfold="sp:live" open>') && h.includes('data-ckfold="sp:held"><summary>') && h.includes('data-ckfold="sp:idea"><summary>'));
-  // the brief: progress and the next ticket, "paused", or "waits for your Confirm"
-  const brief = (name) => { const i = h.indexOf('data-ckfold="sp:' + name + '"'); const b = h.indexOf('<div class="ck-sp-brief">', i); return h.slice(b, h.indexOf('</div></summary>', b)); };
-  assert.ok(brief('live').includes('ck-bar ck-bar-mini') && brief('live').includes('1/4 done · 1 in progress · next: #42 Language picker (you)'), brief('live'));
-  assert.ok(brief('held').includes('1/4 done · 1 in progress · paused: its plans do not start'), brief('held'));
-  assert.ok(brief('idea').includes('4 tickets · waits for your Confirm'), brief('idea'));
-  // a closed fold the owner opened stays open (ckFolds)
-  t.ckFolds.set('sp:held', true);
-  assert.ok(t.sprintBoxHtml([sprintItem({ name: 'held', status: 'paused' })], now).includes('data-ckfold="sp:held" open>'));
-  t.ckFolds.delete('sp:held');
-  // the brief is escaped
-  assert.ok(!t.sprintBoxHtml([sprintItem({ tickets: [{ ...sprintItem().tickets[1], ref: '<b>#1</b>' }] })], now).includes('<b>#1</b>'));
+  assert.ok(css.includes('.ck-sp-name[data-sprint-name] { cursor:copy;'), 'the name shows the copy cursor');
+  // no card is a fold: every state shows its full card, with no brief line
+  assert.ok(!h.includes('data-ckfold="sp:') && !h.includes('<details class="ck-box') && !h.includes('ck-sp-brief'));
+  assert.equal((h.match(/<div class="ck-sp-top">/g) || []).length, 4, 'one open head per live sprint');
+  // every card name copies on click, also the warning card; the name is escaped
+  assert.ok(h.includes('<span class="ck-sp-name" role="button" tabindex="0" data-sprint-name="gone" title="Click to copy the sprint name"><i class="ck-sdot bad" aria-hidden="true"></i><span class="ck-sp-nm">gone</span></span>'), 'the warning card name');
+  const x = t.sprintBoxHtml([sprintItem({ name: '<b>x</b>' })], now);
+  assert.ok(!x.includes('<b>x</b>') && x.includes('data-sprint-name="&lt;b&gt;x&lt;/b&gt;"'), x.slice(0, 400));
 });
 
 test('the page: sprintHistoryHtml folds each ended sprint with its result, its times and its numbers', () => {

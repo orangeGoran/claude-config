@@ -68,6 +68,13 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
     const bindSprintBox = () => {};
+    // the peek and the search of features/checklist/peek.js
+    const ckSearch = { q: '', composing: false, timer: 0 };
+    const peekState = { sprints: [] };
+    const peekSyncSteps = (s) => { peekState.sprints = s || []; };
+    const openPeek = () => {};
+    const bindCkSearch = () => {};
+    const document = { activeElement: null };
     const synced = [];
     const syncChat = (p) => synced.push(p);
     const window = { matchMedia: () => ({ matches: false }) };
@@ -87,7 +94,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads };`;
+    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };

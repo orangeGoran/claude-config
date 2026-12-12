@@ -247,7 +247,7 @@ export async function renderDetail(loadPlan) {
   }
   // full plan, folded under "Show the full plan", rendered as markdown
   if (loadPlan || !planCache[p.key])
-    planCache[p.key] = await (await fetch('/api/plan?project=' + p.project + '&slug=' + p.slug)).text();
+    planCache[p.key] = await (await fetch('/api/plan?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))).text();
   const pm = byId('planmd');   // gone when another plan or tab opened while the text loaded
   if (pm && ctx.selected === p.key) pm.innerHTML = md(planCache[p.key]);
 }

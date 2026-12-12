@@ -61,6 +61,8 @@ function ckAskHtml(text, since) {
 /**
  * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
  * the checklist, `{ project, slug }`, or null for the conductor chat.
+ * The head holds the search box #ckq (ctx.ckSearch.q). With a query, the Sprint view shows (ckView does not change): every
+ * live sprint and the ended sprints, only the tickets that match, a match count under the box, or a no-match line.
  * It changes nothing outside itself: mdState.issues is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
@@ -69,8 +71,13 @@ function checklistHtml(d, ckChat) {
   try {
     const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
     const C = d.chain || { tickets: [], untracked: [] };
+    // the search text as typed (a space at the end stays in the box); a query of only spaces is no query
+    const raw = String(ctx.ckSearch.q || ''), q = raw.trim();
+    const hits = q ? ctx.ckMatchCount(d.sprints || [], q) : 0;
     let h = '<div class="ckv"><div class="ck-head"><h2>☑ ' + ctx.esc(d.group) + '</h2><div class="dim">' +
-      (d.projects || []).map((p) => ctx.esc(p.name)).join(' · ') + ' — updates every 5 s</div></div>';
+      (d.projects || []).map((p) => ctx.esc(p.name)).join(' · ') + ' — updates every 5 s</div>' +
+      '<input id="ckq" class="ck-q" type="search" autocomplete="off" spellcheck="false" placeholder="Search the tickets of all sprints…  /" aria-label="Search the tickets of all sprints" value="' + ctx.escA(raw) + '">' +
+      (q ? '<div class="ck-q-n">' + (hits === 1 ? '1 ticket matches' : hits + ' tickets match') + ' · Esc clears</div>' : '') + '</div>';
     // the plans that wait for the owner come first, each once (a plan can be in two tickets)
     const seen = new Set();
     const you = [...C.tickets.flatMap((t) => t.plans), ...C.untracked].filter((r) => {
@@ -91,7 +98,8 @@ function checklistHtml(d, ckChat) {
     const active = (d.sprints || []).filter((s) => s.status === 'active');
     // two views: Now and Sprint (the Sprint view also holds the goals and the questions, so it is always there)
     const views = ['now', 'sprint'];
-    const cur = views.includes(ctx.ckView) ? ctx.ckView : 'now';
+    // a query shows the Sprint view; ckView keeps the owner's tab, so a clear brings it back
+    const cur = q ? 'sprint' : views.includes(ctx.ckView) ? ctx.ckView : 'now';
     // the top row: one pill per live sprint (a click shows it in the Sprint view); the Now tab counts what needs you
     // the selected pill: the owner's last pick while that sprint is live, else the first pill (an active sprint first)
     const pills = ['active', 'paused', 'proposed'].flatMap((st) => (d.sprints || []).filter((s) => s.status === st)).map((s) => String(s.name || ''));
@@ -183,7 +191,10 @@ function checklistHtml(d, ckChat) {
     h += ctx.jumpCardHtml(d.contracts, ctx.ckJumpOff);
     const vNow = h;
     // the Sprint view: the sprint cards, the folded history of the ended sprints, and the folded goals
-    h = ctx.sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null, pick) + ctx.sprintHistoryHtml(d.sprints || [], now);
+    // with a query: every live sprint (the pick does not apply), only the matching rows
+    h = q ? ctx.sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null, null, q) + ctx.sprintHistoryHtml(d.sprints || [], now, q) +
+      (hits ? '' : '<div class="ck-box ck-calm">No ticket matches “' + ctx.esc(q) + '”.</div>')
+      : ctx.sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null, pick) + ctx.sprintHistoryHtml(d.sprints || [], now);
     const vSprint = h;
     h = '';
     // the reference part folds at the end of the Sprint view: the goals
@@ -252,7 +263,6 @@ function sprintPillsHtml(list, now, cur) {
  */
 function ckShowSprint(body, name) {
   ctx.ckSprintPick = name;
-  ckFolds.delete('sp:' + name);   // a selected sprint opens, also when it was folded before
   ctx.ckView = 'sprint';
   try { localStorage.setItem('dash-ck-view', 'sprint'); } catch {}
   body._ck = null;

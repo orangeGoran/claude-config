@@ -6,6 +6,12 @@
   section#detail, section#board { background:var(--bg); }
   aside, section#detail, section#board, #chat { border:1px solid var(--line); border-radius:8px; }
   aside { overflow:hidden; }
+  /* the icon bar and the plan list are one card, like VS Code: the icon bar has the rounded left corners and its own
+     color, a line divides it from the plan list, and the plan list has square left corners. With no plan list,
+     the icon bar is a full card with a gap after it */
+  .actbar { border:1px solid var(--line); border-radius:8px 0 0 8px; background:color-mix(in srgb, var(--panel) 55%, var(--chrome)); }
+  .actbar + aside { border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+  body.sidehide .actbar, body.boardview .actbar, body.insightsview .actbar { border-radius:8px; margin-right:6px; }
   .csplit { width:6px; margin:0; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { border-radius:3px; }
   body.bpanel:not(.review) section#detail { margin-left:6px; }

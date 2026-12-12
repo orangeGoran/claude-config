@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../../skills/browser-usability-test/scripts/qa-icon.mjs';
+import { RM_RETRY } from '../../test/teardown.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from '../../test/dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from '../../test/dashboard-helpers.mjs';
@@ -155,7 +156,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     assert.equal((await at('/insightsx')).status, 404);
   } finally {
     await stop(child);
-    rmSync(box, { recursive: true, force: true });
+    rmSync(box, RM_RETRY);
   }
 });
 
@@ -269,10 +270,11 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const page = ((await pageText()) + '\n' + statsSource() + '\n' + readFileSync(new URL('../checklist/panel.js', import.meta.url), 'utf8')).replace(/\binsState\./g, '').replace(/\bctx\./g, '') + '\n' + filters + '\n' + readFileSync(new URL('../../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const server = readFileSync(SCRIPT, 'utf8');
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
-  // one click switches the page: two links side by side in the header, no dropdown
-  const sw = pageBlock(page, '<h1 id="home" class="pagetabs">', '</h1>');
-  assert.match(sw, /<a class="pagetab" id="pageDash" href="\/dashboard"[^>]*>Ship<\/a>/);
-  assert.match(sw, /<a class="pagetab" id="pageIns" href="\/insights"[^>]*>Stats<\/a>/);
+  // one click switches the page: two links in the icon bar, no dropdown and no header switch
+  const sw = pageBlock(page, '<nav id="actbar"', '</nav>');
+  assert.match(sw, /<a class="actbtn" id="pageDash" href="\/dashboard"[^>]*aria-label="Ship"><svg class="actico"[^>]*>.*?<\/svg><\/a>/);
+  assert.match(sw, /<a class="actbtn" id="pageIns" href="\/insights"[^>]*aria-label="Stats"><svg class="actico"[^>]*>.*?<\/svg><\/a>/);
+  assert.doesNotMatch(page, /id="home"/, 'the header has no Ship | Stats switch');
   assert.doesNotMatch(page, /pagemenu|popovertarget="pagemenu"/);
   assert.match(page, /<section id="insights" hidden/);
   const tools = pageBlock(page, '<div id="hdmenu"', '</div>');
@@ -299,8 +301,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.doesNotMatch(load, /byId\('insights'\)\.innerHTML/);
   assert.equal(load.split('if (n !== insReq) return;').length - 1, 2, 'an answer of an older request is dropped, on success and on error');
   assert.match(fn('insWeekPanel'), /for \(const f of top \? \[0, 0\.5, 1\] : \[0\]\)/, 'no spend: only the $0.00 line');
-  assert.match(page, /\.pagetab:not\(\[aria-current="page"\]\) \{[^}]*transform:translate3d\(/, 'the other page floats behind the current one');
-  assert.match(page, /\.pagetabs\.anim \.pagetab\[aria-current="page"\] \{ animation:pt-in /, 'the swap animates only after a click');
+  assert.doesNotMatch(pageCss(), /\.pagetabs/, 'the 3D switch rules are gone');
   // the period: one button that opens the popover of presets and the range calendar; the popover is outside #insights,
   // so the 60-second redraw does not close it
   assert.match(render, /<button id="insPerBtn" class="insperbtn" popovertarget="insperpop"/);
@@ -353,13 +354,14 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(render, /runs\.length \? '' : '<p class="insmsg">The run log is empty\. Run <code>node apps\/dashboard\/insights\.mjs --migrate<\/code> once to add the old runs\.<\/p>'/);
   assert.match(page, /const insEmpty = '<p class="dim insnone">No runs in this period\.<\/p>';/);
   for (const panel of ['insWeekPanel', 'insPhasePanel', 'insProjPanel']) assert.match(fn(panel), /return insEmpty;/, panel + ' says "No runs in this period."');
-  // one click on either label goes to the other page
-  const topMenu = readFileSync(path.join(path.dirname(SCRIPT), 'page/js/shell/top-menu.js'), 'utf8');
-  const sw2 = pageBlock(topMenu, "byId('home').addEventListener('click'", '});');
-  assert.doesNotMatch(sw2, /if \(!e\.target\.closest\('a'\) \|\| !plainClick/, 'a click on the box (the label behind lies behind it in 3D) switches too');
-  assert.match(sw2, /open\(routerState\.pageNow === 'insights' \? '\/dashboard' : '\/insights', '_blank'\)/);
-  assert.match(sw2, /byId\('home'\)\.classList\.add\('anim'\);\n\s+routerState\.pageNow === 'insights' \? showDashboard\(\) : showInsights\(\);/);
-  assert.match(topMenu, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
+  // a plain click on ⚓ or 📊 switches the page in place; ⌘, Ctrl or Shift leaves the link to the browser (a new tab)
+  const actBar = readFileSync(path.join(path.dirname(SCRIPT), 'page/js/shell/activity-bar.js'), 'utf8');
+  const dash = pageBlock(actBar, "byId('pageDash').addEventListener('click'", '});');
+  assert.match(dash, /if \(!plainClick\(e\)\) return;\n\s+e\.preventDefault\(\);\n\s+if \(routerState\.pageNow !== 'dashboard'\) showDashboard\(\);/);
+  const ins = pageBlock(actBar, "byId('pageIns').addEventListener('click'", '});');
+  assert.match(ins, /if \(!plainClick\(e\)\) return;\n\s+e\.preventDefault\(\);\n\s+if \(routerState\.pageNow !== 'insights'\) showInsights\(\);/);
+  assert.match(actBar, /const plainClick = \(e\) => !\(e\.metaKey \|\| e\.ctrlKey \|\| e\.shiftKey \|\| e\.button\);/, '⌘, Ctrl or Shift opens the page in a new tab');
+  assert.doesNotMatch(readFileSync(path.join(path.dirname(SCRIPT), 'page/js/shell/top-menu.js'), 'utf8'), /plainClick|byId\('home'\)/);
   assert.match(page, /const saveInsF = \(\) => \{ try \{ localStorage\.setItem\('dash-insights'/);
 });
 

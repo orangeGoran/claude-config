@@ -6,6 +6,15 @@ export function initMonaco(operations) { ctx = operations; }
 // the diff (fullHunks), so no second gh call. Offline it fails once and the table above stays.
 const MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
 let monaco = null, monacoLoad = null, monacoFailed = false, monoEd = null;
+/**
+ * Saves the folded file groups of Files changed in the key `dash-closed-groups`, which main.js reads at start.
+ * A blocked store (reading localStorage throws) or a full store does not stop the fold.
+ * @param {Iterable<string>} groups the folded groups, for example new Set(['local'])
+ * @param {() => Storage} getStore gives the store, for example () => localStorage
+ */
+export function saveClosedGroups(groups, getStore) {
+  try { getStore().setItem('dash-closed-groups', JSON.stringify([...groups])); } catch {}
+}
 function loadMonaco() {
   if (monacoLoad) return monacoLoad;
   // the workers come from the CDN too; a data: URL lets them start from this page's origin
@@ -186,21 +195,25 @@ export function drawFilesView(p) {
   const LTAG = { local: '<span class="ltag local" title="Changed only in the worktree, not pushed">local</span>',
     both: '<span class="ltag both" title="In the PR, then changed again in the worktree">PR+local</span>' };
   const under = (node) => [...node.files, ...Object.values(node.dirs).flatMap(under)];
+  // the same folder can be in both groups: its fold and its viewed box belong to one group only
+  const inGroup = (f, grp) => !grp || (grp === 'local') === (f.where === 'local');
+  const inDir = (f, dir, grp) => f.path.startsWith(dir + '/') && inGroup(f, grp) && fileShown(f);
   let tree;
-  const walk = (node, prefix, depth) => {
+  const walk = (node, prefix, depth, grp) => {
     for (let name of Object.keys(node.dirs).sort()) {
       let d = node.dirs[name];
       while (!d.files.length && Object.keys(d.dirs).length === 1) {
         const only = Object.keys(d.dirs)[0];
         name += '/' + only; d = d.dirs[only];
       }
-      const full = prefix + name, all = under(d), nSeen = all.filter((f) => ctx.isViewed(p, f)).length;
-      tree += '<div class="pf" tabindex="0" style="--d:' + depth + '" data-dir="' + ctx.escA(full) + '">' +
-        '<span class="chev">' + (!fileQ() && closed.has(full) ? '▸' : '▾') + '</span>' +
-        '<input type="checkbox" tabindex="-1" aria-label="mark the folder as viewed" data-seendir="' + ctx.escA(full) + '"' + (nSeen === all.length ? ' checked' : '') +
+      const full = prefix + name, key = grp ? grp + ':' + full : full, all = under(d), nSeen = all.filter((f) => ctx.isViewed(p, f)).length;
+      tree += '<div class="pf" tabindex="0" style="--d:' + depth + '" data-dir="' + ctx.escA(key) + '">' +
+        '<span class="chev">' + (!fileQ() && closed.has(key) ? '▸' : '▾') + '</span>' +
+        '<input type="checkbox" tabindex="-1" aria-label="mark the folder as viewed" data-seendir="' + ctx.escA(full) + '"' +
+        (grp ? ' data-seengrp="' + grp + '"' : '') + (nSeen === all.length ? ' checked' : '') +
         (nSeen && nSeen < all.length ? ' data-some="1"' : '') + ' title="mark everything in this folder as viewed">' +
         '<span class="nm">' + ctx.esc(name) + '</span></div>';
-      if (fileQ() || !closed.has(full)) walk(d, full + '/', depth + 1);
+      if (fileQ() || !closed.has(key)) walk(d, full + '/', depth + 1, grp);
     }
     for (const f of node.files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
       const seen = ctx.isViewed(p, f);
@@ -220,7 +233,7 @@ export function drawFilesView(p) {
       if (!hits.length) continue;
       if (label) tree += '<div class="pf pgrp" tabindex="0" role="button" aria-expanded="' + !shut + '" data-grp="' + grp + '" title="' + (shut ? 'Show' : 'Hide') + ' these files">' +
         '<span class="chev">' + (shut ? '▸' : '▾') + '</span><span class="nm">' + ctx.esc(label) + ' · ' + hits.length + '</span></div>';
-      if (!label || !shut) walk(rootOf(hits), '', 0);
+      if (!label || !shut) walk(rootOf(hits), '', 0, grp);
     }
     return tree || '<div class="dim" style="padding:8px 12px">No file matches this search.</div>';
   };
@@ -239,7 +252,7 @@ export function drawFilesView(p) {
     cur.loading = true;
     fetch(cur.src === 'local'
       ? '/api/local-file?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug) + '&path=' + encodeURIComponent(cur.path)
-      : '/api/pr-file?project=' + p.project + '&sha=' + p.pr.head + '&path=' + encodeURIComponent(cur.path))
+      : '/api/pr-file?project=' + encodeURIComponent(p.project) + '&sha=' + encodeURIComponent(p.pr.head) + '&path=' + encodeURIComponent(cur.path))
       .then((r) => r.json()).catch((e) => ({ output: String(e) })).then((r) => {
         cur.loading = false;
         cur.full = r.ok ? ctx.fullHunks(cur, r.text) : null;
@@ -338,7 +351,7 @@ export function drawFilesView(p) {
     }
   });
   ctx.byId('ptree').addEventListener('keydown', (e) => {
-    const rows = [...byId('ptree').querySelectorAll('.pf')];
+    const rows = [...ctx.byId('ptree').querySelectorAll('.pf')];
     const i = rows.indexOf(document.activeElement);
     if (i < 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -378,7 +391,7 @@ export function drawFilesView(p) {
       if (f) cb.checked = ctx.isViewed(p, f);
     });
     v.querySelectorAll('[data-seendir]').forEach((cb) => {
-      const all = files.filter((x) => x.path.startsWith(cb.dataset.seendir + '/') && fileShown(x)), n = all.filter((x) => ctx.isViewed(p, x)).length;
+      const all = files.filter((x) => inDir(x, cb.dataset.seendir, cb.dataset.seengrp)), n = all.filter((x) => ctx.isViewed(p, x)).length;
       cb.checked = n === all.length; cb.indeterminate = n > 0 && n < all.length;
     });
     if (ctx.byId('rseen')) ctx.byId('rseen').textContent = ctx.marksText(p, files);
@@ -399,7 +412,7 @@ export function drawFilesView(p) {
     scope.querySelectorAll('[data-seendir]').forEach((el) => {
       el.indeterminate = !!el.dataset.some;
       el.addEventListener('change', () =>
-        markSeen(files.filter((x) => x.path.startsWith(el.dataset.seendir + '/') && fileShown(x)), el.checked));
+        markSeen(files.filter((x) => inDir(x, el.dataset.seendir, el.dataset.seengrp)), el.checked));
     });
     // folding a folder or a group repaints only the tree: the open diff stays as it is
     const repaintTree = (attr, key) => {
@@ -421,7 +434,7 @@ export function drawFilesView(p) {
       if (fileQ()) return;
       const g = el.dataset.grp;
       ctx.closedGroups.has(g) ? ctx.closedGroups.delete(g) : ctx.closedGroups.add(g);
-      try { localStorage.setItem('dash-closed-groups', JSON.stringify([...closedGroups])); } catch {}
+      saveClosedGroups(ctx.closedGroups, () => localStorage);
       repaintTree('grp', g);
     }));
   };

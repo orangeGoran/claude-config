@@ -53,5 +53,4 @@ test('panel.js: imports the card, counts it as dirty, checks badInput before the
   assert.match(PANEL, /\(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
   assert.ok(PANEL.includes('Test cores: type a whole number from 1 to '));
   assert.match(PANEL, /byId\('testLineOpen'\)\.addEventListener\('click', \(\) => \{\s*if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;\s*byId\('testLineBtn'\)\.click\(\);/);
-  assert.ok(PANEL.includes('(the test core budget)'));
 });

@@ -3,24 +3,22 @@
   .ck-vh { margin:0 0 8px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .ck-sprint { overflow-wrap:anywhere; }
   .ck-sp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
-  /* a sprint card: the head fills the card's top; an open head is set off by a line */
+  /* a sprint card: the head fills the card's top and is set off by a line */
   /* the mouse anywhere on a card: its whole border gets lighter, so its four edges show. No state colour: the dot
      and the chip in the head already say the state, and the card has enough colours */
   .ck-spf, .ck-sp-fix { transition:border-color .12s, box-shadow .12s; }
   .ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }
-  .ck-spf > summary { cursor:pointer; list-style:none; margin:-12px -14px -12px; padding:12px 14px; border-radius:0 9px 9px 0; }
   .ck-hrow > summary:hover { background:var(--hover); }
-  .ck-spf[open] > summary { margin-bottom:10px; border-bottom:1px solid var(--line); border-radius:0 9px 0 0; }
-  .ck-spf > summary:focus-visible, .ck-hrow > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-  .ck-spf > summary::-webkit-details-marker { display:none; }
-  .ck-spf > summary .ck-sp-name::before { content:'▸'; color:var(--dim); display:inline-block; width:14px; }
-  .ck-spf[open] > summary .ck-sp-name::before { content:'▾'; }
-  .ck-sp-brief { display:flex; align-items:center; gap:10px; margin:6px 0 0 14px; }
-  .ck-spf[open] > summary .ck-sp-brief { display:none; }
+  .ck-hrow > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .ck-sp-top { margin:-12px -14px 10px; padding:12px 14px; border-bottom:1px solid var(--line); }
   .ck-bar.ck-bar-mini { position:relative; display:inline-block; width:90px; flex:none; margin:0; }
   .ck-sp-grp { font-weight:600; margin:14px 0 6px; color:var(--dim); text-transform:none; }
   .ck-sp-count { font-weight:400; font-size:.85em; margin-left:6px; }
   .ck-sp-name { display:inline-flex; align-items:center; gap:7px; font-weight:600; font-size:calc(15px * var(--fs)); }
+  /* a click on the name copies it */
+  .ck-sp-name[data-sprint-name] { cursor:copy; border-radius:4px; }
+  .ck-sp-name[data-sprint-name]:hover .ck-sp-nm { text-decoration:underline dotted; }
+  .ck-sp-name[data-sprint-name]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .ck-sp-meta { color:var(--dim); font-size:calc(12.5px * var(--fs)); }
   .ck-sp-meta.bad { color:var(--bad); }
   .ck-sprint-goal { color:var(--dim); margin:4px 0 0; }

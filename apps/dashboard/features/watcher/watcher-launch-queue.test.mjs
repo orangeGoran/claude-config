@@ -1,6 +1,49 @@
 import { test } from 'node:test';
 import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
+// ---- the start log of the gap tests: the server time of each start ----
+// like PIPE_SCRIPT, and each start appends "<launch-last.json with no spaces> <arguments>" to starts.log;
+// noteStart() writes launch-last.json before the launcher starts, so the line holds the server time of this start
+const START_SCRIPT = PIPE_SCRIPT +
+  `printf '%s %s\\n' "$(tr -d ' \\n' < "$HOME/.claude/pipeline-dashboard/launch-last.json")" "$*" >> "$(dirname "$0")/starts.log"\n`;
+/** Reads the start log of a repo as [{ at, args }]; a start line with a bad time gives at NaN. */
+const startsOf = (root) => {
+  const f = path.join(root, '.claude', 'scripts', 'starts.log');
+  if (!existsSync(f)) return [];
+  return readFileSync(f, 'utf8').split('\n').filter(Boolean).map((line) => {
+    const cut = line.indexOf(' ');
+    const word = cut < 0 ? line : line.slice(0, cut);
+    const args = cut < 0 ? '' : line.slice(cut + 1);
+    let at = NaN;
+    try { const v = JSON.parse(word); if (v && typeof v === 'object' && typeof v.at === 'number') at = v.at; } catch {}
+    return { at, args };
+  });
+};
+/** Gives the first start of a repo whose arguments start with prefix, or undefined. */
+const startOf = (root, prefix) => startsOf(root).find((s) => s.args.startsWith(prefix));
+/** Waits with ticks on port p until done() is true, and gives the reasons of each queued state of the plan that it saw. */
+const gapWait = async (name, slug, done, p) => {
+  const reasons = [];
+  await settle(async () => {
+    const l = await launchOf(name, slug, p);
+    if (l && l.state === 'queued') reasons.push(l.reason);
+    return done();
+  }, name + '/' + slug + ' to start after the gap', WAIT_MS, p);
+  return reasons;
+};
+const GAP_REASON = /^next start in \d+ s$/;
+/** Checks that each queued state seen has no reason or the gap reason: a missed state passes. */
+const gapReasonsOk = (reasons, slug) => {
+  for (const r of reasons) assert.ok(r === null || GAP_REASON.test(r), slug + ' was held only by the gap, not by: ' + r);
+};
+const SLOW = 'a launcher read a later start: the machine is too slow for this test';
+/** Checks by the server times of the start log that start b came at least ms after start a. */
+const gapBetween = (a, b, ms, what) => {
+  assert.ok(Number.isFinite(a.at) && Number.isFinite(b.at), 'each start line holds the server time of its start: ' + a.at + ', ' + b.at);
+  assert.notEqual(a.at, b.at, SLOW);
+  assert.ok(b.at - a.at >= ms, what + ': ' + (b.at - a.at) + ' ms');
+};
+
 test('launch queue: a batch goes in line and starts one by one, in the order of the batch', async () => {
   const root = makeRepo('q-batch', { plans: queuePlans('one', 'two', 'three'), script: RUNNING_SCRIPT });
   try {
@@ -70,52 +113,56 @@ test('launch queue: a plan moved to done/ leaves the line while the gate is clos
 test('launch queue: the gap between two starts, and a resume closes the gap too', async () => {
   const h2 = path.join(tmp, 'home-gap');
   mkdirSync(path.join(h2, '.claude'), { recursive: true });
-  const root = makeRepo('q-gap', { plans: queuePlans('g1', 'g2', 'r', 'n') });
+  const root = makeRepo('q-gap', { plans: queuePlans('g1', 'g2', 'r', 'n'), script: START_SCRIPT });
   register([{ name: 'q-gap', root }], h2);
   const [p2, q2] = [await freePort(), await freePort()];
   const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '3000' }));
   extraServers.push(s2);
   try {
     assert.deepEqual(await launchIn('q-gap', ['g1', 'g2'], 'pr', p2), { ok: true });
-    await settle(() => argsOf(root).length === 1, 'the first start', WAIT_MS, p2);
-    const t1 = Date.now();
-    await inLineWith('q-gap', 'g2', (l) => /^next start in \d+ s$/.test(l.reason || ''), p2);
-    await settle(() => argsOf(root).length === 2, 'the second start', 3000 + 2 * TICK + 5000, p2);
-    assert.ok(Date.now() - t1 >= 2000, 'the second start waited the gap');
-    assert.deepEqual(argsOf(root), ['--to-pr g1.md', '--to-pr g2.md']);
+    await settle(() => startOf(root, '--to-pr g1.md'), 'the first start', WAIT_MS, p2);
+    // under load the test can miss the short "next start in" state: the server start times prove the gap
+    const seenG2 = await gapWait('q-gap', 'g2', () => startOf(root, '--to-pr g2.md'), p2);
+    gapReasonsOk(seenG2, 'g2');
+    gapBetween(startOf(root, '--to-pr g1.md'), startOf(root, '--to-pr g2.md'), 3000, 'the second start waited the gap');
+    assert.deepEqual([...argsOf(root)].sort(), ['--to-pr g1.md', '--to-pr g2.md']);
     // a resume starts at once and writes the last start, so the next plan from the line waits the gap again
     await sleep(3200);   // real time: the launch gap (3 s) of the second start ends
     const lastFile = path.join(h2, '.claude', 'pipeline-dashboard', 'launch-last.json');
     const before = JSON.parse(readFileSync(lastFile, 'utf8')).at;
     assert.deepEqual(await postTo(p2, '/api/resume', { project: 'q-gap', slug: 'r' }), { ok: true });
     assert.ok(JSON.parse(readFileSync(lastFile, 'utf8')).at > before, 'the resume wrote launch-last.json');
-    const tr = Date.now();
     await launchIn('q-gap', ['n'], 'pr', p2);
-    await settle(() => argsOf(root).some((a) => a.startsWith('--resume r')), 'the resume', WAIT_MS, p2);
-    await inLineWith('q-gap', 'n', (l) => /^next start in/.test(l.reason || ''), p2);
-    await settle(() => argsOf(root).includes('--to-pr n.md'), 'the start after the gap', 3000 + 2 * TICK + 5000, p2);
-    assert.ok(Date.now() - tr >= 2000, 'n waited the gap after the resume');
+    await settle(() => startOf(root, '--resume r'), 'the resume', WAIT_MS, p2);
+    const seenN = await gapWait('q-gap', 'n', () => startOf(root, '--to-pr n.md'), p2);
+    gapReasonsOk(seenN, 'n');
+    gapBetween(startOf(root, '--resume r'), startOf(root, '--to-pr n.md'), 3000, 'n waited the gap after the resume');
   } finally { await stop(s2); }
 });
 
 test('launch queue: a check that only the gap holds checks again when the gap ends, not one queue interval later', async () => {
   const h2 = path.join(tmp, 'home-gap-timer');
   mkdirSync(path.join(h2, '.claude'), { recursive: true });
-  const root = makeRepo('q-gap-timer', { plans: queuePlans('a1', 'a2') });
+  const root = makeRepo('q-gap-timer', { plans: queuePlans('a1', 'a2'), script: START_SCRIPT });
   register([{ name: 'q-gap-timer', root }], h2);
   const [p2, q2] = [await freePort(), await freePort()];
   // the queue interval is 60 s: only the check of ▶ Launch and the gap timer can start a2 in this test
-  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '1500', DASH_QUEUE_MS: '60000' }));
+  // the 10 s gap leaves room for a slow first start, so the a2 launch still comes while the gap holds
+  const s2 = await startServer(envFor(h2, p2, q2, { DASH_LAUNCH_GAP_MS: '10000', DASH_QUEUE_MS: '60000' }));
   extraServers.push(s2);
   try {
     // no tick requests here: the check of ▶ Launch and the gap retry start the plans by themselves
     assert.deepEqual(await launchIn('q-gap-timer', ['a1'], 'pr', p2), { ok: true });
-    await until(() => argsOf(root).length === 1, 'the first start');
-    const t1 = Date.now();
+    await until(() => startOf(root, '--to-pr a1.md'), 'the first start');
     assert.deepEqual(await launchIn('q-gap-timer', ['a2'], 'pr', p2), { ok: true });
-    await until(() => argsOf(root).length === 2, 'the start when the gap ends', 10000);
-    assert.ok(Date.now() - t1 >= 1000, 'a2 waited the gap');
-    assert.deepEqual(argsOf(root), ['--to-pr a1.md', '--to-pr a2.md']);
+    // read after the answer: the a2 item is in line by then, so a slow request cannot hide a launch after the gap
+    const asked = Date.now();
+    await until(() => startOf(root, '--to-pr a2.md'), 'the start when the gap ends', 30000);
+    const [a1, a2] = [startOf(root, '--to-pr a1.md'), startOf(root, '--to-pr a2.md')];
+    // the test and the server read the same clock
+    assert.ok(asked - a1.at < 5000, 'the a2 launch came after the gap ended: the machine is too slow for this test (' + (asked - a1.at) + ' ms)');
+    gapBetween(a1, a2, 10000, 'a2 waited the gap');
+    assert.deepEqual([...argsOf(root)].sort(), ['--to-pr a1.md', '--to-pr a2.md']);
   } finally { await stop(s2); }
 });
 
@@ -397,6 +444,10 @@ test('launch queue: Settings — the cap is checked, saved and read back; cross-
     assert.equal(g.on, true);
     assert.deepEqual(Object.keys(g.gate).sort(), ['budget', 'cores', 'load', 'memFree', 'open', 'reason', 'running']);
     assert.equal(g.minFreePct, 20);
+    // the answer that ⚙ Settings reads has no gate check
+    const plain = await (await fetch(`http://127.0.0.1:${port}/api/launch-gate`)).json();
+    assert.deepEqual(Object.keys(plain).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on']);
+    assert.equal(plain.maxRuns, 3);
     assert.equal((await raw({ maxRuns: 4 }, { Origin: 'https://evil.example' })).status, 403);
     assert.equal((await gateInfo()).maxRuns, 3);
   } finally { await resetGate(); }

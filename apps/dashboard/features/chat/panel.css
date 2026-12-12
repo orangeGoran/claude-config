@@ -2,7 +2,8 @@
   #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:70vw; padding:0; overflow:hidden;
           display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
   #chat[hidden], .csplit[hidden] { display:none; }
-  .csplit { width:9px; margin:0 -4px; cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
+  /* no width or margin here: feature CSS loads after the core CSS, and the gap width is in page/js/shell/panel-frame.css */
+  .csplit { cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
   .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }

@@ -65,6 +65,29 @@ test('collector chip shows a pending wave and handles no collector', () => {
   assert.match(html, /updates \(2\)/);
 });
 
+test('openSettings: reads GET /api/launch-gate once with no gate check, shows the cap box and no gate text', async () => {
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, minFreePct: 20, gapMs: 30000, items: [] } : null;
+    return { ok: body != null, json: async () => body };
+  };
+  panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
+  byId('logpane').classList.contains = () => false;
+  try {
+    await panel.openSettings();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(urls.filter((u) => u.startsWith('/api/launch-gate')), ['/api/launch-gate'], 'one read, without ?check=1');
+    const html = byId('logbody').innerHTML;
+    assert.match(html, /id="gateMax"[^>]*value="4"/);
+    assert.doesNotMatch(html, /A plan starts only when|Now:|gate check|Last check/);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete byId('logpane').classList.contains;
+  }
+});
+
 test('project chat detail escapes names and distinguishes archived chats', () => {
   const oldDocument = globalThis.document;
   globalThis.document = { body: { classList: { remove() {} } } };

@@ -1,0 +1,208 @@
+// Unit tests of apps/dashboard/page/js/shell/activity-bar.js, the icon bar and the hidden plan list (a browser module
+// that page/js/main.js imports), plus checks of the page files that wire it.
+//
+//   node --test apps/dashboard/test/dashboard-activity-bar.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { sideStartHidden, sideStep, sidePressed, sideState, initActivityBar, toggleSideBar, showSideBar } from '../page/js/shell/activity-bar.js';
+import { routerState, initRouter } from '../page/js/shell/router.js';
+import { CSS_FILES, pageCss } from '../page/styles.mjs';
+
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const PAGE = read('../page/page.html');
+const MOD = read('../page/js/shell/activity-bar.js');
+const KEYS = read('../page/js/shell/keys.js');
+const MAIN = read('../page/js/main.js');
+const block = (text, from, to) => {
+  const a = text.indexOf(from), b = text.indexOf(to, a + from.length);
+  assert.ok(a >= 0 && b > a, `the text has ${from} … ${to}`);
+  return text.slice(a, b);
+};
+
+test('sideStartHidden: the saved choice on a wide window, always hidden at 600 px or less', () => {
+  assert.equal(sideStartHidden(null, false), false);
+  assert.equal(sideStartHidden('1', false), true);
+  assert.equal(sideStartHidden(null, true), true);
+  assert.equal(sideStartHidden('0', false), false);
+});
+
+test('sideStep: flips the list, or leaves a view that hides it and shows the list (D1)', () => {
+  assert.deepEqual(sideStep(false, ''), { hidden: true, leave: '' });
+  assert.deepEqual(sideStep(true, ''), { hidden: false, leave: '' });
+  for (const [hidden, view] of [[true, 'board'], [false, 'insights'], [false, 'review']])
+    assert.deepEqual(sideStep(hidden, view), { hidden: false, leave: view });
+});
+
+test('sidePressed: 🗂 is pressed only while the list is on screen (D6)', () => {
+  assert.equal(sidePressed(false, ''), true);
+  assert.equal(sidePressed(true, ''), false);
+  assert.equal(sidePressed(false, 'board'), false);
+});
+
+// a small fake page: the body class, the buttons, localStorage and the window width
+function fakePage({ narrow = false, saved = null } = {}) {
+  const classes = new Set();
+  const attrs = {};
+  const handlers = {};
+  const store = new Map(saved == null ? [] : [['dash-side-hide', saved]]);
+  const el = (id) => ({ id, setAttribute: (k, v) => { attrs[id + '.' + k] = v; }, removeAttribute: (k) => { delete attrs[id + '.' + k]; },
+    addEventListener: (t, f) => { handlers[id + '.' + t] = f; }, click: () => handlers[id + '.click']?.() });
+  const els = Object.fromEntries(['actPlans', 'actSettings', 'pageDash', 'pageIns', 'side', 'rback', 'insights'].map((id) => [id, el(id)]));
+  globalThis.document = { body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } }, querySelector: () => null };
+  globalThis.matchMedia = () => ({ matches: narrow });
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+  const page = { classes, attrs, handlers, store, els, boardOn: false, leaves: 0, observer: null };
+  // the observer keeps its callback, so a test can play a body class change
+  globalThis.MutationObserver = class { constructor(f) { page.observer = f; } observe() {} };
+  els.rback.addEventListener('click', () => { classes.delete('review'); });
+  routerState.pageNow = 'dashboard';
+  initActivityBar({ byId: (id) => els[id], openSettings: () => { page.settings = true; }, leaveBoard: () => { page.boardOn = false; page.leaves++; }, get boardOn() { return page.boardOn; } });
+  return page;
+}
+
+test('toggleSideBar: hides and shows the list, saves the choice on a wide window and paints 🗂', () => {
+  const p = fakePage();
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'true');
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), true);
+  assert.equal(p.store.get('dash-side-hide'), '1');
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'false');
+  p.handlers['actPlans.click']();
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.has('dash-side-hide'), false, 'a shown list removes the key');
+});
+
+test('a saved hidden list starts hidden; a narrow window starts hidden and saves nothing (D2)', () => {
+  assert.equal(fakePage({ saved: '1' }).classes.has('sidehide'), true);
+  const p = fakePage({ narrow: true });
+  assert.equal(p.classes.has('sidehide'), true);
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.has('dash-side-hide'), false);
+  // a plan row tap hides the list again; a tick of the queue box keeps it
+  const row = { closest: (q) => (q === '.item[data-key]' ? {} : null), dataset: {} };
+  p.handlers['side.click']({ target: { ...row, dataset: { check: 'demo/plan' } } });
+  assert.equal(p.classes.has('sidehide'), false, 'the queue box keeps the list');
+  p.handlers['side.click']({ target: row });
+  assert.equal(p.classes.has('sidehide'), true, 'a plan row hides the list');
+  assert.equal(p.store.has('dash-side-hide'), false);
+});
+
+test('a narrow window keeps the saved desktop choice: two presses neither remove nor write dash-side-hide (D2)', () => {
+  const p = fakePage({ narrow: true, saved: '1' });
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.get('dash-side-hide'), '1', 'showing the list on a phone keeps the desktop choice');
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), true);
+  assert.equal(p.store.get('dash-side-hide'), '1');
+});
+
+test('🗂 is not pressed while the Board or Files changed hides the list: the body class observer paints it again (D6)', () => {
+  const p = fakePage();
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'true');
+  assert.equal(typeof p.observer, 'function', 'initActivityBar watches the body class');
+  p.boardOn = true; p.observer();
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'false', 'the Board hides the list');
+  p.boardOn = false; p.classes.add('review'); p.observer();
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'false', 'Files changed hides the list');
+  p.classes.delete('review'); p.observer();
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'true');
+});
+
+test('toggleSideBar in Stats opens the Dashboard, then closes a Board that the Dashboard query brings back (D1)', () => {
+  const p = fakePage({ saved: '1' });
+  const noop = () => {};
+  globalThis.history = { pushState: (s, t, url) => { p.pushed = url; } };
+  initRouter({ byId: (id) => p.els[id], selected: null, readUrl: () => { p.boardOn = true; }, revealInSide: noop, drawScopeBtn: noop,
+    applyView: noop, renderList: noop, renderDetail: noop, renderBoard: noop, scrollToSelected: noop, loadInsights: noop });
+  routerState.pageNow = 'insights'; routerState.dashSearch = '?view=board';
+  toggleSideBar();
+  assert.equal(routerState.pageNow, 'dashboard', 'Stats opens the Dashboard');
+  assert.equal(p.pushed, '/dashboard?view=board');
+  assert.equal(p.leaves, 1, 'the Board that the query brought back closes');
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.has('dash-side-hide'), false);
+});
+
+test('toggleSideBar in the Board or Files changed leaves that view and shows the hidden list (D1); showSideBar does too and saves nothing (D8)', () => {
+  const p = fakePage({ saved: '1' });
+  p.boardOn = true;
+  toggleSideBar();
+  assert.equal(p.leaves, 1, 'the Board closes');
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.has('dash-side-hide'), false);
+  p.classes.add('review');
+  toggleSideBar();
+  assert.equal(p.classes.has('review'), false, 'Files changed goes back to the plan');
+  assert.equal(p.classes.has('sidehide'), false);
+  toggleSideBar();
+  assert.equal(p.store.get('dash-side-hide'), '1');
+  p.boardOn = true;
+  showSideBar();
+  assert.equal(p.leaves, 2);
+  assert.equal(sideState.hidden, false);
+  assert.equal(p.store.get('dash-side-hide'), '1', 'the tour saves nothing');
+  p.handlers['actSettings.click']();
+  assert.equal(p.settings, true, '⚙ opens Settings');
+});
+
+test('the page: the icon bar before the plan list, and the header without the switch, ＋ and 💬', () => {
+  const nav = block(PAGE, '<nav id="actbar"', '</nav>');
+  assert.ok(PAGE.indexOf('<nav id="actbar"') < PAGE.indexOf('<aside>'), 'the icon bar comes before the plan list');
+  const at = ['actPlans', 'chatsBtn', 'pageDash', 'pageIns', 'actSettings'].map((id) => nav.indexOf('id="' + id + '"'));
+  assert.ok(at.every((i, n) => i >= 0 && (n === 0 || i > at[n - 1])), 'the five icons, in order');
+  // one line-icon set: each button holds one inline SVG of the class actico, and no emoji is left
+  assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 5, 'five SVG icons');
+  assert.doesNotMatch(nav, /\p{Extended_Pictographic}/u, 'no emoji icon');
+  assert.match(pageCss(), /\.actico \{[^}]*stroke:currentColor;/, 'the icons take the text color');
+  const hdl = block(PAGE, '<div class="hdl">', '<div id="hdtabs">');
+  for (const id of ['home', 'newBtn', 'chatsBtn']) assert.doesNotMatch(hdl, new RegExp('id="' + id + '"'), id + ' leaves the header');
+});
+
+test('the wiring: ⌘B, the Shipyard hook, the init call, the palette text and the CSS', () => {
+  const key = KEYS.indexOf("if (!nativeMenu && (IS_MAC ? e.metaKey : e.ctrlKey) && e.code === 'KeyB' && !e.altKey && !e.shiftKey) { e.preventDefault(); return toggleSideBar(); }");
+  assert.ok(key > KEYS.indexOf('if (open) return;') && KEYS.indexOf('if (open) return;') > 0, '⌘B comes after the palette check (D7: not in Shipyard)');
+  assert.match(KEYS, /toggleSideBar: tabHook\(toggleSideBar\)/);
+  assert.match(MAIN, /initActivityBar\(\{ byId, openSettings, leaveBoard, /);
+  const palette = read('../features/palette/palette.js');
+  assert.doesNotMatch(palette, /Press ＋/);
+  assert.ok(palette.includes("'No chats yet. Press ' + (IS_MAC ? '⌃N' : 'Alt+N') + ' to ask about a project.'"), 'the empty 💬 list names the new-session key');
+  assert.equal(CSS_FILES[CSS_FILES.indexOf('js/shell/base.css') + 1], 'js/shell/activity-bar.css');
+  assert.ok(pageCss().includes('body.sidehide aside, body.sidehide #asplit { display:none; }'));
+});
+
+test('at 600 px or less the open-plan tabs get their own header row (the header without the switch, ＋ and 💬 no longer wraps by itself)', () => {
+  const css = read('../page/js/shell/base.css');
+  const phone = block(css, '@media (max-width:600px) {', '\n  }');
+  assert.match(phone, /header\.mainhd #stabs \{ flex-basis:100%; \}/, 'the tab strip takes a full row on a phone');
+  // the id+element selector must beat `#stabs { flex:1 1 0 }` of features/tabs/tabs.css, which loads later (feature CSS comes after the core CSS)
+  const all = pageCss();
+  assert.ok(all.indexOf('#stabs { display:flex; gap:2px; flex:1 1 0;') > all.indexOf('header.mainhd #stabs { flex-basis:100%; }'));
+});
+
+test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {
+  const side = block(MOD, "byId('side').addEventListener('click'", '});');
+  assert.match(side, /e\.target\.closest\('\.item\[data-key\]'\)/);
+  assert.match(side, /e\.target\.dataset\.check/);
+  assert.match(block(MOD, 'export function toggleSideBar(', '\n}\n'), /leaveBlocking\(\)/);
+  assert.match(block(MOD, 'export function showSideBar(', '\n}\n'), /leaveBlocking\(\)/);
+  const leave = block(MOD, 'function leaveBlocking(', '\n}\n');
+  assert.match(leave, /for \(let pass = 0; pass < 3; pass\+\+\) \{\n\s+const view = blockedNow\(\);/, 'each pass checks the view again, also after showDashboard()');
+  assert.match(block(MOD, 'export function toggleSideBar(', '\n}\n'), /if \(!narrow\(\)\) \{\n\s+try \{ sideState\.hidden \? localStorage\.setItem\(SIDE_KEY, '1'\) : localStorage\.removeItem\(SIDE_KEY\); \} catch \{\}/);
+  assert.match(MOD, /const SIDE_KEY = 'dash-side-hide';/);
+});
+
+test('the divider drag measures from the list edge; the tour shows the list', () => {
+  assert.match(read('../features/pr/selected-lines.js'), /setSideWidth\(ev\.clientX - document\.querySelector\('aside'\)\.getBoundingClientRect\(\)\.left\)/);
+  const tour = read('../features/settings/tour.js');
+  const start = block(tour, 'export function startTour(', '\n}\n');
+  assert.match(start, /setPage\('dashboard'\); syncUrl\(\);[^\n]*\n  showSideBar\(\);/);
+  // the first step is the icon bar; with the Shipyard menu, the menu step points at the header group (#home is gone)
+  const steps = block(tour, 'const TOUR = [', '\n];');
+  assert.match(steps, /^const TOUR = \[\n  \{ el: \(\) => byId\('actbar'\), title: 'The icon bar',/);
+  assert.match(steps, /ctx\.nativeMenu \? document\.querySelector\('\.mainhd \.hdl'\) : byId\('hdmenuBtn'\)/);
+  assert.doesNotMatch(steps, /'home'/);
+});
