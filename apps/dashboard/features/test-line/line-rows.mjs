@@ -28,7 +28,8 @@ export function whoOf(root, projects, real) {
  * `folder`. Each run is `{ place, project, slug, folder, suite, pid, parts, running, waiting, cores, need, inLineMs }`:
  * `parts` is the total part count that its tickets name (a part that ended gave its ticket back), at least the count of
  * its live tickets; `cores` is the sum of the cores of its running tickets; `need` the need of its first waiting ticket (null when none
- * waits); `inLineMs` is `now` − its lowest join time `at`, only when no part runs (else null; null with no `at`).
+ * waits); `inLineMs` is `now` − its lowest join time `at`, only when no part runs and no part ended (else null; null
+ * with no `at`).
  * Example: 12 tickets of one run, 4 running with 2 cores → `{ place: 1, parts: 12, running: 4, waiting: 8, cores: 8, … }`.
  */
 export function lineRuns(tickets, now) {
@@ -54,7 +55,10 @@ export function lineRuns(tickets, now) {
     }
     if (typeof t.at === 'number' && (run.at === null || t.at < run.at)) run.at = t.at;
   }
+  // The join time `at` is the time of the first join, so a run that already ran parts (fewer live tickets than its
+  // total) shows no wait time: `now - at` would also count the time when its parts ran.
   return [...runs.values()].map(({ at, live, total, ...run }, i) => ({
-    place: i + 1, ...run, parts: Math.max(live, total), inLineMs: run.running === 0 && at !== null ? Math.max(0, now - at) : null,
+    place: i + 1, ...run, parts: Math.max(live, total),
+    inLineMs: run.running === 0 && live >= total && at !== null ? Math.max(0, now - at) : null,
   }));
 }

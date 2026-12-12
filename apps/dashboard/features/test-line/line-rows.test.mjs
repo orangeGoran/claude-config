@@ -75,3 +75,17 @@ test('lineRuns: no join time gives no wait time; a run whose parts all run has n
   assert.equal(runs[2].inLineMs, 5);
   assert.deepEqual(lineRuns([], 10), []);
 });
+
+test('lineRuns: a run whose parts ran and ended shows no wait time (the join time also counts the run time)', () => {
+  // parts 1-4 ran and ended; parts 5-12 wait again, with the join time of the start of the run
+  const tickets = [];
+  for (let i = 5; i <= 12; i++) {
+    tickets.push({ number: i, pid: 100, state: 'wait', need: 2, part: i, parts: 12, root: '/tmp/x/acme-web', at: 1_000 });
+  }
+  const [run] = lineRuns(tickets, 601_000);
+  assert.deepEqual([run.parts, run.running, run.waiting, run.inLineMs], [12, 0, 8, null]);
+  // all 12 parts still wait: the run never started, so it shows its time in line
+  const fresh = [];
+  for (let i = 1; i <= 12; i++) fresh.push({ number: i, pid: 100, state: 'wait', need: 2, part: i, parts: 12, root: '/r', at: 1_000 });
+  assert.equal(lineRuns(fresh, 601_000)[0].inLineMs, 600_000);
+});

@@ -34,3 +34,25 @@ export function budgetCardHtml(line, value) {
 export function budgetChange(saved, value) {
   return value !== saved ? { cores: value } : null;
 }
+
+/**
+ * The budget part of "Save changes" on the Settings form. Gives true when the save can go on (no change, or the
+ * server saved the budget), false when it stops. `badInput` is true for text that is not a number: it shows an
+ * alert and posts nothing, so the default is not saved by mistake. A failed post shows the server's error (or a
+ * fixed text) unless the answer has an `output` that `post()` showed already.
+ * Example: `{ badInput: false, cores: 14, saved: null, value: 8, post, alert }` → `post('/api/test-budget', { cores: 8 })`.
+ */
+export async function saveBudget({ badInput, cores, saved, value, post, alert }) {
+  if (badInput) {
+    alert('Test cores: type a whole number from 1 to ' + cores + ', or leave the field empty for the default.');
+    return false;
+  }
+  const bc = budgetChange(saved, value);
+  if (!bc) return true;
+  const t = await post('/api/test-budget', bc);
+  if (!t.ok) {
+    if (!t.output) alert('⚠️ ' + (t.error || 'The test cores were not saved.'));
+    return false;
+  }
+  return true;
+}

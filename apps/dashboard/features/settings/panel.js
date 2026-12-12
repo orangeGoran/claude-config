@@ -1,6 +1,6 @@
 import { openLauncherSetup } from './launcher.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
-import { budgetCardHtml, budgetChange } from '../../page/js/budget-card.js';
+import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm;
 /** Wires the settings panel to the page operations. */
@@ -323,15 +323,11 @@ export async function openSettings() {
     byId('logbody').querySelectorAll('select[data-engine]').forEach((el) =>
       el.addEventListener('change', () => { engines[el.dataset.engine] = el.value; }));
     byId('saveReg').addEventListener('click', async () => {
-      // text that is not a number reads as an empty value: stop, so it does not save the default by mistake
-      if (line && tb && tb.validity.badInput) {
-        alert('Test cores: type a whole number from 1 to ' + line.cores + ', or leave the field empty for the default.');
-        return;
-      }
-      const bc = line ? budgetChange(budgetSaved, budgetVal) : null;
-      if (bc) {
-        const t = await post('/api/test-budget', bc);
-        if (!t.ok) { if (!t.output) alert('⚠️ ' + (t.error || 'The test cores were not saved.')); return; }
+      // text that is not a number reads as an empty value: saveBudget() stops, so it does not save the default by mistake
+      if (line) {
+        const ok = await saveBudget({ badInput: !!(tb && tb.validity.badInput), cores: line.cores, saved: budgetSaved,
+          value: budgetVal, post, alert: (m) => alert(m) });
+        if (!ok) return;
         budgetSaved = budgetVal;
       }
       if (gi && gateMax !== gateSaved) {
