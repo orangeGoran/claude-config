@@ -4,6 +4,7 @@ import { FEATURES } from '../features/index.mjs';
 /** The page CSS files, in cascade order. */
 export const CSS_FILES = [
   'js/shell/base.css',
+  'js/shell/activity-bar.css',
   'js/ship/plan-list.css',
   'js/ship/plan-tree.css',
   'js/shell/buttons.css',

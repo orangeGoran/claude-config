@@ -620,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
   @objc func settings(_ sender: Any?) { call("openSettings()") }
   @objc func board(_ sender: Any?) { call("toggleBoard()") }
+  @objc func sideBar(_ sender: Any?) { call("toggleSideBar()") }
   @objc func scout(_ sender: Any?) { call("toggleScout()") }
   @objc func checklist(_ sender: Any?) { call("toggleChecklist()") }
   @objc func fleet(_ sender: Any?) { call("toggleFleet()") }
@@ -683,7 +684,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     item(edit, NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
 
     let view = NSMenu(title: "View")
-    item(view, NSMenuItem(title: "Board", action: #selector(board(_:)), keyEquivalent: "b"))
+    item(view, NSMenuItem(title: "Side Bar", action: #selector(sideBar(_:)), keyEquivalent: "b"))
+    item(view, NSMenuItem(title: "Board", action: #selector(board(_:)), keyEquivalent: "B"))
     item(view, NSMenuItem(title: "Scout", action: #selector(scout(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Checklist", action: #selector(checklist(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Fleet", action: #selector(fleet(_:)), keyEquivalent: ""))

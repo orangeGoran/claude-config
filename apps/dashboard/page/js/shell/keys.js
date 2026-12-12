@@ -8,6 +8,7 @@ import { boardCol } from '../ship/board.js';
 import { starting } from '../ship/plan-rows.js';
 import { openSettings, settingsDirty } from '../../../features/settings/panel.js';
 import { openUrl } from './router.js';
+import { toggleSideBar } from './activity-bar.js';
 
 export let nativeMenu = false;
 /** Gives true while an overlay owns the keys: the keysOwned() test of initKeys() (before initKeys(), nothing owns them). */
@@ -71,6 +72,8 @@ document.addEventListener('keydown', (e) => {
   // ⌃N on macOS, Alt+N elsewhere (the browsers keep Ctrl+N there): the new-session sheet, also over the palette
   if (newKeyOf(e, IS_MAC)) { e.preventDefault(); return openNewSession(); }
   if (open) return;
+  // ⌘B (Ctrl+B elsewhere): the plan list. In Shipyard only the menu takes it (View → Side Bar), else it would hide and show again
+  if (!nativeMenu && (IS_MAC ? e.metaKey : e.ctrlKey) && e.code === 'KeyB' && !e.altKey && !e.shiftKey) { e.preventDefault(); return toggleSideBar(); }
   const ctrlOnly = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
@@ -124,7 +127,7 @@ function appStatus() {
 const menuHook = (id) => tabHook(() => byId(id).click());
 window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook(nextSession),
   closeSession: tabHook(() => closeSession()), reopenSession: tabHook(reopenSession), openSearch: searchHook,
-  focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), openSettings: tabHook(() => openSettings()),
+  focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), toggleSideBar: tabHook(toggleSideBar), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
   newSession: newHook, appStatus, openUrl };

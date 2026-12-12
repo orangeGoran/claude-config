@@ -90,7 +90,7 @@ export async function loadLog() {
   if (!p) return;
   byId('logtitle').textContent = logKind + ': [' + p.project + '] ' + p.slug;
   if (logKind === 'log') return loadLogItems(p);
-  const t = await (await fetch('/api/' + logKind + '?project=' + p.project + '&slug=' + p.slug)).text();
+  const t = await (await fetch('/api/' + logKind + '?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))).text();
   const el = byId('logbody');
   if (el._raw === t || selectionIn(el)) return;
   const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;

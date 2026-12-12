@@ -335,3 +335,10 @@ test('feature page bindings have defaults and missing features hide their button
     assert.ok(source.includes(`if (!FEATURE_PAGES.${feature}) document.getElementById('${feature}Btn').hidden = true;`));
   }
 });
+
+test('the gap between the panels keeps the width of panel-frame.css after the feature CSS', () => {
+  const css = pageCss();
+  const last = (prop) => [...css.matchAll(/(?:^|\})\s*\.csplit\s*\{([^}]*)\}/g)].map((m) => m[1].match(new RegExp('(?:^|;|\\s)' + prop + '\\s*:\\s*([^;]+)'))?.[1].trim()).filter(Boolean).at(-1);
+  assert.equal(last('width'), '6px');
+  assert.equal(last('margin'), '0');
+});
