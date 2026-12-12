@@ -18,6 +18,7 @@ import { fastLaneRoutes, FAST_LANE_NEEDS } from './fast-lane/routes.mjs';
 import { fleetRoutes, FLEET_NEEDS } from './fleet/routes.mjs';
 import { sprintsRoutes, SPRINTS_NEEDS } from './sprints/routes.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './scout/routes.mjs';
+import { testLineRoutes, TEST_LINE_NEEDS } from './test-line/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
 import { routes as conductorRoutes, NEEDS as CONDUCTOR_NEEDS } from './conductor/index.mjs';
@@ -37,6 +38,7 @@ export const FEATURES = [
   { name: 'settings', routes: onboardingRoutes, needs: ONBOARDING_NEEDS, css: ['guide.css'], page: ['guide.js', 'tour.js', 'launcher.js', 'panel.js'], oldPage: { 'guide.js': 'setup/guide.js', 'tour.js': 'setup/tour.js', 'launcher.js': 'settings/launcher.js', 'panel.js': 'settings/panel.js' } },
   { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
+  { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js'] },
   { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css'], page: ['composer.js', 'log.js', 'new-session.js', 'panel.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
   { name: 'conductor', routes: conductorRoutes, needs: CONDUCTOR_NEEDS },
   { name: 'watcher', routes: watcherRoutes, needs: WATCHER_NEEDS },

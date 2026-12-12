@@ -10,7 +10,7 @@
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync, renameSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync, renameSync, chmodSync, symlinkSync, realpathSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +21,7 @@ import process from 'node:process';
 import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
   restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
-  startHead, coresInUse, tryLineLock, withLineLock,
+  startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots,
 } from './check-slot.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
@@ -255,7 +255,18 @@ test('isStale: the stale rule', () => {
   assert.equal(isStale({ info, ageMs: 1000, groups: [] }, o(false, [])), false, 'launch grace');
   assert.equal(isStale({ info, ageMs: 60000, groups: [11, 12] }, o(false, [12])), false, 'a group still runs');
   assert.equal(isStale({ info, ageMs: 60000, groups: [] }, o(true, [])), false, 'a live owner keeps its ticket');
-  assert.equal(isStale({ info, ageMs: 3 * 3600 * 1000, groups: [11] }, o(true, [11])), true, 'older than 2 hours');
+  const withStart = { pid: 4242, start: 'Fri Dec 11 09:00:00 2026' };
+  const h3 = 3 * 3600 * 1000;
+  const big = 4 * 3600 * 1000;
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), sameProcess: () => true }), false, 'a live, proven owner keeps a 3-hour-old ticket (a sleep)');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), sameProcess: () => false }), true, 'a reused PID loses a 3-hour-old ticket');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [11] }, o(false, [11])), true, 'a dead owner loses a 3-hour-old ticket, also with a live group');
+  assert.equal(isStale({ info, ageMs: h3, groups: [11] }, o(true, [11])), true, 'older than 2 hours with no start time: the owner is not proven');
+  assert.equal(isStale({ info: null, ageMs: h3, groups: [] }, { ...o(false, []), staleMs: big }), true, 'a bad text older than 2 hours is stale, also when staleMs is bigger');
+  assert.equal(isStale({ info, ageMs: h3, groups: [] }, { ...o(true, []), staleMs: big }), true, 'the fresh-file grace does not skip the start rule after 2 hours');
+  assert.equal(isStale({ info: withStart, ageMs: h3, groups: [] }, { ...o(true, []), staleMs: big, sameProcess: () => false }), true, 'a reused PID after 2 hours, also when staleMs is bigger');
+  assert.equal(isStale({ info, ageMs: 2 * 3600 * 1000, groups: [] }, o(true, [])), false, 'exactly 2 hours old is not older than 2 hours');
+  assert.equal(isStale({ info, ageMs: 3600 * 1000, groups: [] }, { ...o(true, []), staleMs: big }), false, 'the fresh grace still holds below 2 hours');
   assert.equal(isStale({ info: null, ageMs: 1000, groups: [] }, o(false, [])), false);
   assert.equal(isStale({ info: null, ageMs: 60000, groups: [] }, o(false, [])), true);
   const reused = (groupsAlive) => ({ ...o(true, groupsAlive), sameProcess: () => false });
@@ -278,6 +289,19 @@ test('sameProcess and reclaim: a live PID with another start time is no owner', 
     assert.equal(reclaim(r.pool, 30000), 1);
     assert.equal(existsSync(f1), false, 'the reused PID ticket is freed');
     assert.equal(existsSync(f2), true, 'the real owner keeps its ticket');
+  } finally { cleanup(r); }
+});
+
+test('reclaim: a live owner keeps a ticket older than 2 hours (a sleep)', { skip: !startOf(process.pid) && 'ps gives no start time here' }, () => {
+  const r = repo();
+  try {
+    const f1 = holdTicket(r, { number: 1 });
+    const f2 = holdTicket(r, { number: 2, start: 'Thu Jan  1 00:00:00 1970' });
+    old(f1, 3 * 3600 * 1000);
+    old(f2, 3 * 3600 * 1000);
+    assert.equal(reclaim(r.pool, 30000), 1);
+    assert.equal(existsSync(f1), true, 'the real owner keeps its ticket after a sleep');
+    assert.equal(existsSync(f2), false, 'the reused PID ticket is freed');
   } finally { cleanup(r); }
 });
 
@@ -354,6 +378,40 @@ test('startHead and coresInUse: the line starts in number order while the cores 
     assert.equal(readTicket(r, 4).state, 'run', 'the first ticket starts when nothing is in use');
     assert.equal(readTicket(r, 4).cores, 4, 'with at most the budget');
     assert.deepEqual(tmpFiles(r.pool), []);
+  } finally { cleanup(r); }
+});
+
+test('lineTickets: the live tickets in number order with their fields; bad, stale and gone files are skipped', () => {
+  const r = repo();
+  try {
+    writeFileSync(ticketPath(r, 1), JSON.stringify({ pid: process.pid, need: 2, part: 1, parts: 2, state: 'run', cores: 2, suite: 'full', root: '/tmp/acme-web', at: 1000 }) + '\n');
+    writeFileSync(ticketPath(r, 2), JSON.stringify({ pid: process.pid, need: 2, part: 2, parts: 2, state: 'wait', suite: 'full', root: '/tmp/acme-web', at: 1000 }) + '\n');
+    writeFileSync(ticketPath(r, 3), 'not json');
+    holdTicket(r, { number: 4, state: 'run', need: 1, pid: deadPid() });
+    old(ticketPath(r, 4), 60000);
+    holdTicket(r, { number: 5, state: 'wait', need: 1 });
+    symlinkSync(path.join(r.pool, 'missing-file'), ticketPath(r, 6));
+    const got = lineTickets(r.pool, 30000);
+    assert.deepEqual(got.map((t) => t.number), [1, 2, 5], 'the bad text, the stale ticket and the dangling link are skipped');
+    assert.deepEqual(got[0], { number: 1, pid: process.pid, state: 'run', need: 2, cores: 2, part: 1, parts: 2, suite: 'full', root: '/tmp/acme-web', at: 1000 });
+    assert.deepEqual(got[1], { number: 2, pid: process.pid, state: 'wait', need: 2, cores: null, part: 2, parts: 2, suite: 'full', root: '/tmp/acme-web', at: 1000 });
+    assert.equal(got[2].suite, null, 'a ticket with no suite gives null');
+    assert.equal(got[2].root, null);
+    assert.equal(got[2].at, null);
+    assert.deepEqual(lineTickets(path.join(r.dir, 'no-pool'), 30000), []);
+  } finally { cleanup(r); }
+});
+
+test('liveOldSlots and coresInUse: a live old slot counts, a stale one and a dangling link do not', () => {
+  const r = repo();
+  try {
+    hold(r, 1);
+    hold(r, 2, deadPid());
+    old(path.join(r.pool, 'slot-2.lock'), 60000);
+    symlinkSync(path.join(r.pool, 'missing-file'), path.join(r.pool, 'slot-3.lock'));
+    assert.equal(liveOldSlots(r.pool, 30000), 1);
+    assert.equal(coresInUse(r.pool, 30000, 4), 2, 'the live slot-1.lock is half the budget; the dangling slot-3.lock adds nothing');
+    assert.equal(liveOldSlots(path.join(r.dir, 'no-pool'), 30000), 0);
   } finally { cleanup(r); }
 });
 
@@ -476,11 +534,14 @@ test('enqueue: tickets in part order with the next numbers, complete at once, no
   const r = repo();
   try {
     writeFileSync(path.join(r.pool, 'line.seq'), '7\n');
-    const made = enqueue(r.pool, [{ need: 2, part: 1, parts: 2 }, { need: 2, part: 2, parts: 2 }]);
+    const t0 = Date.now();
+    const made = enqueue(r.pool, [{ need: 2, part: 1, parts: 2, suite: 'full', root: r.repo }, { need: 2, part: 2, parts: 2, suite: 'full', root: r.repo }]);
     assert.deepEqual(made.map((t) => t.number), [8, 9]);
     assert.equal(readFileSync(path.join(r.pool, 'line.seq'), 'utf8').trim(), '9');
     const start = startOf(process.pid);
-    assert.deepEqual(readTicket(r, 8), { pid: process.pid, ...(start ? { start } : {}), need: 2, part: 1, parts: 2, state: 'wait' });
+    const t8 = readTicket(r, 8);
+    assert.ok(t8.at >= t0 && t8.at <= Date.now(), 'at is the join time');
+    assert.deepEqual(t8, { pid: process.pid, ...(start ? { start } : {}), need: 2, part: 1, parts: 2, state: 'wait', suite: 'full', root: r.repo, at: t8.at });
     assert.equal(readTicket(r, 9).part, 2);
     assert.deepEqual(tmpFiles(r.pool), []);
   } finally { cleanup(r); }
@@ -650,6 +711,22 @@ test('the wait line: a held budget → "in line" and no run; the budget given ba
     assert.match(w.out, /started after \d+s/);
     assert.equal(w.out.split('in line:').length - 1, 1, 'the wait line is printed once');
     assert.match(w.out, /args: --workers=4/);
+  } finally { cleanup(r); }
+});
+
+test('the ticket names its suite, its repo root and its join time', async () => {
+  const r = repo();
+  try {
+    const held = holdTicket(r, { need: 4 });
+    const t0 = Date.now();
+    const w = launch(r, ['one', 'a.test.mjs']);
+    await until(() => /in line:/.test(w.out), 15000, 'wait line');
+    const t = readTicket(r, 2);
+    assert.equal(t.suite, 'one');
+    assert.equal(t.root, realpathSync(r.repo));
+    assert.ok(t.at >= t0 && t.at <= Date.now(), `at ${t.at} is within the test`);
+    rmSync(held);
+    assert.equal(await w.exit, 0, w.out);
   } finally { cleanup(r); }
 });
 
@@ -855,7 +932,10 @@ test('a ticket that is gone: the wrapper joins the line again and runs later', a
     await until(() => /in line:/.test(w.out), 15000, 'wait line');
     rmSync(ticketPath(r, 2));
     await until(() => /ticket 2 was gone; in line again/.test(w.out), 15000, 'gone line');
-    assert.equal(readTicket(r, 3).pid, w.child.pid);
+    const again = readTicket(r, 3);
+    assert.equal(again.pid, w.child.pid);
+    assert.equal(again.suite, 'one', 'the new ticket keeps the suite');
+    assert.equal(again.root, realpathSync(r.repo), 'the new ticket keeps the project folder');
     rmSync(held);
     assert.equal(await w.exit, 0, w.out);
     assert.match(w.out, /args:/);
