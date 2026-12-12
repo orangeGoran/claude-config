@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../skills/merge-parent/merge-parent.mjs', import.meta.url));
 const ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example',
-  GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  // the test submodules are local folders: git refuses the file protocol for submodules by default
+  GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.file.allow', GIT_CONFIG_VALUE_0: 'always' };
 
 /** Makes origin (bare), a `main` with package.json 1.4.0, and a clone. `pr`: null (no PR) or `{ state, base }`. */
 function setup({ pr = null, versionFile = "'package.json'" } = {}) {
@@ -40,10 +42,11 @@ function setup({ pr = null, versionFile = "'package.json'" } = {}) {
   sh(work, 'commit', '--quiet', '-m', 'init');
   sh(work, 'push', '--quiet', '-u', 'origin', 'main');
   sh(work, 'checkout', '--quiet', '-b', 'auto/demo');
-  const runScript = (...args) => {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: work, env, encoding: 'utf8' });
+  const runIn = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env, encoding: 'utf8' });
     return { code: r.status, out: r.stdout + r.stderr };
   };
+  const runScript = (...args) => runIn(work, ...args);
   /** Commits a change on main through a second clone and pushes it, as another merged PR would. */
   const onMain = (f, t, msg = 'main change') => {
     const other = path.join(dir, 'other');
@@ -53,7 +56,7 @@ function setup({ pr = null, versionFile = "'package.json'" } = {}) {
     sh(other, 'commit', '--quiet', '-am', msg);
     sh(other, 'push', '--quiet', 'origin', 'main');
   };
-  return { dir, work, put, sh, runScript, onMain, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, work, put, sh, runScript, runIn, onMain, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const pkg = (v) => `{\n  "name": "demo",\n  "version": "${v}"\n}\n`;
 
@@ -188,5 +191,33 @@ test('a changelog x line that is not a version or missing-entry line stops the p
     assert.match(r.out, /x changelog\.d\/a\.yaml does not parse/);
     assert.match(r.out, /blocks the push/);
     assert.equal(spawnSync('git', ['ls-remote', '--heads', 'origin', 'auto/demo'], { cwd: t.work, encoding: 'utf8' }).stdout, '');
+  } finally { t.done(); }
+});
+
+test('a new worktree with a submodule that is not checked out: the script checks it out, then the changelog check runs', () => {
+  const t = setup();
+  try {
+    const sub = path.join(t.dir, 'sub');
+    t.sh(t.dir, 'init', '--quiet', '-b', 'main', sub);
+    writeFileSync(path.join(sub, 'cli.txt'), 'contracts cli\n');
+    t.sh(sub, 'add', '-A');
+    t.sh(sub, 'commit', '--quiet', '-m', 'sub init');
+    t.sh(t.work, 'submodule', 'add', '--quiet', sub, 'contracts');
+    // the changelog check reads a file inside the submodule, as `pnpm changelog:validate` loads contracts/changelog/
+    t.put('.claude/scripts/changelog-validate.mjs', "import { readFileSync } from 'node:fs';\nconst VERSION_FILE = 'package.json';\n"
+      + "readFileSync('contracts/cli.txt');\nconsole.log('Changelog check: PASS');\n");
+    t.sh(t.work, 'add', '-A');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'add contracts');
+    // a second worktree of the branch: git leaves its submodule folder empty
+    t.sh(t.work, 'checkout', '--quiet', 'main');
+    const wt = path.join(t.dir, 'wt');
+    t.sh(t.work, 'worktree', 'add', '--quiet', wt, 'auto/demo');
+    assert.match(t.sh(wt, 'submodule', 'status'), /^-/, 'the submodule is not checked out');
+    const r = t.runIn(wt, 'main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Submodules not checked out: contracts/);
+    assert.match(r.out, /changelog check \(.*\): PASS/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.doesNotMatch(t.sh(wt, 'submodule', 'status'), /^-/, 'the submodule is checked out');
   } finally { t.done(); }
 });

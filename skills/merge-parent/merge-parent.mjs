@@ -156,6 +156,7 @@ function publish({ branch, parent, pr, versionCase }) {
     if (st.out !== 'OPEN') stop(`PR #${pr.number} is ${st.out}: no push, a push would make the deleted branch again`);
   }
   const c = changelogCommand(parent, pr ? pr.labels : []);
+  if (c) initSubmodules();
   if (!c) say('changelog check: not available');
   else {
     const r = c.shell ? run(c.shell, [], { shell: true }) : run(c.cmd, c.args);
@@ -186,7 +187,21 @@ function publish({ branch, parent, pr, versionCase }) {
   return 'pushed';
 }
 
-/** For the up-to-date path: 'step' when an unpushed merge of the parent made a version step, else 'keep'. */
+/**
+ * Checks out the submodules that this checkout never initialized (a new worktree has empty submodule folders),
+ * so a changelog check that loads code from a submodule (for example `contracts/`) can run. It does not touch
+ * a submodule that is already checked out. It stops when the checkout fails.
+ */
+function initSubmodules() {
+  if (!existsSync('.gitmodules')) return;
+  const paths = git('submodule', 'status').out.split('\n')
+    .filter((l) => l.startsWith('-')).map((l) => l.slice(1).trim().split(/\s+/)[1]).filter(Boolean);
+  if (!paths.length) return;
+  say('Submodules not checked out: ' + paths.join(', ') + ' → git submodule update --init');
+  must(git('submodule', 'update', '--init', '--', ...paths), 'git submodule update --init');
+}
+
+/** For the up-to-date path:'step' when an unpushed merge of the parent made a version step, else 'keep'. */
 function unpushedMergeCase(branch) {
   const merges = git('log', '--merges', '--format=%H', 'HEAD', '--not', '--remotes=origin').out.split('\n').filter(Boolean);
   for (const m of merges) {
