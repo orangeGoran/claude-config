@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
-import { prUpdateView } from '../pr-update.mjs';
+import { prUpdateView } from '../core/pr-update.mjs';
 import { parseTickets } from '../core/groups.mjs';
-import { planParent, planTodo, kidCounts, hasMasterMarker } from '../plan-tree.mjs';
-import { parseSprintLine } from '../sprints.mjs';
-import { planLane } from '../fast-lane.mjs';
-import { gateText } from '../launch-gate.mjs';
-import { rankOf, firstBlocker } from '../start-order.mjs';
+import { planParent, planTodo, kidCounts, hasMasterMarker } from '../core/plan-tree.mjs';
+import { parseSprintLine } from '../features/sprints/sprints.mjs';
+import { planLane } from '../features/fast-lane/fast-lane.mjs';
+import { gateText } from '../core/launch-gate.mjs';
+import { rankOf, firstBlocker } from '../core/start-order.mjs';
 import { planUsage, liveRunUsage } from '../insights.mjs';
 
 export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
@@ -201,7 +201,7 @@ const listPlans = async (proj) => {
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
-        // the plan's lane line and the owner's "full" pick of the fast-lane switch (fast-lane.mjs)
+        // the plan's lane line and the owner's "full" pick of the fast-lane switch (features/fast-lane/fast-lane.mjs)
         planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
         master: hasMasterMarker(content),
         slug, file: f, key,

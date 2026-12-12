@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/pr-update.mjs, the pure helpers of the PR update after a merge.
+// Unit tests of apps/dashboard/core/pr-update.mjs, the pure helpers of the PR update after a merge.
 //
 //   node --test apps/dashboard/test/pr-update.test.mjs
 import { test } from 'node:test';
@@ -7,10 +7,10 @@ import { readFileSync } from 'node:fs';
 import {
   parseVersion, stepKind, bumpVersion, targetVersion, versionFileOf, versionFields, conflictSides,
   classifyConflicts, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView,
-} from '../pr-update.mjs';
+} from '../core/pr-update.mjs';
 
 test('pr-update.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
-  const src = readFileSync(new URL('../pr-update.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../core/pr-update.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /^\s*import\s/m);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });
@@ -235,7 +235,7 @@ test('prUpdateView: running, then queued, then a stop at the same head; no open 
 
 // the page's syncView() from main.js: what the status line under the chat header shows
 const syncView = (() => {
-  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../page/js/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../page/js/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function syncView\(u, d, base\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has syncView()');
   return new Function(m[0] + '\nreturn syncView;')();

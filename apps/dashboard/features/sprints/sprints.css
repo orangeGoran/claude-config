@@ -1,0 +1,159 @@
+  /* the sprint card: header, goal, pills and progress line, Next card, sections, footer */
+  .ck-sprints { margin-bottom:14px; }
+  .ck-vh { margin:0 0 8px; font-size:calc(11px * var(--fs)); letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  .ck-sprint { overflow-wrap:anywhere; }
+  .ck-sp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+  /* a sprint card: the head fills the card's top; an open head is set off by a line */
+  /* the mouse anywhere on a card: its whole border gets lighter, so its four edges show. No state colour: the dot
+     and the chip in the head already say the state, and the card has enough colours */
+  .ck-spf, .ck-sp-fix { transition:border-color .12s, box-shadow .12s; }
+  .ck-spf:hover, .ck-sp-fix:hover { border-color:var(--dim); box-shadow:0 0 0 1px var(--dim); }
+  .ck-spf > summary { cursor:pointer; list-style:none; margin:-12px -14px -12px; padding:12px 14px; border-radius:0 9px 9px 0; }
+  .ck-hrow > summary:hover { background:var(--hover); }
+  .ck-spf[open] > summary { margin-bottom:10px; border-bottom:1px solid var(--line); border-radius:0 9px 0 0; }
+  .ck-spf > summary:focus-visible, .ck-hrow > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .ck-spf > summary::-webkit-details-marker { display:none; }
+  .ck-spf > summary .ck-sp-name::before { content:'▸'; color:var(--dim); display:inline-block; width:14px; }
+  .ck-spf[open] > summary .ck-sp-name::before { content:'▾'; }
+  .ck-sp-brief { display:flex; align-items:center; gap:10px; margin:6px 0 0 14px; }
+  .ck-spf[open] > summary .ck-sp-brief { display:none; }
+  .ck-bar.ck-bar-mini { position:relative; display:inline-block; width:90px; flex:none; margin:0; }
+  .ck-sp-grp { font-weight:600; margin:14px 0 6px; color:var(--dim); text-transform:none; }
+  .ck-sp-count { font-weight:400; font-size:.85em; margin-left:6px; }
+  .ck-sp-name { display:inline-flex; align-items:center; gap:7px; font-weight:600; font-size:calc(15px * var(--fs)); }
+  .ck-sp-meta { color:var(--dim); font-size:calc(12.5px * var(--fs)); }
+  .ck-sp-meta.bad { color:var(--bad); }
+  .ck-sprint-goal { color:var(--dim); margin:4px 0 0; }
+  .ck-sprint-status { font-weight:600; margin:6px 0 0; }
+  .ck-sp-foot { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px 12px; margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
+  .ck-sp-foot > details { flex:1 1 180px; min-width:0; }
+  .ck-sp-foot > details > summary { cursor:pointer; }
+  .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
+  .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
+  .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
+  .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
+  .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }
+  /* the Next card: the ticket that comes next (or the whole sprint), who acts, what happens and at most one main button */
+  .ck-nx { border-left:3px solid var(--accent); border-radius:8px; padding:8px 10px; margin:12px 0 6px; background:color-mix(in srgb, var(--accent) 8%, transparent); }
+  .ck-sec .ck-nx { margin-top:0; }
+  .ck-nx-top { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .ck-nx-tag { font-weight:700; }
+  .ck-nx-l { min-width:0; }
+  .ck-nx-who { margin-left:auto; font-size:calc(12px * var(--fs)); color:var(--dim); }
+  .ck-nx-who.warn { color:var(--warn); } .ck-nx-who.acc { color:var(--accent); } .ck-nx-who.bad { color:var(--bad); } .ck-nx-who.run { color:var(--run); }
+  .ck-nx-say { margin-top:2px; }
+  .ck-nx-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .ck-lead-btn { display:inline-flex; align-items:center; gap:6px; }
+  .ck-lead-btn .ppill { margin:0; }
+  /* the progress line under the pills: done tickets green, tickets in progress blue */
+  .ck-bar { position:relative; height:8px; background:var(--panel); border:1px solid var(--line); border-radius:99px; overflow:hidden; margin:8px 0 2px; }
+  .ck-bar i { position:absolute; top:0; bottom:0; left:0; }
+  .ck-bar .ck-bar-done { background:var(--ok); }
+  .ck-bar .ck-bar-go { background:var(--run); opacity:.5; }
+  .ck-soon { color:var(--warn); }
+  /* the time line: checkpoints and the deadline on one axis, with "now" */
+  .ck-line { position:relative; height:96px; margin:18px 10px 4px; }
+  .ck-axis, .ck-past { position:absolute; left:0; top:9px; height:2px; background:var(--line); }
+  .ck-axis { right:0; }
+  .ck-past { background:var(--dim); }
+  .ck-now { position:absolute; top:-6px; height:30px; width:2px; margin-left:-1px; background:var(--accent); }
+  .ck-now span { position:absolute; top:-15px; left:50%; transform:translateX(-50%); white-space:nowrap; font-size:calc(10.5px * var(--fs)); color:var(--accent); }
+  .ck-mk { position:absolute; top:0; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; text-align:center;
+           font-size:calc(11.5px * var(--fs)); line-height:1.3; white-space:nowrap; }
+  .ck-mk.ck-l { transform:none; align-items:flex-start; text-align:left; margin-left:-9px; }
+  .ck-mk.ck-r { transform:translateX(-100%); align-items:flex-end; text-align:right; margin-left:9px; }
+  .ck-mk.ck-low .ck-mk-t { margin-top:30px; }
+  /* a label wraps inside a fixed width, so a long one does not run over the next marker */
+  .ck-mk-t { white-space:normal; width:max-content; max-width:200px; overflow-wrap:anywhere; }
+  .ck-dot { width:18px; height:18px; border-radius:50%; border:2px solid var(--dim); background:var(--bg); display:grid; place-items:center;
+            font-size:calc(10px * var(--fs)); margin-bottom:3px; box-sizing:border-box; }
+  .ck-dot.ok, .ck-mk-s.ok { color:var(--ok); border-color:var(--ok); }
+  .ck-dot.bad, .ck-mk-s.bad { color:var(--bad); border-color:var(--bad); }
+  .ck-dot.warn, .ck-mk-s.warn { color:var(--warn); border-color:var(--warn); }
+  .ck-mk-s { color:var(--dim); }
+  /* the sprint table: one row per ticket in the sprint's order (the .instable look) */
+  .ck-tt-wrap { overflow-x:auto; margin:10px 0 0; }
+  /* overflow-wrap:normal: the anywhere of .ck-sprint lets a nowrap cell (ref, repo, plan) size to almost nothing, and its text then runs over the next column */
+  .ck-tt { border-collapse:collapse; width:100%; overflow-wrap:normal; }
+  .ck-tt th { text-align:left; color:var(--dim); font-weight:600; font-size:calc(11.5px * var(--fs)); padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .ck-tt td { padding:6px; vertical-align:top; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt tr:last-child td { border-bottom:0; }
+  .ck-tr-next td { background:color-mix(in srgb, var(--warn) 8%, transparent); }
+  .ck-tr-next td:first-child { box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tr-done td { color:var(--dim); }
+  .ck-tk-n { color:var(--dim); text-align:right; font-size:calc(11.5px * var(--fs)); white-space:nowrap; }
+  .ck-tt-tools { display:flex; justify-content:flex-end; gap:6px; margin:10px 0 -4px; }
+  .ck-tk-ref { font-weight:600; white-space:nowrap; }
+  .ck-tk-l { min-width:12em; }
+  .ck-tk-repo { white-space:nowrap; }
+  .ck-tk-repo .ppill { margin:0 4px 0 0; }
+  .ck-tk-plan .ck-tk-p { display:flex; margin:0 0 2px; white-space:nowrap; }
+  .ck-tk-plan .ck-tk-p > a[data-sopen] { overflow:hidden; text-overflow:ellipsis; max-width:22em; }
+  .ck-tk-w { min-width:10em; font-size:calc(12.5px * var(--fs)); }
+  .ck-tk-p { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  /* a sprint table that does not fit its room (fitSprintTable() sets .stack): each ticket is a small card, so every column shows without a side scroll */
+  .ck-tt-wrap.stack .ck-tt, .ck-tt-wrap.stack tbody { display:block; }
+  .ck-tt-wrap.stack thead { display:none; }
+  .ck-tt-wrap.stack tr { display:grid; grid-template-columns:minmax(2em,auto) minmax(0,1fr) auto auto; column-gap:8px;
+              grid-template-areas:"n l ref st" ". repo repo repo" ". plan plan plan" ". w w w";
+              padding:6px 0; border-bottom:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .ck-tt-wrap.stack tr:last-child { border-bottom:0; }
+  .ck-tt-wrap.stack td { display:block; border:0; padding:2px 6px; min-width:0; }
+  .ck-tt-wrap.stack td:empty { display:none; }
+  .ck-tt-wrap.stack .ck-tk-n { grid-area:n; }
+  .ck-tt-wrap.stack .ck-tk-l { grid-area:l; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-ref { grid-area:ref; }
+  .ck-tt-wrap.stack .ck-tk-st { grid-area:st; }
+  .ck-tt-wrap.stack .ck-tk-repo { grid-area:repo; }
+  .ck-tt-wrap.stack .ck-tk-plan { grid-area:plan; }
+  .ck-tt-wrap.stack .ck-tk-w { grid-area:w; min-width:0; }
+  .ck-tt-wrap.stack .ck-tk-w::before { content:'waits for: '; color:var(--dim); }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p { flex-wrap:wrap; }
+  .ck-tt-wrap.stack .ck-tk-plan .ck-tk-p > a[data-sopen] { max-width:100%; }
+  .ck-tt-wrap.stack .ck-tr-next { background:color-mix(in srgb, var(--warn) 8%, transparent); box-shadow:inset 3px 0 0 var(--warn); }
+  .ck-tt-wrap.stack .ck-tr-next td { background:none; }
+  .ck-tt-wrap.stack .ck-tr-next td:first-child { box-shadow:none; }
+  .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
+  .ck-other.ck-wait { border-left-color:var(--run); }
+  .ck-other-h { margin:10px 0 2px; }
+  .ck-other-h .dim { font-size:calc(12px * var(--fs)); }
+  /* the one-line info text of what Confirm does, in the Next card of a proposed sprint */
+  .ck-confirm { margin:8px 0 0; color:var(--dim); font-size:12px; }
+  .ck-confirm .ck-i { color:var(--run); }
+  /* the ⋯ menu of a sprint: End is in it, away from the everyday buttons */
+  .ck-sp { flex:1; }
+  .ck-menu { position:relative; }
+  .ck-menu > summary { list-style:none; cursor:pointer; display:inline-block; }
+  .ck-menu > summary::-webkit-details-marker { display:none; }
+  .ck-menu-pop { position:absolute; right:0; top:calc(100% + 4px); z-index:5; padding:4px; background:var(--panel); border:1px solid var(--line);
+                 border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  .ck-menu-pop button { white-space:nowrap; }
+  .ck-danger { color:var(--bad); }
+  /* the sprint pills on top of the checklist: one button per live sprint; a click shows it in the Sprint view */
+  .ck-strip.ck-sppills { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
+  .ck-spp { display:flex; flex-direction:column; align-items:flex-start; gap:5px; min-width:0; max-width:100%; text-align:left;
+            padding:7px 12px; border-radius:12px; border:1px solid var(--line); background:var(--panel); color:var(--fg); cursor:pointer; }
+  .ck-spp:hover { border-color:var(--dim); }
+  .ck-spp.cur { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .ck-spp:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .ck-spp-h { display:flex; align-items:center; gap:7px; overflow-wrap:anywhere; }
+  .ck-spp-h .chip { font-size:calc(11px * var(--fs)); }
+  .ck-spp-l { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .ck-spp-l .ck-bar-mini { width:70px; }
+  .ck-spp-tag.hot { color:var(--warn); } .ck-spp-tag.bad { color:var(--bad); }
+  .ck-pill.hot:not(.cur) { border-color:var(--warn); color:var(--warn); }
+  /* the view tabs under the status row */
+  /* the folded sprint history */
+  .ck-hist > summary { cursor:pointer; }
+  .ck-hrow { padding:8px 0; border-top:1px solid var(--line); }
+  .ck-hist > summary + .ck-hrow { margin-top:8px; }
+  .ck-hrow > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:2px; margin:0 -8px; padding:4px 8px; border-radius:6px; }
+  .ck-hrow > summary::-webkit-details-marker { display:none; }
+  .ck-hhead { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+  .ck-hhead::before { content:'▸'; color:var(--dim); width:10px; }
+  .ck-hrow[open] .ck-hhead::before { content:'▾'; }
+  .ck-hhead .mini { margin-left:auto; }
+  .ck-hnums { color:var(--dim); padding-left:18px; }
+  .ck-hline { margin:6px 0 0 18px; }
+  .ck-hrow > summary ~ * { margin-left:18px; }
+  @media (max-width: 600px) { .ck-line { margin-left:4px; margin-right:4px; } }

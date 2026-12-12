@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  Five more dashboard features moved to their own folders: scout, qa, fast-lane, contracts-jump
+  and sprints. Every page and endpoint works as before; nothing changes for the user.
+internal: |
+  Each feature lives in `apps/dashboard/features/<name>/` with its server code, page files and
+  tests, and has one entry in `features/index.mjs`; `server.mjs` no longer wires them by hand.
+  `routes` is optional in an entry (qa has none). A moved page file keeps its old URL through
+  `oldPage`. `test/features.test.mjs` has one import guard for every feature with a `KNOWN_USES`
+  list that may only get shorter. `apps/dashboard/AGENTS.md` has the rules for feature folders.

@@ -13,11 +13,13 @@ export function shipyardRoutes(ctx) {
 
   // the boot id of this server start: the page carries it (PAGE_BOOT), and Shipyard reloads the page when it differs
   const BOOT = process.pid + '-' + Date.now();
-  // the events this server rings on the Mac, so the page skips its own notification of them (serverRings in main.js)
-  const RINGS = (() => {
-    const asks = canNotify();
-    return { asks, runs: asks && WATCH_MS > 0 };
-  })();
+  // the events this server rings on the Mac, so the page skips its own notification of them (serverRings in main.js);
+  // found on the first read, because canNotify comes from the watcher feature, which the server builds later
+  let rings;
+  const ringsNow = () => {
+    if (!rings) { const asks = canNotify(); rings = { asks, runs: asks && WATCH_MS > 0 }; }
+    return rings;
+  };
   // the files of the one Shipyard build: its start, its output, its exit code and its lock (the build's shell holds it)
   const APP_BUILD = {
     json: path.join(CENTRAL, 'app-build.json'),
@@ -178,5 +180,5 @@ export function shipyardRoutes(ctx) {
 
   { method: 'POST', path: '/api/vscode', handler: planPost(async ({ res, b, proj }) => json(res, 200, { ok: true, target: ctx.openInVsCode(proj, b.slug) })) },
   ];
-  return { routes, BOOT, RINGS };
+  return { routes, BOOT, get RINGS() { return ringsNow(); } };
 }

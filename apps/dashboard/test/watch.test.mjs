@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
-import { fastLaneChip } from '../page/js/fast-lane.js';
+import { fastLaneChip } from '../features/fast-lane/page.js';
 
 test('watch.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../core/watch.mjs', import.meta.url), 'utf8');

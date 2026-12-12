@@ -1,7 +1,7 @@
 import { readFileSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { fastLaunchOf } from '../fast-lane.mjs';
+import { fastLaunchOf } from '../features/fast-lane/fast-lane.mjs';
 import { groupSummary, buildChain } from '../core/groups.mjs';
 import { LEDGER, CHAT_LEDGER, readLedger, insightsRuns, insightsChats, planCounts, planStamps } from '../insights.mjs';
 
