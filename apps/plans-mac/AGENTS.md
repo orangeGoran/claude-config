@@ -6,7 +6,7 @@ Shipyard, the Mac app of the plans dashboard: a Swift window (`src/main.swift`) 
 
 - Plain AppKit and WebKit only. No SwiftUI, no Swift packages, no Xcode project.
 - Build only with `npm run build-app` (`node apps/plans-mac/build.mjs`). Tests use `--out <tmp> --no-install`.
-- The app calls the page only through the `window.dashboard` hooks in `apps/dashboard/page/js/main.js`. A new hook needs a page entry and a line in the hook contract test (`test/build.test.mjs`).
+- The app calls the page only through the `window.dashboard` hooks in `apps/dashboard/page/js/shell/keys.js`. A new hook needs a page entry and a line in the hook contract test (`test/build.test.mjs`). Add it before `newSession`: the hook object ends with `appStatus, openUrl };`, and `test/dashboard-notifications.test.mjs` reads that end.
 - Each menu item is one `NSMenuItem(title:action:keyEquivalent:)` line, and each menu action is one `@objc func … { call("…") }` (or `{ setZoom(…) }`) line: the key tests read them.
 - **A menu key that the page also handles runs once.** When a menu item takes a key that the page's own key handler also takes, the page handler skips it while `nativeMenu` is set (`useNativeMenu()`), else a toggle runs twice. Example: ⌘B in `apps/dashboard/page/js/shell/keys.js` and View → Side Bar.
 - The header title bar is the app's own script (`headerScript` in `src/main.swift`), not page code. It reads only `header.mainhd`, its parts (`.hdl`, `#hdtabs`, `#stabs`, `.hright`) and its layout box (the title bar test checks that `page.html` still has them). The header stays in every view, also in Files changed. The script posts `"header"`, `"drag"` and `"zoom"` to the `plans` message handler. The app takes them only from the main frame of its origin.

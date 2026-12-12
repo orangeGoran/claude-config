@@ -347,7 +347,7 @@ The search box finds a chat by its title, its project, its group, its sprint and
 **＋ New** opens the [new-session sheet](#new-session).
 A click on a row opens it: a project chat opens in a tab and fills the middle area; a conductor, a lead chat or a sprint opens the [checklist](#groups-and-the-checklist) of its group, with that chat (or that sprint) open. The open project chat is marked in the list.
 An open project chat fills the middle area: its title strip is at the top, and the transcript and the message box fill the rest. **‹ Back** in the title strip closes the chat and keeps its tab (Esc on an open item does the same, except while the focus is in the chat). A plan, an upgrade chat and the checklist keep their chat in the right panel.
-The 💬 count follows the project pick: the conductors, the leads and the chats of the pick that ask you (red), or else those that work (blue). 📦 Archived never counts.
+The 💬 count follows the project pick: the conductors, the leads and the chats of the pick that ask you (red), or else those that work (blue). 📦 Archived never counts. The 💬 tooltip names Control+Shift+A, which opens the next item that asks you (see [Tabs and keyboard shortcuts](#tabs-and-keyboard-shortcuts)).
 On a narrow screen (600 px or less), a tap on a chat row opens it and hides the side bar again.
 The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }] }`. A project with no group has no `chatsInfo`.
 Example: Ana picks the group `demo-group`. The conductor asks "Merge PR 12?", so 💬 shows a red 2 (with a lead chat that asks too). She clicks 💬: the conductor row shows `asks you: Merge PR 12?`. She clicks it: the checklist of `demo-group` opens with the conductor chat on the right.
@@ -364,19 +364,23 @@ When the open plan's PR is merged, a card on the right says so. On a window of 6
 | Ctrl+1 … Ctrl+8 | Open tab 1 … 8 |
 | Ctrl+9 | Open the last tab |
 | Ctrl+W | Close the open tab; the tab to its right opens (else the one to its left) |
-| Ctrl+Tab, Ctrl+Shift+Tab | As in VS Code: the tabs in the order of last use. Press Ctrl+Tab once and let go: the tab you had open before opens. Hold Ctrl and press Tab again (Shift+Tab, Arrow Up and Arrow Down also move): the list of recently used tabs shows; letting go of Ctrl opens the highlighted tab, Esc closes the list. Each tab opens on the view it had last (Plan or Files changed, and the open file), also after a reload |
+| Ctrl+Tab, Ctrl+Shift+Tab | As in VS Code: the tabs in the order of last use. Press Ctrl+Tab once and let go: the tab you had open before opens. Hold Ctrl and press Tab again (Shift+Tab, Arrow Up and Arrow Down also move): the list of recently used tabs shows; letting go of Ctrl opens the highlighted tab, Esc closes the list. Each tab opens on the view it had last (Plan or Files changed, and the open file), also after a reload. A project chat is a tab, so it is in this list; a conductor chat and a lead chat are not |
 | Right-click on a tab | Close, Close others, Close to the right, Close all. These close only the tabs of the project pick; the tabs behind "+N other" stay open |
 | Ctrl+Shift+T | Open the last closed tab again |
 | Ctrl+` | Go back to the previous project or group pick; press again to come back |
 | ⌘B (macOS), Ctrl+B (other systems) | Show or hide the side bar (the plan list); see [Icon bar and side bar](#icon-bar-and-side-bar) |
 | ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
-| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
+| Control+Shift+A | Open the next item that asks you, in the order of the [Chats side view](#chats-side-view): the conductors, the lead chats of the sprints, the project chats and the other lead chats, then the plans whose chat asks. Each press opens the next one; after the last one the list starts again. It follows the project pick, not the plan search box. With nothing that asks, it does nothing. It works also when a text box has the focus |
+| ? | Show the list of all keys of the page. It works only when the focus is not in a text box and no sheet or menu is open; Esc or ✕ closes it |
+| / | Put the cursor in the search box of the checklist; see [Groups and the checklist](#groups-and-the-checklist) |
+| [ ] | In the plan peek of the checklist: open the previous or next plan of the sprint; Esc closes the peek; see [Groups and the checklist](#groups-and-the-checklist) |
+| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Next ask, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
 | Arrow Up / Arrow Down, Enter | In the palette: pick a row, run it |
 | Esc | In the palette: close it; the focus goes back where it was |
 
 The tabs are kept in this browser (`localStorage` key `dash-tabs`). A tab goes away when its plan is gone from a project that the dashboard still shows. The closed-tab list is kept only until the page reloads.
 
-The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleSideBar()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleFleet()`, `toggleTestLine()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()`, `appStatus()` and `openUrl(href)`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden. `needs` and `working` count the plans, their chats, the project chats, the conductors and the lead chats of all projects.
+The page gives the Mac app (Shipyard) its hooks in `window.dashboard`: `switchSession(n)`, `nextSession(d)`, `closeSession()`, `reopenSession()`, `openSearch()`, `focusChat()`, `toggleSideBar()`, `toggleBoard()`, `openSettings()`, `toggleScout()`, `toggleChecklist()`, `toggleFleet()`, `toggleTestLine()`, `toggleNote()`, `openQaReports()`, `addProject()`, `toggleTheme()`, `toggleAlerts()`, `useNativeMenu()`, `newSession()`, `nextAsk()`, `showChats()`, `appStatus()` and `openUrl(href)`. `appStatus()` only reads: it gives `{ needs, working, typing, boot }`, and Shipyard reads it every 5 s, also while its window is hidden. `needs` and `working` count the plans, their chats, the project chats, the conductors and the lead chats of all projects.
 
 Known limits:
 
@@ -387,6 +391,8 @@ Known limits:
 - macOS can take Ctrl+1 … Ctrl+9 when "Switch to Desktop N" is on (System Settings → Keyboard → Keyboard Shortcuts → Mission Control).
 - On Windows and Linux the browser keeps Ctrl+1 … Ctrl+8, Ctrl+W and Ctrl+Shift+T for itself. There, use Ctrl+K and clicks.
 - Chrome, Safari and Firefox keep Ctrl+Tab and Ctrl+Shift+Tab for their own tabs on every system. These keys work in Shipyard.
+- Chrome on Windows and Linux keeps Control+Shift+A for itself. There, use "Next ask" in the Ctrl+K palette.
+- On macOS, Control+Shift+A in a text box usually selects to the start of the line. The page takes the key and opens the next item that asks instead, as it does with Control+Shift+T.
 
 ## New session
 
@@ -416,7 +422,7 @@ The build writes a hash of the app's source (`apps/plans-mac/src/*.swift` and `a
 
 The icon is `apps/dashboard/page/icon.svg`: the build makes the app icon from it (with `qlmanage`, `sips` and `iconutil`), and the dashboard uses it as the tab icon. While plans run or wait, the tab icon shows the status emoji instead. When the build cannot make the icon, it warns and the app gets the default icon.
 
-In Shipyard, the items of the ⋯ menu are in the macOS menu bar, and the page has no ⋯ button. The View menu has Side Bar, Board, Scout, Checklist, Fleet, Test Line, Sticky Note, QA Reports, Light or Dark Theme and Alerts On or Off. The Shipyard menu has Settings… (⌘,) and Add Project…. QA Reports opens in the default browser.
+In Shipyard, the items of the ⋯ menu are in the macOS menu bar, and the page has no ⋯ button. The View menu has Side Bar, Chats (⇧⌘C: shows the [Chats side view](#chats-side-view) and never hides it), Next Ask (⇧⌘A: the same as Control+Shift+A), Board, Scout, Checklist, Fleet, Test Line, Sticky Note, QA Reports, Light or Dark Theme and Alerts On or Off. The Shipyard menu has Settings… (⌘,) and Add Project…. QA Reports opens in the default browser.
 
 Shipyard also sends the notifications of the dashboard server and the scout, with the Shipyard icon. The first notification makes macOS ask "Allow notifications from Shipyard?"; until you allow it (System Settings → Notifications → Shipyard), `terminal-notifier` sends them. A click on a notification opens its page in the Shipyard window, in the page that is open (`openUrl`): the page does not load again, so the open chats, tabs, drafts and the scroll position stay, and Back goes to where you were. When the page is not loaded (or is too old to have `openUrl`), the window loads the link. When a notification still shows the Terminal icon and a click opens the browser, Shipyard notifications are off: turn on **Allow notifications** in System Settings → Notifications → Shipyard. To see why Shipyard did not send one, run `~/Applications/Shipyard.app/Contents/MacOS/Shipyard -title Test -message Test`: it prints the reason. The server runs `~/Applications/Shipyard.app/Contents/MacOS/Shipyard` with the `terminal-notifier` flags (`-title`, `-subtitle`, `-message`, `-open`, `-group`).
 
@@ -434,6 +440,8 @@ The app opens the domain of the installed dashboard (from `~/.claude/pipeline-da
 | ⌘L | Open the chat of the open plan and put the cursor in its message box |
 | ⌘B | Show or hide the side bar (View → Side Bar) |
 | ⇧⌘B | Open or close the board (View → Board) |
+| ⇧⌘C | Show the Chats side view (View → Chats) |
+| ⇧⌘A | Open the next item that asks you (View → Next Ask) |
 | ⌘, | Open Settings (an open Settings form with unsaved edits stays as it is) |
 | ⌘+ (or ⌘=) / ⌘− | Make the page bigger / smaller (the app keeps the size after a quit) |
 | ⌘0 | Show the page at its normal size |
