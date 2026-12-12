@@ -1,5 +1,5 @@
 
-  /* the icon bar at the left edge (shell/activity-bar.js): 🗂 Plans, 💬 Chats, ⚓ Ship, 📊 Stats, and ⚙ Settings at the bottom */
+  /* the icon bar at the left edge (shell/activity-bar.js): Plans, Chats, Ship, Stats, and Settings at the bottom */
   .actbar { display:flex; flex-direction:column; align-items:center; gap:4px; padding:6px 0; width:calc(48px * var(--fs));
             flex-shrink:0; border-right:1px solid var(--line); background:var(--panel); }
   .actbtn { position:relative; display:flex; align-items:center; justify-content:center; width:40px; height:40px; padding:0;
@@ -7,7 +7,12 @@
             font-size:calc(18px * var(--fs)); text-decoration:none; cursor:pointer; }
   /* the left line marks only the pressed or current icon: the border-color of `button:hover` (plan-tree.css) must not draw it */
   .actbtn:hover, .actbtn:focus-visible { color:var(--fg); background:none; border-left-color:transparent; }
+  /* the same accent ring on the links Ship and Stats as on the buttons (buttons.css styles only `button`) */
+  .actbtn:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .actbtn[aria-pressed="true"], .actbtn[aria-current="page"] { border-left-color:var(--accent); color:var(--fg); }
+  /* one line-icon set (inline SVG, 24 px grid, 1.6 stroke) in the text color, so all five icons match and follow the theme */
+  .actico { width:calc(22px * var(--fs)); height:calc(22px * var(--fs)); fill:none; stroke:currentColor; stroke-width:1.6;
+            stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
   .actsep { width:24px; border-top:1px solid var(--line); margin:4px 0; }
   .actgrow { flex:1; }
   /* the 💬 count: a small badge at the button corner (the class beats the #chatsN rule of palette.css, which loads later) */

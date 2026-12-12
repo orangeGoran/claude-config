@@ -154,6 +154,10 @@ test('the page: the icon bar before the plan list, and the header without the sw
   assert.ok(PAGE.indexOf('<nav id="actbar"') < PAGE.indexOf('<aside>'), 'the icon bar comes before the plan list');
   const at = ['actPlans', 'chatsBtn', 'pageDash', 'pageIns', 'actSettings'].map((id) => nav.indexOf('id="' + id + '"'));
   assert.ok(at.every((i, n) => i >= 0 && (n === 0 || i > at[n - 1])), 'the five icons, in order');
+  // one line-icon set: each button holds one inline SVG of the class actico, and no emoji is left
+  assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 5, 'five SVG icons');
+  assert.doesNotMatch(nav, /\p{Extended_Pictographic}/u, 'no emoji icon');
+  assert.match(pageCss(), /\.actico \{[^}]*stroke:currentColor;/, 'the icons take the text color');
   const hdl = block(PAGE, '<div class="hdl">', '<div id="hdtabs">');
   for (const id of ['home', 'newBtn', 'chatsBtn']) assert.doesNotMatch(hdl, new RegExp('id="' + id + '"'), id + ' leaves the header');
 });

@@ -1,7 +1,7 @@
 import { routerState, showDashboard, showInsights } from './router.js';
 import { alignHeaderSwitch } from './top-menu.js';
 
-// --- the icon bar (#actbar) at the left edge: 🗂 Plans shows or hides the plan list (⌘B), 💬 Chats, ⚓ Ship, 📊 Stats, ⚙ Settings.
+// --- the icon bar (#actbar) at the left edge: Plans (a panel icon) shows or hides the plan list (⌘B), Chats, Ship (an anchor), Stats, Settings.
 // The hidden state is the body class `sidehide`; the page saves it in `dash-side-hide` only from a wide window.
 
 /** The views that hide the plan list by themselves: Stats, the Board and Files changed. */

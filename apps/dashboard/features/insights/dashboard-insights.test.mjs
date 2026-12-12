@@ -272,8 +272,8 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const fn = (name) => pageBlock(page, 'function ' + name + '(', '\n}\n');
   // one click switches the page: two links in the icon bar, no dropdown and no header switch
   const sw = pageBlock(page, '<nav id="actbar"', '</nav>');
-  assert.match(sw, /<a class="actbtn" id="pageDash" href="\/dashboard"[^>]*aria-label="Ship">⚓<\/a>/);
-  assert.match(sw, /<a class="actbtn" id="pageIns" href="\/insights"[^>]*aria-label="Stats">📊<\/a>/);
+  assert.match(sw, /<a class="actbtn" id="pageDash" href="\/dashboard"[^>]*aria-label="Ship"><svg class="actico"[^>]*>.*?<\/svg><\/a>/);
+  assert.match(sw, /<a class="actbtn" id="pageIns" href="\/insights"[^>]*aria-label="Stats"><svg class="actico"[^>]*>.*?<\/svg><\/a>/);
   assert.doesNotMatch(page, /id="home"/, 'the header has no Ship | Stats switch');
   assert.doesNotMatch(page, /pagemenu|popovertarget="pagemenu"/);
   assert.match(page, /<section id="insights" hidden/);
