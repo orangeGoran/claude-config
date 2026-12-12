@@ -351,6 +351,85 @@ test('merged card eligibility honors closure, age and worktrees', () => {
   assert.equal(merged.mergedCardShows({ ...p, worktree: true }, new Set(), now + 8 * 86400000), true);
 });
 
+test('the merged card starts hidden on a narrow window unless you showed it, and – wins', () => {
+  assert.equal(merged.MERGED_NARROW, '(max-width:600px)');
+  const none = new Set();
+  assert.equal(merged.mergedCardHidden('acme/a', none, none, false), false);
+  assert.equal(merged.mergedCardHidden('acme/a', new Set(['acme/a']), none, false), true);
+  assert.equal(merged.mergedCardHidden('acme/a', none, none, true), true);
+  assert.equal(merged.mergedCardHidden('acme/a', none, new Set(['acme/a']), true), false);
+  assert.equal(merged.mergedCardHidden('acme/a', new Set(['acme/a']), new Set(['acme/a']), true), true);
+  assert.equal(merged.mergedCardHidden('acme/a', none, new Set(['acme/b']), true), true);
+});
+
+test('the merged card follows the window width, the Merged card click and the open plan', () => {
+  const beforeDoc = globalThis.document;
+  const hadWindow = 'window' in globalThis, beforeWindow = globalThis.window;
+  const hadMatch = 'matchMedia' in globalThis, beforeMatch = globalThis.matchMedia;
+  let narrow = false, onClick = null, onChange = null, onMin = null;
+  globalThis.document = { addEventListener(type, fn) { if (type === 'click') onClick = fn; } };
+  globalThis.window = { addEventListener() {} };
+  globalThis.matchMedia = () => ({ get matches() { return narrow; }, addEventListener(type, fn) { if (type === 'change') onChange = fn; } });
+  try {
+    const M = { hidden: true, dataset: {}, innerHTML: '', style: {}, addEventListener() {} };
+    const p = { key: 'acme/narrow-a', kind: 'plan', pr: { state: 'MERGED', number: 7, base: 'main', mergedAt: new Date(Date.now() - 3600000).toISOString() } };
+    const ctx = {
+      byId: (id) => (id === 'mergedcard' ? M : id === 'mcMin' ? { addEventListener(type, fn) { if (type === 'click') onMin = fn; } } : null),
+      find: (k) => (k === p.key ? p : null), selected: p.key,
+      esc, escA: esc, projLook: () => ({ short: 'acme' }), tabTitle: () => 'Plan A',
+    };
+    merged.initMergedCard(ctx);
+    assert.equal(typeof onClick, 'function');
+    assert.equal(typeof onChange, 'function');
+    narrow = true;
+    merged.paintMergedCard(p);
+    assert.equal(M.hidden, true);
+    narrow = false; onChange();
+    assert.equal(M.hidden, false);
+    assert.match(M.innerHTML, /PR #7/);
+    narrow = true; onChange();
+    assert.equal(M.hidden, true);
+    onClick({ target: { closest: () => ({ dataset: { mcopen: p.key } }) } });
+    assert.equal(M.hidden, false);
+    // – on a narrow window hides the card you showed; Merged card shows it again
+    assert.equal(typeof onMin, 'function');
+    onMin();
+    assert.equal(M.hidden, true);
+    onClick({ target: { closest: () => ({ dataset: { mcopen: p.key } }) } });
+    assert.equal(M.hidden, false);
+    ctx.selected = null; onChange();
+    assert.equal(M.hidden, true);
+  } finally {
+    globalThis.document = beforeDoc;
+    if (hadWindow) globalThis.window = beforeWindow; else delete globalThis.window;
+    if (hadMatch) globalThis.matchMedia = beforeMatch; else delete globalThis.matchMedia;
+  }
+});
+
+test('the merged card starts hidden on a narrow window also where the media list has no change listener (old Safari)', () => {
+  const beforeDoc = globalThis.document;
+  const hadWindow = 'window' in globalThis, beforeWindow = globalThis.window;
+  const hadMatch = 'matchMedia' in globalThis, beforeMatch = globalThis.matchMedia;
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  globalThis.matchMedia = () => ({ matches: true });
+  try {
+    const M = { hidden: false, dataset: {}, innerHTML: '', style: {}, addEventListener() {} };
+    const p = { key: 'acme/narrow-old', kind: 'plan', pr: { state: 'MERGED', number: 8, base: 'main', mergedAt: new Date(Date.now() - 3600000).toISOString() } };
+    const ctx = {
+      byId: (id) => (id === 'mergedcard' ? M : null), find: (k) => (k === p.key ? p : null), selected: p.key,
+      esc, escA: esc, projLook: () => ({ short: 'acme' }), tabTitle: () => 'Plan B',
+    };
+    assert.doesNotThrow(() => merged.initMergedCard(ctx));
+    merged.paintMergedCard(p);
+    assert.equal(M.hidden, true);
+  } finally {
+    globalThis.document = beforeDoc;
+    if (hadWindow) globalThis.window = beforeWindow; else delete globalThis.window;
+    if (hadMatch) globalThis.matchMedia = beforeMatch; else delete globalThis.matchMedia;
+  }
+});
+
 test('sprint facts count work and choose the nearest future checkpoint', () => {
   sprints.initSprints({});
   const later = { at: 8000000 }, next = { at: 2000000 }, missed = { at: 1, missed: true };

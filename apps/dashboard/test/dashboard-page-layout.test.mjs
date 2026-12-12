@@ -149,6 +149,16 @@ test('the page: the merged card shows for a fresh merge or a worktree left on di
   // – hides the card without closing the plan; the merged line has a button that shows it again
   assert.match(src + moduleSrc, /if \(small\) \{ M\.hidden = true; return; \}/);
   assert.match(src + moduleSrc, /const mergedCardButton = \(p\) => mergedCardShows\(p, mergedClosed, Date\.now\(\)\)/);
+  // a narrow window (600 px or less): the card starts hidden; Merged card shows it, – hides it again
+  assert.ok(moduleSrc.includes('small = mergedCardHidden(p.key, mergedSmall, mergedOpened, mergedNarrow())'), 'paint reads the narrow rule');
+  assert.ok(moduleSrc.includes('mergedOpened.add(b.dataset.mcopen)'), 'Merged card shows the card on a narrow window');
+  assert.ok(moduleSrc.includes('mergedOpened.delete(p.key)'), '– hides it again on a narrow window');
+  const init = moduleSrc.match(/^function initMergedCard\(operations\) \{[\s\S]*?\n\}$/m);
+  assert.ok(init, 'merged-card.js has initMergedCard');
+  assert.ok(init[0].includes('matchMedia(MERGED_NARROW)') && init[0].includes("addEventListener('change'"), 'the card follows a resize across 600 px');
+  const css = readFileSync(new URL('../page/js/pr/merged.css', import.meta.url), 'utf8');
+  const narrowRule = css.indexOf('@media (max-width:600px) { #mergedcard { right:16px; } }');
+  assert.ok(narrowRule > css.indexOf('#mergedcard {') && css.indexOf('#mergedcard {') >= 0, 'a narrow window puts the card at the right edge, after the base rule');
   assert.equal(shows(merged(1, { kind: 'upgrade' }), none, now), true, 'a merged bootstrap upgrade run shows the card too');
   // one merged line for every detail view (plan, worktree, upgrade run), with the button
   assert.equal(((src + moduleSrc).match(/'<\/span>' \+ mergedCardButton\(p\) \+ '<a href="'/g) || []).length, 1, 'one merged line builder');
