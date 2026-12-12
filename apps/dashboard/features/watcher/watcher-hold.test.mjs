@@ -195,7 +195,7 @@ test('hold: slotWhy names a fresh closed gate and drops an old one', async () =>
   try {
     const row = await settle(async () => { const x = await plan('hold-slot', 'met-plan', p); return x.slotWhy && x; }, 'slotWhy', WAIT_MS, p);
     // no memFree in the load file: no memory part
-    assert.match(row.slotWhy, /^CPU load 20\.0\/8 \(run slots \d+\/\d+, CPU load 20\.0\/8\)$/);
+    assert.match(row.slotWhy, /^CPU load 20\.0\/4 \(run slots \d+\/\d+, CPU load 20\.0\/4\)$/);
     // a held plan has no gate check: the last one gets old
     assert.equal((await holdAt(p, 'hold-slot', 'met-plan', true)).status, 200);
     await sleep(1600);

@@ -217,6 +217,8 @@ const start = async (p = port, q = qaPort) => {
            DASH_BUILD_APP: path.join(ghDir, 'bin', 'fake-build'),
            // the collector repo: a throwaway repo, never the real checkout
            DASH_COLLECT_REPO: path.join(tmp, 'collect-repo'),
+           // the test line: a throwaway pool, never the real ~/.cache/claude-check-slots
+           CHECK_SLOT_DIR: path.join(tmp, 'check-slots'),
            PATH: path.join(ghDir, 'bin') + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, SCOUT_NO_NOTIFY: '1',
            // the watcher has its own test (watcher-*.test.mjs): its gh calls would change the counts here
            DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',

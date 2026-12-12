@@ -1,0 +1,15 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  In the light theme, links are now a darker blue. The GitHub link on the "PR was merged" line
+  and links on a selected row now have the 4.5:1 contrast that WCAG AA asks for small text.
+  The dark theme does not change.
+internal: |
+  The light theme `--link` token in `apps/dashboard/page/js/shell/base.css` changes from #0366d6
+  to #005cc5 (already the light `--gitM` value). On the merged line over `--bg` it goes from 4.04:1
+  to 4.69:1, on `--sel` from 4.29:1 to 4.98:1 (#236). The new test
+  `apps/dashboard/test/theme-contrast.test.mjs` computes the WCAG contrast of `--link` in both
+  themes on the merged line mix (the percent is read from the `.mergedline` rule) and on `--sel`.
+customer:
+  en: In the light theme, links are a darker blue, so they are easier to read on tinted and selected rows, such as the "PR was merged" line.
