@@ -82,7 +82,15 @@ export function openLog(key, kind) {
   setBack(null);
   ctx.logKey = key; logKind = kind; resetLog(); byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
 }
-export function closeLog() { setBack(null); ctx.logKey = null; resetLog(); byId('logpane').classList.remove('open'); }
+/**
+ * Closes the drawer and empties it: a closed drawer keeps no old view, so no hidden copy of an element id (for example the
+ * checklist search box #ckq) stays in the page beside the one on screen. Each drawer paints its body again when it opens.
+ */
+export function closeLog() {
+  setBack(null); ctx.logKey = null; resetLog();
+  const el = byId('logbody'); el.innerHTML = ''; el._raw = null; el._ck = null;
+  byId('logpane').classList.remove('open');
+}
 /** Empties the log pane after a saved form, so its fields do not count as unsent work in appStatus(). */
 export function dropLogForm() { const el = byId('logbody'); el.innerHTML = ''; el._raw = null; }
 export async function loadLog() {

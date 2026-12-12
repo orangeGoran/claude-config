@@ -309,3 +309,21 @@ test('the page wiring of the peek and the search', () => {
   const bind = peek.slice(peek.indexOf('export function bindCkSearch('));
   assert.ok(!bind.slice(0, bind.indexOf('\n}')).includes('ckView'), 'the search never changes the picked view');
 });
+
+test('showChecklist: each open starts with no query, also the same group again after a project pick', async () => {
+  const { initChecklistPanel, showChecklist } = await import('./panel.js');
+  const el = () => ({ innerHTML: '', _ck: null, addEventListener() {} });
+  const els = { grpdlg: el(), detail: el() };
+  const calls = [];
+  // the owner typed "invoice" in the checklist of group acme, then picked the project acme-api, and now picks acme again
+  initChecklistPanel({ byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
+    projScope: 'acme-api', ckGroups: (s) => [...new Set(s.map((p) => p.group))], ckPick: (g) => g[0],
+    closeLog: () => calls.push('closeLog'), applyView() {}, scopeSet: (v) => calls.push('scope ' + v), renderList() {},
+    setPage() {}, renderEmptyDetail: () => calls.push('empty') });
+  globalThis.window ??= {};   // no matchMedia: a wide screen
+  ckSearch.q = 'invoice'; ckSearch.group = 'acme'; ckSearch.timer = setTimeout(() => assert.fail('the old redraw ran'), 50);
+  showChecklist('acme');
+  assert.equal(ckSearch.q, '', 'the checklist opens with no query');
+  assert.deepEqual(calls, ['closeLog', 'scope group:acme', 'empty'], 'and opens as before');
+  await new Promise((r) => setTimeout(r, 80));   // the redraw of the old query was stopped
+});

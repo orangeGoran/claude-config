@@ -11,9 +11,12 @@ const ckDrawer = () => ctx.byId('logpane').classList.contains('open') && ctx.byI
 /**
  * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
  * the drawer and the board. With no group, the area shows how to make one. On a narrow screen it opens in the drawer.
+ * Each open starts with no query (also a pick of the same group again, for example after a project pick).
  */
 function showChecklist(group) {
   ctx.scopeKey = null;   // the narrow branch returns before renderEmptyDetail
+  // the owner opens the checklist: an old query (typed before a project pick, for example) does not hide tickets
+  clearTimeout(ckSearch.timer); ckSearch.q = '';
   // the group shown: `group`, else the group of the pick, else the group picked last (only groups that exist)
   const groups = ctx.ckGroups(ctx.state);
   const own = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? (ctx.state.find((s) => s.name === ctx.projScope) || {}).group : null;
@@ -146,11 +149,12 @@ async function renderChecklist(byUser) {
   }));
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
-  // a view tab or a sprint pill click while a query is set clears the query
+  // a view tab or a sprint pill click while a query is set clears the query; a word that an input method still builds
+  // ends too, else no paint comes and the box keeps the text of a query that is gone
   const dropQuery = () => {
     if (!ckSearch.q.trim()) return false;
     clearTimeout(ckSearch.timer);
-    ckSearch.q = ''; body._ck = null;
+    ckSearch.q = ''; ckSearch.composing = false; body._ck = null;
     return true;
   };
   body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => {

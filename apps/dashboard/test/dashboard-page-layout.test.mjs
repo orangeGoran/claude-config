@@ -536,6 +536,14 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.calls[t.calls.length - 1].answer(16); await flush();
   tab.on.click();
   assert.equal(t.calls.length, asked2 + 1, 'with no query a tab click only shows its view');
+  // a tab click while an input method still builds a word: the word ends with the query, and the paint comes, so the box
+  // does not keep the text of a query that is gone
+  t.ckSearch.q = 'invoか'; t.ckSearch.composing = true;
+  tab.on.click();
+  assert.deepEqual([t.ckSearch.q, t.ckSearch.composing], ['', false], 'the word ends with the query');
+  assert.equal(t.calls.length, asked2 + 2, 'the tab click paints again');
+  t.calls[t.calls.length - 1].answer(17); await flush();
+  assert.equal(shown(), 'G:b/17', 'the paint is not held for the word');
   t.ckSearch.q = 'codex';
   pill.on.click();
   assert.deepEqual([t.ckSearch.q, t.sprints], ['', ['lang-demo']], 'a pill click clears the query');
@@ -550,6 +558,25 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.deepEqual([t.selected, t.opened], ['p0/y', ['list', 'detail']], 'the full page, with no drawer to close');
   t.peeks[0][3]('p0/x');
   assert.equal(t.selected, 'p0/x', 'Open full page of the peek opens that plan');
+});
+
+test('the page: closeLog empties the drawer, so a closed checklist drawer leaves no second search box #ckq', () => {
+  const src = readFileSync(new URL('../features/chat/log.js', import.meta.url), 'utf8');
+  const m = /^export function closeLog\(\) \{[\s\S]*?\n\}$/m.exec(src);
+  assert.ok(m, 'log.js has closeLog');
+  const body = m[0].replace('export ', '').replaceAll('ctx.', '');
+  const t = new Function(`
+    let logKey = 'p/x', backs = [], open = true, resets = 0;
+    const els = { logbody: { innerHTML: '<div class="ckmain"><input id="ckq"></div>', _raw: 'x', _ck: 'key' },
+      logpane: { classList: { remove: (c) => { if (c === 'open') open = false; } } } };
+    const byId = (id) => els[id];
+    const setBack = (b) => backs.push(b);
+    const resetLog = () => resets++;
+    ${body}
+    return { closeLog, els, get open() { return open; }, get logKey() { return logKey; }, get resets() { return resets; } };`)();
+  t.closeLog();
+  assert.deepEqual([t.els.logbody.innerHTML, t.els.logbody._raw, t.els.logbody._ck], ['', null, null], 'the body is empty');
+  assert.deepEqual([t.open, t.logKey, t.resets], [false, null, 1], 'the drawer is closed as before');
 });
 
 test('the page: a value in an attribute is escaped with escA(), so a quote in a project name or a tag cannot end it', () => {
