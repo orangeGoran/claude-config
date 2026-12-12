@@ -243,7 +243,8 @@ const post = (p, data) => postTo(port, p, data);
 const CALM = { load: 1, cores: 8, memFree: 80 };
 const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
 const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
-const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate`)).json();
+// with ?check=1 the answer has `gate`, a gate check now (gate.running, gate.open)
+const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate?check=1`)).json();
 // the runs that the projects of earlier tests still count: a cap test adds its own runs on top
 const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
 const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');

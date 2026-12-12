@@ -301,14 +301,21 @@ test('state-load.mjs compares two answers and checks the limits', async () => {
   assert.doesNotMatch(cmp.out, /\bdemo\b/);
   assert.ok(!cmp.out.includes(tmp), 'the output has no temp folder path');
 
-  const ok = run('load', p, '2', '3', '--max-state-ms=60000', '--max-usage-ms=60000');
+  const ok = run('load', p, '2', '3', '--max-state-ms=60000', '--max-usage-ms=60000', '--max-gate-ms=60000');
   assert.equal(ok.code, 0, ok.out);
   assert.match(ok.out, /\/api\/state: count [1-9]\d*/);
   assert.match(ok.out, /\/api\/usage: count [1-9]\d*/);
+  assert.match(ok.out, /\/api\/launch-gate: count [1-9]\d*/);
 
   const slow = run('load', p, '1', '1', '--max-state-ms=0', '--max-usage-ms=60000');
   assert.equal(slow.code, 1, slow.out);
   assert.match(slow.out, /FAIL: \/api\/state max \d+ ms is at or over the limit 0 ms/);
+  assert.doesNotMatch(slow.out, /launch-gate/, 'without --max-gate-ms the gate is not measured');
+
+  const gate = run('load', p, '1', '1', '--max-state-ms=60000', '--max-usage-ms=60000', '--max-gate-ms=0');
+  assert.equal(gate.code, 1, gate.out);
+  assert.match(gate.out, /FAIL: \/api\/launch-gate max \d+ ms is at or over the limit 0 ms/);
+  assert.equal(run('load', p, '1', '1', '--max-gate-ms').code, 2, 'the gate flag with no value is the usage');
 
   assert.equal(run('load', p, '0', '3').code, 2, 'clients must be 1 or more');
   assert.equal(run('load', p, '1', '1', '--max-state-ms').code, 2, 'a limit flag with no value is not the default');

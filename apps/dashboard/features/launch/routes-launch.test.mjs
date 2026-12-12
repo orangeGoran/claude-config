@@ -127,9 +127,158 @@ test('POST and GET /api/launch-gate: the cap 1 to 50 is saved, and the GET answe
     await post.handler({ res: {}, b: { maxRuns: 7 } });
     assert.deepEqual(last(ctx), { code: 200, obj: { ok: true, maxRuns: 7 } });
     assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.dir, 'launch-gate.json'), 'utf8')), { maxRuns: 7 });
-    await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {} });
+    await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate') });
+    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, minFreePct: 20, gapMs: 30000, items: [] } });
+    await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate?check=1') });
     assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, minFreePct: 20, gapMs: 30000, gate: null, items: [] } });
   } finally { ctx.done(); }
+});
+
+// ---------- GET /api/launch-gate: no gate check by default, ?check=1, and the slow log ----------
+
+const GATE_ENV = ['DASH_LOAD_FILE', 'DASH_GATE_SLOW_MS'];
+const GATE_KEYS = ['cores', 'load', 'memFree', 'open', 'reason', 'running'];
+const tick = () => new Promise((r) => setImmediate(r));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Runs `fn({ ctx, l, get, held, logs })` with the queue on, one project `demo`, a calm load file and the env values of
+ * `env` (each restored after). `listPlans` gives [] at once, unless `held.on` is true: then it waits until `held.release()`
+ * (or `held.fail(err)`). `held.calls` counts the listPlans() calls. `logs` holds the console.log lines of the case.
+ */
+async function withGate(env, fn) {
+  const old = Object.fromEntries(GATE_ENV.map((k) => [k, process.env[k]]));
+  const held = { on: false, calls: 0, waiters: [] };
+  held.release = () => { for (const w of held.waiters.splice(0)) w.resolve([]); };
+  held.fail = (e) => { for (const w of held.waiters.splice(0)) w.reject(e); };
+  const ctx = fakeCtx({
+    queueOn: () => true,
+    listPlans: () => {
+      held.calls++;
+      if (held.throwNow) throw new Error('listPlans failed now');
+      if (!held.on) return Promise.resolve([]);
+      return new Promise((resolve, reject) => held.waiters.push({ resolve, reject }));
+    },
+  });
+  ctx.allProjects = () => [projIn(ctx)];
+  const logs = [];
+  const log = console.log;
+  console.log = (...a) => { logs.push(a.join(' ')); };
+  try {
+    const load = path.join(ctx.dir, 'load.json');
+    writeFileSync(load, JSON.stringify({ load: 0.1, cores: 8, memFree: 80 }));
+    process.env.DASH_LOAD_FILE = load;
+    for (const k of ['DASH_GATE_SLOW_MS']) {
+      if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k];
+    }
+    const l = launchRoutes(ctx);
+    const row = rowOf(l, 'GET', '/api/launch-gate');
+    /** Runs the GET handler (with `?check=1` when `check` is true) and gives its answer `{ code, obj }`. */
+    const get = async (check = false) => {
+      const before = ctx.calls.json.length;
+      await row.handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate' + (check ? '?check=1' : '')) });
+      return ctx.calls.json[before];
+    };
+    return await fn({ ctx, l, get, held, logs });
+  } finally {
+    // a held check ends here, with the calm load file and the log capture of this case still set
+    held.release();
+    await tick();
+    console.log = log;
+    for (const k of GATE_ENV) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; }
+    ctx.done();
+  }
+}
+
+test('GET /api/launch-gate: with the queue on, the answer has no gate and starts no gate check', async () => {
+  await withGate({}, async ({ get, held }) => {
+    const r = await get();
+    assert.equal(r.code, 200);
+    assert.deepEqual(Object.keys(r.obj).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on']);
+    assert.equal(r.obj.on, true);
+    assert.equal(held.calls, 0, 'no project listing');
+  });
+});
+
+test('GET /api/launch-gate?check=1: a full gate check now, with only the six gate keys', async () => {
+  await withGate({}, async ({ get, held }) => {
+    const r = await get(true);
+    assert.equal(r.code, 200);
+    assert.equal(held.calls, 1);
+    assert.equal(r.obj.gate.running, 0);
+    assert.equal(r.obj.gate.open, true);
+    assert.deepEqual(Object.keys(r.obj.gate).sort(), GATE_KEYS);
+  });
+});
+
+test('gateNow: an older check that ends after a newer one does not replace the newer result in lastGate', async () => {
+  await withGate({}, async ({ ctx, l }) => {
+    const waits = [];
+    ctx.listPlans = () => new Promise((resolve) => waits.push(resolve));
+    const projects = ctx.allProjects();
+    const gateFile = path.join(ctx.dir, 'launch-gate.json');
+    const older = l.gateNow(projects);
+    const newer = l.gateNow(projects);
+    await tick();
+    assert.equal(waits.length, 2);
+    writeJsonFile(gateFile, { maxRuns: 4 });
+    waits[1]([]);
+    assert.equal((await newer).maxRuns, 4);
+    writeJsonFile(gateFile, { maxRuns: 9 });
+    waits[0]([]);
+    assert.equal((await older).maxRuns, 9, 'the older check gives its own result to its caller');
+    assert.equal(l.lastGate().maxRuns, 4, 'lastGate keeps the result of the newer check');
+    // a check that starts after both writes lastGate again
+    ctx.listPlans = () => Promise.resolve([]);
+    await l.gateNow(projects);
+    assert.equal(l.lastGate().maxRuns, 9);
+  });
+});
+
+test('GET /api/launch-gate?check=1: a check that fails answers 500 with one log line', async () => {
+  await withGate({}, async ({ get, held, logs }) => {
+    held.throwNow = true;
+    const r = await get(true);
+    assert.deepEqual(r, { code: 500, obj: { error: 'launch queue error' } });
+    assert.equal(logs.filter((x) => x.startsWith('launch queue:')).length, 1, logs.join('\n'));
+  });
+});
+
+test('GET /api/launch-gate: a failure outside the check (a bad launch-queue folder) answers 500 with one log line', async () => {
+  await withGate({}, async ({ ctx, get, logs }) => {
+    writeFileSync(path.join(ctx.dir, 'launch-queue'), 'not a folder');
+    const r = await get();
+    assert.deepEqual(r, { code: 500, obj: { error: 'launch queue error' } });
+    assert.equal(logs.filter((x) => x.startsWith('launch queue:')).length, 1, logs.join('\n'));
+  });
+});
+
+test('gateNow: DASH_GATE_SLOW_MS=0 logs the slow-check line, machine time before the projects; the default logs none for a fast check', async () => {
+  await withGate({ DASH_GATE_SLOW_MS: '0' }, async ({ get, logs }) => {
+    await get(true);
+    const lines = logs.filter((x) => x.startsWith('launch gate: slow check'));
+    assert.equal(lines.length, 1, logs.join('\n'));
+    assert.match(lines[0], /^launch gate: slow check \d+ ms \(machine \d+ ms; slowest: demo plans \d+ ms live \d+ ms\)$/);
+    assert.ok(lines[0].indexOf('machine') < lines[0].indexOf('demo'));
+  });
+  await withGate({}, async ({ get, logs }) => {
+    await get(true);
+    assert.deepEqual(logs.filter((x) => x.startsWith('launch gate: slow check')), []);
+  });
+});
+
+test('gateNow: the slow-check line names only the 3 slowest projects, slowest first', async () => {
+  await withGate({ DASH_GATE_SLOW_MS: '0' }, async ({ ctx, get, logs }) => {
+    const wait = { fast: 0, mid: 40, slow: 120, slower: 200 };
+    ctx.allProjects = () => Object.keys(wait).map((name) => projIn(ctx, { name }));
+    ctx.listPlans = (p) => sleep(wait[p.name]).then(() => []);
+    const r = await get(true);
+    assert.equal(r.code, 200);
+    const lines = logs.filter((x) => x.startsWith('launch gate: slow check'));
+    assert.equal(lines.length, 1, logs.join('\n'));
+    const names = [...lines[0].matchAll(/(\w+) plans \d+ ms/g)].map((m) => m[1]);
+    assert.deepEqual(names, ['slower', 'slow', 'mid'], lines[0]);
+  });
 });
 
 test('POST /api/launch: two plans go in line in batch order; bad bodies, a non-pipeline project and a PR update answer as today', async () => {

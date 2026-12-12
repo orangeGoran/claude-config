@@ -1,0 +1,16 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  ⚙ Settings now opens at once also when the computer is busy. It shows the limit of runs at the
+  same time and starts no gate check; the gate text under the limit is gone. A slow gate check of the
+  launch line now writes one log line that names its slow part.
+internal: |
+  `GET /api/launch-gate` gives only the config (`on`, `maxRuns`, `minFreePct`, `gapMs`, `items`) and
+  runs no gate check; `GET /api/launch-gate?check=1` adds `gate`, a full check now (the tests and a
+  manual check). Before, every ⚙ Settings open ran `gateNow()` over all projects (13.7 s at load 7.7,
+  89.9 s at load 27) only for one hint line. `gateNow()` logs `launch gate: slow check …` with the
+  machine read and the 3 slowest project listings when a check takes `DASH_GATE_SLOW_MS` (default
+  5000 ms) or more, and an older check no longer replaces a newer `lastGate`. `envMs()` moved to
+  `core/env.mjs` with an optional upper limit. `state-load.mjs load` measures the endpoint with the
+  opt-in `--max-gate-ms=<n>`.
