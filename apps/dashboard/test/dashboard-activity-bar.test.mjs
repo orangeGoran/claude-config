@@ -163,7 +163,7 @@ test('the wiring: ⌘B, the Shipyard hook, the init call, the palette text and t
   assert.ok(key > KEYS.indexOf('if (open) return;') && KEYS.indexOf('if (open) return;') > 0, '⌘B comes after the palette check (D7: not in Shipyard)');
   assert.match(KEYS, /toggleSideBar: tabHook\(toggleSideBar\)/);
   assert.match(MAIN, /initActivityBar\(\{ byId, openSettings, leaveBoard, /);
-  const palette = read('../page/js/shell/palette.js');
+  const palette = read('../features/palette/palette.js');
   assert.doesNotMatch(palette, /Press ＋/);
   assert.ok(palette.includes("'No chats yet. Press ' + (IS_MAC ? '⌃N' : 'Alt+N') + ' to ask about a project.'"), 'the empty 💬 list names the new-session key');
   assert.equal(CSS_FILES[CSS_FILES.indexOf('js/shell/base.css') + 1], 'js/shell/activity-bar.css');
@@ -174,8 +174,9 @@ test('at 600 px or less the open-plan tabs get their own header row (the header 
   const css = read('../page/js/shell/base.css');
   const phone = block(css, '@media (max-width:600px) {', '\n  }');
   assert.match(phone, /header\.mainhd #stabs \{ flex-basis:100%; \}/, 'the tab strip takes a full row on a phone');
-  // the id+element selector must beat `#stabs { flex:1 1 0 }` of tabs.css, which loads later
-  assert.ok(CSS_FILES.indexOf('js/shell/tabs.css') > CSS_FILES.indexOf('js/shell/base.css'));
+  // the id+element selector must beat `#stabs { flex:1 1 0 }` of features/tabs/tabs.css, which loads later (feature CSS comes after the core CSS)
+  const all = pageCss();
+  assert.ok(all.indexOf('#stabs { display:flex; gap:2px; flex:1 1 0;') > all.indexOf('header.mainhd #stabs { flex-basis:100%; }'));
 });
 
 test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {
@@ -191,8 +192,8 @@ test('the module rules: the narrow row rule, the shared leave, and no save on a 
 });
 
 test('the divider drag measures from the list edge; the tour shows the list', () => {
-  assert.match(read('../page/js/files/selected-lines.js'), /setSideWidth\(ev\.clientX - document\.querySelector\('aside'\)\.getBoundingClientRect\(\)\.left\)/);
-  const tour = read('../page/js/setup/tour.js');
+  assert.match(read('../features/pr/selected-lines.js'), /setSideWidth\(ev\.clientX - document\.querySelector\('aside'\)\.getBoundingClientRect\(\)\.left\)/);
+  const tour = read('../features/settings/tour.js');
   const start = block(tour, 'export function startTour(', '\n}\n');
   assert.match(start, /setPage\('dashboard'\); syncUrl\(\);[^\n]*\n  showSideBar\(\);/);
   // the first step is the icon bar; with the Shipyard menu, the menu step points at the header group (#home is gone)

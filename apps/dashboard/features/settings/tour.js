@@ -1,5 +1,4 @@
-import { showSideBar } from '../shell/activity-bar.js';
-import { IS_MAC } from '../shell/session-tabs.js';
+import { showSideBar } from '../../page/js/shell/activity-bar.js';
 
 let ctx;
 let byId, esc, setPage, syncUrl, renderList, renderDetail;
@@ -13,7 +12,7 @@ export function initTour(operations) {
 // What to do next stays the user's call; the tour only says what each part is for.
 const TOUR = [
   { el: () => byId('actbar'), title: 'The icon bar',
-    get body() { return '🗂 shows or hides the plan list (' + (IS_MAC ? '⌘B' : 'Ctrl+B') + '). 💬 lists the chats. ⚓ Ship shows the plans, 📊 Stats shows the run log. ⚙ opens Settings.'; } },
+    get body() { return '🗂 shows or hides the plan list (' + (ctx.IS_MAC ? '⌘B' : 'Ctrl+B') + '). 💬 lists the chats. ⚓ Ship shows the plans, 📊 Stats shows the run log. ⚙ opens Settings.'; } },
   { el: () => document.querySelector('aside'), title: 'Your plans',
     body: 'Every .md file in each repo’s plans folder, grouped by client and project. Click one to open it. ' +
       'Plans that are running, or finished and waiting for your review, pin to the top of this list.' },
