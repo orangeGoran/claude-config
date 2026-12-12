@@ -1,0 +1,9 @@
+kind: changed
+audience: both
+scope: dashboard
+summary: |
+  The dashboard has an icon bar at the left edge: 🗂 Plans, 💬 Chats, ⚓ Ship, 📊 Stats and ⚙ Settings. A click on 🗂, or ⌘B (Ctrl+B on other systems), shows or hides the plan list, and the browser keeps that choice. In Stats, the Board or Files changed, 🗂 and ⌘B leave that view and show the list. On a narrow screen the list starts hidden and hides again after a plan row opens. The header loses the Ship and Stats switch, the ＋ button and the 💬 button. In Shipyard, ⌘B is View → Side Bar and the Board moves to ⇧⌘B. After the merge, run npm run restart, then npm run build-app.
+internal: |
+  New page/js/shell/activity-bar.js (sideStartHidden, sideStep, sidePressed, sideState, toggleSideBar, showSideBar, initActivityBar) and activity-bar.css (listed after base.css in styles.mjs). The hidden state is the body class sidehide, saved in localStorage dash-side-hide only from a wide window. page.html: nav#actbar holds actPlans, chatsBtn, pageDash, pageIns and actSettings; h1#home, #newBtn and the .pagetabs CSS are gone. keys.js binds ⌘B or Ctrl+B and adds the window.dashboard hook toggleSideBar(). top-menu.js exports alignHeaderSwitch; router.js drops the home title; selected-lines.js measures the drag from the aside edge; tour.js gets an icon-bar step and shows the side bar at the start; palette.js names ⌃N or Alt+N for a new chat. Shipyard main.swift: View → Side Bar (⌘B, sideBar calls toggleSideBar()), Board on ⇧⌘B. New test dashboard-activity-bar.test.mjs; the header, insights, sessions-page, state and plans-mac build tests follow the new markup.
+customer:
+  en: The dashboard now has an icon bar at the left edge for plans, chats, the Ship and Stats pages and settings. Press ⌘B (Ctrl+B on other systems) or click the plans icon to hide the plan list and give the plan and the chat the full width.

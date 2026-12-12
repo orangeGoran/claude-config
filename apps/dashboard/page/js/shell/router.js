@@ -17,7 +17,6 @@ export function applyPage() {
   ctx.byId('insights').hidden = !ins;
   for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
     on ? ctx.byId(id).setAttribute('aria-current', 'page') : ctx.byId(id).removeAttribute('aria-current');
-  ctx.byId('home').title = ins ? 'Stats. Click to go to Ship (the plans)' : 'Ship. Click to go to Stats (the run log)';
   try { localStorage.setItem('dash-page', routerState.pageNow); } catch {}
   if (ins) ctx.loadInsights();
 }

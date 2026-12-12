@@ -110,7 +110,7 @@ test('the tab icon is the Shipyard icon, cut to its square, and the header has n
   assert.ok(fav, 'the page has the favicon link');
   assert.ok(fav[1].startsWith('data:image/svg+xml,'));
   assert.match(decodeURIComponent(fav[1].slice('data:image/svg+xml,'.length)), /viewBox="100 100 824 824"/);
-  assert.match(page, /<div class="hdl"><h1 id="home" class="pagetabs"><a /, 'no icon before the page switch: Mac apps show none there, and the tab has it');
+  assert.match(page, /<div class="hdl"><button id="hdmenuBtn" /, 'no icon before the page switch: Mac apps show none there, and the tab has it');
 });
 
 // the page's pure functions between two marker lines, run outside the page

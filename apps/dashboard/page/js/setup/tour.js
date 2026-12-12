@@ -1,3 +1,6 @@
+import { showSideBar } from '../shell/activity-bar.js';
+import { IS_MAC } from '../shell/session-tabs.js';
+
 let ctx;
 let byId, esc, setPage, syncUrl, renderList, renderDetail;
 /** Wires the tour to the page. */
@@ -9,6 +12,8 @@ export function initTour(operations) {
 // --- tour: after the guide, spotlight the real screen one region at a time ---
 // What to do next stays the user's call; the tour only says what each part is for.
 const TOUR = [
+  { el: () => byId('actbar'), title: 'The icon bar',
+    get body() { return '🗂 shows or hides the plan list (' + (IS_MAC ? '⌘B' : 'Ctrl+B') + '). 💬 lists the chats. ⚓ Ship shows the plans, 📊 Stats shows the run log. ⚙ opens Settings.'; } },
   { el: () => document.querySelector('aside'), title: 'Your plans',
     body: 'Every .md file in each repo’s plans folder, grouped by client and project. Click one to open it. ' +
       'Plans that are running, or finished and waiting for your review, pin to the top of this list.' },
@@ -17,7 +22,7 @@ const TOUR = [
       'A launched plan runs in the background; you can close the tab.' },
   { el: () => document.querySelector('.launchbar'), title: 'Run several at once',
     body: 'Tick plans in the list (or double-click them) and they queue down here. One press starts them all.' },
-  { el: () => byId(ctx.nativeMenu ? 'home' : 'hdmenuBtn'), get title() { return ctx.nativeMenu ? 'The menu bar' : 'The ⋯ menu'; },
+  { el: () => ctx.nativeMenu ? document.querySelector('.mainhd .hdl') : byId('hdmenuBtn'), get title() { return ctx.nativeMenu ? 'The menu bar' : 'The ⋯ menu'; },
     get body() {
       return (ctx.nativeMenu ? 'Board, Scout, Checklist, Sticky Note, QA Reports, alerts and the theme are in the View menu; Settings and Add Project are in the Shipyard menu. '
         : 'Board, Scout, Checklist, QA reports, alerts and the theme are here. ') +
@@ -28,6 +33,7 @@ const TOUR = [
 export const tourState = { tourStep: -1 };
 export function startTour() {
   setPage('dashboard'); syncUrl();   // the tour shows the Dashboard: the address is /dashboard also when no plan opens
+  showSideBar();   // its steps point at the plan list and the launch bar: leave the Board or Files changed, show the list
   // open a plan first, so the plan pane shows something real rather than "Select a plan"
   if (!ctx.selected) {
     const first = ctx.plans.find((p) => !p.archived);
