@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
-import { parseSprintLine, plansSprintTicket } from '../sprints/sprints.mjs';
+import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
 import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard } from './conductor.mjs';
 
@@ -524,24 +524,39 @@ const goContentHold = async (proj, file, rec, opts) => {
  * with no sprint while an active sprint with no errors and a deadline in the future says "everything else waits", unless
  * the plan of `project` works on a ticket of an active sprint (plansSprintTicket()).
  * `dash launch` refuses with it, and the watcher holds a go plan with it, so a sprint confirmed after the launch counts too.
+ * A plan whose Sprint and Base lines do not agree with the long sprints (sprintBaseHold()) is held first with that reason.
  */
 const sprintHold = (group, text, project) => {
+  // the sprint files are read once for both checks
+  const list = sprints.load(group);
+  const baseWhy = sprintBaseHold(group, text, list);
+  if (baseWhy) return baseWhy;
   const sp = parseSprintLine(text);
-  const sprintsNow = sprints.load(group);
   if (sp) {
-    const s = sprintsNow.find((x) => x.name === sp);
+    const s = list.find((x) => x.name === sp);
     const why = !s ? 'missing' : s.sprint.status !== 'active' ? (s.sprint.status || 'missing a Status line')
       : s.sprint.errors.length ? 'active with errors' : null;
     return why ? "the plan's sprint " + sp + ' is ' + why : null;
   }
   const now = Date.now();
-  const block = sprintsNow.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+  const block = list.filter((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && x.sprint.everythingElse === 'waits' && x.sprint.deadline > now)
     .sort((a, c) => a.sprint.priority - c.sprint.priority || (a.name < c.name ? -1 : 1))[0];
   // a plan for a ticket of an active sprint is sprint work, also with no Sprint line (sprintView() counts it too)
-  if (block && sprintsNow.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
+  if (block && list.some((x) => x.sprint.status === 'active' && !x.sprint.errors.length
     && plansSprintTicket(x.sprint.tickets, parseTickets(text), project))) return null;
   return block ? 'sprint ' + block.name + ' is active and everything else waits: put the plan in a sprint, or start it by hand' : null;
+};
+/**
+ * Gives why the `Sprint:` and `Base:` header lines of the plan text `text` of a project of `group` do not agree with the
+ * long sprints of the group (sprintBaseProblem(), long sprint plan D4), or null. A parent plan (hasMasterMarker()) gives
+ * null: it never runs. `list` is the group's loadSprints() list, for a caller that reads many plans (else it is read now).
+ * `dash push` refuses with it; `dash launch`, the watcher's go check and its Waits-for start hold the plan with it.
+ * Example: `Sprint: demo` (an active long sprint) and `Base: main` gives `the plan is in the long sprint demo: its Base line must be sprint/demo`.
+ */
+const sprintBaseHold = (group, text, list) => {
+  if (hasMasterMarker(text)) return null;
+  return sprintBaseProblem(list || sprints.load(group), text);
 };
 /**
  * Tells if the `Sprint:` line of the plan text `text` names a paused sprint of `group`. The watcher then does not start
@@ -694,5 +709,5 @@ const conductorLaunch = async (b) => {
     return json(res, r.code, r.body);
   } },
   ];
-  return { routes, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
+  return { routes, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
 }

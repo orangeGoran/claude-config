@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
+  KINDS, sprintBranchName, sprintBaseProblem,
 } from './sprints.mjs';
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -112,6 +113,75 @@ test('sprintText: round trip and bad fields', () => {
   assert.deepEqual(sprintText({ ...EXAMPLE, priority: 100 }), { error: 'bad priority' });
   assert.deepEqual(sprintText({ ...EXAMPLE, everythingElse: 'maybe' }), { error: 'bad everythingElse' });
   assert.equal(parseSprint(sprintText({ ...EXAMPLE, everythingElse: 'runs' })).everythingElse, 'runs');
+});
+
+test('parseSprint: the Kind line (no line is short, long in any case and with backticks, another value is an error)', () => {
+  assert.deepEqual(KINDS, ['short', 'long']);
+  const t = exampleText();
+  const s = parseSprint(t);
+  assert.equal(s.kind, 'short');
+  assert.deepEqual(s.errors, []);
+  const withKind = (v) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n- **Kind**: ' + v + '\n');
+  assert.equal(parseSprint(withKind('long')).kind, 'long');
+  assert.deepEqual(parseSprint(withKind('long')).errors, []);
+  assert.equal(parseSprint(withKind('`Long`')).kind, 'long');
+  assert.equal(parseSprint(withKind('short')).kind, 'short');
+  const bad = parseSprint(withKind('medium'));
+  assert.equal(bad.kind, 'short');
+  assert.deepEqual(bad.errors, ['the Kind line is not short or long']);
+});
+
+test('sprintText: kind short or missing keeps the text of today; kind long adds the Kind line after Everything else', () => {
+  const f = { name: 'demo', goal: 'G', deadline: '2030-01-01 10:00', tickets: ['#41 a'], priority: 2 };
+  const today = ['# Sprint: demo', '', '- **Status**: proposed', '- **Priority**: 2', '- **Deadline**: 2030-01-01 10:00',
+    '- **Everything else**: waits', '', '## Goal', '', 'G', '', '## Tickets', '', '1. #41 a', '', '## Checkpoints', '',
+    '## Holds', '', '## Cut rule', ''].join('\n');
+  assert.equal(sprintText(f), today);
+  assert.equal(sprintText({ ...f, kind: 'short' }), today);
+  assert.equal(sprintText({ ...f, kind: '' }), today);
+  assert.equal(sprintText({ ...f, kind: null }), today);
+  const long = sprintText({ ...f, kind: 'long' });
+  assert.equal(long, today.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n- **Kind**: long\n'));
+  assert.equal(parseSprint(long).kind, 'long');
+  assert.deepEqual(sprintText({ ...f, kind: 'x' }), { error: 'bad kind' });
+  assert.deepEqual(sprintText({ ...f, kind: 'Long' }), { error: 'bad kind' });
+});
+
+test('sprintBranchName: sprint/<name>', () => {
+  assert.equal(sprintBranchName('lang-demo'), 'sprint/lang-demo');
+});
+
+test('sprintBaseProblem: the Sprint and Base lines must agree with the long sprints (D4)', () => {
+  const sp = (name, kind, status) => ({ name, sprint: { kind, status } });
+  const sprints = [sp('demo', 'long', 'active'), sp('old', 'long', 'ended'), sp('quick', 'short', 'active')];
+  const head = (...lines) => ['# Plan: x', '', ...lines, '', '## Goal', '', 'Body.'].join('\n');
+  const LONG = 'the plan is in the long sprint demo: its Base line must be sprint/demo';
+  const baseText = (x) => 'Base sprint/' + x + ' needs a Sprint line that names ' + x + ', a long sprint that is proposed, active or paused';
+  const ONE = "the plan's Base header line is not one good value";
+  const p = (text) => sprintBaseProblem(sprints, text);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**: sprint/demo')), null);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**: `sprint/demo`')), null);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**: main')), LONG);
+  assert.equal(p(head('- **Sprint**: demo')), LONG);
+  assert.equal(p(head('- **Sprint**: quick', '- **Base**: main')), null);
+  assert.equal(p(head('- **Sprint**: quick', '- **Base**: sprint/quick')), baseText('quick'));
+  assert.equal(p(head('- **Sprint**: quick', '- **Base**: sprint/demo')), baseText('demo'));
+  assert.equal(p(head('- **Sprint**: old', '- **Base**: sprint/old')), baseText('old'));
+  assert.equal(p(head('- **Base**: sprint/demo')), baseText('demo'));
+  assert.equal(p(head('- **Base**: main')), null);
+  assert.equal(p(head()), null);
+  const paused = [sp('demo', 'long', 'paused')];
+  assert.equal(sprintBaseProblem(paused, head('- **Sprint**: demo', '- **Base**: sprint/demo')), null);
+  assert.equal(sprintBaseProblem([sp('demo', 'long', 'proposed')], head('- **Sprint**: demo', '- **Base**: main')), LONG);
+  // only the header counts: a Base line in the body or in a fence of the header does not
+  assert.equal(p(head('- **Sprint**: demo') + '\n- **Base**: sprint/demo'), LONG);
+  assert.equal(p(head('- **Sprint**: demo', '```', '- **Base**: sprint/demo', '```')), LONG);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**: sprint/demo', '- **Base**: main')), ONE);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**:')), ONE);
+  assert.equal(p(head('- **Sprint**: demo', '- **Base**: ``')), ONE);
+  // a plan with no long sprint and no sprint base keeps today's behavior, also with two Base lines
+  assert.equal(p(head('- **Base**: main', '- **Base**: develop')), null);
+  assert.equal(sprintBaseProblem(null, head('- **Sprint**: demo', '- **Base**: main')), null);
 });
 
 test('setSprintStatus: changes only the Status line', () => {

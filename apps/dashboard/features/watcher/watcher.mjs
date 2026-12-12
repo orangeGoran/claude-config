@@ -221,6 +221,8 @@ const watchProject = async (proj, projects, cache) => {
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
       else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
+      // a Waits for plan whose Sprint and Base lines do not agree with a long sprint waits too (long sprint plan, D4)
+      else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;

@@ -750,12 +750,12 @@ const pushGo = async (project, slugs, { p = port, headers = {} } = {}) => {
 const two2 = (n) => String(n).padStart(2, '0');
 const sprintTime = (d) => d.getFullYear() + '-' + two2(d.getMonth() + 1) + '-' + two2(d.getDate()) + ' ' + two2(d.getHours()) + ':' + two2(d.getMinutes());
 const tomorrow18 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); return sprintTime(d); };
-// a sprint file of group `group`, written by hand (as the owner does with ✎ Edit)
-const writeSprint = (group, name, { status = 'active', deadline = tomorrow18(), ee = 'waits', tickets = ['#41 Language'], checkpoints = [] } = {}) => {
+// a sprint file of group `group`, written by hand (as the owner does with ✎ Edit); `kind` adds a Kind line
+const writeSprint = (group, name, { status = 'active', deadline = tomorrow18(), ee = 'waits', tickets = ['#41 Language'], checkpoints = [], kind = '' } = {}) => {
   const d = path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprints');
   mkdirSync(d, { recursive: true });
   writeFileSync(path.join(d, name + '.md'), ['# Sprint', '', '- **Status**: ' + status, '- **Priority**: 1', '- **Deadline**: ' + deadline,
-    '- **Everything else**: ' + ee, '', '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
+    '- **Everything else**: ' + ee, ...(kind ? ['- **Kind**: ' + kind] : []), '', '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
     '## Checkpoints', '', ...checkpoints.map((c) => '- ' + c), '', '## Holds', '', '## Cut rule', ''].join('\n'));
 };
 const sprintPlanText = (waits, lines) =>

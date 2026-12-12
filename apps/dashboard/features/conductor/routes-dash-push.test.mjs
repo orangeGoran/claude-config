@@ -14,7 +14,7 @@ const dashpushRoutes = dashPushRoutes;
 const fakeCtx = () => {
   const dir = temp();
   const ctx = Object.fromEntries(DASH_PUSH_NEEDS.map((k) => [k, () => { throw new Error('unexpected ' + k); }]));
-  return Object.assign(ctx, { dir, chats: new Map(), prLists: {}, conductorNow: () => ({ ownsConductors: () => true, hasRoundLog: () => true }), safeName: (s) => /^[a-z0-9-]+$/.test(s), pipelineBase: () => 'main', tilde: (p) => p });
+  return Object.assign(ctx, { dir, chats: new Map(), prLists: {}, conductorNow: () => ({ ownsConductors: () => true, hasRoundLog: () => true, sprintBaseHold: () => null }), safeName: (s) => /^[a-z0-9-]+$/.test(s), pipelineBase: () => 'main', tilde: (p) => p });
 };
 
 const SRC = readFileSync(new URL('./dash-push.mjs', import.meta.url), 'utf8');
@@ -55,4 +55,41 @@ test('push selects only the plan and its own non-ignored validation files', asyn
   assert.equal(result.body.ok, true);
   const hashed = seen.filter((a) => a[0] === 'hash-object').map((a) => a.at(-1));
   assert.deepEqual(hashed, ['.plans/demo.md', '.plans/.validations/demo-round.md']);
+});
+test('push refuses a plan whose Sprint and Base lines do not agree (sprintBaseHold), with no commit and no push', async () => {
+  const ctx = fakeCtx(), root = ctx.dir, plansDir = path.join(root, '.plans'), doneDir = path.join(plansDir, 'done'), validDir = path.join(plansDir, '.validations');
+  for (const dir of [plansDir, doneDir, validDir]) mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(plansDir, 'demo.md'), 'text');
+  const seen = [], asked = [];
+  ctx.projByName = () => ({ name: 'demo', group: 'acme', hasPipeline: true, root, plansDir, doneDir, validDir });
+  ctx.gitIn = async (_root, args) => {
+    seen.push(args[0]);
+    if (args[0] === 'check-ignore') return { ok: false };
+    if (args[0] === 'rev-parse') return { ok: true, out: args[1] === '--abbrev-ref' ? 'main' : 'sha' };
+    if (args[0] === 'hash-object') return { ok: true, out: 'blob' };
+    return { ok: true, out: '' };
+  };
+  ctx.gitRaw = async () => ({ ok: true, out: '# Plan\n\n- **Sprint**: demo\n- **Base**: main\n' });
+  const why = 'the plan is in the long sprint demo: its Base line must be sprint/demo';
+  ctx.conductorNow = () => ({ ownsConductors: () => true, hasRoundLog: () => true, sprintBaseHold: (g, text) => { asked.push([g, text]); return why; } });
+  const result = await dashPushRoutes(ctx).conductorPush({ project: 'demo', slugs: ['demo'] });
+  assert.deepEqual(result, { code: 409, body: { error: why + ': demo' } });
+  assert.deepEqual(asked, [['acme', '# Plan\n\n- **Sprint**: demo\n- **Base**: main\n']]);
+  assert.ok(!seen.includes('commit') && !seen.includes('push'), JSON.stringify(seen));
+});
+test('dashPushRoutes gives pushCause for the sprint branch step: fixed texts, never the git output', () => {
+  const { pushCause } = dashPushRoutes(fakeCtx());
+  const cases = [
+    ['! [remote rejected] sprint/demo (secret-token-0000)', 'the remote refused it'],
+    ['remote: pre-receive hook declined secret-token-0000', 'the remote refused it'],
+    ['! [rejected] (non-fast-forward) secret-token-0000', 'origin/sprint/demo moved'],
+    ['fatal: Authentication failed for secret-token-0000', 'authentication failed'],
+    ['fatal: Could not resolve host: secret-token-0000', 'no connection'],
+    ['something else secret-token-0000', 'git push failed'],
+  ];
+  for (const [out, want] of cases) {
+    const got = pushCause(out, 'sprint/demo');
+    assert.equal(got, want, out);
+    assert.ok(!got.includes('secret'), got);
+  }
 });

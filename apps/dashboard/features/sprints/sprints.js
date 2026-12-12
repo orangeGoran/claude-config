@@ -331,13 +331,15 @@ function sprintNextHtml(s, now, cond) {
 /**
  * Gives the one-line info text of the proposed sprint `s`: what Confirm does (docs/plans-dashboard.md, "Sprints").
  * It names the ticket count, says that other plans wait when the sprint says "everything else waits", and that the owner
- * pushes the plans and merges the PRs (the conductor never does). All text is escaped.
+ * pushes the plans and merges the PRs (the conductor never does). A long sprint (`kind` long) adds that its plans run on
+ * the branch sprint/<name>. All text is escaped.
  */
 function sprintConfirmHtml(s) {
   const n = (s.tickets || []).length;
   return '<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> ' + ctx.esc('Confirm starts the sprint: the conductor begins work on these ' + n +
     ' ticket' + (n === 1 ? '' : 's') + ' in this order, and their plans start before ' + (s.everythingElse === 'runs' ? 'any other plans.' : 'other plans, which wait until the sprint ends.') +
-    ' You push the plans and merge the PRs; each step that needs you shows in Needs you now.') + '</div>';
+    ' You push the plans and merge the PRs; each step that needs you shows in Needs you now.' +
+    (s.kind === 'long' ? ' It is a long sprint: the conductor then makes the branch sprint/' + (s.name || '') + ' in each repo of the group, and its plans run and open PRs there.' : '')) + '</div>';
 }
 /**
  * Gives the HTML of the filter pills of a card: `items` are [key, label, count]; `cur` is the key shown now; `attr` is the
@@ -434,7 +436,7 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * and in the footer the holds and cut rule and the deadline. Ended sprints are in sprintHistoryHtml(); an ended sprint
+ * and in the footer the holds and cut rule and the deadline (with "long · sprint/<name>" for a long sprint). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
  * sprint gets its card and the warning cards stay; there is no count line and no group heading. The
@@ -522,7 +524,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         ((s.holds || []).length ? '<ul>' + s.holds.map((x) => '<li>' + ctx.esc(x) + '</li>').join('') + '</ul>' : '') +
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
-      '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') + '</span></div></div>';
+      '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') +
+        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') + '</span></div></div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);

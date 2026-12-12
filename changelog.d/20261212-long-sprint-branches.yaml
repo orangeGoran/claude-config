@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  A sprint can now be long. A long sprint works on its own branch sprint/<name> in each repo of the group, not on the base branch. After you confirm it, the conductor makes these branches with one command, and never moves a branch that exists or makes a deploy branch. A plan of a long sprint must have the Base line sprint/<name>; dash push, dash launch and the watcher hold a plan whose Sprint and Base lines do not agree.
+internal: |
+  New sprint header line `- **Kind**: short|long` (no line = short; parseSprint error `the Kind line is not short or long`); `dash propose-sprint --kind`. New POST /api/sprint/branch (`dash sprint-branch <group> <name>`, features/sprints/sprint-branch.mjs): active or paused long sprint, owner dashboard only, per pipeline repo `made`, `exists` or `failed` with a fixed cause; create-only push `--force-with-lease=refs/heads/sprint/<name>:` under the root git lock; refuses `git.prod`/`git.staging` of bootstrap.json. New D4 check `sprintBaseProblem()` (sprints.mjs) used by dash push (409 `<reason>: <slug>`), sprintHold() (dash launch, go check), the Waits-for start and the plan row (`sprintBaseHold`, slotReason). Parent plans are exempt; ▶ Launch stays free. Breaking: a plan with `Base: sprint/<x>` on a hand-made branch needs a long sprint `<x>` for the dashboard paths. pushCause() of dash-push is exported. Conductor intro gets the long-sprint lines.
+customer:
+  en: Sprints can now be long. A long sprint works on its own sprint branch in each repo, and the conductor makes these branches after you confirm the sprint. The sprint card shows the kind and the branch name.

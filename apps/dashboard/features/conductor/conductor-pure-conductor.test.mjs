@@ -123,7 +123,10 @@ test('introText: names the group, the projects and the commands', () => {
     // plan 3e: the new commands, acting alone, the owner only for big decisions, the go, the push rule
     'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'Act on your own',
     'Write to the owner only for a merge', 'Decide a simple question with low consequences yourself', 'go all', '[conductor]', '[you]',
-    'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event'])
+    'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event',
+    // the long sprint plan: the kind, the sprint branches and the Base line of a long sprint plan
+    '--kind short|long', 'sprint-branch acme <name>', '- **Base**: sprint/<name>', 'dash sprint-branch for the branches of a long sprint',
+    'At a sprint confirmed event of a long sprint, run sprint-branch first'])
     assert.ok(t.includes(s), s);
   for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -137,8 +140,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
   // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
-  // events and the sprint-add rule for them add at most 200
-  assert.ok(big.length < 10500, String(big.length));
+  // events and the sprint-add rule for them add at most 200; the long sprint kind, sprint-branch and the Base line rule
+  // add at most 900 (.plans/20261212-011209-long-sprint-branches.md)
+  assert.ok(big.length < 11400, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
