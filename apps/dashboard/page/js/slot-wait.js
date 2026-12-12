@@ -47,7 +47,7 @@ export function slotReason(p) {
 
 /**
  * Gives the row text of a waiting plan: the way it waits, then its reason.
- * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/14)".
+ * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/10)".
  * A held plan that waits in no other way gives "⏸ held by you".
  */
 export function slotLabel(p) {
