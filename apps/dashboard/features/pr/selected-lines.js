@@ -38,13 +38,15 @@ export function initSelectedLines(operations) {
   byId('lsplit').addEventListener('pointerdown', (e) => {
     e.preventDefault();
     const bar = e.currentTarget;
-    const move = (ev) => setLogWidth(window.innerWidth - ev.clientX);
+    // a click with no move saves nothing: the max-width of #logpane can show the pane narrower than its saved width
+    let moved = false;
+    const move = (ev) => { moved = true; setLogWidth(byId('logpane').getBoundingClientRect().right - ev.clientX); };
     document.body.classList.add('dragging'); bar.classList.add('on');
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', () => {
       document.removeEventListener('pointermove', move);
       document.body.classList.remove('dragging'); bar.classList.remove('on');
-      setLogWidth(byId('logpane').offsetWidth, true);
+      if (moved) setLogWidth(byId('logpane').offsetWidth, true);
     }, { once: true });
   });
   byId('lsplit').addEventListener('dblclick', () => setLogWidth(0, true));
@@ -96,8 +98,9 @@ function chatPickFromEditor(e, side, file, s) {
   if (s.endColumn === 1 && end > s.startLineNumber) end--;
   setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) });
 }
-// the side pane's width (logs, reports): dragged at its left edge and remembered, like the chat
-/** Sets the width of the side pane to px (320 px to 90% of the window); 0 gives the default width. save: true remembers it in this browser. */
+// the side pane's width (logs, reports): the pane opens left of the chat, is dragged at its left edge and remembered
+/** Sets the width of the side pane to px (320 px to 90% of the window); 0 gives the default width. save: true remembers it in this browser.
+ * The max-width of #logpane in lanes.css still keeps the pane inside the room left of the chat. */
 function setLogWidth(px, save) {
   const L = byId('logpane');
   const w = px ? Math.round(Math.max(320, Math.min(px, window.innerWidth * 0.9))) : 0;

@@ -60,6 +60,9 @@ export function applyView() {
   b.classList.toggle('on', boardOn); b.setAttribute('aria-pressed', String(boardOn));
   byId('bpClose').hidden = !(boardOn && selected);
   byId('boardExit').hidden = !boardOn;   // the Board button is in the ⋯ menu: the way out stays in the header row
+  // an open project chat takes the middle: its transcript fills the main area, under its title strip
+  document.body.classList.toggle('chatmid', !boardOn && find(selected)?.kind === 'chat');
+  ctx.renderChatSide?.();   // the Chats side view marks the open row
 }
 export function showBoard(on) { ctx.boardOn = on; applyView(); renderBoard(); }
 export function openBoard() {

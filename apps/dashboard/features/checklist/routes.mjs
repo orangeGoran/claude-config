@@ -194,6 +194,51 @@ const ledgerState = async (group) => {
 };
 
 /**
+ * Gives the lead chat slots of the projects `members`: one `{ project, lead, lc }` per slot. Slot `lead` is always
+ * there; `lead-2` and `lead-3` only when their state file exists or their chat is live (plan 3f D6).
+ * `lc` is the live chat of the slot, or undefined.
+ */
+const leadSlots = (members) => members.flatMap((p) => {
+  const lp = leadChatProj(p.name);
+  return LEAD_SLUGS.flatMap((slug) => {
+    const lc = ctx.chats.get('lead:' + p.name + '/' + slug);
+    let has = slug === LEAD_SLUG || !!lc;
+    if (!has && lp) try { has = existsSync(ctx.chatFile(lp, slug)); } catch {}
+    return has ? [{ project: p.name, lead: slug, lc }] : [];
+  });
+});
+
+/** Gives the open owner message of the conductor of `group` as `{ at, text }`, or null when there is none or the file cannot be read. */
+const ownerAsk = (group) => {
+  try {
+    const x = loadJson(askFile(group), null);
+    if (x && typeof x === 'object' && typeof x.text === 'string') return { at: x.at || null, text: x.text };
+  } catch {}
+  return null;
+};
+
+/** The maximum length of the owner message text in groupChats(). */
+const ASK_TEXT_MAX = 300;
+
+/**
+ * Gives the chat states of `group` for the Chats side view (the `chatsInfo` field of GET /api/state):
+ * `{ conductor: { on, live, busy, asks, ask }, leads: [{ project, lead, live, busy, asks }] }`.
+ * `ask` is the open owner message with its text cut to 300 characters, or null.
+ * It reads no transcript, no go list and no queue: the 5 s refresh stays small.
+ */
+const groupChats = (group) => {
+  const ch = ctx.chats.get('group:' + group + '/' + CONDUCTOR_SLUG);
+  const ask = ownerAsk(group);
+  const leads = leadSlots(allProjects().filter((p) => p.group === group))
+    .map(({ project, lead, lc }) => ({ project, lead, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0) }));
+  return {
+    conductor: { on: !!loadConductor(group).on, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0),
+      ask: ask ? { at: ask.at, text: ask.text.slice(0, ASK_TEXT_MAX) } : null },
+    leads,
+  };
+};
+
+/**
  * Gives the `conductor` field of GET /api/ledger for `group`: the settings (with `maxRounds`), the number of events in
  * the queue and in the `sending` file, the pause, the state of its chat (`live`, `busy`, `asks`), its context
  * (`{ used, max }` or null), the open owner message (`ask`), one `leads` entry per lead chat slot of each project of
@@ -209,28 +254,16 @@ const conductorState = async (group) => {
   try { context = gp ? chatContext(gp, CONDUCTOR_SLUG, ch, a) : null; } catch {}
   // a queue file that cannot be read (EACCES, EISDIR) counts as empty here: the checklist must still load
   const count = (f) => { try { return readLines(CONDUCTOR_IO, f).length; } catch { return 0; } };
-  let ask = null;
-  try {
-    const x = loadJson(askFile(group), null);
-    if (x && typeof x === 'object' && typeof x.text === 'string') ask = { at: x.at || null, text: x.text };
-  } catch {}
+  const ask = ownerAsk(group);
   const members = allProjects().filter((p) => p.group === group);
-  // one entry per lead chat slot: slot `lead` always, `lead-2` and `lead-3` only when their state file exists or their
-  // chat is live (plan 3f D6)
-  const leads = members.flatMap((p) => {
-    const lp = leadChatProj(p.name);
-    return LEAD_SLUGS.flatMap((slug) => {
-      const lc = ctx.chats.get('lead:' + p.name + '/' + slug);
-      let has = slug === LEAD_SLUG || !!lc;
-      if (!has && lp) try { has = existsSync(ctx.chatFile(lp, slug)); } catch {}
-      // the permission cards of the slot for its "asks you" card. `buttons`: Allow / Deny show there only for an
-      // ASK_BUTTONS tool (Bash) whose whole command shows unchanged; a file tool, a question or a plan gets Open only
-      const waits = lc ? [...lc.waits].map(([id, r]) => {
-        const w = waitView(id, r);
-        return { id, tool: w.tool, what: w.what, description: w.description, buttons: ASK_BUTTONS.has(r.tool_name) && !!w.what && w.what === waitWhat(r) };
-      }) : [];
-      return has ? [{ project: p.name, lead: slug, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0), waits }] : [];
-    });
+  const leads = leadSlots(members).map(({ project, lead, lc }) => {
+    // the permission cards of the slot for its "asks you" card. `buttons`: Allow / Deny show there only for an
+    // ASK_BUTTONS tool (Bash) whose whole command shows unchanged; a file tool, a question or a plan gets Open only
+    const waits = lc ? [...lc.waits].map(([id, r]) => {
+      const w = waitView(id, r);
+      return { id, tool: w.tool, what: w.what, description: w.description, buttons: ASK_BUTTONS.has(r.tool_name) && !!w.what && w.what === waitWhat(r) };
+    }) : [];
+    return { project, lead, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0), waits };
   });
   const go = [];
   for (const p of members) {
@@ -356,5 +389,5 @@ const chatKind = (q) => {
     return json(res, r.code, r.body);
   } },
   ];
-  return { routes, LEDGER_DIR, CONDUCTOR_IO, conductorQueueFile, conductorSendingFile, loadConductor, saveConductor, loadQuestionSettings, saveQuestionSettings, groupProjects, relatedEnv, fileState, groupChatProj, leadChatProj, chatKind };
+  return { routes, LEDGER_DIR, CONDUCTOR_IO, conductorQueueFile, conductorSendingFile, loadConductor, saveConductor, loadQuestionSettings, saveQuestionSettings, groupProjects, relatedEnv, fileState, groupChatProj, leadChatProj, chatKind, groupChats };
 }

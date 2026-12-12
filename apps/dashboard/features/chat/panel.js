@@ -5,11 +5,17 @@ export function initChatPanel(operations) {
   ({ EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs } = operations);
   const hdObs = new ResizeObserver(() => {
     document.body.style.setProperty('--chatw', (byId('chat').offsetWidth + byId('csplit').offsetWidth) + 'px');
+    document.body.style.setProperty('--paner', paneRight(byId('csplit'), document.documentElement.clientWidth) + 'px');
   });
   hdObs.observe(byId('chat'));
+  // the divider can move while the chat keeps its width (a window resize, the plan list shown or hidden), so --paner follows the middle column too
+  const mainCol = document.querySelector('.maincol');
+  if (mainCol) hdObs.observe(mainCol);
   setInterval(paintIdle, 30000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ctx.ch) chatLoad('new'); });
 }
+/** Gives the distance in px from the right edge of the window (viewW wide) to the left edge of the chat divider csplit, or 0 when the chat is hidden. The side pane ends there. */
+const paneRight = (csplit, viewW) => (csplit.hidden || !csplit.offsetWidth ? 0 : Math.max(0, Math.round(viewW - csplit.getBoundingClientRect().left)));
 const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
 /** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
@@ -66,7 +72,8 @@ function holdChatLock() {
 function chatBind(p) {
   if (ctx.ch) ctx.ch.es.close();
   const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), sent: [] };
-  if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); }
+  // the chat is read now: the plan list and the 💬 Chats rows drop its "answered" mark at once, not at the next state tick
+  if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); ctx.renderChatSide(); }
   const C = byId('chat');
   if (ctx.chatW) C.style.width = ctx.chatW + 'px';
   C.innerHTML =
@@ -334,4 +341,4 @@ function chatSetMode(mode, model) {
 }
 // 'init': the last page; 'old': the page before the first item shown; 'new': what changed at the end
 
-export { hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode };
+export { paneRight, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode };
