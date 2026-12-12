@@ -302,6 +302,22 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
   assert.match(selectedSrc, /byId\('lsplit'\)\.addEventListener\('dblclick', \(\) => setLogWidth\(0, true\)\);/);
 });
 
+test('the page: the three page dividers tell their position to screen readers (aria-valuenow)', () => {
+  const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
+  for (const id of ['asplit', 'csplit', 'lsplit']) {
+    const tag = html.match(new RegExp('<div class="csplit" id="' + id + '"[^>]*>'));
+    assert.ok(tag, id + ' is in page.html');
+    assert.match(tag[0], /aria-valuemin="0"/, id);
+    assert.match(tag[0], /aria-valuemax="100"/, id);
+    assert.match(tag[0], /aria-valuenow="\d+"/, id);
+  }
+  const main = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8');
+  assert.match(main, /^import \{ watchPageDividers \} from '\.\/shell\/divider-value\.js';$/m);
+  assert.match(main, /^watchPageDividers\(byId\);$/m);
+  // the table diff gets the live diff ratio, so its divider starts at the saved ratio, not at 50
+  assert.match(main, /initDiff\(\{[^\n]*get diffRatio\(\) \{ return dividers\.diffRatio; \}/);
+});
+
 test('the page: Ready for review in Files changed goes back to the plan when GitHub did it', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
