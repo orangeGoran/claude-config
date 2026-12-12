@@ -196,7 +196,7 @@ SHOULD FIX:
 PERFORMANCE:
 1. <imperative instruction> (evidence: <file:line>)
 
-After the fixes, run lint and the tests for the touched files (AGENTS.md, Commands).
+After the fixes, run lint and the "Test (one file)" row for the touched files (AGENTS.md, Commands; it runs `node .claude/scripts/check-slot.mjs one <file>`; when that row is "not available yet", the "Test (full)" row). Never run a test runner bare (`node --test`, `npm test`, `vitest`): every test run goes through the test line.
 ```
 ````
 
