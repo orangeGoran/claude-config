@@ -30,8 +30,9 @@ const killPid = (pid) => { try { if (pid) process.kill(pid, 'SIGKILL'); } catch 
 // Each writes its PID to `pid` and then `ready`, after it set its TERM trap.
 const OWNER = process.pid;
 const LOOP = `while kill -0 ${OWNER} 2>/dev/null; do sleep 0.05; done`;
-// on the first TERM: wait 800 ms, write late.txt, exit (a second TERM is ignored)
-const SLOW = `trap 'trap "" TERM; sleep 0.8; : > late.txt; exit 0' TERM; echo $$ > pid; : > ready; ${LOOP}`;
+// on the first TERM: wait `s` seconds, write late.txt, exit (a second TERM is ignored)
+const slowAfterTerm = (s) => `trap 'trap "" TERM; sleep ${s}; : > late.txt; exit 0' TERM; echo $$ > pid; : > ready; ${LOOP}`;
+const SLOW = slowAfterTerm(0.8);
 // ignores TERM: only the time limit ends the wait
 const DEAF = `trap "" TERM; echo $$ > pid; : > ready; ${LOOP}`;
 // starts the real relay on `sock` with a child that runs `script` in `dir`
@@ -218,14 +219,15 @@ test('endRelay(): the time limit gives ended false', async () => {
 });
 
 test('endRelays() ends all relays at the same time', async () => {
-  const runs = [0, 1, 2].map(() => { const dir = newDir(), sock = newSock(); return { dir, sock, relay: startRelay(sock, dir, SLOW) }; });
+  // 1.5 s per relay: in parallel about 1.5 s, one after the other 4.5 s or more, so a busy machine has about 2.5 s of room
+  const runs = [0, 1, 2].map(() => { const dir = newDir(), sock = newSock(); return { dir, sock, relay: startRelay(sock, dir, slowAfterTerm(1.5)) }; });
   try {
     for (const x of runs) await readyRelay(x.sock, x.dir);
     const t0 = Date.now();
-    const rs = await endRelays(runs.map((x) => x.sock));
+    const rs = await endRelays(runs.map((x) => x.sock), 8000);
     const took = Date.now() - t0;
     assert.ok(rs.every((r) => r.ended), 'all ended');
-    assert.ok(took < 2400, 'took ' + took + ' ms (three relays of 800 ms each: one after the other takes 2400 ms or more)');
+    assert.ok(took >= 1400 && took < 4000, 'took ' + took + ' ms (three relays of 1500 ms each: one after the other takes 4500 ms or more)');
     for (const x of runs) assert.ok(existsSync(path.join(x.dir, 'late.txt')), 'late.txt of each relay');
   } finally {
     for (const x of runs) { killPid(childPid(x.dir)); killPid(x.relay.pid); rmSync(x.sock, { force: true }); rmSync(x.dir, RM_RETRY); }
