@@ -396,6 +396,8 @@ test('launch queue: Settings — the cap is checked, saved and read back; cross-
     assert.equal(g.maxRuns, 3);
     assert.equal(g.on, true);
     assert.deepEqual(Object.keys(g.gate).sort(), ['cores', 'load', 'memFree', 'open', 'reason', 'running']);
+    assert.equal(g.checking, false);
+    assert.equal(typeof g.gateAt, 'number');
     assert.equal(g.minFreePct, 20);
     assert.equal((await raw({ maxRuns: 4 }, { Origin: 'https://evil.example' })).status, 403);
     assert.equal((await gateInfo()).maxRuns, 3);

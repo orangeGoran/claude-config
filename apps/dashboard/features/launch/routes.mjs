@@ -3,13 +3,14 @@
 // lanes, the run log and the run report rows.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
-// Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../fast-lane/fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../../core/env.mjs, ../fast-lane/fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { runningCount, redact } from '../../core/watch.mjs';
+import { envMs } from '../../core/env.mjs';
 import { localRepos } from '../../core/run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../../core/launch-gate.mjs';
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
@@ -318,14 +319,17 @@ export function launchRoutes(ctx) {
   /**
    * Counts the runs of all `projects`: the running plans, the live runs of plans already moved to done/,
    * and the starts marked in the launch line in the last PENDING_MS that no plan row shows yet.
-   * Puts the rows of each project in `rowsBy` (project name -> rows of listPlans()).
+   * Puts the rows of each project in `rowsBy` (project name -> rows of listPlans()), and adds one
+   * `{ name, plansMs, liveMs }` per project to `times` (the time of its listPlans() call, and of its archived live checks).
    * Cost: one listPlans() per project (one pgrep per plan). It runs only while the line is not empty,
-   * at a watcher start, and on GET /api/launch-gate.
+   * at a watcher start, and on GET /api/launch-gate. A slow check writes the `launch gate: slow check` log line (gateNow()).
    */
-  const globalRunning = async (projects, rowsBy) => {
+  const globalRunning = async (projects, rowsBy, times = []) => {
     let n = 0;
     for (const p of projects) {
+      const t0 = performance.now();
       const rows = await ctx.listPlans(p);
+      const t1 = performance.now();
       rowsBy.set(p.name, rows);
       // a live process counts for as long as it runs; a "running" report with no process (a run that died with
       // its launcher, for example in a reboot) holds its place only CRASH_FREE_MS after its last write, not STALE_RUN_MS
@@ -334,6 +338,7 @@ export function launchRoutes(ctx) {
         if (!r.archived) continue;
         if (p.hasPipeline ? r.worktree && await ctx.pipelineLive(p, r.slug) : ctx.genericRunInfo(p, r.slug).live) n++;
       }
+      times.push({ name: p.name, plansMs: Math.round(t1 - t0), liveMs: Math.round(performance.now() - t1) });
     }
     // a start marked in the line (D9) that its plan does not show yet: a launcher still in its preflight after a
     // server stop. It counts for PENDING_MS only, so a mark of a launch that died cannot hold the gate for ever.
@@ -353,14 +358,46 @@ export function launchRoutes(ctx) {
    * `lastStartAt` is read first, so a start in any server during the awaits shows as a changed value later.
    */
   const gateNow = async (projects) => {
+    const start = performance.now();
     const lastStartAt = loadLast();
     const rowsBy = new Map();
-    const running = await globalRunning(projects, rowsBy);
+    const times = [];
+    const running = await globalRunning(projects, rowsBy, times);
+    const tm = performance.now();
     const m = await machineNow();
+    const machineMs = Math.round(performance.now() - tm);
     const maxRuns = loadGate();
     const g = gateCheck({ running, maxRuns, ...m, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now() });
     lastGate = { ...g, running, maxRuns, ...m, lastStartAt, at: Date.now() };
+    const total = Math.round(performance.now() - start);
+    if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, machineMs, times));
     return { ...lastGate, rowsBy };
+  };
+  /**
+   * Gives the log line of a slow gate check: the total time, the time of the machine read, and the 3 slowest projects
+   * (by plansMs + liveMs). The short parts come first, so the 500-character cut of redact() never removes them.
+   */
+  const slowGateLine = (total, machineMs, times) => {
+    const slowest = [...times].sort((a, b) => (b.plansMs + b.liveMs) - (a.plansMs + a.liveMs)).slice(0, 3)
+      .map((t) => `${t.name} plans ${t.plansMs} ms live ${t.liveMs} ms`);
+    return redact(`launch gate: slow check ${total} ms (machine ${machineMs} ms; slowest: ${slowest.join(', ') || 'none'})`);
+  };
+  /** Gives the gate fields that GET /api/launch-gate shows of a gate check `g`: `{ open, reason, running, load, cores, memFree }`, or null for null. */
+  const gateView = (g) => g ? { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree } : null;
+  // the gate check of the GET requests that runs now; GET requests that come while it runs share it
+  let gateGet = null;
+  /**
+   * Gives the gate check of a GET request: the check that runs now for an earlier GET, else a new check of `projects`.
+   * A finished check is never shared. A failed check is logged one time here (`launch queue: …`) and rejects for each request.
+   */
+  const gateForGet = (projects) => {
+    if (!gateGet) {
+      const p = gateNow(projects)
+        .catch((e) => { console.log('launch queue: ' + redact(e.message || e)); throw e; })
+        .finally(() => { if (gateGet === p) gateGet = null; });
+      gateGet = p;
+    }
+    return gateGet;
   };
   /**
    * Test hook (only with DASH_TEST_TICK=1): waits DASH_TEST_GATE_DELAY_MS after a gate check that found the gate open,
@@ -537,17 +574,31 @@ export function launchRoutes(ctx) {
       const runs = await Promise.all(all.map(runLanes));
       return ctx.json(res, 200, { projects: all.map((p, i) => ({ name: p.name, ...runs[i] })) });
     } },
-    // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue")
+    // the launch queue: its cap, the gate now, and the plans in line (docs/plans-dashboard.md, "Launch queue").
+    // The gate check waits at most DASH_GATE_ANSWER_MS; after that the answer has the last finished check and `checking: true`.
     { method: 'GET', path: '/api/launch-gate', handler: async ({ res }) => {
       try {
         const on = ctx.queueOn();
-        let gate = null;
+        let gate = null, gateAt = null, checking = false;
         if (on) {
-          const g = await gateNow(ctx.allProjects());
-          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
+          const shared = gateForGet(ctx.allProjects());
+          const LATE = Symbol('late');
+          let timer;
+          const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), envMs('DASH_GATE_ANSWER_MS', 3000, 600000)); });
+          let g;
+          // a failed check inside the bound: gateForGet() logged it one time
+          try { g = await Promise.race([shared, late]); }
+          catch { return ctx.json(res, 500, { error: 'launch queue error' }); }
+          finally { clearTimeout(timer); }
+          if (g === LATE) {
+            shared.catch(() => {});   // the check goes on; a later failure is logged by gateForGet() and is not unhandled
+            gate = gateView(lastGate); gateAt = lastGate?.at ?? null; checking = true;
+          } else {
+            gate = gateView(g); gateAt = g.at;
+          }
         }
         const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
-        return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, gate, items });
+        return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, gate, gateAt, checking, items });
       } catch (e) {
         console.log('launch queue: ' + redact(e.message || e));
         return ctx.json(res, 500, { error: 'launch queue error' });

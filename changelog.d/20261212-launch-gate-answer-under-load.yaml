@@ -1,0 +1,15 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  ⚙ Settings now opens in a few seconds also when the computer is busy. When the launch gate check
+  takes longer than 3 seconds, Settings shows the last finished check and says that a new check runs.
+  A slow gate check now writes one log line that names its slow part.
+internal: |
+  `GET /api/launch-gate` races its gate check against `DASH_GATE_ANSWER_MS` (default 3000 ms). After
+  the bound it answers with `checking: true`, the last finished check (`gateView(lastGate)`) and its
+  time in `gateAt`; GET requests during one check share it (`gateForGet()`), a finished check is never
+  reused. `gateNow()` logs `launch gate: slow check …` with the machine read and the 3 slowest project
+  listings when a check takes `DASH_GATE_SLOW_MS` (default 5000 ms) or more. `envMs()` moved to
+  `core/env.mjs` with an optional upper limit. `state-load.mjs load` measures the gate with the opt-in
+  `--max-gate-ms=<n>`.

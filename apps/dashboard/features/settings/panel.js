@@ -184,6 +184,22 @@ export async function openUpgradeReport(project, hash, kind = 'bootstrap-upgrade
     el.prepend(box);
   }
 }
+/**
+ * Gives the hint text of the launch gate card from the answer `gi` of GET /api/launch-gate (null: it cannot be read).
+ * When the gate check still runs (`gi.checking`), the text says so and gives the age of the last finished check at `now`
+ * (ms), never below 0 s.
+ */
+export function gateHintText(gi, now) {
+  if (!gi) return 'The launch gate cannot be read now.';
+  if (!gi.on) return 'The launch queue is off (the watcher is off): plans start at once.';
+  const reason = (gi.gate && gi.gate.reason) || 'room for a run';
+  if (gi.checking) {
+    return 'The gate check runs now (the computer is busy).' + (gi.gate
+      ? ' Last check ' + Math.max(0, Math.round((now - gi.gateAt) / 1000)) + ' s ago: ' + reason + '.' : '');
+  }
+  return 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
+    ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + reason + '.';
+}
 // true while the settings form shows edits that are not saved yet
 export let settingsDirty = () => false;
 /** Opens the settings form. When the form is already open with unsaved edits, it keeps the form and does not load it again. */
@@ -208,10 +224,6 @@ export async function openSettings() {
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
   let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved;
-  const gateHint = () => !gi ? 'The launch gate cannot be read now.'
-    : !gi.on ? 'The launch queue is off (the watcher is off): plans start at once.'
-    : 'A plan starts only when fewer runs run, the CPU load is below ' + (gi.gate ? gi.gate.cores : '?') +
-      ' and more than ' + gi.minFreePct + ' % memory is free. Now: ' + ((gi.gate && gi.gate.reason) || 'room for a run') + '.';
   const render = () => {
     let h = '<div class="setup">';
     h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
@@ -219,7 +231,7 @@ export async function openSettings() {
     if (gi) h += '<div class="pcard"><div class="pcard-body">' +
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
-      '</div><div class="pcard-foot">' + esc(gateHint()) + '</div></div>';
+      '</div><div class="pcard-foot">' + esc(gateHintText(gi, Date.now())) + '</div></div>';
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +

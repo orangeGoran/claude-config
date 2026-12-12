@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-// Measures GET /api/state of a running plans dashboard, and compares the answers of two dashboards:
+// Measures GET /api/state (and, with --max-gate-ms, GET /api/launch-gate) of a running plans dashboard, and compares
+// the answers of two dashboards:
 //
-//   node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100]
+//   node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
 //   node apps/dashboard/state-load.mjs compare <portA> <portB> [--verbose]
 //
 // "load" starts <clients> loops. Each loop gets /api/state once every 5 s, like a page.
-// One more loop gets /api/usage every 500 ms. At the end the script prints the count, the median
-// and the maximum time of each endpoint, and the number of different X-State-Build values.
+// One more loop gets /api/usage every 500 ms. With --max-gate-ms, one more loop gets /api/launch-gate every 5 s, with
+// that limit; without it, the script does not get /api/launch-gate. At the end the script prints the count, the median
+// and the maximum time of each endpoint, and the number of different X-State-Build values. With --max-gate-ms it also
+// prints how many gate answers came with `checking: true` (the check did not end in time) and with the queue off; these
+// counts do not change the exit code.
 // It exits 1 when a maximum is at the limit or more, a request failed, an answer is not 200,
 // a /api/state body is not a JSON array, or an endpoint has no samples.
 // "compare" gets /api/state from each port two times, 6 s apart, and compares the second answers.
@@ -17,9 +21,9 @@
 // Bad arguments print the usage and exit 2. It uses only fetch and Node built-ins.
 
 const USAGE = `usage:
-  node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100]
+  node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
   node apps/dashboard/state-load.mjs compare <portA> <portB> [--verbose]`;
-const STATE = '/api/state', USAGE_EP = '/api/usage';
+const STATE = '/api/state', USAGE_EP = '/api/usage', GATE_EP = '/api/launch-gate';
 const TIMEOUT_MS = 30000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -62,15 +66,22 @@ const load = async (args) => {
   const seconds = pos[2] == null ? 60 : whole(pos[2], 1);
   const maxState = flags['max-state-ms'] == null ? 1000 : whole(flags['max-state-ms'], 0);
   const maxUsage = flags['max-usage-ms'] == null ? 100 : whole(flags['max-usage-ms'], 0);
-  for (const k of Object.keys(flags)) if (!['max-state-ms', 'max-usage-ms'].includes(k)) bad();
-  if (port == null || clients == null || seconds == null || maxState == null || maxUsage == null || pos.length > 3) bad();
+  // opt-in: without the flag the gate is not measured (undefined); a bad value gives null, the usage
+  const maxGate = flags['max-gate-ms'] == null ? undefined : whole(flags['max-gate-ms'], 0);
+  for (const k of Object.keys(flags)) if (!['max-state-ms', 'max-usage-ms', 'max-gate-ms'].includes(k)) bad();
+  if (port == null || clients == null || seconds == null || maxState == null || maxUsage == null || maxGate === null || pos.length > 3) bad();
 
   const t0 = Date.now(), end = t0 + seconds * 1000;
-  const res = { [STATE]: [], [USAGE_EP]: [] };
+  const res = { [STATE]: [], [USAGE_EP]: [], [GATE_EP]: [] };
   const builds = new Set();
-  let notArray = 0;
+  let notArray = 0, gateChecking = 0, gateOff = 0;
   const record = (p, r) => {
     res[p].push(r);
+    if (p === GATE_EP && r.ok) {
+      // a bounded answer (checking: true) or a queue that is off measures no gate check: count them apart
+      try { const o = JSON.parse(r.body); if (o.checking === true) gateChecking++; if (o.on === false) gateOff++; } catch {}
+      return;
+    }
     if (p !== STATE || !r.ok) return;
     if (r.build != null) builds.add(r.build);
     try { if (!Array.isArray(JSON.parse(r.body))) notArray++; } catch { notArray++; }
@@ -89,10 +100,11 @@ const load = async (args) => {
   await Promise.all([
     ...Array.from({ length: clients }, (_, i) => loop(STATE, (i * spread) / clients, 5000)),
     loop(USAGE_EP, 0, 500),
+    ...(maxGate != null ? [loop(GATE_EP, 0, 5000)] : []),
   ]);
 
   const fails = [];
-  for (const [p, limit] of [[STATE, maxState], [USAGE_EP, maxUsage]]) {
+  for (const [p, limit] of [[STATE, maxState], [USAGE_EP, maxUsage], ...(maxGate != null ? [[GATE_EP, maxGate]] : [])]) {
     const rs = res[p], ms = rs.map((r) => r.ms);
     const max = ms.length ? Math.max(...ms) : 0;
     console.log(`${p}: count ${rs.length}, median ${Math.round(median(ms))} ms, max ${Math.round(max)} ms`);
@@ -103,6 +115,7 @@ const load = async (args) => {
     if (failed) fails.push(`${p} ${failed} requests failed`);
     if (notOk) fails.push(`${p} ${notOk} answers are not 200`);
   }
+  if (maxGate != null) console.log(`${GATE_EP}: ${gateChecking} answers checking true, ${gateOff} answers queue off`);
   console.log(`state builds: ${builds.size} distinct X-State-Build values`);
   if (notArray) fails.push(`${STATE} ${notArray} bodies are not a JSON array`);
   for (const f of fails) console.log('FAIL: ' + f);

@@ -65,6 +65,23 @@ test('collector chip shows a pending wave and handles no collector', () => {
   assert.match(html, /updates \(2\)/);
 });
 
+test('gateHintText: no answer, queue off, a fresh check, a check that runs now with and without a last check', () => {
+  const now = 1_800_000_000_000;
+  const gate = { open: false, reason: '6 runs at the same time (cap 6)', running: 6, load: 1, cores: 8, memFree: 60 };
+  assert.equal(panel.gateHintText(null, now), 'The launch gate cannot be read now.');
+  assert.equal(panel.gateHintText({ on: false }, now), 'The launch queue is off (the watcher is off): plans start at once.');
+  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate, gateAt: now, checking: false }, now),
+    'A plan starts only when fewer runs run, the CPU load is below 8 and more than 20 % memory is free. Now: 6 runs at the same time (cap 6).');
+  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: { ...gate, reason: null }, gateAt: now, checking: false }, now),
+    'A plan starts only when fewer runs run, the CPU load is below 8 and more than 20 % memory is free. Now: room for a run.');
+  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: null, gateAt: null, checking: true }, now),
+    'The gate check runs now (the computer is busy).');
+  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate, gateAt: now - 12000, checking: true }, now),
+    'The gate check runs now (the computer is busy). Last check 12 s ago: 6 runs at the same time (cap 6).');
+  assert.equal(panel.gateHintText({ on: true, minFreePct: 20, gate: { ...gate, reason: null }, gateAt: now + 5000, checking: true }, now),
+    'The gate check runs now (the computer is busy). Last check 0 s ago: room for a run.');
+});
+
 test('project chat detail escapes names and distinguishes archived chats', () => {
   const oldDocument = globalThis.document;
   globalThis.document = { body: { classList: { remove() {} } } };
