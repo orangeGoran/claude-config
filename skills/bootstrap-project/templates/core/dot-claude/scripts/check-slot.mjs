@@ -64,10 +64,14 @@
 // a ticket, gives one back or deletes a stale one. A caller tries the lock every 50 ms for up to
 // 10 s; a lock whose token is older than 10 s is broken. EPERM, EACCES or EROFS on the lock is a
 // pool error. A slot-<k>.lock file of an old wrapper counts as ceil(budget ÷ 2) cores in use.
-// A ticket (or an old slot file) is stale when its file is older than 2 hours; or when its owner
-// is gone, its file is older than 30 s and no group of its groups file is alive; or when its text
-// is not valid JSON and its file is older than 30 s. The owner is gone when its PID is not alive,
-// or (file older than 30 s) when the process with that PID has another start time (a reused PID).
+// A ticket (or an old slot file) is stale when its owner is gone or not proven and its file is
+// older than 2 hours; or when its owner is gone, its file is older than 30 s and no group of its
+// groups file is alive; or when its text is not valid JSON and its file is older than 30 s.
+// The owner is gone when its PID is not alive, or (file older than 30 s) when the process with
+// that PID has another start time (a reused PID).
+// A live owner with the same start time keeps its ticket at any file age (for example after a
+// sleep). After 2 hours the owner is not proven when the file names no start time.
+// The grace of a file younger than 30 s never reaches past 2 hours.
 // A waiting ticket whose owner is gone is deleted at the next check.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
@@ -217,12 +221,18 @@ export function needOf({ suite, shards = 1, paths = 1, filtered = false, budget 
  * sameProcess(info) tells if the live process with info.pid is still the owner (its start time
  * is info.start); it is asked only for a file older than staleMs, because the heartbeat keeps
  * the file of a real owner fresh. A live PID of another process (a reused PID) is no owner.
+ * A live owner with the same start time keeps its ticket at any file age, because a sleep can
+ * stop the heartbeat for hours. A file older than 2 hours keeps its ticket only when it names a
+ * start time. A ps that gives nothing counts as the same process (the fallback of sameProcess).
+ * The grace of a file younger than staleMs never reaches past 2 hours.
  */
 export function isStale({ info, ageMs, groups }, { alive, groupAlive, staleMs, sameProcess = () => true }) {
-  if (ageMs > MAX_AGE_MS) return true;
-  if (!info) return ageMs > staleMs;
-  if (alive(info.pid) && (ageMs <= staleMs || sameProcess(info))) return false;
-  if (ageMs <= staleMs) return false;
+  if (!info) return ageMs > staleMs || ageMs > MAX_AGE_MS;
+  const old = ageMs > MAX_AGE_MS;
+  const fresh = !old && ageMs <= staleMs;
+  if (alive(info.pid) && (fresh || ((!old || info.start) && sameProcess(info)))) return false;
+  if (old) return true;
+  if (fresh) return false;
   return !groups.some((g) => groupAlive(g));
 }
 
